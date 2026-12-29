@@ -2005,7 +2005,7 @@ def live_view_watch(g, si):
     end, start = ["pkill -u 1001 -x x11vnc"], ["try 1 8", "x11vnc -rfbport 5900 -bg"]
     again = ["lock -w 5 9"] + end + start
     slow = again[:2] + ["sleep 0.1"] * 29 + ["pkill -KILL -u 1001 -x x11vnc", "sleep 0.1"] + start
-    look, looked = ["look", "lock -n 9"], ["look", "lock -n 9"] + end + start
+    look, looked = ["lock -n 9", "look"], ["lock -n 9", "look"] + end + start
     fine, one = "40 2 0", "50 4 1"
     got = {}
 
@@ -2060,7 +2060,7 @@ def live_view_watch(g, si):
         for what, looks, files, want in (
                 ("fine", [fine, "41 2 0", "41 4 1"], ["runs"], look * 2 + looked),
                 ("none runs", [fine], [], looked), ("gone since", [fine, fine], ["runs", "gone2"], look + looked),
-                ("someone sees to it", [fine], ["busy"], look),
+                ("someone sees to it", [fine], ["busy"], look[:1]),
                 ("99 ended", ["40 101 0"], ["runs"], look), ("100 ended", ["40 102 0"], ["runs"], looked),
                 ("299 ended, someone connected", ["40 303 1"], ["runs"], look),
                 ("300 ended, someone connected", ["40 304 1"], ["runs"], looked), ("a viewer", [one], ["runs"], look)):
@@ -2076,21 +2076,26 @@ def live_view_watch(g, si):
           and '  XDG_RUNTIME_DIR="${RUN%/metacomputer}" sh -c "$WATCH" live-view-size "$@" >/dev/null 2>&1 </dev/null || true\nfi\n'
           in part[0] and part[0].index("pkill -u \"$(id -u)\" -f '^xprop -root -spy _NET_DESKTOP_GEOMETRY$'")
           < part[0].index('sh -c "$WATCH"'), part and part[0])
-    started, real = [], (g.subprocess.Popen, g.own)
+    started, real = [], (g.subprocess.Popen, g.own, g.os.kill)
     g.subprocess.Popen = lambda argv, **kw: started.append((argv, kw.get("start_new_session")))
-    runs = [b"sh", b"-c", g.WATCH.encode(), b"live-view-size", b"x11vnc", b""]
+    g.os.kill = lambda pid, sig: started.append((pid, sig))
+    line = [w.encode() for w in g.x11vnc_argv(g.session_display(), g.loopback_only())]
+    runs = [b"sh", b"-c", g.WATCH.encode(), b"live-view-size"] + line + [b""]
+    spy = [b"xprop", b"-root", b"-spy", b"_NET_DESKTOP_GEOMETRY", b""]
     try:
+        g.own = lambda comm: [(4, spy), (5, [b"xprop", b"-root", b""])] if comm == "xprop" else []
         g.watch("= 1920, 1080")
         seen = []
-        for others in ([], [(7, [b"sh", b"/opt/x", b"y", b""])], [(7, [b"sh", b"-c", b"live-view-size", b""])], [(8, runs)]):
+        for others in ([], [(7, [b"sh", b"/opt/x", b"y", b""])], [(7, [b"sh", b"-c", b"live-view-size", b""])],
+                       [(7, runs[:2] + [b"an earlier one"] + runs[3:])], [(7, [w for w in runs if w not in (b"-sb", b"0")])], [(8, runs)]):
             g.own = lambda comm, o=others: o if comm == "sh" else []
             seen.append(g.watched())
     finally:
-        g.subprocess.Popen, g.own = real
-    check("...the restart program starts it in the desktop's session, on its own, with the size that the server was started at, and "
-          "finds one that runs", started == [([g.SESSION_RUN, "env", "was== 1920, 1080", "sh", "-c", g.WATCH, "live-view-size"]
+        g.subprocess.Popen, g.own, g.os.kill = real
+    check("...the restart program starts it in the desktop's session, on its own, with the size that the server was started at, "
+          "after ending an earlier one, and finds one that runs, not one of another version", started == [(4, signal.SIGTERM), ([g.SESSION_RUN, "env", "was== 1920, 1080", "sh", "-c", g.WATCH, "live-view-size"]
                                               + g.x11vnc_argv(g.session_display(), g.loopback_only()), True)]
-          and seen == [False, False, False, True], (started, seen))
+          and seen == [False] * 5 + [True], (started, seen))
 
 
 def live_view_reset_checks():

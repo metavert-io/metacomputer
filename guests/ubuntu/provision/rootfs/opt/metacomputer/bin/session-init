@@ -62,7 +62,7 @@ worn() {
 [ "${was+set}" ] || { was=$(timeout 2 xprop -root _NET_DESKTOP_GEOMETRY); ( flock -w 5 9; again "$@" ) 9>"$lock"; }
 while timeout 300 xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now; do
   case $now in
-    "") p=$(pgrep $me); s=$(grep ctxt /proc/$p/status); ( flock -n 9 && worn && again "$@" ) 9>"$lock"; last=$s ;;
+    "") { flock -n 9 && { p=$(pgrep $me); s=$(grep ctxt /proc/$p/status); worn && again "$@"; last=$s; }; } 9>"$lock" ;;
     *=*) case $was in "$now") ;; *=*) ( flock -w 5 9; again "$@" ) 9>"$lock" ;; esac; was=$now ;;
   esac
 done &'

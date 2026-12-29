@@ -76,7 +76,7 @@ worn() {
 [ "${was+set}" ] || { was=$(timeout 2 xprop -root _NET_DESKTOP_GEOMETRY); ( flock -w 5 9; again "$@" ) 9>"$lock"; }
 while timeout 300 xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now; do
   case $now in
-    "") p=$(pgrep $me); s=$(grep ctxt /proc/$p/status); ( flock -n 9 && worn && again "$@" ) 9>"$lock"; last=$s ;;
+    "") { flock -n 9 && { p=$(pgrep $me); s=$(grep ctxt /proc/$p/status); worn && again "$@"; last=$s; }; } 9>"$lock" ;;
     *=*) case $was in "$now") ;; *=*) ( flock -w 5 9; again "$@" ) 9>"$lock" ;; esac; was=$now ;;
   esac
 done &'''
@@ -233,8 +233,9 @@ def start():
 
 
 def watched():
-    """Whether WATCH runs already."""
-    return any(argv[3:4] == [b"live-view-size"] for _, argv in own("sh"))
+    """Whether WATCH runs already, as this version starts it: an earlier one's would start the server its own way again."""
+    line = [w.encode() for w in ("sh", "-c", WATCH, "live-view-size", *x11vnc_argv(session_display(), loopback_only()), "")]
+    return any(argv == line for _, argv in own("sh"))
 
 
 def size():
@@ -248,7 +249,13 @@ def size():
 
 
 def watch(was):
-    """WATCH, for the server that runs now and was started at the size was."""
+    """WATCH, for the server that runs now and was started at the size was. An earlier one ends with its xprop."""
+    for pid, argv in own("xprop"):
+        if argv[1:3] == [b"-root", b"-spy"]:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
     try:
         subprocess.Popen([SESSION_RUN, "env", "was=" + was, "sh", "-c", WATCH, "live-view-size"]
                          + x11vnc_argv(session_display(), loopback_only()), stdin=subprocess.DEVNULL,
