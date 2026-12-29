@@ -1237,6 +1237,33 @@ def told_later():
         rx.close()
 
 
+# --- the version that goes out with an event --------------------------------------------------------------
+def own_version():
+    """The version a receiver is told is this checkout's, whatever repository the caller's environment names, as a git hook's
+    does."""
+    print("the version that goes out with an event")
+    import git_folders
+    d = os.path.join(TD, "another-repository")
+    os.makedirs(d)
+    for args in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "x"), ("tag", "v99.9.9")):
+        git_folders._git(*args, cwd=d)
+    hook, said = {"GIT_DIR": d + "/.git", "GIT_WORK_TREE": d}, []
+    plain = subprocess.run(["git", "-C", LAB, "describe", "--tags"], env=dict(os.environ, **hook), capture_output=True, text=True)
+    was = dict(os.environ)
+    for env in ({}, hook):
+        events._version.clear()
+        os.environ.update(env)
+        try:
+            said.append(events.service_version())
+        finally:
+            for k in env:
+                os.environ.pop(k)
+            os.environ.update(was)
+            events._version.clear()
+    check("it's this checkout's, not that of a repository the caller's environment names (plain git's answer is)",
+          plain.stdout.strip() == "v99.9.9" and said[0] == said[1] != "v99.9.9", (plain, said))
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -1254,6 +1281,7 @@ def main():
         cut_short()
         odd_entries()
         told_later()
+        own_version()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",

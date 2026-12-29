@@ -317,7 +317,8 @@ Severity: info = 9 `INFO`, warn = 13 `WARN`, error = 17 `ERROR`. Each record als
 has `metacomputer.origin`. A URL with a query gets `/v1/logs` before the query.
 When the receiver refuses a batch outright (HTTP 400, 413, 415, 422), its events
 are retried one at a time, so only the bad one is dropped.
-`service.version` is `git describe` of the checkout.
+`service.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_*`
+variables name.
 
 The usual setup is an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/)
 on this Mac, listening on loopback only, that forwards wherever you keep logs:

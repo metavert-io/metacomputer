@@ -1205,11 +1205,14 @@ _version = {}
 
 
 def service_version():
+    """`git describe` of this checkout. git gets none of the caller's GIT_* variables: a git hook's GIT_DIR, say, would make
+    it another repository's."""
     if "v" not in _version:
         v = "unknown"
         try:
             r = subprocess.run(["git", "-C", LAB, "describe", "--tags", "--match", "v*", "--always", "--dirty"],
-                               capture_output=True, text=True, timeout=2)
+                               capture_output=True, text=True, timeout=2,
+                               env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
             v = r.stdout.strip() or v
         except (OSError, subprocess.TimeoutExpired):
             pass

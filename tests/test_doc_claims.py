@@ -3311,6 +3311,10 @@ CLAIMS = [
      lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
      and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
      and "couldn't be read back" in function_src("lib/events.py", "compact")),
+    ("docs/events.md", r"`service\.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_\*` "
+                       r"variables name\.",
+     lambda m: 'if not k.startswith("GIT_")' in function_src("lib/events.py", "service_version")
+     and '_attr("service.version", E.service_version())' in raw("sinks/otlp/sink.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
