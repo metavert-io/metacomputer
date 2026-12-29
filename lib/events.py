@@ -33,6 +33,7 @@ of its own. Every event says which code path made it (`origin`). Stdlib only.
 """
 import base64
 import calendar
+import contextlib
 import fcntl
 import hashlib
 import http.client
@@ -296,6 +297,15 @@ def note_error(err):
         append_private(p, line.encode())
     except Exception:
         pass
+
+
+@contextlib.contextmanager
+def noting(what):
+    """What goes wrong in here is noted (note_error), and goes no further."""
+    try:
+        yield
+    except Exception as e:
+        note_error(f"{what}: {e!r}")
 
 
 # --- configuration ----------------------------------------------------------------
@@ -813,10 +823,10 @@ def _window(path, key, limits, now, take):
     return allowed, held
 
 
-def _clear_held(path, key):
+def _set_held(path, key, n):
     w = read_json(path, {})
     if isinstance(w, dict) and isinstance(w.get(key), dict):
-        w[key]["held"] = 0
+        w[key]["held"] = n
         write_private(path, json.dumps(w))
 
 
@@ -848,27 +858,19 @@ def _put(ev, cfg, name, sink):
     """Append one event to a sink's current backlog. Hold the global lock."""
     gen = gen_of(sink)
     append_private(sink_file(name, gen, "queue"), (dumps(ev) + "\n").encode())
-    write_private(sink_file(name, gen, "appended"), str(appended(name, gen) + 1))
+    with noting(f"sink {name}: its count"):     # (it's queued without that too: compact() puts the count right)
+        write_private(sink_file(name, gen, "appended"), str(appended(name, gen) + 1))
 
 
 def _queue(ev, cfg, only_sinks):
     """Queue an event for each sink it matches (or exactly `only_sinks`). Phone sinks get everything too:
     their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A sink whose
-    backlog can't be written is noted and holds up no other; when none could take the event, that's raised, so it can
-    be tried again. Hold the global lock."""
-    queued, failed = 0, []
+    backlog can't be written doesn't get the event: that's noted, and holds up nothing else. Hold the global lock."""
     for name, sink in cfg.get("sinks", {}).items():
         if (only_sinks is not None and name not in only_sinks) or (only_sinks is None and not matches(sink, ev)):
             continue
-        try:
+        with noting(f"sink {name}: {ev['family']}.{ev['type']} {ev.get('seq')} couldn't be queued"):
             _put(ev, cfg, name, sink)
-            queued += 1
-        except (EventsError, OSError) as e:
-            failed.append((name, e))
-    if failed and not queued:
-        raise failed[0][1]
-    for name, e in failed:
-        note_error(f"sink {name}: {ev['family']}.{ev['type']} {ev.get('seq')} couldn't be queued: {e!r}")
 
 
 def phone_slot(name, now=None):
@@ -889,7 +891,8 @@ def phone_slot(name, now=None):
 def record(ev, cfg, only_sinks=None, exempt=False):
     """Number the event, log it and queue it, within its limit (limit_key) unless `exempt` (only code paths set
     that: sink tests, the relay's actions events, the limit's own summaries). Hold the global lock.
-    Raises before using a number if the event can't be written."""
+    It's recorded once its line is in the log. If it can't be, that's raised, and it can be tried again; what can't be
+    written after that is noted, or the next try would record the same event again."""
     dumps(ev).encode("utf-8")                   # fails here, not after a number is taken
     allowed, held, key, now = True, 0, limit_key(ev), time.time()
     if not exempt:
@@ -902,24 +905,35 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     if ev["family"] != "actions":               # the signed action log already has those
         append_log(ev)
     if not exempt:                              # (counted now that it's there: one that had to be tried again counts once)
-        _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
+        _count(key, now)
     if allowed:
         _queue(ev, cfg, only_sinks)
     return ev
 
 
+def _count(key, now):
+    """Count a recorded event in its window (limit_key). When that can't be written, the event goes out all the same: better
+    one more than the limit than one that nobody hears of. Hold the global lock."""
+    with noting(f"the limit of {key}"):
+        _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
+
+
 def _tell_held(cfg, key, held, origin):
-    """Record how many events a limit held back, then count from none again. When it can't be recorded, that's noted, and
-    they stay counted until it can. Returns whether it was. Hold the global lock."""
+    """Record how many events a limit held back, and count from none again: that first, so they're never told twice. When it
+    can't be recorded, that's noted, and they stay counted until it can. Returns whether it was. Hold the global lock."""
     ev = suppressed_event(key, held, origin)
     try:
-        ev["seq"] = next_seq(cfg)
-        append_log(ev)
-        _clear_held(family_window(), key)
-        _queue(ev, cfg, None)
+        _set_held(family_window(), key, 0)
+        try:
+            ev["seq"] = next_seq(cfg)
+            append_log(ev)
+        except (EventsError, OSError):
+            _set_held(family_window(), key, held)
+            raise
     except (EventsError, OSError) as e:
-        note_error(f"{ev['family']}.{ev['type']}: {e!r}")
+        note_error(f"{ev['family']}.{ev['type']} ({held}): {e!r}")
         return False
+    _queue(ev, cfg, None)
     return True
 
 
@@ -931,7 +945,7 @@ def flush_suppressed(cfg):
             now = time.time()
             ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=False)
             if ok and held and _tell_held(cfg, key, held, "watcher"):
-                _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
+                _count(key, now)
 
 
 def debounced(key, seconds):
@@ -1889,7 +1903,7 @@ def emit(family, type_, message, severity=None, action=None, data=None, vm=None,
 
 def emit_built(ev, debounce=None, debounce_s=DEBOUNCE_S, deliver_now=True, only_sinks=None, budget=EMIT_BUDGET,
                exempt=False):
-    """Record an event that build_event made (keeping its id), then try to deliver it."""
+    """Record an event that build_event made (keeping its id), then try to deliver it. Raises only when it isn't recorded."""
     config_guard()
     key = f"{ev['family']}.{ev['type']}:{debounce}" if debounce else None
     with global_lock():
@@ -1899,10 +1913,12 @@ def emit_built(ev, debounce=None, debounce_s=DEBOUNCE_S, deliver_now=True, only_
         drain_spool(cfg)
         record(ev, cfg, only_sinks, exempt)
         if key:
-            mark_debounce(key)                  # only once the event is safely recorded
+            with noting("the mark of a repeat"):
+                mark_debounce(key)              # only once the event is safely recorded
     if deliver_now:
-        flush_all(cfg, budget)
-        flush_admin(budget)
+        with noting("delivery"):
+            flush_all(cfg, budget)
+            flush_admin(budget)
     return ev
 
 
@@ -2889,8 +2905,11 @@ def cmd_sink(a):
     if a.sub == "test":
         ev = emit("lifecycle", "test", f"Test event for sink '{a.name}' from metacomputer on {host_name()}",
                   only_sinks={a.name}, deliver_now=False, project=caller_project(), raise_errors=True, exempt=True)
-        gen = gen_of(sink)
+        gen, queued = gen_of(sink), in_backlog(a.name, sink, ev)
         end, st = time.time() + 60, load_status(a.name, gen)
+        if not queued and st["sent_seq"] < ev["seq"]:
+            print(f"FAILED: {a.name}: the test event {NOT_QUEUED}")
+            return 1
         while time.time() < end and st["sent_seq"] < ev["seq"]:
             before = st["sent_seq"]
             st = flush_sink(a.name, sink, budget=10, force=True, wait_lock=5) or load_status(a.name, gen)
@@ -2943,20 +2962,31 @@ def cmd_tail(a):
     return 0
 
 
+NOT_QUEUED = "couldn't be queued (metacomputer events status says why)"
+
+
 def delivery_report(cfg, ev):
     out = []
     for name, sink in sorted(cfg.get("sinks", {}).items()):
         if not matches(sink, ev):
             continue
-        queued = _last_seq_in(sink_file(name, gen_of(sink), "queue")) >= ev["seq"]      # (looked at before what was sent)
+        queued = in_backlog(name, sink, ev)     # (looked at before what was sent)
         st = load_status(name, gen_of(sink))
         if ev.get("rate_limited"):
             out.append((name, "held back (rate limit)"))
             continue
         out.append((name, "delivered" if st["sent_seq"] >= ev["seq"] else
-                    f"queued ({st['last_error'] or 'retried later'})" if queued else
-                    "couldn't be queued (metacomputer events status says why)"))
+                    f"queued ({st['last_error'] or 'retried later'})" if queued else NOT_QUEUED))
     return out
+
+
+def in_backlog(name, sink, ev):
+    return _last_seq_in(sink_file(name, gen_of(sink), "queue")) >= ev["seq"]
+
+
+def nobody_has(rep):
+    """Whether not one of the sinks that take an event (rep: delivery_report's) could be given it."""
+    return bool(rep) and all(said == NOT_QUEUED for _, said in rep)
 
 
 def content_key(*parts):
@@ -2982,7 +3012,7 @@ def cmd_emit(a, family, type_, message, severity, action, data, origin):
         print(f"event {ev['seq']} ({family}.{type_}): " + "; ".join(f"{n} {s}" for n, s in rep))
     else:
         print(f"event {ev['seq']} ({family}.{type_}) recorded in {log_path()}; no sink takes it, so nothing was sent")
-    return 0
+    return 1 if nobody_has(rep) else 0
 
 
 def cmd_notify(a):
@@ -2998,12 +3028,15 @@ def cmd_notify(a):
         return 0
     cfg = load_config()
     rep = delivery_report(cfg, ev)
-    if rep:
+    if nobody_has(rep):
+        print("Nobody was notified: it couldn't be queued for a sink (metacomputer events status says why). Say it in your "
+              "reply, and wait for the user.")
+    elif rep:
         print("notified: " + "; ".join(f"{n} {s}" for n, s in rep))
     else:
         print("No event sink takes needs_you events, so nobody was pinged (it's in the local log: metacomputer "
               "events tail). Say it in your reply too, and wait for the user.")
-    return 0
+    return 1 if nobody_has(rep) else 0
 
 
 def status_info():

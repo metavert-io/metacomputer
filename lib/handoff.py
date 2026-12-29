@@ -680,12 +680,12 @@ def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
         if interactive:
             return None
         ev = done["needs_you"]
-        if ev is False:
+        rep = events.delivery_report(events.load_config(), ev) if ev else []
+        if ev is False or events.nobody_has(rep):
             return f"Nobody was notified ({cli_words()} events status says why): say it in your reply."
         if ev is None:
             return (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
                     "Say it in your reply.")
-        rep = events.delivery_report(events.load_config(), ev)
         return ("notified: " + "; ".join(f"{n} {s}" for n, s in rep)) if rep else \
             "No event sink takes needs_you events, so nobody was pinged: say it in your reply."
     except Exception:

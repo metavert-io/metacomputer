@@ -1769,8 +1769,10 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - a disk that fills in the middle of a line: nothing of it stays in the local log or in a backlog, the next event is
     whole, and a line that can't be read back is counted as dropped and said;
   - blocked connections, health, spool files and the counts of held-back events, when they can't be recorded: each told at
-    the next look, once, and counted once against its limit however often it was tried; a sink whose backlog can't be
-    written holds up no other; a hand-over nobody was told of says so;
+    the next look, once, and counted once against its limit however often it was tried;
+  - a sink whose backlog can't be written: each event recorded once, counted once and noted, and neither another sink nor
+    the spool held up by it, also when it's the only one; `notify`, a hand-over, `events emit` and `sink test` say that
+    nobody has it; a limit's count that can't be written keeps no event back;
   - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
     deleted, and a link or a pipe in its place: each announced once;
   - entries of `events.json` that aren't a sink (13 shapes, and names no file can have): named, left as they are, what they

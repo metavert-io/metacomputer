@@ -480,12 +480,16 @@ every sink whose filters it passes.
   422) three times is dropped so the rest can move. OTLP sends up to 50 events
   per request, syslog up to 100 per connection, webhook and ntfy one.
 - **A full disk.** An event is added to the local log and to a backlog whole, or not
-  at all; one that couldn't be recorded is noted in `events-state/errors.log`, when
-  there's room for that line. What the watcher found (blocked connections, the VM's
-  health), the files in the spool and the counts of what a limit held back are kept
-  then, and told at a later look. If a backlog holds an event that can't be read back
-  (the Mac went down while it was written, say), the others are sent, and that one is
-  counted as dropped and noted there too.
+  at all. It's recorded once it's in the local log. One that couldn't be is noted in
+  `events-state/errors.log`, when there's room for that line; what the watcher found
+  (blocked connections, the VM's health), the files in the spool and the counts of
+  what a limit held back are kept then, and told at a later look. One that was recorded
+  isn't recorded again: a sink whose backlog couldn't be written doesn't get that
+  event, later either, which is noted there (`events status` shows it) and holds up
+  neither the other sinks nor what comes after. An event whose place in its limit
+  couldn't be written is sent all the same. If a backlog holds an event that can't be
+  read back (the Mac went down while it was written, say), the others are sent, and
+  that one is counted as dropped and noted there too.
 - **OTLP partial success.** A collector that answers 2xx with
   `partialSuccess.rejectedLogRecords` above 0 stored only part of the batch:
   the rejected events are counted as dropped (not delivered), its

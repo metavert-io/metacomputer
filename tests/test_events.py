@@ -760,9 +760,10 @@ def full_disk():
         events.save_config({"version": 1, "sinks": {"web": sink}})
         got = child("queue")
         events.drain(force=True)
-        check("...one a sink's backlog has no room for: those before and after it are delivered, and nothing is left "
-              "waiting", got == [True, True, False, True] and words(rx.events()) == ["one", "two", "four"]
-              and events.backlog("web", "g1") == 0, (got, words(rx.events()), events.backlog("web", "g1"), noted()))
+        check("...one a sink's backlog has no room for is recorded all the same, and noted: those before and after it are "
+              "delivered, and nothing is left waiting", got == [True] * 4 and words(rx.events()) == ["one", "two", "four"]
+              and "sink web: task.finished 3 couldn't be queued" in noted() and events.backlog("web", "g1") == 0,
+              (got, words(rx.events()), events.backlog("web", "g1"), noted()))
         # What an earlier version left: half an event in the backlog, counted, and half of one in the local log.
         half = json.dumps({"id": "x", "seq": 5, "message": "half"})[:-9]
         for path in (events.sink_file("web", "g1", "queue"), events.log_path()):
@@ -1257,6 +1258,137 @@ def told_later():
         rx.close()
 
 
+# --- what can't be written once an event is in the log ------------------------------------------------------
+@contextlib.contextmanager
+def unwritable(name):
+    """A file of the state folder that this process can't write meanwhile."""
+    real = events.write_private
+
+    def write(path, text):
+        if os.path.basename(path) == name:
+            raise OSError(28, "No space left on device")
+        real(path, text)
+    events.write_private = write
+    try:
+        yield
+    finally:
+        events.write_private = real
+
+
+def recorded_once():
+    """An event is recorded once its line is in the local log. What can't be written after that (a sink's backlog, the limit's
+    count, the mark of a repeat) is noted, and never has it recorded again, held back, or kept from another sink."""
+    print("an event that's in the log, and a backlog or a count that can't be written")
+    rx = HTTPRx()
+
+    def sinks(**fams):
+        """A sink for each name, for these families (none: all); the one called "shut" has a folder in its backlog's place."""
+        events.save_config({"version": 1, "sinks": {
+            n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "families": f,
+                "hmac_key": base64.b64encode(b"k" * 32).decode()} for n, f in fams.items()}})
+        if "shut" in fams:
+            os.makedirs(events.sink_file("shut", "g1", "queue"))
+
+    def spool(*evs):
+        events.private_dir(events.spool_dir())
+        for i, (family, message) in enumerate(evs):
+            with open(os.path.join(events.spool_dir(), f"{i}.json"), "w") as f:
+                json.dump({"family": family, "type": "spooled", "message": message}, f)
+
+    def state():
+        """Each event in the log (and whether it was held back), the limits' places and counts, what waits in the spool."""
+        w, d = events.read_json(events.family_window(), {}), events.spool_dir()
+        return ([(e["message"], e.get("rate_limited", False)) for e in map(json.loads, recorded())],
+                {k: (len(b["times"]), b.get("held") or 0) for k, b in w.items()},
+                [n for n in os.listdir(d) if n.endswith(".json")] if os.path.isdir(d) else [])
+
+    def got(n=0):
+        return [e["message"] for e in rx.events()[n:]]
+
+    def summaries(messages):
+        return [m[:6] for m in messages if "weren't sent" in m]
+
+    with own_folders("one-shut"):
+        sinks(shut=["needs_you"], well=["task"])
+        spool(("needs_you", "a"), ("task", "b"), ("needs_you", "c"), ("task", "d"))
+        for _ in range(3):
+            events.drain()
+        check("a sink whose backlog can't be written: what only it takes is recorded once, counts once against its limit, is "
+              "noted, and holds up nothing else in the spool", state() == (
+                  [(m, False) for m in "abcd"], {"needs_you": (2, 0), "task": (2, 0)}, []) and got() == ["b", "d"]
+              and noted().count("sink shut: needs_you.spooled") == 2, (state(), got(), noted()[-300:]))
+
+    n = len(rx.events())
+    with own_folders("all-shut"):
+        sinks(shut=[])
+        spool(("needs_you", "a"))
+        st, ng = {}, os.path.join(events.log_dir(), "netgw-blocked.jsonl")
+        os.makedirs(events.log_dir())
+        open(ng, "w").close()
+        tail = events.NetgwTail(ng, st)
+        with open(ng, "a") as f:
+            f.write(json.dumps({"t": "2026-11-17T10:00:00Z", "event": "blocked", "reason": "lab:private-lan", "proto": "tcp",
+                                "dst": "10.0.0.1:22"}) + "\n")
+        for _ in range(events.RATE_CAP + 1):
+            events.watch_cycle(st, tail, "testvm")
+        log, places, waits = state()
+        check("...also when it's the only sink, however long that lasts: nothing is tried again, held back or left waiting",
+              len(log) == 2 and not any(held for _, held in log) and places == {"needs_you": (1, 0), "security from testvm": (1, 0)}
+              and not waits, (log, places, waits, noted()[-300:]))
+        said, sent = cli("notify", "the login page wants a code"), cli("emit", "task", "finished", "--message", "done")
+        tried = cli("sink", "test", "shut")
+        import handoff
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        told = handoff.announce(rec, False, deliver_now=False) or ""
+        check("...`notify`, a hand-over, `emit` and `sink test` say that nobody has it, not that it's on its way",
+              all(x.startswith("Nobody was notified") and "events status" in x and "in your reply" in x for x in (said.stdout, told))
+              and all(r.returncode == 1 for r in (said, sent, tried)) and "couldn't be queued" in sent.stdout
+              and "couldn't be queued" in tried.stdout and "stays in the backlog" not in tried.stdout,
+              (said, told, sent, tried))
+        os.rmdir(events.sink_file("shut", "g1", "queue"))
+        events.emit("task", "finished", "well again")
+        check("...and it gets the next one when its backlog can be written again", got(n) == ["well again"], got(n))
+
+    n = len(rx.events())
+    with own_folders("no-count"):
+        sinks(well=[])
+        spool(("task", "a"))
+        with unwritable("ratelimit.json"):
+            for _ in range(3):
+                events.drain()
+            evs = [events.emit("task", "finished", "b")]
+        with unwritable("debounce.json"):
+            evs.append(events.emit("task", "finished", "c", debounce="c"))
+        real = events.flush_admin
+        events.flush_admin = lambda *a, **kw: 1 / 0
+        try:
+            evs.append(events.emit("task", "finished", "d"))
+        finally:
+            events.flush_admin = real
+        check("a limit's count that can't be written, the mark of a repeat, or a delivery that fails: each event is recorded and "
+              "sent once, and whoever sent it hears that it's recorded", all(evs) and state()[0] == [(m, False) for m in "abcd"]
+              and not state()[2] and got(n) == list("abcd"), (evs, state(), got(n), noted()[-300:]))
+
+    n = len(rx.events())
+    with own_folders("summary"):
+        sinks(shut=[], well=[])
+        for i in range(events.RATE_CAP + 2):
+            events.emit("task", "finished", f"n{i}")
+        age_window("ratelimit.json", "task", 601)
+        with unwritable("ratelimit.json"):
+            for _ in range(3):
+                events.drain()
+        early = summaries(got(n))
+        for _ in range(3):
+            events.drain()
+        log, places, _ = state()
+        check("a summary of what a limit held back is recorded once and counts once, reaches the sink that can take it, and waits "
+              "while the count can't be written", not early and summaries(m for m, _ in log) == summaries(got(n)) == ["2 more"]
+              and places == {"task": (1, 0)} and "sink shut: task.suppressed" in noted(),
+              (early, summaries(got(n)), places, noted()[-300:]))
+    rx.close()
+
+
 # --- the version that goes out with an event --------------------------------------------------------------
 def own_version():
     """The version a receiver is told is this checkout's, whatever repository the caller's environment names, as a git hook's
@@ -1301,6 +1433,7 @@ def main():
         cut_short()
         odd_entries()
         told_later()
+        recorded_once()
         own_version()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")

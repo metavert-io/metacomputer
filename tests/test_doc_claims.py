@@ -1192,7 +1192,7 @@ def sinks_file_known():
 
 def untold_is_kept():
     """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
-    where it is, and a count of held-back events is cleared only once it's told. An event counts against its limit once it's
+    where it is, and a count of held-back events that can't be told is put back. An event counts against its limit once it's
     recorded, however often it was tried."""
     from types import SimpleNamespace
     real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
@@ -1206,10 +1206,28 @@ def untold_is_kept():
            events.health_events(health, ill, "vm"), events.health_events(health, ill, "vm")]
     return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
             and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
-            and said_in_turn(function_src("lib/events.py", "_tell_held"), "append_log(ev)", "_clear_held(")
-            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "take=True)")
+            and said_in_turn(function_src("lib/events.py", "_tell_held"), "_set_held(family_window(), key, 0)", "append_log(ev)",
+                             "except (EventsError, OSError):", "_set_held(family_window(), key, held)")
+            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "_count(key, now)")
             and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
                              "break", "if quarantine(dfd, qfd, f):"))
+
+
+def recorded_is_final():
+    """Once an event is in the local log, a sink's backlog and a limit's count that can't be written are noted: whoever
+    recorded it isn't told that it wasn't, and the other sinks get it. The same for the mark of a repeat and the sending."""
+    from unittest import mock
+    log, got, noted, sink = [], [], [], {"kind": "webhook", "url": "https://h.example/x"}
+
+    def full():
+        raise OSError(28, "No space left on device")
+    with mock.patch.multiple(events, append_log=log.append, note_error=noted.append, next_seq=lambda cfg: 7,
+                             _window=lambda path, key, limits, now, take: full() if take else (True, 0),
+                             _put=lambda ev, cfg, name, sink: full() if name == "shut" else got.append(name)):
+        ev = events.record(events.build_event("task", "finished", "x"), {"sinks": {"shut": sink, "well": sink}})
+    return ((log, got, len(noted)) == ([ev], ["well"], 2) and "sink shut: task.finished 7 couldn't be queued" in noted[1]
+            and said_in_turn(function_src("lib/events.py", "emit_built"), "record(ev, cfg, ", 'noting("the mark of a repeat")',
+                             "mark_debounce(key)", 'noting("delivery")', "flush_all(", "flush_admin("))
 
 
 def odd_entry_named():
@@ -3321,11 +3339,16 @@ CLAIMS = [
                        r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
      lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
      and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
-    ("docs/events.md", r"What the watcher found \(blocked connections, the VM's health\), the files in the spool and the counts of what "
-                       r"a limit held back are kept then, and told at a later look\.", lambda m: untold_is_kept()),
-    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all; one that couldn't be recorded is "
-                       r"noted in `events-state/errors\.log`, when there's room for that line\. [^.]*\. If a backlog holds an event "
-                       r"that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
+    ("docs/events.md", r"It's recorded once it's in the local log\. One that couldn't be is noted in `events-state/errors\.log`, when "
+                       r"there's room for that line; what the watcher found \(blocked connections, the VM's health\), the files in the "
+                       r"spool and the counts of what a limit held back are kept then, and told at a later look\.",
+     lambda m: untold_is_kept()),
+    ("docs/events.md", r"One that was recorded isn't recorded again: a sink whose backlog couldn't be written doesn't get that event, "
+                       r"later either, which is noted there \(`events status` shows it\) and holds up neither the other sinks nor what "
+                       r"comes after\. An event whose place in its limit couldn't be written is sent all the same\.",
+     lambda m: recorded_is_final()),
+    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all\. .{0,900}? If a backlog holds an "
+                       r"event that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
                        r"there too\.",
      lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
      and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
