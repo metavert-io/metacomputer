@@ -6793,6 +6793,16 @@ def token2_checks():
     d = h.call("click", {"window_id": 999999, "x": 5, "y": 5})
     check("a window_id the driver doesn't list is refused (window_unknown)",
           d.is_error and d.structured.get("code") == "window_unknown", d.text[:120])
+    n1 = len(calls())
+    f = h.call("type_text", {"pid": 88, "text": "hi"})
+    early = [c["msg"]["params"]["name"] for c in tool_calls("type_text", n1)]
+    set_windows(BASE_WINDOWS + [win(88, 88, "Google-chrome", 0, 0, 300, 200)])
+    g = h.call("type_text", {"pid": 88, "text": "hi"})
+    later = [c["msg"]["params"]["arguments"].get("delivery_mode") for c in tool_calls("type_text", n1)]
+    set_windows(BASE_WINDOWS)
+    check("a pid the driver lists no window of yet is refused (app_unknown), and once its window is there it's the "
+          "browser's: its typing goes in the foreground", f.is_error and f.structured.get("code") == "app_unknown"
+          and not early and not g.is_error and later == ["foreground"], (f.text[:120], early, g.text[:120], later))
     e = h.call("click", {"element_token": f"{mp2}:2", "pid": 50, "window_id": W})
     check("…while a token, pid and window_id that agree pass as before", not e.is_error, e.text[:120])
     del mp

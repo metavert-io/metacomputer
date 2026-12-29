@@ -3249,7 +3249,8 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   also when the call names a non-Chrome window or app, a token with another app's
   pid refused (`target_conflict`), and so are a token that matches only one of a
   pid and a window_id and a pid with another app's window; a window the driver
-  doesn't list refused (`window_unknown`); in a batch, `set_value` in a step that
+  doesn't list refused (`window_unknown`), and a pid it lists no window of
+  (`app_unknown`) until its window is there; in a batch, `set_value` in a step that
   inherits Chrome from an earlier step refused, typing there sent in the foreground;
   what the hub remembers from results is capped; progress tokens are forgotten;
 - the coordinate guard in a batch: a pixel step after Super+Up, F11, Ctrl+S, a

@@ -272,6 +272,49 @@ def win(wid, pid, app, title=None, z=0):
     return {"window_id": wid, "pid": pid, "app_name": app, "title": title or app, "z_index": z, "is_on_screen": True}
 
 
+def app_name_checks():
+    """A pid whose app the driver doesn't say (it's still starting, or the list didn't come) can't be told, and what was
+    asked for one call is never kept for the next."""
+    rx, chrome = chrome_guard.GUARDED_RE, win(2, 20, "Google-chrome", "Inbox", 2)
+
+    def hub(windows=(), answers=True):
+        h = TargetsHub(list(windows))
+        if not answers:
+            h.ask_up = lambda method, params, timeout=25, force=False: h.asked.append((method, params))
+        return h
+    for what, h in (("lists no window of it yet", hub([win(1, 10, "Mousepad")])), ("gives no answer", hub(answers=False))):
+        first, paced, kept = h.app_verdict({"pid": 20}, None, rx), h.app_verdict({"pid": 20}, None, rx, strict=False), \
+            dict(h.app_of)
+        asked = len(h.asked)
+        h.windows, h.call_seq = [win(1, 10, "Mousepad"), chrome], 2             # the next call: its window is there
+        h.__dict__.pop("ask_up", None)
+        check(f"a pid the driver {what} can't be told (None, \"app\"), for pacing as for the browser guard; one list a "
+              "call, nothing kept: at the next call it's the browser's", first == paced == (None, "app") and not kept
+              and asked == 1 and h.app_verdict({"pid": 20}, None, rx) == (True, None)
+              and h.app_of.get(20) == "Google-chrome", (first, paced, kept, asked, h.app_of))
+    h = hub([win(3, 30, "", "xeyes")])
+    got = h.app_verdict({"pid": 30}, None, rx)
+    h.windows, h.call_seq = [win(3, 30, "Chromium", "x")], 2
+    check("a window with no app name isn't the browser's, and its name counts once it has one",
+          got == (False, None) and h.app_verdict({"pid": 30}, None, rx) == (True, None), (got, h.app_of))
+    h = hub(answers=False)
+    h.learn_apps({"apps": [{"pid": 40, "name": "TextEdit"}]})
+    h.snapshots.update({"s0000000a": (50, 5, "Thunar"), "s0000000b": (60, 6, None)})
+    got = [h.app_verdict(a, None, rx) for a in ({"pid": 40}, {"element_token": "s0000000a:1"}, {"element_token": "s0000000b:1"})]
+    check("an app the hub was told of (a list of apps, a token's own read) needs no window list; a token of a read that "
+          "didn't say can't be told", got == [(False, None), (False, None), (None, "app")] and len(h.asked) == 1,
+          (got, h.asked))
+    h = hub()
+    g = type("G", (chrome_guard.ChromeGuard, TargetsHub), {})()
+    got = [g.chrome_guard(t, a)[0] for t, a in (
+        ("type_text", {"pid": 20, "text": "x"}), ("set_value", {"pid": 20, "value": "x"}),
+        ("run_steps", {"pid": 20, "steps": [{"tool": "press_key", "args": {"key": "a"}}]}),
+        ("run_steps", {"pid": 20, "steps": [{"wait_for": {"text": "x"}}]}), ("get_window_state", {"pid": 20}))]
+    text = chrome_guard.UNKNOWN_TARGET.get("app", ("-",))[0]
+    check("...and the browser guard refuses input there, saying what to do (app_unknown); a wait or a read goes on",
+          got == [text] * 3 + [None, None] and "list_windows" in text and "list_apps" in text, got)
+
+
 def targets_checks():
     print("targets.py: where a call's input goes")
     a = {"target": {"kind": "window", "pid": 7, "window_id": 9}}
@@ -338,6 +381,7 @@ def targets_checks():
           and len([a for a in h2.asked if a[0] == "tools/call"]) == 1, (verdict, len(lists), h2.asked))
     check("a token whose read the hub never saw can't be told (None, \"token\")",
           h.app_verdict({"element_token": "s0000ffff:3"}, None, rx) == (None, "token"))
+    app_name_checks()
     sw = h.step_windows({"pid": 10, "window_id": 1, "steps": [{"tool": "click", "args": {"x": 1, "y": 1}},
                                                               {"tool": "click", "args": {"pid": 20, "window_id": 2}},
                                                               {"tool": "type_text", "args": {"text": "a"}}]})

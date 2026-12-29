@@ -151,18 +151,18 @@ class Targets:
         ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if "window_id" in sc else []
         cap.windows_seen([w.get("window_id") for w in ws if isinstance(w, dict)])
     def app_name(self, pid):
+        """The app of a pid: from what the hub has seen, else from the window list this call reads (named_record). ""
+        when its windows have no name; None when the driver doesn't say (no list, or no window of it: one that's still
+        starting). Only a name is remembered, so whatever else it was is asked again at the next call."""
         if not isinstance(pid, int) or isinstance(pid, bool):
-            return ""
+            return None
         if pid not in self.app_of:
-            r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {"pid": pid}}, timeout=10)
-            self.saw_windows(r)
-            name = ""
-            for w in (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows") or []:
-                if isinstance(w, dict) and isinstance(w.get("app_name"), str) and w["app_name"]:
-                    name = w["app_name"][:200]
-                    break
+            apps = [w["app"][:200] for w in self.named_record().windows or [] if w["pid"] == pid]
+            name = next((a for a in apps if a), None)
+            if name is None:
+                return "" if apps else None
             self._remember(self.app_of, pid, name, MAX_APPS)
-        return self.app_of.get(pid, "")
+        return self.app_of.get(pid)
     def window_owner(self, wid):
         """The pid of window wid: from what the hub has seen, else from one list_windows; None when the driver
         doesn't list it."""
@@ -240,7 +240,8 @@ class Targets:
         """guarded_verdict for the apps whose names match rx (PACED_RE: the paced browsers', for pacing). A target named
         by app or title is resolved against the live window list (resolve_named). strict (the Chrome guard): it counts
         as matching when any window it could resolve to matches, or when it can't be resolved (fails closed). Not strict
-        (pacing): only when every window it could resolve to matches."""
+        (pacing): only when every window it could resolve to matches. A pid whose app the driver doesn't say (app_name)
+        can't be told: (None, "app")."""
         if not isinstance(args, dict):
             return False, None
         args = window_keys(args)                 # a nested window target names the window too; only read here
@@ -284,7 +285,8 @@ class Targets:
             wpid = self.window_owner(wid)
             if wpid is not None:
                 hints.add(wpid)
-        if any(rx.search(self.app_name(p)) for p in hints):
+        apps = {p: self.app_name(p) for p in hints}
+        if any(rx.search(a or "") for a in apps.values()):
             return True, None                    # matching by what the call names: the stricter handling applies
         if wid is not None and wpid is None and isinstance(wid, int) and not isinstance(wid, bool):
             return None, "window"
@@ -304,11 +306,14 @@ class Targets:
                 tok_pid = self.window_owner(twid)
             if tok_pid is None:
                 return None, "token"
-        pids = hints | ({tok_pid} if tok_pid is not None else set())
-        if any(rx.search(self.app_name(p)) for p in pids):
+            if tok_pid not in apps:
+                apps[tok_pid] = self.app_of.get(tok_pid) or tapp or self.app_name(tok_pid)
+        if any(rx.search(a or "") for a in apps.values()):
             return True, None
         if tok_pid is not None and any(h != tok_pid for h in hints):
             return None, "conflict"              # every hint must agree with the token's app, not just one
+        if None in apps.values():
+            return None, "app"                   # (its window isn't there yet, or no list came: it could be one)
         return False, None
     def step_windows(self, args):
         """[(index, tool, args, windows)] for each action step of a run_steps batch: every window the step could run in,

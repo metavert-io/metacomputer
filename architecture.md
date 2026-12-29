@@ -383,7 +383,8 @@ against 20.2 turns, no refusals; per-task records in
     resolved: any that's Chrome makes the call Chrome's; a token from a read the
     hub doesn't have is refused whatever else the call names
     (`element_token_unknown`: read the window again), a window id the driver
-    doesn't list is refused (`window_unknown`), and a pid, window id and token
+    doesn't list is refused (`window_unknown`), so is a pid whose app the driver
+    doesn't say (`app_unknown`), and a pid, window id and token
     that don't all belong to one app are refused (`target_conflict`). A
     `run_steps` step is judged on its own target when it names one; one that
     names none runs, in the driver, in the window the last step that named one

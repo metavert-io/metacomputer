@@ -532,7 +532,9 @@ the hub, and the hub applies, to each one:
   can't slip background input or `set_value` past it. A token from a read the
   hub doesn't have is refused whatever else the call names (a non-Chrome window or
   app name next to it proves nothing about the token), and so are a window id the
-  driver doesn't list (`window_unknown`) and a pid, window id and token that
+  driver doesn't list (`window_unknown`), a pid whose app it doesn't say
+  (`app_unknown`: its window isn't there yet, or no list came; only a name the driver
+  gave is remembered, so the next call asks again) and a pid, window id and token that
   don't all belong to one app (`target_conflict`). A `run_steps` step is judged by
   the window the driver runs it in, by the driver's own rules (`step_targets`): the
   batch's window, then the last window a step's own pid, window_id, app or window

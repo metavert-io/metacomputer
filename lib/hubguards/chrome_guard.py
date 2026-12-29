@@ -47,8 +47,13 @@ TARGET_CONFLICT = (
     "Refused by the metacomputer bridge: the pid, window_id and element_token this call names belong to different "
     "apps, so it can't tell where the input would go. Read the window again (get_window_state) and use that read's "
     "tokens with its own pid and window_id.")
+APP_UNKNOWN = (
+    "Refused by the metacomputer bridge: the driver doesn't say which app this pid is (no window of it in its list, or "
+    f"no list), so the bridge can't tell whether the call is aimed at {G} (input there has to go in the foreground, and "
+    "set_value is refused). Run list_windows and use a current window_id with its pid; for an app with no window open, "
+    "run list_apps, then send this again.")
 UNKNOWN_TARGET = {"token": (TOKEN_UNKNOWN, TOKEN_CODE), "window": (WINDOW_UNKNOWN, "window_unknown"),
-                  "conflict": (TARGET_CONFLICT, "target_conflict")}
+                  "conflict": (TARGET_CONFLICT, "target_conflict"), "app": (APP_UNKNOWN, "app_unknown")}
 
 
 def strictest(verdicts):
@@ -78,7 +83,8 @@ class ChromeGuard:
         a window the Chrome guard applies to (GUARDED_RE)? (True, None) or (False, None) when that's known; (None,
         reason) when it can't be told, which the guard refuses: an element token whose read the hub never saw
         ("token"; the token carries its pid to the
-        driver, not to the hub), a window id the driver doesn't list ("window"), or a token whose app disagrees with
+        driver, not to the hub), a window id the driver doesn't list ("window"), a pid whose app it doesn't say
+        ("app"), or a token whose app disagrees with
         the pid or window the call also names ("conflict"). Naming something else never makes a target safe."""
         return self.app_verdict(args, outer, GUARDED_RE)
     def guarded_target(self, args, outer=None):

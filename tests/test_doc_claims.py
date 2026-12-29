@@ -2422,6 +2422,11 @@ CLAIMS = [
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
      and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
                    hub_src(), re.S) is not None),
+    ("SECURITY.md", r"a pid whose app it doesn't say \(`(app_unknown)`: its window isn't there yet, or no list came; only a "
+                    r"name the driver gave is remembered, so the next call asks again\)",
+     lambda m: '"app": (APP_UNKNOWN, "%s")' % m[1] in hub_src() and "if None in apps.values():" in hub_fn("app_verdict")
+     and 'return None, "app"' in hub_fn("app_verdict")
+     and 0 < hub_fn("app_name").find('return "" if apps else None') < hub_fn("app_name").find("self._remember(")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
