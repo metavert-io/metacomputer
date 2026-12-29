@@ -7098,6 +7098,13 @@ CLAIMS = [
                 < f.find("remove_stage(rec)") < f.find('"delete-generic-password"') < f.find("safedelete.rmtree("))(
          py_top_fn("lib/storage.py", "cmd_volume_delete"))
      and 'os.path.join(s3_dir(name), "backup")' in py_top_fn("lib/storage.py", "kept_versions")),
+    ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
+                        r"whether it is\): the message that asks for a resync says which of the two it is",
+     lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")
+     and py_top_fn("lib/storage.py", "s3_sync").count("({resync_keeps(rec)})") == 2 == raw("lib/storage.py").count("({resync_keeps(rec)})")
+     and (lambda f: 0 < f.find('.get("prefix"):\n        return "the older one goes to the backup folders"')
+          < f.find("an older one in the bucket is lost, unless versioning is on there"))(
+         py_top_fn("lib/storage.py", "resync_keeps"))),
     ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
                         r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
                         r"volume isn't made while the private folder of an earlier one by that name is still there",

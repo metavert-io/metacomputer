@@ -4253,6 +4253,15 @@ def folder_empty(path):
         return False
 
 
+def resync_keeps(rec):
+    """What becomes of the older of two different copies in a resync, in words. rclone can put the bucket's aside only for a
+    volume with a prefix (--backup-dir2: a folder in the bucket, outside of what's synced)."""
+    if (rec.get("s3") or {}).get("prefix"):
+        return "the older one goes to the backup folders"
+    return ("an older one on the Mac goes to the backup folder; an older one in the bucket is lost, unless versioning is on there: "
+            f"metacomputer volume test {rec['name']} says whether it is")
+
+
 def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resync=False, sandbox=True, users_check=None):
     """One sync of an S3 volume, serialized per volume: exchange (shared copy -> sync copy), rclone bisync
     (sync copy <-> bucket), exchange again (sync copy -> shared copy). Never raises; returns {"ok", "summary",
@@ -4311,9 +4320,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     keys = s3_keys(name, security)
                     first = not any(f.endswith(".lst") for f in os.listdir(os.path.join(d, "bisync")))
                     if first and not resync and not folder_empty(sync):
-                        raise StorageError(f"the local copy already holds files, and a first sync would pick one side "
-                                           f"wherever both have a file (the older copy goes to the backup folders). When "
-                                           f"you're ready: metacomputer volume sync {name} --resync")
+                        raise StorageError(f"the local copy already holds files, and a first sync keeps only the newer one "
+                                           f"wherever both sides have a different file ({resync_keeps(rec)}). When you're "
+                                           f"ready: metacomputer volume sync {name} --resync")
                     cap = max(left[2], 0)
                     if cap <= 0:
                         raise StorageError("no free space left in this sync's claim for rclone; not syncing")
@@ -4358,9 +4367,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                         out["error"] = (why or text.strip().splitlines()[-1:] or ["rclone failed"])[-1][:300]
                         hint = ""
                         if "--resync" in text and "must run" in text.lower():
-                            hint = (f"; rclone needs a resync, which picks one side wherever both changed: run "
-                                    f"metacomputer volume sync {name} --resync when you're ready (older copies go to "
-                                    "the backup folders; with bucket versioning on, nothing is lost)")
+                            hint = (f"; rclone needs a resync, which keeps only the newer one wherever both sides have a "
+                                    f"different file ({resync_keeps(rec)}). When you're ready: metacomputer volume sync "
+                                    f"{name} --resync")
                         elif "all files were changed" in text:
                             hint = f"; if every file really changed, metacomputer volume sync {name} --force"
                         out["summary"] = f"sync failed ({out['error']})" + hint

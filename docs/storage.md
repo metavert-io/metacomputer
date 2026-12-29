@@ -340,8 +340,9 @@ again, and its first sync brings the bucket's files back.
   run (`volume sync NAME --resync`), and the first sync of a local copy that already holds
   files waits for the same command (the first sync of an empty one is just a download).
   A resync keeps the Mac's older copies in the backup folder and, when the volume has a
-  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it; with bucket
-  versioning on, nothing is lost either way.
+  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it. Without a
+  prefix, an older copy in the bucket is lost, unless versioning is on there (`volume test`
+  says whether it is): the message that asks for a resync says which of the two it is.
 - **Keys** go into the macOS login Keychain (service `metacomputer-s3:NAME`, accounts
   `access_key_id` and `secret_access_key`) through `volume keys`, which runs macOS's own
   `security add-generic-password ... -w` prompt in your terminal: a key is never a

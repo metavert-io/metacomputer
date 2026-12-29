@@ -2326,6 +2326,25 @@ def test_s3_no_auto_resync():
               and "--backup-dir2" in args, args[-300:])
 
 
+def test_s3_resync_said():
+    """What asks for a resync says what becomes of the older copy: the Mac's goes to the backup folder; the bucket's does too for
+    a volume with a prefix, and is lost for one on a whole bucket, unless versioning is on there."""
+    for name, prefix in (("rsp", "team"), ("rsw", "")):
+        rec = s3_fixture(name, prefix)
+        open(os.path.join(rec["path"], "already-here.txt"), "w").write("x")
+        r, log = sync_with(rec, "exit 0\n", resync=False)
+        said = {"the first sync": r.get("summary", "")}
+        _, log = sync_with(rec, ': > "$5/x.path1.lst"\nexit 0\n')
+        kept = "--backup-dir2" in log
+        r, _ = sync_with(rec, 'echo "ERROR : Bisync aborted. Must run --resync to recover." >&2\nexit 2\n', resync=False)
+        said["one that rclone asks for"] = r.get("summary", "")
+        told = "a prefix: the older copy is kept on either side" if prefix else \
+            "a whole bucket: its older copies are lost without versioning, and it says so"
+        for what, s in said.items():
+            check(f"{what}, on {told}", kept == bool(prefix) and f"volume sync {name} --resync" in s and "backup folder" in s
+                  and ("lost" in s and "versioning" in s and f"volume test {name}" in s) == (not prefix), (kept, s))
+
+
 def test_s3_prepare_overflow():
     """Audit F7 (S3): a read-write S3 copy that the first sync grows past the watcher's limit refuses the start."""
     rec = s3_fixture("ov")
@@ -5150,6 +5169,7 @@ def main():
         test_s3_quarantine_failed_run()
         test_s3_space()
         test_s3_no_auto_resync()
+        test_s3_resync_said()
         test_s3_prepare_overflow()
         test_overlap_order()
         test_reservation_lifetimes()
