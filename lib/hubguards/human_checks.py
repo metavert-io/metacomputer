@@ -291,10 +291,12 @@ class HumanChecks:
         """The target specs of every part of an acting call, by bot_target's rules: run_steps' steps (step_windows) and
         the batch's own, each drag of parallel_mouse_drag, a page tool's window (page_window), else the call's own.
         UNPLACED for a part the hub can't place (a page tool's target it didn't see bound, a drag with no window, input
-        that names none: placed)."""
+        that names none: placed). None for letting go of a held button (lets_go), nor for a batch that does only that."""
         if name == "run_steps":
-            specs = [w for _t, _a, wins, _b in self.call_parts(name, args) for w in wins]
-            return specs + ([window_keys(args)] if names_target(args) else [])
+            parts = self.call_parts(name, args)
+            idle = parts and all(lets_go(t, a) for t, a, _w, _b in parts)
+            return [w for _t, _a, wins, _b in parts for w in wins] + (
+                [window_keys(args)] if names_target(args) and not idle else [])
         if name == "parallel_mouse_drag":
             return drag_specs(args) + ([window_keys(args)] if names_target(args) else [])
         if name in PAGE_TOOLS:
@@ -587,10 +589,20 @@ def places(spec):
             or any(isinstance(spec.get(k), str) and spec[k].strip() for k in ("app", "window")))
 
 
+def lets_go(tool, a):
+    """Whether a call or step (its tool and args) lets go of a held mouse button where the button is: with no point it
+    moves and presses nothing. A button that was down when the check came up mustn't stay down while the person does it."""
+    t = a.get("target") if isinstance(a, dict) else None
+    return tool == "mouse_button_up" and isinstance(a, dict) and not any(
+        isinstance(d, dict) and d.get(k) is not None for d in (a, t) for k in POINT_KEYS)
+
+
 def placed(tool, a, specs):
     """The target specs of a call or step (its tool and args), or UNPLACED for input that names no window: keys on the
-    desktop, a held button moved or let go, a step with no window. It lands wherever the focus or the pointer is. A
-    desktop target counts as that whatever window stands beside it."""
+    desktop, a held button moved or let go at a point, a step with no window. It lands wherever the focus or the pointer
+    is. A desktop target counts as that whatever window stands beside it. Letting go of a button (lets_go) has none."""
+    if lets_go(tool, a):
+        return []
     t = a.get("target") if isinstance(a, dict) else None
     if tool in UNAIMED_INPUT and (isinstance(t, dict) and t.get("kind") == "desktop" or not any(map(places, specs))):
         return [UNPLACED]
@@ -634,7 +646,7 @@ def mark_ended(t, now, opened):
 def desktop_pixels(tool, a, batch=None):
     """Pixel input aimed at the desktop (scope or coordinate frame "desktop", or a desktop target), in this call or
     its batch, a click with no point there included: it lands on whatever window is there."""
-    if tool in FREE_TOOLS or not isinstance(a, dict):
+    if tool in FREE_TOOLS or lets_go(tool, a) or not isinstance(a, dict):
         return False
     t = a.get("target") if isinstance(a.get("target"), dict) else None
     scope = a.get("scope") or (batch or {}).get("scope")

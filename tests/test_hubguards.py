@@ -1419,8 +1419,9 @@ def bot_reach_checks():
         tools = json.load(f)["tools"]["tools"]
     passed = [t["name"] for t in tools if "window_id" in t["inputSchema"].get("properties", {})
               and t["name"] not in controller.READ_ONLY and says(t["name"], at7) != "marked"]
-    check("...and every other tool of the driver's that names a window and isn't a read is refused there",
-          sorted(passed) == sorted(set(named) - {"kill_app", "launch_app", "move_cursor"}), passed)
+    check("...and every other tool of the driver's that names a window and isn't a read is refused there, but letting go of a "
+          "held button where it is", sorted(passed) == sorted(
+              set(named) - {"kill_app", "launch_app", "move_cursor"} | {"mouse_button_up"}), passed)
     got = [says(t, a, cleared=True) for t, a in (("invoke_menu", dict(at7, **menu)), ("replay_trajectory", {"dir": "/x"}),
                                                  ("a_later_tool", at7), ("a_later_tool", at8))]
     check("on a window whose check the person handled, a menu goes on (it isn't in the page); a replay and a tool the hub "
@@ -1439,10 +1440,11 @@ def bot_reach_checks():
              ("hotkey", {"scope": "desktop", "keys": ["ctrl", "a"]}), ("press_key", {"pid": True, "key": "Return"}),
              ("run_steps", {"steps": [{"tool": "press_key", "args": {"scope": "desktop", "key": "Tab"}}]}),
              ("run_steps", dict(at8, steps=[{"tool": "press_key", "args": {"target": desk, "key": "Tab"}}])),
-             ("mouse_drag", {"x": 1, "y": 1}), ("mouse_button_up", {"x": 1, "y": 1}), ("mouse_button_up", {}))
+             ("mouse_drag", {"x": 1, "y": 1}), ("mouse_button_up", {"x": 1, "y": 1}), ("mouse_button_down", {"x": 1, "y": 1}))
     got = [says(t, a) for t, a in loose]
-    check("keys on the desktop (directly, in a batch, or beside another window), a held button moved or let go and keys that "
-          "name nothing the hub can place could reach a window that shows a check: refused", got == ["marked"] * len(loose), got)
+    check("keys on the desktop (directly, in a batch, or beside another window), a held button moved, or let go at a point, and "
+          "keys that name nothing the hub can place could reach a window that shows a check: refused",
+          got == ["marked"] * len(loose), got)
     out = human_checks.gate(hub_with(), call_of("press_key", {"scope": "desktop", "key": "Return"}))
     aimed = human_checks.gate(hub_with(), call_of("press_key", dict(at7, key="Return")))
     check("...and the refusal says to name the window to work in another one; one for a call aimed at the window doesn't",
@@ -1454,8 +1456,21 @@ def bot_reach_checks():
                                    ("run_steps", {"steps": [{"tool": "scroll", "args": {"scope": "desktop"}}]}))]
     check("...while input that names another window, and scrolling the desktop, go on", got == [None] * 6, got)
     got = [says(t, a, cleared=True) for t, a in loose]
-    check("on a window whose check the person handled, keys to the focused element go on; a held button moved or let go "
-          "with no window named is pixel input", got == [None] * 6 + ["pixels"] * 3, got)
+    check("on a window whose check the person handled, keys to the focused element go on; a held button moved, or let go at a "
+          "point, with no window named is pixel input", got == [None] * 6 + ["pixels"] * 3, got)
+    # A button that was held when the check came up: letting go of it where it is presses and moves nothing.
+    up = "mouse_button_up"
+    let_go = ((up, {}), (up, at7), (up, {"session": "s1", "window_id": 7}), (up, {"coordinate_frame": "desktop"}),
+              (up, {"scope": "desktop", "x": None}), ("run_steps", {"steps": [{"tool": up, "args": {}}]}),
+              ("run_steps", dict(at7, steps=[{up: {}}], observe={})), ("run_steps", dict(at8, steps=[{up: at7}, {"click": dict(at8, x=1, y=1)}])))
+    got = [[says(t, a, cleared=c) for t, a in let_go] for c in (False, True)]
+    check("a held button can be let go where it is while a window shows a check, or shows one the person handled: with that "
+          "window named or none, on its own or in a batch", got == [[None] * len(let_go)] * 2, got)
+    at_point = ((up, dict(at7, x=1, y=1)), (up, dict(at7, x=0)), (up, {"target": {"kind": "window", "window_id": 7, "x": 1, "y": 1}}),
+                ("run_steps", dict(at7, steps=[{up: {"x": 1, "y": 1}}])), ("run_steps", dict(at7, steps=[{up: {}}, {"click": {"x": 1, "y": 1}}])))
+    got = [[says(t, a, cleared=c) for t, a in at_point] for c in (False, True)]
+    check("...let go at a point, or in a batch that does more there, it's refused as before",
+          got == [["marked"] * len(at_point), ["pixels"] * len(at_point)], got)
     # A window named by its program or its title, when the driver's window list can't say whose it is.
     named = [{"app": "chrome"}, {"window": "Verify"}, {"app": "mousepad"}]
     acts = [("click", dict(at, role="button", name="Send")) for at in named] + [

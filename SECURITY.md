@@ -1497,9 +1497,11 @@ from the driver's window list; when none of them says, such a call is refused wh
 names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
 at x and y, directly or in a batch): it lands on whatever window is there. So is input that names
-no window (keys and typing on the desktop, a held button moved or let go, a batch's step with no
-window): it lands wherever the focus or the pointer is. For both, the refusal says to name the
-window to work in another one. Reads still work. A
+no window (keys and typing on the desktop, a held button moved or let go at a point, a batch's step
+with no window): it lands wherever the focus or the pointer is. For both, the refusal says to name
+the window to work in another one. Letting go of a held button where it is (`mouse_button_up` with
+no point) goes on in every window, so one that was down when the check came up can be let go before
+you do the check. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
 goes with it. While a `--why captcha` handoff that opened within 30 minutes of a mark is open,
 the mark's age counts only until the handoff opened (a read during it ends nothing), and a mark
@@ -1559,7 +1561,8 @@ stays refused there (`bot_check`, with a `reason`): an element token on the chec
 the whole read that handed the token out showed it (the hub keeps these rows for the last 64
 reads), `set_value` on those rows, pixel input aimed at the window, at the desktop or at none
 (clicks,
-drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
+drags, `parallel_mouse_drag`, the mouse-button tools except letting go where the button is, a click
+with no point, and typing or keys
 with x and y: the hub can't tell where the widget is), `run_script`, `replay_trajectory`, page
 input there by the page tools (by ref or at a point: the hub can't tell which of a page's refs is
 the widget), and whatever it can't place (an element token from a read it didn't see whole

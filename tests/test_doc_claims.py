@@ -5553,17 +5553,21 @@ CLAIMS = [
      and all(human_checks_mod().desktop_pixels(t, {"scope": "desktop"}) for t in human_checks_mod().CLICK_TOOLS)
      and human_checks_mod().desktop_pixels("type_text", {"scope": "desktop", "x": 1, "y": 1})
      and human_checks_mod().desktop_pixels("click", {"x": 1, "y": 1}, {"scope": "desktop"})),
-    ("SECURITY.md", r"So is input that names\s+no window \(keys and typing on the desktop, a held button moved or let go, a "
-                    r"batch's step with no window\): it lands wherever the focus or the pointer is\. For both, the refusal "
-                    r"says to name the window to work in another one",
+    ("SECURITY.md", r"So is input that names\s+no window \(keys and typing on the desktop, a held button moved or let go at a "
+                    r"point, a batch's step with no window\): it lands wherever the focus or the pointer is\. For both, the "
+                    r"refusal says to name the window to work in another one",
      lambda m: all(human_checks_mod().placed(t, a, s) == [human_checks_mod().UNPLACED] for t, a, s in (
          ("press_key", {"scope": "desktop"}, [{"scope": "desktop"}]), ("type_text", {"target": {"kind": "desktop"}}, [{"pid": 5}]),
-         ("mouse_drag", {"x": 1, "y": 1}, [{"x": 1, "y": 1}]), ("mouse_button_up", {}, [{}]), ("hotkey", {}, [])))
+         ("mouse_drag", {"x": 1, "y": 1}, [{"x": 1, "y": 1}]), ("mouse_button_up", {"x": 1, "y": 1}, [{}]), ("hotkey", {}, [])))
      and human_checks_mod().placed("press_key", {}, [{"window_id": 8}]) == [{"window_id": 8}]
      and "return placed(name, args, [window_keys(args)])" in hub_fn("call_specs")
      and "placed(t, a, wins)" in hub_fn("call_parts")
      and "unaimed=unaimed(hub, name, args)" in step_src("human_checks.gate")
      and "to work in another one, name it" in botcheck_mod().refusal("recaptcha", 7, unaimed=True)),
+    ("SECURITY.md", r"Letting go of a held button where it is \(`(\w+)` with no point\) goes on in every window",
+     lambda m: human_checks_mod().lets_go(m[1], {"window_id": 7}) and not human_checks_mod().lets_go(m[1], {"x": 1, "y": 1})
+     and human_checks_mod().placed(m[1], {"window_id": 7}, [{"window_id": 7}]) == []
+     and not human_checks_mod().desktop_pixels(m[1], {"coordinate_frame": "desktop"})),
     ("docs/commands.md", r"pixel input on the desktop, and input that names no window, anywhere",
      lambda m: "placed(t, a, wins)" in hub_fn("call_parts")),
     ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
