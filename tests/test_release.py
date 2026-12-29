@@ -15,7 +15,8 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
 - the real run: [Unreleased] moved to [VERSION] - DATE under a new empty [Unreleased], committed on
   release-vVERSION, check-public run again before the push, the branch pushed (main untouched), the PR opened
   against main, and the checkout back on a clean main;
-- --tag: refused before the PR is merged, or when the merge commit isn't on origin/main; its dry run changes
+- --tag: refused before the PR is merged, when the merge commit isn't on origin/main, or when the publish check (the real
+  one) finds something in that commit's own files, which this checkout doesn't have; its dry run changes
   nothing; then an annotated tag on the merge commit, pushed, get.sh's dry run (from origin/main, in a temporary
   HOME) picking it, and with --draft-release a GitHub Release made only as a draft; a second --tag is refused.
 - Every generator's --check (release.sh's GENERATOR_CHECKS, stand-ins that log): run before the suites, a failing one
@@ -28,6 +29,10 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
   commit holds it, and the SHA is the bundle's built from that commit's files; --tag builds it again from the merge
   commit's files (git archive) and refuses, tagging nothing, when they make another bundle than the one pinned (a
   file it's made from changed after the PR), and with --draft-release attaches it to the draft.
+- scripts/check-public.sh itself, on small repositories: whatever a tracked file's name and however it's written, what it says
+  is looked at, and one that can't be read is a finding; a deny-list is found from the folder it's named in, and one that
+  can't be read fails the check; -a takes in the commits of a HEAD that's on no branch, and fails without gitleaks; a git
+  command that fails, fails the check.
 """
 import json
 import os
@@ -163,6 +168,7 @@ class World:
         self.prs = os.path.join(td, "prs.json")
         fakebin = os.path.join(td, "bin")
         write(os.path.join(fakebin, "gh"), GH, 0o755)
+        write(os.path.join(fakebin, "gitleaks"), "#!/bin/sh\nexit 0\n", 0o755)      # (it finds nothing)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MCOMP_"))}
         self.env.update(PATH=fakebin + ":" + os.environ.get("PATH", "/usr/bin:/bin"), HOME=os.path.join(td, "home"),
                         STUB_GEN_LOG=self.logs["gen"],
@@ -190,6 +196,7 @@ class World:
         # what the MCP Bundle is made from (scripts/build-mcpb.py, the real one), and the registry's entry it's pinned in
         for f in ("scripts/build-mcpb.py", "lib/gensafe.py", "plugin/.claude-plugin/plugin.json",
                   "plugin/icon.png", "LICENSE", "server.json",
+                  "scripts/check-public.allow",
                   "scripts/release-channels.py"):              # the channel checklist --tag prints (the real one)
             os.makedirs(os.path.dirname(os.path.join(self.work, f)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, f), os.path.join(self.work, f))
@@ -271,7 +278,7 @@ def refusals(w):
           and not w.log("suite"), r.stderr[-300:])
     w.git("-C", w.work, "pull", "-q", "--ff-only", "origin", "main")
     before = w.state()
-    refused("check-public failing: refused, and no suite runs", ["0.3.0"], "check-public.sh -a found something",
+    refused("check-public failing: refused, and no suite runs", ["0.3.0"], "check-public.sh -a didn't pass",
             STUB_CHECK_FAIL="1")
     check("…check-public ran with -a", w.log("check") == ["check-public -a"] and not w.log("suite"), w.log("check"))
     check("…and no generator check ran either", not w.log("gen"), w.log("gen"))
@@ -408,6 +415,21 @@ def tag(w):
     r = w.release("0.3.0", "--tag")
     check("a merge commit that isn't on origin/main is refused", r.returncode != 0 and "isn't on origin/main" in r.stderr,
           r.stderr[-300:])
+    # From here on the real publish check, with a word of the owner's own list, which no commit has. This checkout's main isn't
+    # brought up to date after the merge, so what came with it is in none of its files or branches.
+    write(os.path.join(w.work, "scripts", "check-public.sh"), open(os.path.join(LAB, "scripts", "check-public.sh")).read(), 0o755)
+    write(os.path.join(w.work, "local", "publish-denylist.txt"), "heliotrope\n")
+    write(os.path.join(m, "notes.txt"), "a heliotrope\n")
+    w.git("-C", m, "add", "notes.txt")
+    w.git("-C", m, "commit", "-q", "-m", "a private word, added in the review")
+    w.git("-C", m, "push", "-q", "origin", "main")
+    write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": w.git("-C", m, "rev-parse", "HEAD")},
+                              "url": "https://example.invalid/pull/99"}]))
+    r = w.release("0.3.0", "--tag", "--dry-run")
+    check("--tag refuses a merge commit with something private in its files, which this checkout doesn't have", r.returncode != 0
+          and "notes.txt:1: [deny-list: heliotrope]" in r.stdout and "check-public.sh -a didn't pass" in r.stderr
+          and "would run" not in r.stdout, (r.returncode, (r.stdout + r.stderr)[-700:]))
+    os.remove(os.path.join(m, "notes.txt"))
     # a file the bundle is made from changes after the PR (here a commit on main named as the merge): another bundle
     write(os.path.join(m, "LICENSE"), open(os.path.join(m, "LICENSE")).read() + "\nchanged\n")
     w.git("-C", m, "commit", "-q", "-am", "the license changes after the release PR")
@@ -432,6 +454,8 @@ def tag(w):
     check("…after building the bundle again from the merge commit's files: the one its server.json pins",
           f"the bundle built from {sha[:12]}'s files is the one its server.json pins" in r.stdout
           and "metacomputer-0.3.0.mcpb" in r.stdout, r.stdout[-800:])
+    check("…and the publish check on that commit's files and history, wherever this checkout is", "check-public: nothing found" in r.stdout
+          and f"scripts/check-public.sh -a, on the files and history of {sha[:12]}\n" in r.stdout, r.stdout[:800])
     checklist(w, r.stdout, sha, "the dry run")
     r = w.release("0.3.0", "--tag", "--draft-release")
     out = r.stdout + r.stderr
@@ -526,6 +550,104 @@ def bash32_arrays():
     check("release.sh expands no array without the empty-array guard", not bare, bare)
 
 
+def publish_check(w):
+    """scripts/check-public.sh itself, on small repositories, with a gitleaks that finds nothing: what it can't read is never
+    counted as nothing found."""
+    print("the publish check")
+    mail, lists = "anna" + "@" + "mail-host.net", os.path.join(w.td, "lists")
+    os.makedirs(lists)
+
+    def commit(d, said):
+        w.git("-C", d, "add", "-A")
+        w.git("-C", d, "commit", "-q", "-m", said)
+
+    def repository(name, files):
+        d = os.path.join(w.td, name)
+        w.git("init", "-q", "-b", "main", d)
+        for f, data in files.items():
+            with open(os.path.join(d, f), "wb") as out:
+                out.write(data)
+        commit(d, "start")
+        return d
+
+    def asked(d, *args, **env):
+        r = subprocess.run([os.path.join(LAB, "scripts", "check-public.sh"), *args], cwd=d, env=dict(w.env, OPEN_SOURCE_PREP_DIR=lists, **env),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    odd = {"caf\u00e9.txt": ("a name with an accent", f"write to {mail}\n".encode()),
+           "a\tb.txt": ("a tab in its name", f"write to {mail}\n".encode()),
+           "latin.txt": ("text that isn't UTF-8", f"R\u00e9union: {mail}\n".encode("latin-1")),
+           "wide.txt": ("text in UTF-16", f"{mail}\n".encode("utf-16")),
+           "picture.png": ("bytes that aren't text, and an address among them", b"\x89PNG\0\xff\x1b[2J " + mail.encode() + b"\0\xfe")}
+    d = repository("odd", {"plain.txt": b"nothing in here\n"})
+    rc, out = asked(d)
+    check("a repository with nothing private in it passes", rc == 0 and "0 finding(s) in 1 tracked files" in out, (rc, out))
+    for name, (what, data) in odd.items():
+        d = repository("odd-" + name.split(".")[0], {name: data})
+        rc, out = asked(d)
+        check(f"a tracked file with {what}: what it says is looked at (found, exit 1)", rc == 1 and f"[email: {mail}]" in out
+              and "1 finding(s) in 1 tracked files" in out and "\x1b" not in out, (rc, out))
+    d = repository("odd-link", {"plain.txt": b"nothing in here\n"})
+    os.symlink("/Users/" + "anna/notes.txt", os.path.join(d, "link"))
+    commit(d, "a link")
+    rc, out = asked(d)
+    check("a tracked link: where it leads is what's published, and is looked at", rc == 1 and "link:1: [home-path:" in out, (rc, out))
+    d = repository("odd-gone", {"plain.txt": b"nothing in here\n", "gone.txt": f"write to {mail}\n".encode()})
+    os.remove(os.path.join(d, "gone.txt"))
+    rc, out = asked(d)
+    check("a tracked file that can't be read is a finding", rc == 1 and "gone.txt: [can't be read" in out, (rc, out))
+
+    d = repository("words", {"plain.txt": b"a heliotrope\n"})
+    sub = os.path.join(d, "sub")
+    write(os.path.join(sub, "mine.txt"), "heliotrope\n")
+    rc, out = asked(sub, "mine.txt")
+    check("a deny-list named from a folder below the repository's top: its words are looked for", rc == 1
+          and "plain.txt:1: [deny-list: heliotrope]" in out, (rc, out))
+    r = subprocess.run(["/bin/bash", "-c", '"$0" <(echo heliotrope)', os.path.join(LAB, "scripts", "check-public.sh")], cwd=d, timeout=60,
+                       env=dict(w.env, OPEN_SOURCE_PREP_DIR=lists), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    check("... and those another command writes", r.returncode == 1 and "[deny-list: heliotrope]" in r.stdout, (r.returncode, r.stdout, r.stderr))
+    shut = os.path.join(lists, "denylist.txt")
+    write(shut, "heliotrope\n", 0)
+    for what, args in (("with a mistake in its name", ("mien.txt",)), ("that's a folder", (".",)), ("of your own that can't be read", ())):
+        rc, out = asked(sub, *args)
+        check(f"a deny-list {what}: the check fails, naming it, and doesn't say how much it found", rc == 1 and "Traceback" not in out
+              and "can't read" in out and (args or ["denylist.txt"])[0] in out and "finding(s)" not in out, (rc, out))
+    os.remove(shut)
+
+    d = repository("detached", {"plain.txt": b"nothing in here\n"})
+    w.git("-C", d, "checkout", "-q", "--detach")
+    write(os.path.join(d, "more.txt"), "nothing in here either\n")
+    commit(d, f"thanks to {mail}")
+    for args in ((), ("-a",)):
+        rc, out = asked(d, *args)
+        check(f"check-public.sh {' '.join(args)}: the commits of a HEAD that's on no branch are looked at", rc == 1 and re.search(
+            r"commit \w{7} message: \[email: " + re.escape(mail), out), (rc, out))
+    w.git("-C", d, "branch", "thanks")
+    w.git("-C", d, "checkout", "-q", "--orphan", "new")
+    (none, _), (rc, out) = asked(d), asked(d, "-a")
+    check("... and with a HEAD that has no commit yet, those of the other branches (-a), or none", none == 0 and rc == 1 and mail in out,
+          (none, rc, out))
+
+    d, bare = repository("whole", {"plain.txt": b"nothing in here\n"}), os.path.join(w.td, "no-gitleaks")
+    write(os.path.join(bare, "python3"), f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', 0o755)
+    rc, out = asked(d, "-a", PATH=f"{bare}:/usr/bin:/bin")
+    check("check-public.sh -a without gitleaks: it stops, says how to install it, and doesn't say how much it found", rc == 1
+          and "brew install gitleaks" in out and "finding(s)" not in out, (rc, out))
+    rc, out = asked(d, PATH=f"{bare}:/usr/bin:/bin")
+    check("... without -a, a note that the secrets weren't looked for", rc == 0 and "gitleaks not installed" in out and "0 finding(s)" in out, (rc, out))
+    first = w.git("-C", d, "rev-parse", "HEAD")
+    write(os.path.join(d, "more.txt"), "nothing in here either\n")
+    commit(d, "more")
+    os.remove(os.path.join(d, ".git", "objects", first[:2], first[2:]))
+    index = repository("index", {"plain.txt": b"nothing in here\n"})
+    write(os.path.join(index, ".git", "index"), "not an index\n")
+    for what, where in (("a commit of the history's that's missing", d), ("a list of files that git can't read", index)):
+        rc, out = asked(where)
+        check(f"a git command that fails ({what}): the check fails, and doesn't say how much it found", rc == 1 and "so not everything was checked" in out
+              and "Traceback" not in out and "finding(s)" not in out, (rc, out))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-release-test-")
     try:
@@ -535,6 +657,7 @@ def main():
         tag(w)
         long_list(td)
         bash32_arrays()
+        publish_check(w)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")

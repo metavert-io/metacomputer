@@ -2,7 +2,9 @@
 and its guards", "Handing the computer to you"; lib/owners.py keeps the records).
 
 - The owner's sitting (a guest's approval step at its owner's terminal): no call of an agent's reaches the computer,
-  reads included, until it ends; a record that can't be read, or a check that fails, lets none through.
+  reads included, until it ends, nor does any other request of a client's, and none claims it (lib/mcp_hub.py handle);
+  a record that can't be read, or a check that fails, lets none through. A call is looked at first of all, and again
+  right before it's sent.
 - One controller: an acting call checks for other controllers and claims the computer as one step under the owners
   lock (check_and_claim), and again right before it's sent, under the dispatch lock (the SEND point), since the guards
   between can wait; a status connection only reads. A claim that can't be written refuses the call.
@@ -189,12 +191,9 @@ class Controller:
         computer: a capture is the controller's, like an acting call, and so is a shield's end."""
         if client.expired:
             return BOUNDED_END
-        try:
-            sitting = owners.open_sitting()
-        except Exception:       # noqa: BLE001  (a check that can't be made lets nothing through)
-            sitting = {"pid": None, "what": "", "unreadable": True}
-        if sitting:
-            return owners.sitting_refusal(sitting)
+        held = held_by_owner()
+        if held:
+            return held
         busy = self.check_and_claim(client, "secrets capture")
         if busy is None:
             return f"couldn't record that this session is using the computer; check `{CLI} who`, then try again"
@@ -208,18 +207,23 @@ class Controller:
         return None
 
 
-# --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
-def sitting(hub, call):
-    """CALL, first: the owner's sitting refuses every call, reads included (a check that fails refuses too)."""
-    # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
-    # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
+def held_by_owner():
+    """The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal), as the words of a
+    refusal, or None: until it ends nothing of an agent's reaches the computer, reads included. A check that can't be
+    made counts as one."""
     try:
         sitting = owners.open_sitting()
     except Exception:       # noqa: BLE001
         sitting = {"pid": None, "what": "", "unreadable": True}
-    if sitting:
-        return Refusal("metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.", log=False)
-    return None
+    return owners.sitting_refusal(sitting) if sitting else None
+
+
+# --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
+def sitting(hub, call):
+    """CALL, SEND and SEND_READ, first: the owner's sitting refuses every call, reads included (a check that fails refuses
+    too)."""
+    held = held_by_owner()
+    return Refusal("metacomputer hub: " + held + ". Nothing was sent.", log=False) if held else None
 
 
 def status_reads(hub, call):

@@ -1709,6 +1709,14 @@ def _controller_and_sshd(td, host, sd):
           and len(targs) <= 16 and len(cargs) <= 16 and all(vw.fullmatch(x) for x in targs + cargs)
           and "--tunnel-id" in tl and tl[tl.index("--tunnel-id") + 1] == "a" * 32 and targs[-3:] == ["mchost/1", "ssh", "hv"]
           and cargs[-3:] == ["mchost/1", "id", "hv"] and targs[:-3] == cargs[:-3], (tun, tl))
+    rc, out, err = c.run("--vm", "hv", "_runinfo")
+    try:
+        info = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        info = {}
+    check("...the same program is what an update compares with the last install's (lib/update.py)", rc == 0
+          and info.get("elsewhere") is True and os.path.realpath(info.get("tunnel") or "") == os.path.realpath(tl[1]),
+          (rc, out[-400:], err[-300:]))
     vt = os.path.join(c.co, "lib", "hostkit", "vault-tunnel")
     for i, bad in ((3, "-oIdentityFile=/x/y"), (12, "-oProxyCommand=sh"), (15, "x;id"), (15, "x y"), (14, "rm"),
                    (13, "mchost/2"), (0, "-G")):

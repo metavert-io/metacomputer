@@ -61,6 +61,7 @@ MAX_NODES = 6000
 LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
 DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
+DEADLINE = 40                    # seconds for all of it
 
 
 MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
@@ -91,6 +92,11 @@ class Refused(Exception):
 
 class Failed(Exception):
     """It couldn't be done."""
+
+
+class OutOfTime(BaseException):
+    """The time is up. Not an Exception, so that no question the browser leaves unanswered takes it for a failure of its
+    own and goes on to type: only main ends with it."""
 
 
 def parse_origin(url):
@@ -789,7 +795,10 @@ class Driver:
             self.p.stdin.close()
             self.p.wait(5)
         except Exception:
-            self.p.kill()
+            pass
+        finally:
+            if self.p.poll() is None:
+                self.p.kill()
 
 
 def run(req, tree=None, env=None, info=None, driver=None):
@@ -854,29 +863,33 @@ def run(req, tree=None, env=None, info=None, driver=None):
 
 
 def out_of_time(signum, frame):
-    raise Failed("ran out of time")
+    raise OutOfTime
 
 
 def main():
     value = None
     req = None
     try:
-        signal.signal(signal.SIGALRM, out_of_time)
-        signal.alarm(40)
-        req = json.loads(sys.stdin.buffer.read(1 << 16).decode("utf-8"))
-        if not isinstance(req, dict):
-            raise ValueError
-        value = req.get("value")
-        out = run(req)
-    except Refused as e:
-        out = {"ok": False, "denied": True, "reason": str(e)}
-    except Failed as e:
-        out = {"ok": False, "denied": False, "reason": str(e)}
-    except (ValueError, UnicodeDecodeError):
-        out = {"ok": False, "denied": False, "reason": "bad request"}
-    except Exception as e:  # noqa: BLE001 - never a traceback (it could hold the value)
-        out = {"ok": False, "denied": False, "reason": "guest error: " + type(e).__name__}
-    signal.alarm(0)
+        try:
+            signal.signal(signal.SIGALRM, out_of_time)
+            signal.setitimer(signal.ITIMER_REAL, DEADLINE, 5)       # (again while the driver is still being closed)
+            req = json.loads(sys.stdin.buffer.read(1 << 16).decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError
+            value = req.get("value")
+            out = run(req)
+        except Refused as e:
+            out = {"ok": False, "denied": True, "reason": str(e)}
+        except Failed as e:
+            out = {"ok": False, "denied": False, "reason": str(e)}
+        except (ValueError, UnicodeDecodeError):
+            out = {"ok": False, "denied": False, "reason": "bad request"}
+        except Exception as e:  # noqa: BLE001 - never a traceback (it could hold the value)
+            out = {"ok": False, "denied": False, "reason": "guest error: " + type(e).__name__}
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except OutOfTime:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        out = {"ok": False, "denied": False, "reason": "ran out of time"}
     # (A card's short part, like a month or a security code, can be in a site's address by chance: the vault cuts the answer
     # to fixed forms anyway, so those aren't withheld here.)
     short_card = isinstance(req, dict) and req.get("field") == "card" and isinstance(value, str) and len(value) < 6
@@ -896,7 +909,7 @@ func humanFillRemote() -> String { "exec /usr/bin/python3 -I -c " + shellQuote(h
 extension GuestRunner {
     /// One human-mode request (check, or fill with the value on ssh's stdin), as the desktop account. The answer is
     /// held to the form a page-mode fill's is (GuestRunner.fill), with the same rules: nothing the VM chose goes on.
-    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, minWithhold: Int = 1,
+    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, deadline: Moment? = nil, minWithhold: Int = 1,
                release: (() -> String?)? = nil) throws -> [String: Any] {
         var req = request
         var valueString: String?
@@ -906,7 +919,7 @@ extension GuestRunner {
         var inputBytes = Array(encoded) + [0x0A]
         wipe(&encoded)
         defer { wipe(&inputBytes) }
-        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, release: release)
+        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, deadline: deadline, release: release)
         var stderr = String(decoding: r.stderr, as: UTF8.self)
         if let v = valueString, !v.isEmpty { stderr = stderr.replacingOccurrences(of: v, with: "[redacted]") }
         if r.cancelled { return ["ok": false, "status": "cancelled", "reason": requesterLeftReason] }
@@ -953,10 +966,11 @@ extension GuestRunner {
         }
         var req: [String: Any] = ["mode": "total", "origins": origins, "label": label]
         if let w = windowID { req["window_id"] = w }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: req),
-              let r = try? opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10) else {
-            return no(nil, "the VM couldn't be reached")
-        }
+        let r: ProcResult
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: req)
+            r = try opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10)
+        } catch { return no(nil, (error as? VaultError)?.message ?? "the VM couldn't be reached") }
         if r.cancelled { return no(nil, requesterLeftReason) }
         if r.timedOut || r.interrupted { return no(nil, "the VM didn't answer in time") }
         if r.status == 255 && String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") {

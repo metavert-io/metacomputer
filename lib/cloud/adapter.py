@@ -28,6 +28,11 @@ class AdapterError(Exception):
     replaced = False
 
 
+class LeftAlone(AdapterError):
+    """What the provider shows under that id isn't metacomputer's (it carries no mark of it, say): it's left alone. Not an
+    answer that never came."""
+
+
 class NotSupported(AdapterError):
     """The provider doesn't have this (its manifest says so)."""
 

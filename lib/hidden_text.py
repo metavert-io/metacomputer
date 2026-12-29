@@ -247,7 +247,10 @@ def host_of(url):
     if not isinstance(url, str) or not url or len(url) > 4096:
         return None
     u = url.strip()
-    if "://" not in u:
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", u):
+        # (as an address bar shows it, with no scheme: a host, maybe its port, then the path, which may hold another address)
+        if not re.match(r"[^/?#:\s]+(?::[0-9]{1,5})?(?:[/?#]|\Z)", u):
+            return None
         u = "http://" + u
     try:
         p = urlsplit(u)
@@ -376,7 +379,8 @@ def _frame(e):
 
 
 # The driver's own note on a row it calls off-screen (Cua Driver 0.53.0). It's the row's description, and a row with no
-# name or value of its own (an empty section or list item) also gets it as its label: either way it isn't page text.
+# name or value of its own (an empty section or list item) also gets it as its label: either way it isn't page text. A
+# page writes descriptions too (aria-description), so one counts as the driver's only when it's this note, whole.
 DRIVER_OFFSCREEN_NOTE = "off-screen: scroll it into view before a pixel action; element actions still reach it"
 
 
@@ -395,12 +399,11 @@ def _driver_note(s):
 def _elem_text(e):
     label = e.get("label") if isinstance(e.get("label"), str) and not _driver_note(e.get("label")) else ""
     value = e.get("value") if isinstance(e.get("value"), str) and not _driver_note(e.get("value")) else ""
-    desc = e.get("description") if isinstance(e.get("description"), str) else ""
+    desc = e.get("description") if isinstance(e.get("description"), str) and not _driver_note(e.get("description")) else ""
     parts = [label]
     if value and value.replace("\ufffc", "").strip() and value not in label:
         parts.append(value)
-    if desc and not desc.startswith("off-screen:"):       # the driver's own note on off-screen rows isn't page text
-        parts.append(desc)
+    parts.append(desc)
     return " ".join(p for p in parts if p)
 
 

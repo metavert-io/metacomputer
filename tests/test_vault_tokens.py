@@ -448,6 +448,16 @@ def run(td, procs):
     check("token renew with neither an id nor --all is a token for a secret named renew (none here): no renewal happens",
           r.returncode != 0 and "renew" in r.stdout + r.stderr, r.stdout + r.stderr)
 
+    # What a tunnel's ssh says while it's open has no end: it says something for each connection the VM makes.
+    client("disconnect", "--vm", "opsvm")
+    open(os.path.join(stubdir, "tunnel-talk-next"), "w").close()
+    tokD = js(client("token", "api1", "--vm", "opsvm").stdout)
+    talked = tvo.wait_for(lambda: [c for c in calls() if c.get("kind") == "proxy:talked"], 20, 0.1) or []
+    proxy_port()
+    st, _ = vm_request("GET", "/api1/v1/echo", bearer(tokD))
+    check("what a tunnel's ssh goes on saying is read as it comes, however much it is, and isn't kept in a file",
+          [c["file"] for c in talked] == [False] and st == 200, (talked, st, tokD.get("reason")))
+
     # --- 2. who renews: the token's own session and you at a terminal follow the policy; anyone else asks -----------
     n_keep = u.text().count("Keep token")
     p, outs = as_claude_token_renew(proj1, ["api1", "--vm", "opsvm", "--ttl", "5m"], ["--vm", "opsvm", "--ttl", "20m"])
@@ -1011,8 +1021,8 @@ def run(td, procs):
     open(answers, "w").write('{"id": "sprite-0042"}\n{"id": "sprite-0099"}\n')
     rT = client("token", "api1", "--vm", "tunvm", "--ttl", "10m")
     check("its token, when the provider names another computer by the time the proxy opens its tunnel: refused, no "
-          "tunnel opened", rT.returncode != 0 and "isn't the one bound" in rT.stdout + rT.stderr and not tunnels_to_tunvm()
-          and open(answers).read() == "", (rT.stdout, rT.stderr, len(tunnels_to_tunvm())))
+          "tunnel opened", rT.returncode == 2 and "isn't the one bound" in rT.stdout + rT.stderr and not tunnels_to_tunvm()
+          and open(answers).read() == "", (rT.returncode, rT.stdout, rT.stderr, len(tunnels_to_tunvm())))
     rT = client("token", "api1", "--vm", "tunvm", "--ttl", "10m")
     check("...and the same computer at each look: the token, through a tunnel", rT.returncode == 0
           and len(tunnels_to_tunvm()) == 1, (rT.stdout, rT.stderr))

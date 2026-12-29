@@ -9,6 +9,8 @@ Messages pass through unchanged, in order. tools/call requests and their
 responses are recorded (actionlog.py). A response counts only for a request that
 went out and has none yet: another (made up before its request was sent, or a
 second one) is dropped, so a call's result in the log is the one its client got.
+So is a message from the VM under one of the names below: they are the relay's
+and the hub's.
 A client's message that the log can't record (over wirelimits' limits, not one
 JSON object, a tools/call with no id) isn't passed on.
 Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driver:
@@ -23,7 +25,8 @@ Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driv
 
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
-user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself.
+user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself. For the owner's
+sitting (owners.open_sitting) it looks before it forwards any request, and again once a call is recorded.
 
 It closes its log only when its client closes the connection first. Any other end (a signal, the VM's side closing) is
 at once, wherever its other thread is, and the log's follower (actionlog.py follow) finishes the log then. With no
@@ -56,6 +59,7 @@ TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub 
 MALFORMED = ("the VM's answer was malformed (not one result or one error, as an object, or its structured part isn't one); "
              "the hub answered the call with an error")
 UNASKED = "the VM answered a request that wasn't waiting for an answer (not sent yet, or answered before): not passed on"
+POSED = "the VM sent a message in metacomputer's own name (notifications/metacomputer/...): not passed on"
 UNREAD = (f"the action log can't record this message (over {wirelimits.MAX_JSON_NODES:,} values, nested more than "
           f"{wirelimits.MAX_JSON_DEPTH} levels deep, not one JSON object, or a call with no id), so it wasn't sent to the VM")
 # The ids the hub gives its requests (mcp_hub.HUB_ID_RE): an answer too complex to parse is recorded for the request
@@ -137,10 +141,12 @@ def main(cmd):
         with plock:
             return pending.pop(json.dumps(mid), None)
 
-    def refuse(mid, text):
+    def refuse(mid, text, structured=None):
+        """The answer to a call that goes nowhere: its words, and the structured part a handoff's has, as the hub's own
+        refusals do (an agent can be shown that part alone, so no other refusal has it)."""
         to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
             "content": [{"type": "text", "text": text}], "isError": True,
-            "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
+            **({"structuredContent": structured} if structured else {})}}) + "\n").encode())
 
     def unread(line):
         """A client's message that the log can't record: it goes nowhere. The log says so, and whose it was, and its
@@ -166,7 +172,7 @@ def main(cmd):
     client_done = threading.Event()
 
     def downstream():           # VM -> client
-        why, unasked = None, False
+        why, unasked, posed = None, False, False
         try:
             while True:
                 try:
@@ -189,6 +195,11 @@ def main(cmd):
                     msg = {"id": key, "error": {"message": TOO_COMPLEX}} if own else None
                 except ValueError:
                     msg = None                       # not JSON: passed on unlogged (the hub skips it)
+                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):
+                    if not posed:                    # (said once for a connection)
+                        posed = True
+                        log.event("protocol_error", reason=POSED)
+                    continue                         # what the client reads under these names is this relay's own
                 if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
                     mid, call = msg["id"], answered(msg["id"])
                     if call:
@@ -279,48 +290,53 @@ def main(cmd):
                 name = p.get("name", "")
                 client = clients.pop(json.dumps(msg["id"]), None)
                 acting = not isinstance(name, str) or name not in mcp_hub.READ_ONLY
-                try:                        # the owner's sitting: no call, reads included (owners.open_sitting)
-                    st = owners.open_sitting()
-                except Exception:           # noqa: BLE001  (a check that can't be made lets none through)
-                    st = {"pid": None, "what": "", "unreadable": True}
-                h = None if st else owners.open_handoff() if acting else None
-                if st or h:                 # the user has the computer: not recorded as a call, nothing sent
-                    text = owners.sitting_refusal(st) if st else owners.handoff_refusal(h)
+                held = mcp_hub.held_by_owner()      # the owner's sitting: no call, reads included
+                h = None if held else owners.open_handoff() if acting else None
+                if held or h:               # the user has the computer: not recorded as a call, nothing sent
+                    text = held or owners.handoff_refusal(h)
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
-                    refuse(msg["id"], text)
+                    refuse(msg["id"], text, mcp_hub.HANDOFF_REFUSED if h else None)
                     continue
                 log.call(msg["id"], name, p.get("arguments") or {}, client=client)
                 if acting:
                     # Signing the record can take a while: look again right before it goes, holding the dispatch
-                    # lock across the write, so a handoff that opened meanwhile stops it here.
-                    sent = None
+                    # lock across the write, so a handoff that opened meanwhile, or a sitting that began, stops it here.
+                    sent = structured = None
                     try:
                         with owners.acting():
-                            going(msg["id"], (name,))
-                            sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
+                            held = mcp_hub.held_by_owner()
+                            if not held:
+                                going(msg["id"], (name,))
+                                sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
-                        text = STALLED.format(int(WRITE_TIMEOUT_S))
+                        text = held or STALLED.format(int(WRITE_TIMEOUT_S))
                     except owners.HandoffOpen as e:
-                        text = owners.handoff_refusal(e.rec)
+                        text, structured = owners.handoff_refusal(e.rec), mcp_hub.HANDOFF_REFUSED
                     except (OSError, TimeoutError):
                         text = ("The action-log relay couldn't check whether the user has the computer (a handoff "
                                 "being opened?), so it didn't pass the call on. Check `metacomputer handoff status`.")
                     if sent is None or answered(msg["id"]):    # (else the VM answered the part it got: its result)
                         log.result(msg["id"], name, {"error": {"message": text}})
-                        if sent is None:
-                            refuse(msg["id"], text)
-                        else:
-                            to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                                "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
+                        refuse(msg["id"], text, structured)
                     if sent is False:       # the VM stopped taking messages: end the connection
                         break
+                    continue
+                held = mcp_hub.held_by_owner()
+                if held:
+                    log.result(msg["id"], name, {"error": {"message": held}})
+                    refuse(msg["id"], held)
                     continue
                 going(msg["id"], (name,))
             elif method == "tools/call":
                 unread(line)
                 continue
             elif method is not None and "id" in msg:
+                held = mcp_hub.held_by_owner()      # (nor any other request)
+                if held:
+                    to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": held}})
+                               + "\n").encode())
+                    continue
                 going(msg["id"])
         else:
             unread(line)

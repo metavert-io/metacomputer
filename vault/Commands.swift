@@ -59,7 +59,8 @@ In your own terminal (these ask for the vault passphrase):
   mint-remove KIND | mint-revoke NS/NAME a kind (and its credential) out of the vault; a minted key deleted at the
                                          vendor (its destinations named)
   mint-resolve NS/NAME                   after you've looked at the vendor, forget the keys a mint that got no usable
-                                         answer may have made
+                                         answer may have made; or give up a rotation that a destination hasn't taken
+                                         (the new key deleted, the earlier one kept)
 
 """
 
@@ -280,6 +281,23 @@ func unlockKey(_ paths: Paths) throws -> (VaultKey, Payload) {
         for n in notes { oprint(clean("2FA code \(n)", max: 300)) }
         if !notes.isEmpty { audit(paths, ["op": "totp_links", "result": "ok", "changes": notes], macKey: vaultAuditKey(paths, key)) }
     }
+    // Unattended rules an earlier version left when what they were made for was deleted or replaced: never for another secret or session of
+    // that name. This version drops them itself, so they're looked for only once an earlier one has written the vault.
+    if payload.rules_checked != true {
+        var left: [UnattendedRule] = []
+        try updateVault(paths, key) { p in
+            left = p.rulesLeftBehind
+            p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }
+            p.rules_checked = true
+            payload = p
+        }
+        _ = recordDroppedRules(paths, key, left.map { $0.id }, why: "what it was made for had been deleted or replaced")
+        for r in left {
+            oprint(clean("Removed the unattended rule \(r.id) (\(r.what), for Claude Code sessions in \(tildePath(r.project)), until \(r.expires)): "
+                         + "\(r.secret ?? r.session ?? "what it's for") was deleted or replaced after the rule was made. To have it for the one with that "
+                         + "name now, make it again (`metacomputer secrets rule add`).", max: 900))
+        }
+    }
     return (key, payload)
 }
 
@@ -362,8 +380,8 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     return Exit.ok
 }
 
-/// Test builds only: a mint record written as given (FILE: its JSON), or the Python a kind was set up with (PATH, as
-/// named; --no-prefix: without its installation), as another version of the vault might have left it. With --same:
+/// Test builds only: a mint record written as given (FILE: its JSON; --captured: a capture's), or the Python a kind was set up
+/// with (PATH, as named; --no-prefix: without its installation), as another version of the vault might have left it. With --same:
 /// whether each setup in OTHER.json is the same as KIND.json's for a mint for TARGET (sameForMint), a line for each.
 func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if argv.count >= 4 && argv[0] == "--same" {
@@ -373,10 +391,11 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     let bare = argv.count == 4 && argv[3] == "--no-prefix"
     let kind = (argv.count == 3 || bare) && argv[0] == "--python" ? argv[1] : nil
-    guard kind != nil || argv.count == 2 && validCaptureName(argv[0]) else {
-        throw usageError("usage: test-mint-record NS/NAME FILE.json | --python KIND PATH [--no-prefix] | --same TARGET KIND.json OTHER.json ...")
+    let captured = argv.count == 3 && argv[1] == "--captured" ? try JSONDecoder().decode(CapturedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[2]))) : nil
+    guard kind != nil || (argv.count == 2 || captured != nil) && validCaptureName(argv[0]) else {
+        throw usageError("usage: test-mint-record NS/NAME [--captured] FILE.json | --python KIND PATH [--no-prefix] | --same TARGET KIND.json OTHER.json ...")
     }
-    let e = kind != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    let e = kind != nil || captured != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
     try requireTTY("test-mint-record")
     installPromptSignalHandlers()
     _ = try readHeader(paths)
@@ -389,6 +408,7 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             if bare { p.mint_kinds?[k]?.prefix = nil }
             return
         }
+        if let captured { var c = p.captured ?? [:]; c[argv[0]] = captured; p.captured = c; return }
         var m = p.minted ?? [:]
         m[argv[0]] = e
         p.minted = m
@@ -437,6 +457,16 @@ func age(_ iso: String?) -> String? {
 
 // MARK: - set / delete
 
+/// Test builds only: take --api-host without checking it, as an earlier vault took ones it refuses now (a port past 65535,
+/// an empty label), to test what a key saved with one does then (MCOMP_VAULT_TEST_EARLIER_API_HOST=1).
+func testEarlierAPIHost() -> Bool {
+    #if MCOMP_VAULT_TESTING
+    return ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_EARLIER_API_HOST"] == "1"
+    #else
+    return false
+    #endif
+}
+
 func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let a = try parseArgs(argv, command: "set")
     guard a.positional.count == 1 else {
@@ -469,8 +499,8 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if kind == "api" {
         if let t = a.last("answer-timeout") { answerTimeout = try parseAnswerTimeout(t) }
         guard origins.isEmpty else { throw usageError("--origin is for secrets typed into pages; api secrets name --api-host") }
-        guard let h = a.last("api-host")?.lowercased(), matches(h, "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$") else {
-            throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; :port allowed)")
+        guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || testEarlierAPIHost() else {
+            throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; a port from 1 to 65535 allowed, as :8443)")
         }
         apiHost = h
         if let template = a.last("header") {
@@ -822,7 +852,7 @@ func cmdBind(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if host != nil {
         guard let cid = readComputerID(computerIDPath(opsKey: opsKey)) else {
             throw VaultError("no identity beside the computer's keys (\(computerIDPath(opsKey: opsKey))): set it up "
-                             + "first (metacomputer --vm \(vm) build), then bind it")
+                             + "first, with \(vmCommand(vm, "build")), then bind it")
         }
         computerID = cid
     }
@@ -996,7 +1026,7 @@ let withdrawAckSeconds: TimeInterval = 40
 
 /// One request to the unlock process; .locked when nothing is serving.
 ///
-/// cancellable (fill, login, session, token): the request is withdrawn when this process gets SIGINT, SIGTERM or
+/// cancellable (for the ops in withdrawableOps): the request is withdrawn when this process gets SIGINT, SIGTERM or
 /// SIGHUP, when its parent process ends (a wrapper killed), or at `timeout`. Withdrawing closes this side of the connection for writing; the unlock process takes that as
 /// "stop": it stops before its next step, ends a step in progress (its ssh's process group) and withdraws a question,
 /// then answers (status "cancelled", or the outcome if it had finished). That answer is the confirmation, waited for
@@ -1354,14 +1384,17 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        var rules: [String] = []
-        try updateVault(paths, key) { p in
+        var rules: [String] = [], left: [String] = []
+        try updateVault(paths, key, then: { left = removeSealed(paths, $0, name) }) { p in
             p.sessions[name] = nil
             rules = p.dropRules(session: name)
         }
-        unlink(paths.sessions + "/\(name).sealed")
         audit(paths, ["op": "session_delete", "result": "ok", "name": name], macKey: vaultAuditKey(paths, key))
         oprint("Deleted the sealed session \(name)." + recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was deleted"))
+        if !left.isEmpty {
+            throw VaultError((left.count == 1 ? "its sealed file couldn't be deleted and is" : "its sealed files couldn't be deleted and are")
+                             + " still there: \(left.joined(separator: ", ")). Delete \(left.count == 1 ? "it" : "them") yourself")
+        }
         return Exit.ok
     }
     guard sub == "save" || sub == "load" else { throw usageError(usage) }
@@ -1521,8 +1554,8 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
         guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }
-        let (seq, h) = lastAuditEvent(paths.audit, macKey: nil)
-        oprint("\(seq):\(h)")
+        let end = lastAuditEvent(paths.audit, macKey: nil)
+        oprint("\(end.last):\(end.hash)")
         return Exit.ok
     }
     if a.has("verify") {
@@ -1633,6 +1666,11 @@ func selftest() -> Int32 {
         ("https://user@example.com", nil), ("https://-bad.example", nil), ("https://example.com:0", nil),
         ("https://example.com:99999", nil), ("example.com", nil), ("https://", nil), ("https://a..b", nil)]
     for (i, want) in origins { check("origin '\(i)'", canonicalOrigin(i) == want) }
+    let near = ["http://127.0.0.1:8000", "http://localhost:8000", "http://localhost", "http://127.0.0.1", "https://localhost", "https://localhost:8443",
+                "https://shop.localhost", "https://127.0.0.2:8443", "https://127.1", "https://2130706433:8443", "https://0x7f.1", "https://0.0.0.0:8443"]
+    let far = ["https://shop.example", "https://localhost.example", "https://notlocalhost:8443", "https://127.example", "https://128.0.0.1",
+               "https://10.0.0.1:127", "https://1.127.0.0"]
+    check("the VM's own loopback, by a site's host", near.allSatisfy(isLoopbackOrigin) && !far.contains(where: isLoopbackOrigin))
     // Host keys and names.
     let blob = [0, 0, 0, 11] + Array("ssh-ed25519".utf8) + [0, 0, 0, 32] + [UInt8](repeating: 7, count: 32)
     let b64 = Data(blob).base64EncodedString()

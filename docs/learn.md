@@ -51,7 +51,7 @@ walks you through the proposals; Claude approves only the IDs you name.
 
 | Command | Where it runs | What it does |
 | --- | --- | --- |
-| `report` | anywhere | Mines the sessions and logs, prints the report and saves the proposals (replacing the last report's) |
+| `report` | anywhere | Mines the sessions and logs, prints the report and saves the proposals (replacing the last report's built-in ones; what you edited or Claude drafted stays until you approve or reject it) |
 | `review` | your terminal (elsewhere it lists the proposals) | Each proposal with its evidence: approve, edit then approve, reject, skip |
 | `approve ID...` | anywhere for built-in proposals; your terminal for drafted or edited ones | Moves proposals into the approved lessons, with their provenance |
 | `reject ID...` | anywhere | Sets proposals aside; later reports don't propose them again (`approve` still takes them) |
@@ -180,9 +180,9 @@ MCP servers, none of your settings, at most $0.50) and asks for up to three
 lessons. It says so before it runs. The session gets only a summary of counts,
 class names, tool names and app names, never transcript text, session names or
 paths. Its answer is checked: a pattern it wasn't given, more than 300
-characters, or a mention of secrets or of switching off, getting around or
-overriding a control drops the draft. A draft's wording comes from a model, so
-approving it needs your terminal.
+characters, or a mention of a guard, of secrets or of switching off, getting
+around or overriding a control drops the draft (by a list of words). A draft's
+wording comes from a model, so approving it needs your terminal.
 
 ## The store
 
@@ -198,8 +198,9 @@ plugin cache: `~/.local/share/metacomputer/lessons/`, or `LESSONS_DIR` in
 
 The folder is made 0700 and the files 0600. They are read only when private:
 a regular file, not a link, owned by you and not writable by the group or
-others, in a folder of yours the group and others can't write. Otherwise nothing
-is loaded, and `metacomputer status`, `security` and `learn list` say why.
+others, in a folder of yours the group and others can't write (a link to such a
+folder will do, while what it leads to is there). Otherwise nothing is loaded,
+and `metacomputer status`, `security` and `learn list` say why.
 
 ## How lessons reach a session
 

@@ -56,13 +56,15 @@ folder (`providers/<name>/mint.py`).
 
 `metacomputer secrets mint --rules` shows the kinds set up (never a credential), the rules, and every key minted
 (names, ids, fingerprints, where it went, when it expires or is due). In your own terminal:
-- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it (one
-  that couldn't delete everything says what's done and what's left: run it again);
+- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it, or
+  may (one that couldn't delete everything says what's done and what's left: run it again);
 - `metacomputer secrets mint resolve NS/NAME`: when a mint got no usable answer from the vendor (a timeout, a cut
   connection), a key may exist there that the vault can't name, so the name can't be minted again until you've looked
   at the vendor (`mint --rules` says what for and when, and `secrets status` that there is one; delete any such key there)
   and run this. Nothing else ends it: after a revoke it stays listed (a rotation cut off before the answer was recorded
-  gets the key it was replacing back, with its destinations);
+  gets the key it was replacing back, with its destinations). It also gives up a rotation that a destination hasn't
+  taken: the new key is deleted at the vendor and the earlier one stays (`mint revoke` would end both). A destination that
+  has the new key, or may, is named: put the earlier key back there, or rotate again once that store works;
 - `metacomputer secrets mint retry NS/NAME` finishes a delivery or a rotation's old-key delete when no rule covers it any
   more (an agent's retry needs a rule, as a mint does);
 - `metacomputer secrets rule remove ID` removes a mint rule (only you can);
@@ -73,6 +75,9 @@ Outside every rule a mint is refused, unless you set `metacomputer secrets captu
 setting for captures and mints): then it asks you once, at your unlock terminal. A rotation is never asked: it needs a
 rule with `--rotate`, and it replaces only the key the vault minted under that name, for the same target, into the same
 destinations.
+
+Stopping `mint` (Ctrl-C) before the vendor is asked makes no key, and takes the question away. After that the mint goes on
+to its end: the command waits up to 40 seconds for what became of it, and `mint --rules` says it too.
 
 ## AWS: IAM access keys
 

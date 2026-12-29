@@ -34,17 +34,20 @@ drive, a NAS mount, anything this user can reach.
   storage.py release                            after the VM stopped: let go of everything
   storage.py watch                              the folder watcher, with its supervisor (started by `started`)
   storage.py kill-vm [--grace S]                power this VM off from the Mac now (storage_abort)
-  storage.py checkpoint save|restore|delete NAME | list   volume snapshots for --with-volumes
+  storage.py checkpoint save|clear|saved|restore|delete|list NAME   volume snapshots for --with-volumes
+  storage.py checkpoints                        the checkpoints that have a list of volumes, with a VM or not
   storage.py status [--json]
 Settings come from bin/metacomputer's environment (MCOMP_*), else the config files.
 """
 import argparse
 import ctypes
+import datetime
 import errno
 import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -56,7 +59,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
@@ -66,8 +69,8 @@ from termsafe import escape_for_terminal as esc  # noqa: E402
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 GUEST_ROOTS = ("/volume", "/mnt", "/data", "/srv", "/workspace")
 MIB = 1 << 20
@@ -218,13 +221,53 @@ def reg_path(kind, name):
     return os.path.join(state_home(), "registry", KINDS[kind], name + ".json")
 
 
-def reg_load(kind, name):
-    rec = read_json(reg_path(kind, name))
-    return rec if isinstance(rec, dict) and rec.get("name") == name else None
+def reg_load(kind, name, strict=False):
+    """A volume's or reference disk's record; None when there's none. One that's there and can't be read is None too,
+    unless STRICT: then it's a StorageError (for what may only go ahead when it's known)."""
+    path = reg_path(kind, name)
+    if not strict:
+        rec = read_json(path)
+        return rec if isinstance(rec, dict) and rec.get("name") == name else None
+    try:
+        rec = read_json_strictly(path, follow=True)
+        if rec is ABSENT:
+            if not os.path.islink(path):
+                return None
+            raise ValueError("it's a link to a file that isn't there")
+        if not isinstance(rec, dict) or rec.get("name") != name or not isinstance(rec.get("path"), str) \
+                or not rec["path"].startswith("/"):
+            raise ValueError("it isn't the record of one by that name")
+    except OSError as e:
+        raise reg_unknown(path, e.strerror) from None
+    except json.JSONDecodeError:
+        raise reg_unknown(path, "it's damaged") from None
+    except UnicodeDecodeError:
+        raise reg_unknown(path, "it's damaged") from None
+    except ValueError as e:
+        raise reg_unknown(path, e) from None
+    return rec
 
 
-def reg_all(kind):
+def reg_unknown(path, why):
+    return StorageError(f"{path} can't be read ({why}), so where that volume or reference disk is isn't known; nothing was "
+                        "changed. If it's only its permissions, chmod 600 that file (chmod 700 for a folder). If it's "
+                        "damaged, move it out of that folder: the volume's own files stay where they are, and "
+                        "metacomputer no longer knows them, so don't share a folder that holds them")
+
+
+def reg_all(kind, strict=False):
+    """Every volume's or reference disk's record. One that can't be read is left out, or, when STRICT, a StorageError
+    (as is a folder of them that can't be listed): for the refusals that need every one."""
     d = os.path.join(state_home(), "registry", KINDS[kind])
+    if strict:
+        try:
+            names = sorted(os.listdir(d))
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            raise reg_unknown(d, e.strerror) from None
+        recs = [reg_load(kind, f[:-5], strict=True) for f in names if f.endswith(".json") and not f.startswith(".")]
+        return [r for r in recs if r]
     out = []
     try:
         names = sorted(os.listdir(d))
@@ -473,7 +516,11 @@ def made_at(fd):
 
 def by_numbers(rec, st, drive):
     """is_made as far as the numbers say, a file's (st, its stat) and its drive's (drive_of): True, False, or None when
-    they can't. They take no permission to read the file."""
+    they can't. They take no permission to read the file. A restore that was stopped leaves two files that it may be: the
+    one there was, and the copy that was to take its place ("next", expect_image)."""
+    if rec.get("next"):
+        either = [by_numbers(r, st, drive) for r in (dict(rec, next=None), rec["next"])]
+        return True if True in either else None if None in either else False
     dev, ino = (list(rec["ident"]) + [None, None])[:2]
     here, keeps = drive
     if st.st_ino == ino and (here == rec["drive"] if rec.get("drive") else st.st_dev == dev):
@@ -519,7 +566,7 @@ def says_whose(rec, fd):
 def remember(kind, rec, fd, **more):
     """rec's item is held and fd is it (is_made): rec gets where it is under today's mount and its drive, and more, and so
     does the registry, unless it has another record by now. One that can't be written waits for the next time."""
-    new = dict(rec, **made_at(fd), **more)
+    new = {**{k: v for k, v in rec.items() if k not in ("drive", "next")}, **made_at(fd), **more}
     if new == rec:
         return
     try:
@@ -528,6 +575,7 @@ def remember(kind, rec, fd, **more):
                 reg_save(kind, new)
     except OSError:
         pass
+    rec.clear()
     rec.update(new)
 
 
@@ -621,15 +669,50 @@ def stays_put(st, dfd):
     return ""
 
 
-def unlink_walked(path, rec=None, kind="volume", look=False):
+class Away(StorageError):
+    """What was to be deleted may still be on a drive that isn't connected."""
+
+
+def look_away(path, item, kind="volume"):
+    """For a file that isn't at path. It's gone when the drive it was on is there: the nearest folder on the way to it that
+    exists is on that drive (item, the record of what it belongs to, names it), or, where no name is recorded, the folder it
+    was in exists. Otherwise Away: most likely that drive isn't connected, and the file still is on it."""
+    folder, drive = os.path.dirname(path), item.get("drive")
+    while True:
+        try:
+            fd = walk_dir(folder)
+        except FileNotFoundError:
+            if not drive:
+                break
+            folder = os.path.dirname(folder)
+            continue
+        except OSError:                             # (changed just now)
+            break
+        try:
+            if not drive or drive_of(fd)[0] == drive:
+                return
+            break
+        finally:
+            os.close(fd)
+    what, verb = ("reference disk", "refdisk") if kind == "refdisk" else ("volume", "volume")
+    name = f"{what} '{item['name']}': " if item.get("name") else ""
+    forget = (f" If it's gone for good: `metacomputer {verb} delete {item['name']} --keep-image` forgets the {what}, and deletes "
+              "nothing on that drive") if item.get("kind") else ""
+    raise Away(f"{name}{path} isn't there, and its drive doesn't seem to be connected, so it may still be on it; it wasn't "
+               f"deleted. Connect the drive, then run this again.{forget}")
+
+
+def unlink_walked(path, rec=None, kind="volume", look=False, of=None):
     """Remove the file at path, its folder reached by walk_parent; with rec, only when it's the image rec was made with
-    (is_made). One that's gone, at any moment, is fine. StorageError, and it's still there, when the path can't be walked,
-    the file isn't that one or can't be told to be, or it can't be removed. look: only check, also what shows that it
-    couldn't be (stays_put)."""
+    (is_made). One that's gone, at any moment, is fine, but not one that may be on a drive that isn't connected (look_away;
+    of: the record of the volume it belongs to, for a file that isn't its image). StorageError, and it's still there, when the
+    path can't be walked, the file isn't that one or can't be told to be, or it can't be removed. look: only check, also what
+    shows that it couldn't be (stays_put)."""
+    item = rec or of or {}
     try:
         dfd, leaf = walk_parent(path)
     except FileNotFoundError:
-        return
+        return look_away(path, item, kind)
     except OSError as e:
         raise StorageError(f"{path} can't be reached without following a link ({e.strerror}); not deleting through it")
     try:
@@ -657,7 +740,7 @@ def unlink_walked(path, rec=None, kind="volume", look=False):
             os.chmod(leaf, 0o600, dir_fd=dfd, follow_symlinks=False)
         os.unlink(leaf, dir_fd=dfd)
     except FileNotFoundError:
-        return
+        return look_away(path, item, kind)
     except OSError as e:
         raise StorageError(f"{path} couldn't be deleted ({e.strerror}); it's still there") from None
     finally:
@@ -694,10 +777,10 @@ def canon_or_abs(path):
 
 def image_dirs():
     """The folders holding a registered disk volume's or reference disk's image (and its checkpoint
-    snapshots, which sit beside it)."""
+    snapshots, which sit beside it). StorageError when a record can't be read: its image's folder isn't known."""
     out = []
     for kind in KINDS:
-        for rec in reg_all(kind):
+        for rec in reg_all(kind, strict=True):
             if rec.get("kind", kind) in ("disk", "refdisk") and rec.get("path"):
                 out.append(os.path.dirname(rec["path"]))
     return out
@@ -759,21 +842,46 @@ def runner_storage():
     return paths
 
 
+def computers_folders():
+    """[(what, path)]: every folder a computer of this checkout keeps something private in (lib/vms.py FOLDER_KEYS: its
+    SSH keys, vault, event spool, logs and running state), wherever its settings put them, from the same records every
+    delete is checked against (safedelete.records), and this process's own. Fails closed: StorageError when they can't
+    all be known, so no folder goes into a VM that might hold one."""
+    try:
+        owners = safedelete.records(lab_root())
+    except safedelete.Refused:
+        raise StorageError("the folders of this checkout's computers can't be read, so no folder of this Mac's goes into "
+                           "a VM: it could hold their keys or a vault. Check config/local.env and config/vms/") from None
+    # This process's own, as scripts/lib.sh handed them on: never a settings file's text, where $HOME isn't put in yet.
+    out = [(f"this computer's {k.replace('VM_', '')}", os.environ["MCOMP_" + k]) for k in
+           ("SSH_DIR", "RUN_DIR", "LOG_DIR", "VM_VAULT_DIR", "VM_EVENTS_SPOOL") if os.environ.get("MCOMP_" + k)]
+    for owner, ids in owners.items():
+        if ids.get("UNREADABLE"):
+            raise StorageError(f"{owner} can't be read, so where that computer keeps its keys and its vault isn't known and "
+                               "no folder of this Mac's goes into a VM. Fix it first (or delete that settings file if "
+                               "you don't need it)")
+        out += [(f"{owner}'s {vms.shown(k)}", v) for k in vms.FOLDER_KEYS for v in ids.get(k, [])]
+    return out
+
+
 def runner_dir(path):
-    """(spelling, identity or None) of one of the runner's storage folders, read strictly, by the identity rule's own
-    reading (lib/vms.py absolute() and physical(), called, not copied): absolute (~ is the account's home), no ..,
-    every link at every level followed, anything that can't be read refused. Then the nearest folder of it that exists,
-    as the kernel spells it (canon), plus the part that doesn't exist yet: a location not made yet, under a linked
-    parent, is judged where it really is. StorageError otherwise: the runner's records are there so this fails closed,
-    never a guessed spelling."""
+    """(spelling, identity or None) of one of the runner's storage folders (strict_dir)."""
+    return strict_dir(path, "a storage location of the VM runner's", "where the VM runner keeps VMs can't be told")
+
+
+def strict_dir(path, what, unknown):
+    """(spelling, identity or None) of a folder nothing may be shared from (what it is, and what isn't known when it
+    can't be read), read strictly, by the identity rule's own reading (lib/vms.py absolute() and physical(), called, not
+    copied): absolute (~ is the account's home), no .., every link at every level followed, anything that can't
+    be read refused. Then the nearest folder of it that exists, as the kernel spells it (canon), plus the part that
+    doesn't exist yet: a location not made yet, under a linked parent, is judged where it really is. StorageError
+    otherwise: these folders are listed so this fails closed, never a guessed spelling."""
     acct = safedelete.account_home()
-    what = "a storage location of the VM runner's"
     try:
         p = vms.absolute(path, acct, what)
         vms.physical(p, acct, what)
     except vms.Refused as e:
-        raise StorageError(f"{e}: where the VM runner keeps VMs can't be told for certain, so no folder of this "
-                           "Mac's goes into a VM") from None
+        raise StorageError(f"{e}: {unknown} for certain, so no folder of this Mac's goes into a VM") from None
     parts = [x for x in os.path.realpath(p).split("/") if x]
     for k in range(len(parts), -1, -1):
         try:
@@ -781,8 +889,8 @@ def runner_dir(path):
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError as e:
-            raise StorageError(f"{what} ({path}) can't be read ({e.strerror}): where the VM runner keeps VMs can't be "
-                               "told for certain, so no folder of this Mac's goes into a VM") from None
+            raise StorageError(f"{what} ({path}) can't be read ({e.strerror}): {unknown} for certain, so no folder of "
+                               "this Mac's goes into a VM") from None
         rest = parts[k:]
         return (os.path.join(spelled, *rest), None) if rest else (spelled, ident)
     raise StorageError(f"{what} ({path}) can't be read: no folder of this Mac's goes into a VM")
@@ -795,7 +903,8 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
     an image (or a snapshot) for a link to any file, whatever the locks say at that moment. So is every folder the
     VM runner keeps VMs in (runner_storage, or `runner`, a list of them: every storage location, the ones VM_STORAGE
     names among them), where a VM's disks, its baseline and other VMs' are, each read strictly (runner_dir); failing
-    closed when they can't be known, or one isn't absolute, has .. in it or can't be read."""
+    closed when they can't be known, or one isn't absolute, has .. in it or can't be read. The same goes for every
+    folder this checkout's computers keep their keys, vault, spool, logs and running state in (computers_folders)."""
     def c(p):
         try:
             return canon(p, directory=True)
@@ -815,8 +924,10 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
                             "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/var",
                             "/private/var", "/dev", "/cores", "/opt/homebrew")]
     trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]
+    trees += [strict_dir(p, what, "where this checkout's computers keep their keys and vaults can't be told")
+              for what, p in computers_folders()]
     # S3 staging folders (stage_folder), where files bound for a shared copy are made before they're quarantined
-    trees += [c(stage_folder(r)) for r in reg_all("volume") if r.get("kind") == "s3" and r.get("path")]
+    trees += [c(stage_folder(r)) for r in reg_all("volume", strict=True) if r.get("kind") == "s3" and r.get("path")]
     return home, data, exact, trees
 
 
@@ -863,7 +974,8 @@ def check_shareable_id(path, **where):
         shown = path if real == path else f"{path} (that is {real})"
         raise StorageError(f"{shown} can't go into the VM: it is or holds {why}, which stays private "
                            "(personal folders, Library, keys, this checkout, system folders, the folders holding "
-                           "volume images, the VM runner's storage locations). Use a folder of its own.")
+                           "volume images, the VM runner's storage locations, the folders this checkout's computers "
+                           "keep their keys, vault, events, logs and running state in). Use a folder of its own.")
     return real, ident
 
 
@@ -1242,7 +1354,8 @@ def acquire(items, vm, lab, pid):
             name = record_name(it, vm, lab)
             atomic_json(os.path.join(locks_dir(), name + ".json"), rec)
             written.append(name)
-            if it["kind"] == "disk":
+            # (Only where its folder is: atomic_json would make the one of a drive that isn't connected.)
+            if it["kind"] == "disk" and os.path.isdir(os.path.dirname(it["path"])):
                 try:
                     atomic_json(sidecar_path(it), {"host": host, "vm": vm, "since": rec["since"]}, mode=0o644)
                 except OSError:
@@ -1888,6 +2001,14 @@ def snap_path(name):
 
 
 def cmd_prepare(a):
+    # The watcher of a run that crashed may still wait between two passes: its last one comes before what's in the folders
+    # counts as what was there, and it's never taken for the new run's. A folder it didn't get to is noted, and checked
+    # once a start attaches it read-write (below).
+    st = load_state()
+    try:
+        note_unchecked(late_folders(st, watcher_stop()))
+    except OSError as e:
+        raise StorageError(f"not starting: which folders are still to be checked couldn't be written down ({e.strerror})")
     clear_state()
     items, problems, notes = build_plan(a.no_volumes)
     for n in notes:
@@ -1899,14 +2020,16 @@ def cmd_prepare(a):
         return 0
     vm, lab = vm_name(), lab_root()
     snaps = {}
-    for it in items:
-        if it["kind"] in FOLDER_KINDS and it["rw"]:
-            try:
-                snaps[it["name"]] = snapshot(it["path"], it.get("ident"))
-            except ProtectionFailure as e:
-                raise StorageError(f"not starting: volume '{it['name']}': {e}; attach it read-only, or share a "
-                                   "smaller folder")
     acquire(items, vm, lab, a.pid)
+    for it in items:                    # (under its lock: no other VM writes there meanwhile)
+        if writable_folder(it):
+            try:
+                check_late(it)
+                snaps[it["name"]] = snapshot(it["path"], it.get("ident"))
+            except (OSError, ProtectionFailure) as e:
+                release_locks(vm, lab)
+                raise StorageError(f"not starting: volume '{it['name']}': {getattr(e, 'strerror', None) or e}; attach it "
+                                   "read-only, or share a smaller folder")
     for it in items:                    # held from here on: what an earlier version recorded, or under another mount
         kind = "refdisk" if it["kind"] == "refdisk" else "volume"
         rec = reg_load(kind, it["name"]) if it["kind"] in ("disk", "refdisk") else None
@@ -2055,6 +2178,17 @@ def guest_call(ssh, verb, stdin=b"", timeout=900, max_out=GUEST_REPLY_MAX):
     return rc, out.decode("utf-8", "replace"), ""
 
 
+ATTACH_RATE = 64 << 20         # bytes a second: what a slow drive reads
+ATTACH_SAY = 60                # seconds until a start says what it's waiting for
+
+
+def attach_seconds(disks):
+    """How long the VM gets to mount its storage: 15 minutes, and as long as a slow drive takes to read all of these volumes.
+    The VM checks a volume first, and enlarges a resized one's filesystem. When its time is up it's powered off, and in
+    the middle of that a volume can be left damaged."""
+    return 900 + sum(d["size"] for d in disks) // ATTACH_RATE
+
+
 def cmd_attach(a):
     """Mount this start's storage in the VM (bin/metacomputer gives the admin ssh command). Exit 3 when the VM
     can't (built before storage support), 1 when it didn't mount it all. --running: the VM was running already, so
@@ -2073,7 +2207,17 @@ def cmd_attach(a):
         rc = mounted_already(ssh)
         if rc is not None:
             return rc
-    rc, out, why = guest_call(ssh, "attach", stdin=open(plan, "rb").read())
+    disks = (read_json(plan) or {}).get("disks", [])
+    slow = threading.Timer(ATTACH_SAY, print, ["metacomputer: the VM is still checking a volume, or enlarging one. That can take "
+                                               "hours for a large volume on a slow drive. Let it finish: stopped half way, it "
+                                               "can leave the volume damaged."], {"file": sys.stderr, "flush": True})
+    slow.daemon = True
+    if disks:
+        slow.start()
+    try:
+        rc, out, why = guest_call(ssh, "attach", stdin=open(plan, "rb").read(), timeout=attach_seconds(disks))
+    finally:
+        slow.cancel()
     if why:
         print(f"metacomputer: the VM didn't mount its storage: {why}", file=sys.stderr)
         return 1
@@ -2171,6 +2315,11 @@ def mark_attached(st, got, want):
 def cmd_release(a):
     st = load_state()
     stats = watcher_stop()
+    late, why = late_folders(st, stats), ""
+    try:
+        note_unchecked(late)
+    except OSError as e:               # (a full disk: the run's own records stay, and the next start notes it)
+        why = f"it couldn't be written down ({e.strerror})"
     if stats and not a.quiet:
         for name, s_ in stats.get("folders", {}).items():
             print(f"  ✓ folder '{name}': {s_.get('quarantined', 0)} item(s) quarantined, {s_.get('links_removed', 0)} "
@@ -2184,7 +2333,19 @@ def cmd_release(a):
                 if not a.quiet or not r["ok"]:
                     print(f"  {'✓' if r['ok'] else '!'} volume '{it['name']}': {esc(r['summary'])}")
     n = release_locks(vm_name(), lab_root())
-    clear_state()
+    if not why:
+        clear_state()
+    for it in late:                    # (its lock is another's by now, perhaps: then that's said, and it waits)
+        said = why or ("the folder watcher got stuck there" if (stats or {}).get("stuck") else "")
+        if not said:
+            try:
+                with reserved([], "check", [it]):
+                    check_late(it)
+            except (OSError, StorageError, ProtectionFailure) as e:
+                said = getattr(e, "strerror", None) or str(e)
+        if said:
+            print(f"  ! what the VM wrote last in volume '{it['name']}' ({esc(it['path'])}) wasn't checked: {esc(said)}. The next "
+                  "start with it read-write checks it first; until then, treat what's new there like a download", file=sys.stderr)
     if st and st.get("items") and not a.quiet:
         print(f"  ✓ storage released ({n} lock{'s' if n != 1 else ''})")
     return 0
@@ -2230,7 +2391,7 @@ def destination(sub, given, what):
             raise StorageError(f"STORAGE_DIR {data_dir()}: its parent folder doesn't exist (is the drive connected?)")
         target, create = canon_dir_path(os.path.join(data_dir(), sub)), True
     if what == "image":
-        for rec in reg_all("volume"):
+        for rec in reg_all("volume", strict=True):
             if rec.get("kind") in FOLDER_KINDS and rec.get("path") and inside(target, rec["path"]):
                 raise StorageError(f"{target} is inside volume '{rec['name']}' ({rec['path']}), a folder a VM can be "
                                    "given; images go where no VM can reach")
@@ -2252,7 +2413,7 @@ def open_destination(target, create):
 
 def cmd_volume_create(a):
     check_name(a.name)
-    if reg_load("volume", a.name):
+    if reg_load("volume", a.name, strict=True):
         raise StorageError(f"there's already a volume named {a.name} (metacomputer volume list)")
     if getattr(a, "folder", None):
         return create_folder(a)
@@ -2385,22 +2546,78 @@ def safe_parse(text, kind):
 
 
 def snapshots_of(name):
-    """(checkpoint manifest path, snapshot file) for every checkpoint that holds this volume."""
+    """(checkpoint manifest path, snapshot file) for every checkpoint that holds this volume. Refused (ckpt_read) while one
+    of the manifests, or a folder of them, can't be read: it may hold it too."""
+    def unread(e):
+        if not isinstance(e, FileNotFoundError):       # (no checkpoints yet, or one that goes just now)
+            raise ckpt_unknown(e.filename, e.strerror)
     out = []
     root = os.path.join(state_home(), "checkpoints")
-    for d, _, fs in os.walk(root):
+    for d, _, fs in os.walk(root, onerror=unread):
         for f in fs:
             if f.endswith(".json"):
-                m = read_json(os.path.join(d, f))
-                for v in (m or {}).get("volumes", []):
-                    if v.get("name") == name:
-                        out.append((os.path.join(d, f), v.get("snapshot")))
+                man = ckpt_read(os.path.join(d, f))
+                for v in ckpt_volumes(man) + ckpt_unfinished(man):
+                    if v["name"] == name:
+                        out.append((os.path.join(d, f), v["snapshot"]))
     return out
 
 
 def checkpoint_vms(snaps):
     """The VMs whose checkpoints hold a volume's snapshots (snapshots_of): a manifest's folder is its VM's name."""
     return {os.path.basename(os.path.dirname(m)) for m, _ in snaps}
+
+
+def kept_versions(name):
+    """The older versions of files that an S3 volume's syncs kept (its backup folder), in words; "" for none."""
+    n = size = 0
+    for d, _, files in os.walk(os.path.join(s3_dir(name), "backup")):
+        for f in files:
+            try:
+                size += os.lstat(os.path.join(d, f)).st_size
+            except OSError:                         # (gone just now)
+                continue
+            n += 1
+    return f"{n} older version{'' if n == 1 else 's'} of files that its syncs kept ({human(size)})" if n else ""
+
+
+class VolumeGone(StorageError):
+    """An S3 volume was deleted after a sync, or another delete, of it had begun."""
+
+
+def same_volume(rec):
+    """Whether the volume of this record is still there: not deleted, and no other made by its name since."""
+    cur = reg_load("volume", rec["name"])
+    return bool(cur) and all(cur.get(k) == rec.get(k) for k in ("kind", "path", "created", "s3"))
+
+
+def take_turn(rec, wait=True):
+    """An S3 volume's syncs and its delete go one at a time: the sync.lock in its private folder, open and locked (closing it ends
+    the turn), or None when wait is False and another has it. A volume that never synced gets the folder here. A delete takes the
+    folder and the volume's record away in one step, under the GlobalLock that this looks and opens under. So one that waited
+    here finds the file deleted, and one that comes later no record, or that of a new volume by the name: VolumeGone, and
+    nothing is made."""
+    name, d = rec["name"], s3_dir(rec["name"])
+    gone = VolumeGone(f"volume '{name}' was deleted meanwhile")
+    with GlobalLock():
+        if not same_volume(rec):
+            raise gone
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            fd = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except OSError as e:
+            raise StorageError(f"the sync.lock in its private folder {d} can't be opened ({e.strerror}). If that file or the folder "
+                               f"is locked, this unlocks them: chflags -R nouchg {shlex.quote(d)}. Then try again") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        if os.fstat(fd).st_nlink == 0:
+            raise gone
+    except BaseException as e:
+        os.close(fd)
+        if isinstance(e, BlockingIOError):
+            return None
+        raise
+    return fd
 
 
 def cmd_volume_delete(a):
@@ -2425,6 +2642,7 @@ def cmd_volume_delete(a):
                 delete_disk(a, rec, snaps)
                 reg_delete("volume", a.name)
     else:
+        unlink_walked(os.path.realpath(reg_path("volume", a.name)), look=True)      # (its record goes last)
         if rec.get("kind") in FOLDER_KINDS:
             h = holder_of(rec.get("path", ""), "folder", strict=True)
             if h:
@@ -2441,32 +2659,52 @@ def cmd_volume_delete(a):
                     safedelete.check(d, safedelete.protected())
                 except safedelete.Refused as e:
                     raise StorageError(f"not deleting volume '{a.name}': {e}")
-            lockf = None
-            if os.path.isdir(d):
-                lockf = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                0o600)
-                try:
-                    fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    os.close(lockf)
-                    raise StorageError(f"volume '{a.name}' is syncing right now; try again when it's done")
+            keys_kept = 0
             try:
+                turn = take_turn(rec, wait=False)
+            except (VolumeGone, HoldersUnknown):
+                raise
+            except StorageError as e:
+                raise StorageError(f"not deleting volume '{a.name}': {e}") from None
+            if turn is None:
+                raise StorageError(f"volume '{a.name}' is syncing right now; try again when it's done")
+            try:
+                kept = kept_versions(a.name)
+                confirm(f"Remove volume '{a.name}'? "
+                        + (f"Gone with it for good: {kept}, in {os.path.join(d, 'backup')}, which may be nowhere else. " if kept else "")
+                        + f"Its keys go too; the bucket and the local copy ({rec.get('path', '')}) stay", a.yes)
                 remove_stage(rec)
                 for what in ("access_key_id", "secret_access_key"):
-                    subprocess.run([SECURITY, "delete-generic-password", "-s", keychain_service(a.name), "-a", what],
-                                   capture_output=True)
+                    rc = subprocess.run([SECURITY, "delete-generic-password", "-s", keychain_service(a.name), "-a", what],
+                                        capture_output=True).returncode
+                    if rc not in (0, NO_SUCH_ITEM):
+                        keys_kept = rc
+                # What its syncs go by goes first: with the rest gone in part, and that still there, the next one would
+                # take the files that are missing in the sync copy for deleted, and delete them everywhere. The folder and
+                # the volume's record go last, in one step for a sync that comes now (take_turn).
+                # (Someone may have put a link in the folder's place: the link goes, and nothing that it leads to but the lock.)
                 try:
-                    safedelete.rmtree(d)
+                    if not os.path.islink(d):
+                        safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),
+                                          *(os.path.join(d, n) for n in os.listdir(d) if n != "sync.lock"))
+                    with GlobalLock():
+                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)
+                        reg_delete("volume", a.name)
                 except safedelete.Refused as e:
                     raise StorageError(f"volume '{a.name}': its state folder was kept: {e}")
-                except OSError:
-                    pass
+                except OSError as e:
+                    raise StorageError(f"volume '{a.name}' is still there: its private folder {d} couldn't be deleted "
+                                       f"({e.strerror}), or only in part. If something in it is locked, this unlocks it: chflags -R "
+                                       f"nouchg {shlex.quote(d)}. Then run this again") from None
             finally:
-                if lockf is not None:
-                    os.close(lockf)
-        reg_delete("volume", a.name)
+                os.close(turn)
+        else:
+            reg_delete("volume", a.name)
     if rec.get("kind") == "s3":
-        print(f"  its keys are gone from the Keychain; the bucket and the local copy ({esc(rec.get('path', ''))}) are untouched")
+        print("  " + (f"! its keys couldn't be taken out of the Keychain (security exited {keys_kept}): delete the items named "
+                      f"\"metacomputer S3 volume {a.name}\" in Keychain Access" if keys_kept else "its keys are gone from the Keychain")
+              + (f"; gone with its private folder: {kept}" if kept else "")
+              + f"; the bucket and the local copy ({esc(rec.get('path', ''))}) are untouched")
     if rec.get("kind") in FOLDER_KINDS:
         print(f"volume '{a.name}' removed; the folder {esc(rec.get('path', ''))} and its files are untouched")
     elif getattr(a, "keep_image", False):
@@ -2479,34 +2717,62 @@ def cmd_volume_delete(a):
     return 0
 
 
+def volume_of(v):
+    """The record of the volume that v (a manifest's entry, or a record) is of, naming the drive its image is on now, where that's
+    there: what's beside the image is on that one. v itself when there's no record."""
+    rec = reg_load("volume", v["name"])
+    if not rec or fold(rec.get("path", "")) != fold(v["path"]):
+        return v
+    try:
+        fd = open_image(rec)
+    except StorageError:
+        return rec
+    try:
+        return dict(rec, drive=drive_of(fd)[0])
+    finally:
+        os.close(fd)
+
+
 def delete_disk(a, rec, snaps):
     """With the volume and its checkpoints held (reserved). Everything is removed through walks (no link
     followed), the image only while it's still the file that was made. Each file it deletes or rewrites is looked at before
     anything is asked, and one that shows it can't go refuses it whole; the image goes first, so while it can't, nothing
-    does. Stopped after that, running it again finishes it (a missing image is fine)."""
-    keep = bool(getattr(a, "keep_image", False))
-    extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
+    does. Stopped after that, running it again finishes it (a missing image is fine). With --keep-image, what's on a drive
+    that isn't connected stays there too."""
+    keep, away, here = bool(getattr(a, "keep_image", False)), set(), volume_of(rec)
     if not keep:
         unlink_walked(rec["path"], rec, look=True)
-    for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:
-        unlink_walked(path, look=True)
+    for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:
+        try:
+            unlink_walked(path, of=here, look=True)
+        except Away:
+            if not keep:
+                raise
+            away.add(path)
     # The checkpoints' lists and the volume's record are rewritten or removed too (a link may lead to their folder).
     for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:
         unlink_walked(os.path.realpath(path), look=True)
+    mans = {m: ckpt_read(m) for m in sorted({m for m, _ in snaps})}
+    stay = sum(s in away for _, s in snaps)
+    extra = f" and its {len(snaps) - stay} checkpoint snapshot(s)" if len(snaps) > stay else ""
     if keep:
-        confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
-                "protected)?", a.yes)
+        confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']}"
+                + (f" and {stay} checkpoint snapshot(s) of it, on a drive that isn't connected" if stay else "")
+                + " (no longer a volume, no longer protected)?", a.yes)
     else:
         confirm(f"Delete volume '{a.name}' ({rec['path']}){extra}? Its files are gone for good", a.yes)
         unlink_walked(rec["path"], rec)
-    for m in sorted({m for m, _ in snaps}):
-        man = read_json(m) or {}
-        for v in man.get("volumes", []):
-            if v.get("name") == a.name and v.get("snapshot"):
-                unlink_walked(v["snapshot"])
-        man["volumes"] = [v for v in man.get("volumes", []) if v.get("name") != a.name]
-        atomic_json(m, man)
-    unlink_walked(sidecar_path(rec))
+    for m, man in mans.items():
+        for v in ckpt_volumes(man) + ckpt_unfinished(man):
+            if v["name"] == a.name and v["snapshot"] not in away:
+                unlink_walked(v["snapshot"], of=here)
+        atomic_json(m, dict(man, **{k: [v for v in man[k] if v["name"] != a.name] for k in CKPT_LISTS if k in man}))
+    for path in (restoring_path(rec["path"]), sidecar_path(rec)):       # (the first: what a restore that was killed left)
+        if path not in away:
+            unlink_walked(path, of=here)
+    if stay:
+        print(f"  ! {stay} checkpoint snapshot(s) of it stay on the drive that isn't connected, beside the image (hidden files, with "
+              ".ckpt- in the name)")
 
 
 def cmd_volume_resize(a):
@@ -2666,8 +2932,9 @@ def copy_from_fd(sfd, dfd, name, st, budget=None, clone=True):
     """Copy the open file sfd to a new file name in the folder dfd: an APFS clone of the descriptor when it can
     (fclonefileat), else its data parts (sparse-aware), no more than the size st gave, only when the space it
     takes (its allocated blocks) leaves the reserve free there, and at most budget bytes. The source is never
-    looked up by path again. Returns ("clone" or "copy", bytes written)."""
-    if clone and _fclone(sfd, dfd, name):
+    looked up by path again. A clone of a locked file is locked too, and could neither be finished nor put in place, so
+    that one's data is copied. Returns ("clone" or "copy", bytes written)."""
+    if clone and not getattr(st, "st_flags", 0) & LOCKED and _fclone(sfd, dfd, name):
         return "clone", 0
     need = min(st.st_blocks * 512, st.st_size)
     room = free_bytes_at(dfd) - reserve_bytes()
@@ -2775,7 +3042,7 @@ def stage_tree(src, dst, ident=None):
 
 def cmd_refdisk_create(a):
     check_name(a.name, "reference disk")
-    if reg_load("refdisk", a.name):
+    if reg_load("refdisk", a.name, strict=True):
         raise StorageError(f"there's already a reference disk named {a.name} (metacomputer refdisk list)")
     if not a.src:
         raise StorageError("usage: metacomputer refdisk create NAME --from FOLDER [--dir PATH]")
@@ -2863,11 +3130,19 @@ def cmd_refdisk_delete(a):
     rec = reg_load("refdisk", check_name(a.name, "reference disk"))
     if not rec:
         raise StorageError(f"no reference disk named {a.name} (metacomputer refdisk list)")
-    confirm(f"Delete reference disk '{a.name}' ({rec['path']})? A VM using it keeps it until it stops", a.yes)
-    unlink_walked(rec["path"], rec, kind="refdisk")   # never through a link, never another file
+    keep = bool(getattr(a, "keep_image", False))
+    if keep:
+        confirm(f"Remove reference disk '{a.name}', keeping its image file {rec['path']} (no longer a reference disk)?", a.yes)
+    else:
+        unlink_walked(rec["path"], rec, kind="refdisk", look=True)      # never through a link, never another file
+        confirm(f"Delete reference disk '{a.name}' ({rec['path']})? A VM using it keeps it until it stops", a.yes)
+        unlink_walked(rec["path"], rec, kind="refdisk")
     with GlobalLock():                                # a start may be bringing its record up to date (remember)
         reg_delete("refdisk", a.name)
-    print(f"reference disk '{a.name}' deleted (the folder it was packed from is untouched)")
+    if keep:
+        print(f"reference disk '{a.name}' removed; its image stays at {esc(rec['path'])}")
+    else:
+        print(f"reference disk '{a.name}' deleted (the folder it was packed from is untouched)")
     return 0
 
 
@@ -2877,8 +3152,10 @@ def ckpt_manifest(vm, name):
 
 
 def snapshot_path(vol_path, vm, name):
+    """A new file beside the image, for a snapshot of it. The random end makes it this checkpoint's alone: both names may
+    have dashes in them, so without it lab's checkpoint a-b and lab-a's b would share one."""
     d, base = os.path.split(vol_path)
-    return os.path.join(d, f".{base}.ckpt-{vm}-{name}")
+    return os.path.join(d, f".{base}.ckpt-{vm}-{name}-{uuid.uuid4().hex[:8]}")
 
 
 def ckpt_item(vm, name):
@@ -2891,118 +3168,349 @@ def ckpt_item_at(man):
     return {"kind": "checkpoint", "name": name, "path": man, "lock": lock_key("checkpoint", man)}
 
 
+CKPT_LISTS = ("volumes", "unfinished")      # what a manifest lists: each a volume (name, path) and a snapshot of it
+NOT_WHOLE = 3               # what `checkpoint list` ends with for a checkpoint that isn't whole (ckpt_half)
+
+
 def ckpt_volumes(man):
-    return [v for v in (man or {}).get("volumes", []) if isinstance(v, dict) and v.get("name") and v.get("path")]
+    return man.get("volumes", [])
+
+
+def ckpt_unfinished(man):
+    """The snapshots that a save was making, or was about to remove, when it ended: part of no checkpoint, and still to go."""
+    return man.get("unfinished", [])
+
+
+def ckpt_half(man, name):
+    """Why a checkpoint isn't to be restored while a save or delete of it hasn't finished; None for a whole one. Its manifest says so
+    ("half") from the moment its snapshots change until the VM's copy has too (cmd_checkpoint's `saved`; `delete` for one
+    without volumes): the copy that's there till then, if any, is of an earlier save, or part of one."""
+    if not man.get("half"):
+        return None
+    return (f"checkpoint '{name}' isn't whole: a save or delete of it hasn't finished, so its VM and its volumes' snapshots aren't one "
+            f"saved state. Save it again ({cli_words()} checkpoint {name} --replace, with --with-volumes for its volumes), or delete "
+            f"it ({cli_words()} checkpoint --delete {name})")
+
+
+def ckpt_unknown(path, why):
+    return StorageError(f"which volumes a checkpoint holds can't be told: {path} can't be read ({why}); nothing was changed. "
+                        "Make it readable again (chmod u+rwX), or put it back from a backup. If it's lost, move it away: that "
+                        "checkpoint is one without volumes then, and their snapshots stay beside their images (hidden files, "
+                        "with .ckpt- in the name)")
+
+
+def ckpt_read(path):
+    """A checkpoint's manifest: the volumes it holds and where their snapshots are; {} for a checkpoint without one. One
+    that's there and can't be read, or isn't one, is refused, never taken for none: a restore would leave its volumes as
+    they are, and a delete their snapshots."""
+    try:
+        man, why = read_json_strictly(path, follow=True), "it isn't a checkpoint's list of volumes"
+    except (OSError, ValueError) as e:
+        man, why = None, getattr(e, "strerror", None) or "it's damaged"
+    if man is ABSENT:
+        return {}
+    lists = [man.get("volumes"), man.get("unfinished", [])] if isinstance(man, dict) else [None]
+    if not all(isinstance(vols, list) and all(isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k] for k in
+                                                                          ("name", "path", "snapshot")) for v in vols)
+               for vols in lists):
+        raise ckpt_unknown(path, why)
+    return man
+
+
+def saved_at(man):
+    """When a checkpoint was saved (seconds since 1970); None when its manifest doesn't say."""
+    try:
+        return datetime.datetime.strptime(man.get("saved"), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def taken_over(man_path, man, v):
+    """The manifest of the other checkpoint that v's snapshot (one of man's) belongs to now, or None: earlier versions named
+    the file by the two names alone (snapshot_path), and where two checkpoints share one it holds what was saved last. When
+    that can't be told, it's the other's."""
+    vm, name = os.path.basename(os.path.dirname(man_path)), os.path.basename(man_path)[:-len(".json")]
+    both = f"{vm}-{name}"
+    if os.path.basename(v["snapshot"]) != f".{os.path.basename(v['path'])}.ckpt-{both}":
+        return None
+    for i in range(1, len(both) - 1):
+        path = ckpt_manifest(both[:i], both[i + 1:])
+        if both[i] != "-" or path == man_path:
+            continue
+        other = ckpt_read(path)
+        if v["snapshot"] in [o["snapshot"] for o in ckpt_volumes(other)]:
+            mine, its = saved_at(man), saved_at(other)
+            if mine is None or its is None or its >= mine:
+                return path
+    return None
+
+
+def own_snapshots(man_path, man):
+    """The snapshots that go when a checkpoint is deleted or replaced, as its manifest lists them: its volumes', but one
+    that's another's (taken_over), and what a save left."""
+    return [v for v in ckpt_volumes(man) if not taken_over(man_path, man, v)] + ckpt_unfinished(man)
+
+
+def settle(man_path, man, gone):
+    """The snapshots GONE (entries of a manifest) are removed, and MAN is the checkpoint's manifest from now on ({}: there's
+    none). One that can't be removed stays listed in it as unfinished. Returns what was said about those."""
+    said, left = [], []
+    for v in gone:
+        try:
+            unlink_walked(v["snapshot"], of=volume_of(v))
+        except StorageError as e:
+            said.append(str(e))
+            left.append(v)
+    try:
+        if left:
+            atomic_json(man_path, {"volumes": [], **man, "unfinished": left})
+        elif man:
+            atomic_json(man_path, man)
+        else:
+            os.unlink(man_path)
+    except OSError:
+        pass            # (the manifest that's there goes on listing them, or there's none)
+    return said
+
+
+def cmd_checkpoints(a):
+    """The names of this VM's checkpoints that have a manifest here, whatever is in it and whether the runner has their VM or not."""
+    d = os.path.dirname(ckpt_manifest(vm_name(), "x"))
+    try:
+        names = [f[:-len(".json")] for f in os.listdir(d) if f.endswith(".json")]
+    except FileNotFoundError:
+        names = []
+    except OSError as e:
+        raise ckpt_unknown(d, e.strerror)
+    print(" ".join(sorted(n for n in names if NAME_RE.fullmatch(n))))
+    return 0
 
 
 def cmd_checkpoint(a):
     vm = vm_name()
     man_path = ckpt_manifest(vm, a.name)
     if a.op == "list":
-        man = read_json(man_path)
-        print(" ".join(v["name"] for v in (man or {}).get("volumes", [])))
-        return 0
+        man = ckpt_read(man_path)
+        print(" ".join(v["name"] for v in ckpt_volumes(man)))
+        why = ckpt_half(man, a.name)
+        if why:
+            print(f"metacomputer: {esc(why)}", file=sys.stderr)
+        return NOT_WHOLE if why else 0
     # Every operation takes the checkpoint's lock first, then reads its manifest (which nothing else can change
-    # now), then reserves exactly the volumes that manifest names, and checks them, before changing anything.
-    if a.op == "delete":
+    # now). A save and a restore then reserve exactly the volumes they copy or replace, and check them, before changing
+    # anything. Snapshots go without that: no VM ever has one, so one that runs with the volume keeps nothing from going.
+    if a.op in ("clear", "delete"):
+        if not ckpt_read(man_path):                 # a checkpoint without volumes: nothing of it is kept here
+            return 0
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
-            man = read_json(man_path) or {}
-            with reserved(ckpt_volumes(man), "checkpoint-delete-volumes"):
-                for v in man.get("volumes", []):
-                    if v.get("snapshot"):
-                        unlink_walked(v["snapshot"])
-                try:
+            snaps = own_snapshots(man_path, ckpt_read(man_path))
+            for v in snaps:                                         # all of it can go, or nothing does
+                unlink_walked(v["snapshot"], of=volume_of(v), look=True)
+            unlink_walked(os.path.realpath(man_path), look=True)
+            if a.op == "clear":                     # the VM's copy is still there: without the list it'd be one without volumes
+                clear_checkpoint(man_path, {"vm": vm, "checkpoint": a.name, "volumes": [], "half": True}, snaps)
+                return 0
+            for v in snaps:
+                unlink_walked(v["snapshot"], of=volume_of(v))
+            try:
+                os.unlink(man_path)
+            except FileNotFoundError:
+                pass
+        return 0
+    if a.op == "saved":                             # the VM's copy is made: it and the snapshots are one saved state now
+        with reserved([], "checkpoint-saved", [ckpt_item(vm, a.name)]):
+            man = {k: v for k, v in ckpt_read(man_path).items() if k != "half"}
+            try:
+                if any(man.get(k) for k in CKPT_LISTS):
+                    atomic_json(man_path, man)
+                elif man:
                     os.unlink(man_path)
-                except FileNotFoundError:
-                    pass
+            except OSError as e:
+                raise StorageError(f"{man_path} couldn't be changed ({e.strerror})") from None
         return 0
     if a.op == "save":
         vols = []
-        for e in safe_parse(env("VOLUMES"), "volume"):
+        for e in parse_list(env("VOLUMES"), "volume"):       # all of them, or it isn't saved: a restore rolls back what it has
             rec = reg_load("volume", e["name"])
-            if rec and rec.get("kind") == "disk":
+            if not rec:
+                raise StorageError(f"--with-volumes: VOLUMES lists {e['name']}, and there's no volume by that name, or its "
+                                   f"record can't be read ({reg_path('volume', e['name'])}); nothing was saved. If it's gone, "
+                                   "take it out of VOLUMES (metacomputer volume list shows the ones there are)")
+            if rec.get("kind") == "disk":
                 vols.append(rec)
-            elif rec:
+            else:
                 print(f"  ! volume '{e['name']}' is a {rec.get('kind')} volume: checkpoints hold disk volumes only",
                       file=sys.stderr)
         if not vols:
             raise StorageError("--with-volumes: VOLUMES lists no disk volumes for this VM")
         with reserved([], "checkpoint", [ckpt_item(vm, a.name)]):
-            old = read_json(man_path) or {}
-            with reserved(vols + [v for v in ckpt_volumes(old) if v["name"] not in {r["name"] for r in vols}],
-                          "checkpoint-volumes"):
-                return save_checkpoint(vols, vm, a.name, man_path)
+            old = ckpt_read(man_path)
+            with reserved(vols, "checkpoint-volumes"):
+                return save_checkpoint(vols, vm, a.name, man_path, old)
     if a.op == "restore":
         with reserved([], "restore", [ckpt_item(vm, a.name)]):
-            man = read_json(man_path)
-            if not man:
-                return 0
+            man = ckpt_read(man_path)
+            if not man:      # (bin/metacomputer asks for a restore only of the volumes it found listed)
+                raise StorageError(f"checkpoint '{a.name}' has no list of volumes, so none was rolled back")
+            why = ckpt_half(man, a.name)
+            if why:
+                raise StorageError(why)
             with reserved(ckpt_volumes(man), "restore-volumes"):
-                return restore_checkpoint(man)
-    raise StorageError("usage: storage.py checkpoint save|restore|delete|list NAME")
+                return restore_checkpoint(man_path, man)
+    raise StorageError("usage: storage.py checkpoint save|clear|saved|restore|delete|list NAME")
 
 
-def save_checkpoint(vols, vm, name, man_path):
-    """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done."""
+def clear_checkpoint(man_path, man, snaps):
+    """The snapshots SNAPS of a checkpoint go, and its manifest is MAN from now on, which says that it isn't whole."""
+    try:
+        atomic_json(man_path, dict(man, unfinished=snaps))
+    except OSError:
+        pass            # (a full disk, which this makes room on: the one that's there names snapshots that are gone then)
+    said = settle(man_path, man, snaps)
+    if said:
+        raise StorageError(said[0])
+
+
+def save_checkpoint(vols, vm, name, man_path, old):
+    """With the checkpoint and the volumes it's to hold held: no VM can attach one until it's done. The new snapshots are
+    made beside the old ones, which go only once the new manifest is there, so whatever stops a save leaves the checkpoint
+    that was there whole. The new one isn't whole until the VM is copied too (ckpt_half). A snapshot is listed (unfinished)
+    from before it's made until it's gone: what a save that was killed left goes with the next save or delete of the
+    checkpoint, or the volume's delete."""
     for rec in vols:                                # each reachable without links, and the image that was made
         os.close(open_image(rec, held=True))        # ...its record says which file that is now
-    old = read_json(man_path) or {}
-    for v in old.get("volumes", []):
-        if v.get("snapshot"):
-            unlink_walked(v["snapshot"])
-    out = []
-    for rec in vols:
-        snap = snapshot_path(rec["path"], vm, name)
-        unlink_walked(snap)
-        how = clone_or_copy(rec["path"], snap, expect=rec["ident"])
-        out.append({"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snap, "how": how})
-        print(f"  ✓ volume '{rec['name']}' {'cloned' if how == 'clone' else 'copied'} with the checkpoint")
-    atomic_json(man_path, {"vm": vm, "checkpoint": name, "saved": now(), "volumes": out})
+    new = [{"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snapshot_path(rec["path"], vm, name)}
+           for rec in vols]
+    man = {"vm": vm, "checkpoint": name, "saved": now(), "volumes": new, "half": True}
+    gone, left = own_snapshots(man_path, old), ckpt_unfinished(old)
+    try:
+        atomic_json(man_path, dict(old or {"vm": vm, "checkpoint": name, "volumes": []}, unfinished=left + new))
+        for rec, v in zip(vols, new):
+            v["how"] = clone_or_copy(rec["path"], v["snapshot"], expect=rec["ident"])
+            print(f"  ✓ volume '{rec['name']}' {'cloned' if v['how'] == 'clone' else 'copied'} with the checkpoint")
+        atomic_json(man_path, dict(man, unfinished=gone))
+    except BaseException as e:
+        settle(man_path, {k: v for k, v in old.items() if k != "unfinished"}, left + new)
+        if isinstance(e, OSError):
+            raise StorageError(f"checkpoint '{name}': its volumes' snapshots couldn't be written ({e.strerror}); none was "
+                               "kept") from None
+        raise
+    for said in settle(man_path, man, gone):
+        print(f"  ! {esc(said)}. It's a snapshot that this save replaced, and goes with the checkpoint's next save or delete",
+              file=sys.stderr)
     return 0
 
 
-def restore_checkpoint(man):
+def restoring_path(path):
+    """The copy of a snapshot that a restore makes beside the image at path, to put in its place."""
+    return path + ".restoring"
+
+
+def restore_checkpoint(man_path, man):
     """With the checkpoint and exactly the volumes its manifest names held. Checked before anything changes: each
-    snapshot is there (reached without links), and a volume registered under a name the manifest uses is the same
-    volume (same image path and UUID). Each image is then replaced by renaming a copy of its snapshot over it,
-    in its own folder (walked), and the registry records the new file's identity."""
-    vols = ckpt_volumes(man)
+    snapshot is this checkpoint's and is there (reached without links), a volume registered under a name the manifest
+    uses is the same volume (same image path and UUID), and its image can be replaced. Then every snapshot is copied, and
+    only when all the copies are there, and the registry names them (expect_image), does each go in its image's place
+    (swap_image): while one can't be made, no volume is rolled back. Whenever it ends, each volume can be used."""
+    vols, recs = ckpt_volumes(man), []
     for v in vols:
+        other = taken_over(man_path, man, v)
+        if other:
+            raise StorageError(f"volume '{v['name']}': its snapshot in this checkpoint is another one's now, saved later ("
+                               f"{ckpt_item_at(other)['name']}): an earlier version kept both in one file. Nothing was rolled "
+                               f"back. To go back to this checkpoint without its volumes, move {man_path} away and run this "
+                               "again")
         try:
-            os.close(walk_file(v.get("snapshot", "")))
+            os.close(walk_file(v["snapshot"]))
         except OSError:
-            raise StorageError(f"volume '{v['name']}': its snapshot {v.get('snapshot')} is missing or can't be reached "
+            raise StorageError(f"volume '{v['name']}': its snapshot {v['snapshot']} is missing or can't be reached "
                                "without following a link")
-        rec = reg_load("volume", v["name"])
+        rec, entry = reg_load("volume", v["name"]), reg_path("volume", v["name"])
+        if not rec and os.path.lexists(entry):
+            raise StorageError(f"volume '{v['name']}': its record can't be read ({entry}), so whether it's still the one in this "
+                               "checkpoint can't be told; nothing was rolled back. Make it readable again (chmod u+rw), or put "
+                               "it back from a backup. If it's lost, move it away: the restore makes another")
         if rec and (rec.get("kind") != "disk" or fold(rec.get("path", "")) != fold(v["path"])
                     or rec.get("uuid") != v.get("uuid")):
             raise StorageError(f"volume '{v['name']}' is now another volume than the one in this checkpoint; nothing "
                                "was rolled back")
-    for v in vols:
-        dfd, leaf = walk_parent(v["path"])
-        try:
-            tmp = leaf + ".restoring"
+        unlink_walked(v["path"], look=True)
+        recs.append(settled(rec) if rec else {})
+    copies, placing = [restoring_path(v["path"]) for v in vols], False
+    try:
+        for v, copy in zip(vols, copies):
+            unlink_walked(copy)                     # (what a restore that was killed left)
+            clone_or_copy(v["snapshot"], copy)
+        for v, rec, copy in zip(vols, recs, copies):
+            expect_image(v, rec, copy)
+        placing = True                              # (all the copies are there: one that isn't any more is an image now)
+        for v, copy in zip(vols, copies):
+            swap_image(v, copy)
+        for v in vols:
+            settled(reg_load("volume", v["name"]) or {})
+            print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
+    except BaseException as e:
+        # The files tell which are in place, since a stop can come before that could be noted. Those keep their record, which
+        # names both files that may be there (expect_image); the others get theirs back.
+        done = [v["name"] for v, copy in zip(vols, copies) if placing and not os.path.lexists(copy)]
+        for v, rec, copy in zip(vols, recs, copies):
+            if v["name"] in done:
+                continue
             try:
-                os.unlink(tmp, dir_fd=dfd)
-            except FileNotFoundError:
-                pass
-            clone_or_copy(v["snapshot"], os.path.join(os.path.dirname(v["path"]), tmp))
-            os.chmod(tmp, 0o600, dir_fd=dfd, follow_symlinks=False)
-            os.rename(tmp, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
-            fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
+                unlink_walked(copy)
+            except StorageError:
+                pass                                # (the next restore removes it, or the volume's delete)
             try:
-                made = made_at(fd)
-            finally:
-                os.close(fd)
-        finally:
-            os.close(dfd)
-        rec = reg_load("volume", v["name"]) or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"],
-                                                "created": now()}
-        rec.pop("drive", None)
-        rec.update(made)
-        reg_save("volume", rec)
-        print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
+                if rec:
+                    reg_save("volume", rec)
+                else:
+                    reg_delete("volume", v["name"])
+            except OSError:
+                pass                                # (it names a copy that never came, until the volume's next use)
+        why, left = f" ({e.strerror})" if isinstance(e, OSError) else "", [v["name"] for v in vols if v["name"] not in done]
+        if done and left:
+            raise StorageError(f"volume {', '.join(map(repr, left))} couldn't be rolled back{why}, and {', '.join(map(repr, done))} "
+                               "already is, so they no longer belong together. Run the restore again") from None
+        if done:
+            raise StorageError(f"this was stopped{why} when {', '.join(map(repr, done))} had been rolled back, and the VM isn't yet. Run "
+                               "the restore again") from None
+        if isinstance(e, OSError):
+            raise StorageError(f"the volumes couldn't be rolled back{why}; none of them was") from None
+        raise
     return 0
+
+
+def settled(rec):
+    """The record of a volume that's held, brought up to date when the file there is its image (open_image): one that a
+    restore left with two files that may be (expect_image) names the one that is."""
+    try:
+        os.close(open_image(rec, held=True))
+    except StorageError:
+        pass
+    return rec
+
+
+def expect_image(v, rec, copy):
+    """The registry's record of a volume (rec; {} when it has none) says that the file at copy may be its image from now on
+    ("next", by_numbers takes either), before it takes the image's place (swap_image)."""
+    fd = walk_file(copy)
+    try:
+        os.fchmod(fd, 0o600)
+        made = made_at(fd)
+    finally:
+        os.close(fd)
+    new = rec or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"], "created": now()}
+    reg_save("volume", {**new, "next": made} if new.get("ident") else {**new, **made})
+
+
+def swap_image(v, copy):
+    """The copy of a snapshot goes in the place of its volume's image (v, as the manifest has it): renamed over it, in its
+    own folder (walked)."""
+    dfd, leaf = walk_parent(v["path"])
+    try:
+        os.rename(os.path.basename(copy), leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
+    finally:
+        os.close(dfd)
 
 
 # --- S3-backed folder volumes ----------------------------------------------------------------
@@ -3012,10 +3520,11 @@ def restore_checkpoint(man):
 # stores them through `security`'s own prompt); for each run they're read into rclone's environment
 # only (an rclone remote defined by RCLONE_CONFIG_MCS3_*), never into argv, rclone.conf, logs or events.
 SECURITY = "/usr/bin/security"
-BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
-ENDPOINT_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
-REGION_RE = re.compile(r"^[a-z0-9-]{1,32}$")
-PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
+NO_SUCH_ITEM = 44            # its exit code when the Keychain has no such item
+BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z")
+ENDPOINT_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?\Z")
+REGION_RE = re.compile(r"^[a-z0-9-]{1,32}\Z")
+PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\Z")
 REMOTE = "mcs3"
 SMALL_FOLDER = 50            # bisync refuses a run where every file changed; below this many, that's normal
 
@@ -3233,12 +3742,13 @@ def sandbox_profile(rclone, state):
 RCLONE_OUT_MAX = 4 << 20       # the tail of rclone's output kept for the log and for reading conflicts
 
 
-def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sandbox=True, watch_free=None):
+def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sandbox=True, watch_free=None, whole=False):
     """rclone with the remote in its environment, confined by sandbox-exec to state (the volume's own folder,
     which holds its sync copy). watch_free: a path whose filesystem must keep the free-space reserve while
-    rclone runs (checked twice a second; below it, rclone is stopped). Returns (rc, the tail of its output
-    with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox."""
-    import signal
+    rclone runs (checked twice a second; below it, rclone is stopped). Returns (rc, the tail of its output, or all of
+    it with whole, with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox. What it prints may
+    hold a key, and two may run for one volume at a time (a sync, a `volume test`): so each run's output goes to a file
+    of its own that has no name in any folder, and is gone when it has been read."""
     state = state or os.path.join(state_home(), "s3", "_rclone")
     os.makedirs(state, mode=0o700, exist_ok=True)
     rclone = os.path.realpath(rclone)       # exec'd by its real path: the sandbox allows exactly that file
@@ -3247,14 +3757,24 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
         if not os.access(SANDBOX_EXEC, os.X_OK):
             return 126, f"{SANDBOX_EXEC} is missing, so rclone can't be confined; not running it"
         cmd = [SANDBOX_EXEC, "-p", sandbox_profile(rclone, state), *cmd]
-    outp = os.path.join(state, "rclone-run.out")
-    fd = os.open(outp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    reserve = reserve_bytes()
     try:
-        p = subprocess.Popen(cmd, stdout=fd, stderr=subprocess.STDOUT, env=rclone_env(b, keys, home=state), cwd=state,
+        os.unlink(os.path.join(state, "rclone-run.out"))        # an earlier version's, which kept what rclone printed
+    except OSError:
+        pass
+    reserve = reserve_bytes()
+    with tempfile.TemporaryFile(dir=state) as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=rclone_env(b, keys, home=state), cwd=state,
                              stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, start_new_session=True)
-    finally:
-        os.close(fd)
+        rc, why = wait_rclone(p, timeout, stdin, watch_free, reserve)
+        size = os.fstat(out.fileno()).st_size
+        out.seek(0 if whole else max(0, size - RCLONE_OUT_MAX))
+        text = out.read().decode("utf-8", "replace")
+    return rc, scrub(text + (("\n" + why) if why else ""), keys)
+
+
+def wait_rclone(p, timeout, stdin, watch_free, reserve):
+    """(return code, why it was stopped, if it was) of a run of run_rclone's, once it has ended or been stopped."""
+    import signal
     if stdin is not None:
         try:
             p.stdin.write(stdin.encode())
@@ -3279,13 +3799,7 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
             except OSError:
                 pass
             p.wait()
-    try:
-        with open(outp, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - RCLONE_OUT_MAX))
-            text = f.read().decode("utf-8", "replace")
-    except OSError:
-        text = ""
-    return rc, scrub(text + (("\n" + why) if why else ""), keys)
+    return rc, why
 
 
 def free_bytes_path(path):
@@ -3461,7 +3975,7 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
     """The descriptor of the folder rootfd/parts..., every component opened without following links. With
     create, a missing one is made (0755), given the quarantine attribute when asked; with stage (a folder on the
     same filesystem that no VM sees), it's made and marked there first and then renamed into place, so it never
-    appears without the attribute. None when a component is missing (without create), a link, or not a folder."""
+    appears without the attribute. None when a component is missing (without create) or can't be made (the folder is locked, say), a link, or not a folder."""
     fd = os.dup(rootfd)
     try:
         for c in parts:
@@ -3480,8 +3994,12 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
                             ensure_quarantine_fd(tfd)
                         rename_excl(stage, tmp, fd, c)
                         nfd, tfd = tfd, None
-                    except FileExistsError:
+                    except OSError as e:                # (one there by now, or a folder that nothing can be made in)
                         os.rmdir(tmp, dir_fd=stage)
+                        if isinstance(e, PermissionError):
+                            return None
+                        if not isinstance(e, FileExistsError):
+                            raise
                     finally:
                         if tfd is not None:
                             os.close(tfd)
@@ -3490,6 +4008,8 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
                         os.mkdir(c, 0o755, dir_fd=fd)
                     except FileExistsError:
                         pass
+                    except PermissionError:
+                        return None
                 if nfd is None:
                     try:
                         nfd = os.open(c, DIR_NOFOLLOW, dir_fd=fd)
@@ -3579,8 +4099,9 @@ class Exchange:
         """Copy the file at rel from side src (it must still be want) to side dst (whose entry must still be
         expect, None for none). A file bound for the shared copy is made in its staging folder (no VM sees it),
         given the quarantine attribute through the descriptor this process holds, and only then renamed into
-        the shared copy in one step. Returns the new file's signature on dst, or None when it was left for the
-        next exchange (something changed meanwhile, or the place is taken by a folder or a link)."""
+        the shared copy in one step. Returns the new file's signature on dst, or None when it's left for the next
+        exchange (something changed meanwhile, it can't be read, the place is taken by a folder or a link, or what's
+        there, or its folder, is locked or can't be written to)."""
         parts = rel.split("/")
         name = parts[-1]
         sdir = _dir_at(self.root[src], parts[:-1])
@@ -3601,10 +4122,7 @@ class Exchange:
                 return None
             ddir = _dir_at(self.root[dst], parts[:-1], create=True, quarantine=to_vm,
                            stage=self.stage if to_vm else None, prefix=self.prefix)
-            if ddir is None:
-                self.skipped.append(rel)
-                return None
-            if _lstat_sig(ddir, name) != (list(expect) if expect else None):
+            if ddir is None or _lstat_sig(ddir, name) != (list(expect) if expect else None) or self.held(ddir, name):
                 return None
             tdir = self.stage if to_vm else ddir
             tmp = self.prefix + uuid.uuid4().hex[:12]
@@ -3625,8 +4143,7 @@ class Exchange:
                         return None
                     os.rename(tmp, name, src_dir_fd=tdir, dst_dir_fd=ddir)
             except OSError as e:
-                if e.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTEMPTY, errno.ENOTDIR):
-                    self.skipped.append(rel)
+                if e.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTEMPTY, errno.ENOTDIR, errno.EPERM, errno.EACCES):
                     return None
                 raise
             tmp = None
@@ -3642,8 +4159,40 @@ class Exchange:
                 if fd is not None:
                     os.close(fd)
 
+    def held(self, dfd, name):
+        """Whether what's called name in the open folder dfd, or the folder, shows that nothing can be put there (stays_put)."""
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except OSError:
+            st = None
+        return bool(stays_put(st, dfd))
+
+    def carry(self, src, dst, rel, want, expect):
+        """copy(), noted for both sides. A file that's left for the next exchange is named, unless it's gone by now."""
+        new = self.copy(src, dst, rel, want, expect)
+        if new:
+            self.base[src][rel], self.base[dst][rel] = want, new
+        elif not self.gone(src, rel):
+            self.skipped.append(rel)
+
+    def gone(self, side, rel):
+        """Whether there's really no file at rel on side any more, for one that the scan didn't find. A scan passes over what's
+        being replaced while it reads (a program in the VM swaps a folder for another), so what it didn't find isn't deleted yet."""
+        parts = rel.split("/")
+        fd = os.dup(self.root[side])
+        try:
+            for c in parts[:-1]:
+                nfd = os.open(c, DIR_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = nfd
+            return (_lstat_sig(fd, parts[-1]) or ["other"])[0] == "other"
+        except OSError as e:
+            return e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)      # no such folder; any other can't be told
+        finally:
+            os.close(fd)
+
     def delete(self, side, rel, want):
-        """Remove the file at rel on side, if it's still want. True when it's gone."""
+        """Remove the file at rel on side, if it's still want. True when it's gone; not when it, or its folder, is locked."""
         parts = rel.split("/")
         d = _dir_at(self.root[side], parts[:-1])
         if d is None:
@@ -3658,6 +4207,8 @@ class Exchange:
                 os.unlink(parts[-1], dir_fd=d)
             except FileNotFoundError:
                 return True
+            except PermissionError:
+                return False
             self.deleted[side] += 1
             return True
         finally:
@@ -3665,7 +4216,7 @@ class Exchange:
 
     def set_aside(self, side, rel, want, taken):
         """Rename the file at rel on side to NAME.conflictN.EXT (a name neither copy has). Returns the new
-        relative path, or None."""
+        relative path, or None (it changed, or it or its folder is locked)."""
         parts = rel.split("/")
         stem, ext = os.path.splitext(parts[-1])
         d = _dir_at(self.root[side], parts[:-1])
@@ -3683,6 +4234,8 @@ class Exchange:
                     rename_excl(d, parts[-1], d, new)
                 except FileExistsError:
                     continue
+                except PermissionError:
+                    return None
                 return newrel
             return None
         finally:
@@ -3704,13 +4257,119 @@ class Exchange:
             finally:
                 os.close(d)
 
+    def rename(self, side, folder, old, new):
+        """Give the file or folder called old in folder on side the name new. Whether that could be done."""
+        d = _dir_at(self.root[side], folder.split("/") if folder else [])
+        if d is None:
+            return False
+        try:
+            rename_excl(d, old, d, new)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(d)
+
+    def one_name(self, side, a, b):
+        """Whether the disk that side is on takes the paths a and b for one: both lead to the same file or folder there."""
+        found = []
+        for *folder, name in (a.split("/"), b.split("/")):
+            d = _dir_at(self.root[side], folder)
+            if d is None:
+                return False
+            try:
+                found.append(os.stat(name, dir_fd=d, follow_symlinks=False))
+            except OSError:
+                return False
+            finally:
+                os.close(d)
+        return os.path.samestat(*found)
+
+    def respell(self, files, dirs):
+        """Give each name one spelling on both sides. Names that differ only in capitals, or in how an accent is encoded, are
+        one name to most of a Mac's disks (fold), so a file or a folder that the two sides spell differently was renamed on
+        one: the side that still has the name of the last exchange gets the new one (the sync copy's, when neither has it).
+        Taken as they are, a rename would be a new file that the old one is in the way of, and a deleted one. Where the disks
+        of both sides keep the two apart, they're two names like any others.
+        Returns the names to leave alone in this exchange: a file whose rename couldn't be made (it's locked, or its folder
+        is), and all that's in a folder like that. The record keeps the names it has for them: they tell which side renamed
+        them, and the next exchange tries again."""
+        lone = {1: {}, 2: {}}
+        for k, other in ((1, 2), (2, 1)):
+            for rel in {*files[k], *dirs[k]} - {*files[other], *dirs[other]}:
+                lone[k].setdefault(fold(rel), []).append(rel)
+        pairs = sorted(((rels[0], lone[2][f][0]) for f, rels in lone[1].items() if len(rels) == len(lone[2].get(f, ())) == 1),
+                       key=lambda p: p[0].count("/"))                 # (a folder before what's in it)
+        had, now_ = set(), {1: {}, 2: {}}       # the last exchange's names by folder; {path as scanned: as it's spelled now}
+        stuck = set()                           # what couldn't be renamed (folded)
+        for rel in {*self.base[1], *self.base[2]} if pairs else ():
+            while rel:
+                rel, name = os.path.split(rel)
+                had.add((fold(rel), name))
+
+        def now_at(k, rel):
+            if rel and rel not in now_[k]:
+                folder, name = os.path.split(rel)
+                return os.path.join(now_at(k, folder), name)
+            return now_[k].get(rel, "")
+        for one, two in pairs:
+            rel = {1: one, 2: two}
+            name = {k: os.path.basename(r) for k, r in rel.items()}
+            at = now_at(1, os.path.dirname(one))
+            if name[1] == name[2] or (one in dirs[1]) != (two in dirs[2]) or at != now_at(2, os.path.dirname(two)):
+                continue                        # (the last: they're in a folder that wasn't renamed)
+            is_one = {k: self.one_name(k, *(os.path.join(at, n) for n in name.values())) for k in (1, 2)}
+            if not any(is_one.values()):
+                continue
+            folder = fold(at)
+            accent = unicodedata.normalize("NFD", name[1]) == unicodedata.normalize("NFD", name[2])
+            new = 1 if not accent and (folder, name[2]) in had and (folder, name[1]) not in had else 2
+            old = 3 - new
+            # (Where both encodings of an accent lead to the file it stays as it is: some disks keep only one.)
+            if not (accent and is_one[old]) and not self.rename(old, at, name[old], name[new]):
+                stuck.add(fold(one))
+                continue
+            now_[old][rel[old]] = os.path.join(at, name[new])
+        given = {}                              # {a file as scanned: its name from now on}
+        for k in (1, 2) if pairs else ():
+            given.update({rel: now_at(k, rel) for rel in files[k]})
+            files[k] = {given[rel]: sig for rel, sig in files[k].items()}
+            dirs[k] = {now_at(k, rel) for rel in dirs[k]}
+        left = set()
+        for rel in {*files[1], *files[2], *self.base[1], *self.base[2]} if stuck else ():
+            up = fold(rel)
+            while up and up not in stuck:
+                up = os.path.dirname(up)
+            if up:
+                left.add(rel)
+        in_vm = {fold(rel) for rel in left if rel in files[1]}         # (each file is named once: as the VM has it, if it does)
+        self.skipped += sorted(rel for rel in left if rel in files[1] or rel in files[2] and fold(rel) not in in_vm)
+        # The record goes on under the new name that a file got here, or has on both sides already (each renamed it, or an
+        # exchange that did ended before its record was written). One that a side renamed and the other deleted is new, as it
+        # would be under any other name, so the record forgets it.
+        earlier = {*self.base[1], *self.base[2]} - {*files[1], *files[2]} - left
+        here = {k: {fold(rel): rel for rel in files[k]} for k in (1, 2)} if earlier else {}
+        for rel in earlier:
+            now = {k: given.get(rel) or here[k].get(fold(rel)) for k in (1, 2)}
+            new = now[1] or now[2]
+            if not new or rel not in given and not any(self.one_name(k, rel, new) for k in (1, 2)):
+                continue                        # no such file any more, by any spelling
+            if any(not now[k] and not self.gone(k, rel) for k in (1, 2)):
+                continue                        # there after all: the next exchange sees what it is now
+            for b in self.base.values():
+                sig = b.pop(rel, None)
+                if sig and now[1] == now[2]:
+                    b.setdefault(new, sig)
+        return left
+
     def run(self):
         f1, d1 = stage_scan(self.root[1], self.deadline)
         f2, d2 = stage_scan(self.root[2], self.deadline, cleanup=self.cleanup)
         self.scanned = True
         scan, dirs = {1: f1, 2: f2}, {1: d1, 2: d2}
+        left = self.respell(scan, dirs)
         B = self.base
-        taken = set(f1) | set(f2) | set(B[1]) | set(B[2])
+        taken = (set(scan[1]) | set(scan[2]) | set(B[1]) | set(B[2])) - left
         emptied = {1: set(), 2: set()}
         for rel in sorted(taken, key=lambda r: (r.count("/"), r)):
             if time.monotonic() > self.deadline:
@@ -3719,6 +4378,9 @@ class Exchange:
             b = {1: B[1].get(rel), 2: B[2].get(rel)}
             c = {k: (list(s[k]) if s[k] else None) != (list(b[k]) if b[k] else None) for k in (1, 2)}
             if not c[1] and not c[2]:
+                continue
+            if any(b[k] and s[k] is None and not self.gone(k, rel) for k in (1, 2)):
+                self.skipped.append(rel)               # there after all: the next exchange sees what it is now
                 continue
             if c[1] and c[2]:
                 if s[1] is None and s[2] is None:
@@ -3730,7 +4392,8 @@ class Exchange:
                     # checked descriptor. The same: recorded as in step. Different: a conflict (below; both kept).
                     h1, h2 = self.digest(1, rel, s[1]), self.digest(2, rel, s[2])
                     if h1 is None or h2 is None:
-                        continue                       # one changed meanwhile: the next exchange sees it
+                        self.skipped.append(rel)       # one changed meanwhile, or can't be read
+                        continue
                     if h1 == h2:
                         B[1][rel], B[2][rel] = s[1], s[2]
                         continue
@@ -3744,9 +4407,7 @@ class Exchange:
                     taken.add(newrel)
                     self.conflicts.append(rel)
                     B[lose].pop(rel, None)
-                    new = self.copy(win, lose, rel, s[win], None)
-                    if new:
-                        B[win][rel], B[lose][rel] = s[win], new
+                    self.carry(win, lose, rel, s[win], None)
                     continue
                 src = 2 if s[1] is None else 1            # changed on one side, deleted on the other: the change
             else:
@@ -3757,10 +4418,10 @@ class Exchange:
                     B[1].pop(rel, None)
                     B[2].pop(rel, None)
                     emptied[dst].add(rel.rsplit("/", 1)[0] if "/" in rel else "")
+                else:
+                    self.skipped.append(rel)
             else:
-                new = self.copy(src, dst, rel, s[src], s[dst])
-                if new:
-                    B[src][rel], B[dst][rel] = s[src], new
+                self.carry(src, dst, rel, s[src], s[dst])
         for side in (1, 2):
             parents = set()
             for p in emptied[side]:
@@ -3900,6 +4561,12 @@ def remove_stage(rec):
     p = stage_folder(rec)
     try:
         fd = walk_dir(p)
+    except FileNotFoundError:
+        try:
+            look_away(p, rec)
+        except Away:
+            print(f"  ! {esc(p)}, where its syncs put files together, stays there too: its drive doesn't seem to be connected")
+        return
     except OSError:
         return
     try:
@@ -3966,6 +4633,49 @@ def folder_empty(path):
         return False
 
 
+PC_CASE_SENSITIVE = 11                # <unistd.h>: the disk keeps a.txt and A.txt apart
+
+
+def one_name_twice(names, disk):
+    """The first two of names (files in a bucket, with their folders) that the disk at path disk takes for one, or None."""
+    try:
+        apart = os.pathconf(disk, PC_CASE_SENSITIVE) == 1
+    except OSError:
+        apart = False
+    seen = {}
+    for name in names:
+        while name:
+            key = unicodedata.normalize("NFD", name) if apart else fold(name)
+            if key in seen:
+                if seen[key] != name:
+                    return seen[key], name
+                break                      # (a folder: those above it were looked at with it)
+            seen[key] = name
+            name = os.path.dirname(name)
+    return None
+
+
+def nothing_recorded(bisync):
+    """Whether rclone has no record of a sync in this folder (its .lst listings), or only that of one that found no file on
+    either side. It refuses to go on from that one too, so the sync after it is a first one again."""
+    for f in os.listdir(bisync):
+        if f.endswith(".lst"):
+            with open(os.path.join(bisync, f), errors="replace") as fh:
+                lines = fh.read(4096).splitlines()        # a comment, then a line for each file
+            if not lines or not all(ln.startswith("#") for ln in lines):
+                return False
+    return True
+
+
+def resync_keeps(rec):
+    """What becomes of the older of two different copies in a resync, in words. rclone can put the bucket's aside only for a
+    volume with a prefix (--backup-dir2: a folder in the bucket, outside of what's synced)."""
+    if (rec.get("s3") or {}).get("prefix"):
+        return "the older one goes to the backup folders"
+    return ("an older one on the Mac goes to the backup folder; an older one in the bucket is lost, unless versioning is on there: "
+            f"metacomputer volume test {rec['name']} says whether it is")
+
+
 def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resync=False, sandbox=True, users_check=None):
     """One sync of an S3 volume, serialized per volume: exchange (shared copy -> sync copy), rclone bisync
     (sync copy <-> bucket), exchange again (sync copy -> shared copy). Never raises; returns {"ok", "summary",
@@ -3975,23 +4685,22 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
     - Free space is claimed on each disk written to (space_claims); rclone's transfers are capped to its claim,
       and it's stopped if the disk falls below the reserve anyway.
     - A resync (which picks one side where both changed) runs only when asked for (resync=True), never on its
-      own, and the first sync of a copy that already holds files counts as one.
+      own, and the first sync of a copy that already holds files counts as one, unless the bucket is empty.
     - Backups (older versions rclone replaced) are pruned to S3_BACKUP_MAX_GB before and after.
     - users_check (a manual sync's): called under the sync lock and the reservation, before each exchange with the
       shared copy; HoldersUnknown from it stops the sync there, before that exchange writes anything ("refused")."""
     name, b = rec["name"], rec.get("s3") or {}
     d = s3_dir(name)
-    os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
     out = {"ok": False, "at": now(), "reason": reason, "conflicts": [], "resynced": False, "forced": False}
-    lockf = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    root1 = root2 = stage1 = None
+    turn = root1 = root2 = stage1 = None
     try:
-        fcntl.flock(lockf, fcntl.LOCK_EX)
         keys = None
-        base = read_json(stage_base_path(name)) or {}
-        if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
-            base = {}                     # unreadable: every file counts as changed on both sides (kept, not lost)
         try:
+            turn = take_turn(rec)
+            os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
+            base = read_json(stage_base_path(name)) or {}
+            if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
+                base = {}                 # unreadable: every file counts as changed on both sides (kept, not lost)
             path = rec.get("path", "")
             copy_item = {"kind": "s3", "name": name, "path": path, "rw": False, "exclusive": False,
                          "lock": lock_key("s3copy", path)}
@@ -4022,34 +4731,47 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                             done.append(1)
                     rclone = rclone or rclone_bin()
                     keys = s3_keys(name, security)
-                    first = not any(f.endswith(".lst") for f in os.listdir(os.path.join(d, "bisync")))
-                    if first and not resync and not folder_empty(sync):
-                        raise StorageError(f"the local copy already holds files, and a first sync would pick one side "
-                                           f"wherever both have a file (the older copy goes to the backup folders). When "
-                                           f"you're ready: metacomputer volume sync {name} --resync")
+                    first = nothing_recorded(os.path.join(d, "bisync"))
                     cap = max(left[2], 0)
                     if cap <= 0:
                         raise StorageError("no free space left in this sync's claim for rclone; not syncing")
+                    leave_out = ["--exclude", ".DS_Store", "--exclude", "._*", "--exclude", "*.link-removed.txt",
+                                 "--exclude", ".metacomputer-*", "--exclude", "*" + PARTIAL]
                     base_args = ["bisync", sync, s3_remote(b), "--workdir", os.path.join(d, "bisync"),
                                  "--conflict-resolve", "newer", "--conflict-loser", "num", "--conflict-suffix", "conflict",
                                  "--suffix-keep-extension", "--resilient", "--recover", "--max-lock", "2m",
                                  "--backup-dir1", os.path.join(d, "backup"), "--max-transfer", f"{cap}B",
-                                 "--partial-suffix", PARTIAL, "--exclude", ".DS_Store", "--exclude", "._*",
-                                 "--exclude", "*.link-removed.txt", "--exclude", ".metacomputer-*",
-                                 "--exclude", "*" + PARTIAL, "-v"]
+                                 "--partial-suffix", PARTIAL, "--fix-case",    # (else a rename by case in the bucket stops it)
+                                 *leave_out, "-v"]
                     extra = []
                     if first or resync:
                         extra = ["--resync", "--resync-mode", "newer"]
                         if b.get("prefix"):
                             extra += ["--backup-dir2", f"{REMOTE}:{b['bucket']}/{b['prefix']}.metacomputer-backup"]
-                        out["resynced"] = True
                     free_before = free_bytes_path(sync)
                     run = lambda args: run_rclone(args, b, keys, rclone, state=d, sandbox=sandbox,  # noqa: E731
                                                   watch_free=sync)
-                    rc, text = run(base_args + extra + (["--force"] if force else []))
-                    if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
-                        rc, text = run(base_args + extra + ["--force"])
-                        out["forced"] = True
+                    # A bucket can hold two names that are one to a Mac's disk. rclone would write one of the files over the
+                    # other in the sync copy, and then in the bucket, so the bucket's names are looked at first. (The slash:
+                    # a folder, which rclone needn't find out first, and says why when the store can't be reached.)
+                    rc, text = run_rclone(["lsf", "-R", "--files-only", *leave_out, s3_remote(b) + "/"], b, keys, rclone,
+                                          state=d, sandbox=sandbox, whole=True)
+                    listed = rc == 0                   # (if not, text holds names of files, not only what rclone says)
+                    if listed:
+                        twice = one_name_twice(text.split("\n"), sync)
+                        if twice:
+                            raise StorageError(f"the bucket has two names that this Mac's disk takes for one, {twice[0]} and "
+                                               f"{twice[1]}, and one would be written over the other. Rename or move one of them "
+                                               f"in the bucket, then: metacomputer volume sync {name}")
+                        if first and not resync and text.strip("\n") and not folder_empty(sync):
+                            raise StorageError(f"the local copy already holds files, and a first sync keeps only the newer one "
+                                               f"wherever both sides have a different file ({resync_keeps(rec)}). When you're "
+                                               f"ready: metacomputer volume sync {name} --resync")
+                        out["resynced"] = bool(extra)
+                        rc, text = run(base_args + extra + (["--force"] if force else []))
+                        if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
+                            rc, text = run(base_args + extra + ["--force"])
+                            out["forced"] = True
                     used = max(0, free_before - free_bytes_path(sync))
                     left[2] -= used
                     if shared_disk:
@@ -4060,7 +4782,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                         os.write(log, f"--- {out['at']} {reason} (exit {rc})\n{text[-200000:]}\n".encode())
                     finally:
                         os.close(log)
-                    out["conflicts"] = conflicts_in(text)
+                    out["conflicts"] = conflicts_in(text) if listed else []
                     out["ok"] = rc == 0
                     if rc == 0:
                         out["summary"] = ("first sync with" if first else "synced with") \
@@ -4070,27 +4792,32 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                                or "stopped" in l]
                         out["error"] = (why or text.strip().splitlines()[-1:] or ["rclone failed"])[-1][:300]
                         hint = ""
-                        if "--resync" in text and "must run" in text.lower():
-                            hint = (f"; rclone needs a resync, which picks one side wherever both changed: run "
-                                    f"metacomputer volume sync {name} --resync when you're ready (older copies go to "
-                                    "the backup folders; with bucket versioning on, nothing is lost)")
-                        elif "all files were changed" in text:
+                        if listed and "--resync" in text and "must run" in text.lower():
+                            hint = (f"; rclone needs a resync, which keeps only the newer one wherever both sides have a "
+                                    f"different file ({resync_keeps(rec)}). When you're ready: metacomputer volume sync "
+                                    f"{name} --resync")
+                        elif listed and "all files were changed" in text:
                             hint = f"; if every file really changed, metacomputer volume sync {name} --force"
                         out["summary"] = f"sync failed ({out['error']})" + hint
                     # Whatever rclone managed (all of it, part, nothing) reaches the shared copy the same way.
                     if users_check:
                         users_check()
+                    back = Exchange({1: root1, 2: root2}, base, left, time.monotonic() + EXCHANGE_MAX, stage1, session)
                     try:
-                        after = Exchange({1: root1, 2: root2}, base, left, time.monotonic() + EXCHANGE_MAX,
-                                         stage1, session).run()
+                        after = back.run()
                     finally:
                         atomic_json(stage_base_path(name), base)
                     out["after"] = after
                     out["quarantined"] = after["to_vm"]
                     out["conflicts"] += [c for c in out["before"]["conflicts"] + after["conflicts"]
                                          if c not in out["conflicts"]]
+                    # (Also what only the first exchange left: it's in the sync copy by now, but the bucket hasn't got it.)
+                    skipped = list(dict.fromkeys(ex.skipped + back.skipped))
+                    out["skipped"] = skipped[:20]
                     if out["ok"] and out["conflicts"]:
                         out["summary"] += f"; {len(out['conflicts'])} conflict(s): both copies kept"
+                    if out["ok"] and skipped:
+                        out["summary"] += f"; {len(skipped)} file(s) not synced"
         except (StorageError, ProtectionFailure) as e:
             out["ok"] = False
             out["error"] = str(e)
@@ -4100,10 +4827,17 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             out["ok"] = False
             out["error"] = f"{e.strerror or e}"
             out["summary"] = f"not synced: {out['error']}"
-        prune_backups(os.path.join(d, "backup"), backup_budget())
+        if turn is not None:              # (without it, another sync or the volume's delete may be at work there)
+            try:
+                prune_backups(os.path.join(d, "backup"), backup_budget())
+            except OSError:
+                pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
-            atomic_json(os.path.join(d, "last-sync.json"), out)
-        except OSError:
+            # (without its turn, only while the volume is still this one, and can't be deleted: see take_turn)
+            with nullcontext() if turn is not None else GlobalLock():
+                if (turn is not None or same_volume(rec)) and os.path.isdir(d):
+                    atomic_json(os.path.join(d, "last-sync.json"), out)
+        except (OSError, HoldersUnknown):
             pass
         if out["conflicts"]:
             emit("task", "s3_conflict", f"S3 volume '{name}': {len(out['conflicts'])} file(s) changed on both sides; both "
@@ -4125,8 +4859,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
         for fd in (root1, root2, stage1):
             if fd is not None:
                 os.close(fd)
-        fcntl.flock(lockf, fcntl.LOCK_UN)
-        os.close(lockf)
+        if turn is not None:
+            fcntl.flock(turn, fcntl.LOCK_UN)
+            os.close(turn)
 
 
 def conflicts_in(text):
@@ -4174,6 +4909,11 @@ def create_s3(a):
     prefix = (a.prefix or "").strip("/")
     if prefix and (not PREFIX_RE.match(prefix) or ".." in prefix.split("/")):
         raise StorageError("--prefix: folder names of letters, digits, . _ - separated by /")
+    kept = s3_dir(a.name)
+    if os.path.lexists(kept):
+        raise StorageError(f"{kept} is still there, the private folder of an earlier volume '{a.name}'. A new one by that name would "
+                           "go by what's in it, and could delete files that were never in it. Its backup folder has the older "
+                           "versions that the syncs kept: take out what you want, move the folder away, then run this again")
     d, create = destination("volumes", a.dir, "copy")
     dfd = None
     leaf = a.name + ".noindex"
@@ -4370,6 +5110,9 @@ def cmd_volume_sync(a):
     print(("  ✓ " if r["ok"] else "  ! ") + esc(r["summary"]))
     for c in r["conflicts"][:20]:
         print(f"    conflict: {esc(c)} (both copies kept)")
+    for c in r.get("skipped", []):
+        print(f"    not synced: {esc(c)} (it's being changed or can't be read, it or its folder is locked or can't be written to, or "
+              "something else has its name on the other side; the next sync tries again)")
     return 0 if r["ok"] else 1
 
 
@@ -4383,7 +5126,7 @@ def cmd_volume_sync(a):
 # outside the folder is replaced by a note; a FIFO, socket or device is removed; set-id bits go.
 # What was there before the VM booted is left alone (that was the Mac's).
 QUARANTINE = "com.apple.quarantine"
-QUAR_OK = re.compile(rb"^0081;[0-9a-f]{8};metacomputer;$")
+QUAR_OK = re.compile(rb"^0081;[0-9a-f]{8};metacomputer;\Z")
 XATTR_NOFOLLOW = 0x0001
 WATCH_EVERY = 2.0
 
@@ -4741,15 +5484,15 @@ def _snapshot_limited(root, limit):
     return out
 
 
-def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None):
+def protect_fd(rootfd, rootcanon, prev, ours, stats, deadline=None, last=False):
     """One pass over a read-write folder, every action relative to a folder descriptor opened without
     following links, so a folder the VM swaps for a link mid-pass leads nowhere. Entries unchanged since the
     VM booted are left alone; everything else gets the quarantine attribute, verified through its own
     descriptor on every pass (so one the VM strips right after it was set is put back next time); links out
     of the folder become notes; FIFOs, sockets and devices go; set-id bits go. An entry that vanished or became
-    another since it was listed is left out, for the next pass. Returns (picture, links, special); raises
-    ProtectionFailure when the pass can't cover the folder."""
-    if free_bytes_at(rootfd) < reserve_bytes():
+    another since it was listed is left out, for the next pass. last: the VM is gone, and can't fill the disk any more.
+    Returns (picture, links, special); raises ProtectionFailure when the pass can't cover the folder."""
+    if not last and free_bytes_at(rootfd) < reserve_bytes():
         raise ProtectionFailure(f"the Mac's disk has less than {reserve_bytes() >> 30} GB free (IMPORT_MIN_FREE_GB); "
                                 "a read-write folder could fill it")
     cur, links, special = {}, [], []
@@ -4906,12 +5649,22 @@ def fail_closed(reason, vm_pid, vm_start, stats, folders, origin="watcher"):
             pass
 
 
+def vm_gone(vm_pid, vm_start):
+    """The VM's process is certainly gone: there's no VM left to stop, nor to protect a folder from."""
+    import procinfo
+    return procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+
+
+NO_PROGRESS = "the watcher showed no progress"
+
+
 def supervise(rfd, vm_pid, vm_start, root_fds):
     """The watcher's supervisor: a child process forked before the watcher's first pass, apart from it. It
     stops the VM from the Mac when the watcher ends without saying it finished (killed, crashed), shows no
     progress for STALL_MAX seconds (stuck in a pass), or when a read-write folder's disk drops below the
     reserve (checked every SUPERVISE_EVERY seconds, whatever the scans are doing). Returns the reason it
-    stopped the VM, or None."""
+    stopped the VM (or is to), or None. Once the VM is gone, only a watcher that's stuck is a reason: one that ended
+    early left its last pass to be made late (check_late)."""
     import select
     last, done, reserve, stall = time.monotonic(), None, reserve_bytes(), stall_limit()
     while True:
@@ -4920,6 +5673,8 @@ def supervise(rfd, vm_pid, vm_start, root_fds):
             data = os.read(rfd, 4096)
             if not data:
                 if done is None:
+                    if vm_gone(vm_pid, vm_start):
+                        return None
                     stop_vm(vm_pid, vm_start)
                     return "the watcher ended without finishing"
                 if done == "F":
@@ -4937,11 +5692,11 @@ def supervise(rfd, vm_pid, vm_start, root_fds):
                 free = free_bytes_at(fd)
             except OSError:
                 continue
-            if free < reserve:
+            if free < reserve and not vm_gone(vm_pid, vm_start):
                 return (f"the Mac's disk has less than {reserve >> 30} GB free (IMPORT_MIN_FREE_GB); a read-write "
                         "folder could fill it")
         if time.monotonic() - last > stall:
-            return f"the watcher showed no progress for {stall:.0f} s"
+            return f"{NO_PROGRESS} for {stall:.0f} s"
 
 
 def start_supervisor(vm_pid, vm_start, root_fds, folders, stats):
@@ -4956,7 +5711,14 @@ def start_supervisor(vm_pid, vm_start, root_fds, folders, stats):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)     # it ends when the watcher's pipe closes
             why = supervise(r, vm_pid, vm_start, root_fds)
             if why:
-                fail_closed(why, vm_pid, vm_start, read_json(watch_stats_path()) or stats, folders, origin="watcher")
+                last = dict(read_json(watch_stats_path()) or stats, stuck=why.startswith(NO_PROGRESS))
+                if last["stuck"] and vm_gone(vm_pid, vm_start):    # (any other reason came up while the VM ran)
+                    try:
+                        atomic_json(watch_stats_path(), last, mode=0o644)
+                    except OSError:
+                        pass
+                else:
+                    fail_closed(why, vm_pid, vm_start, last, folders, origin="watcher")
                 try:
                     os.kill(watcher, signal.SIGKILL)      # stuck, or about to fail the same way: it's reported
                 except OSError:
@@ -5013,13 +5775,16 @@ def cmd_watch(a):
         print("metacomputer: the folder watcher can't tell which process the VM is (its run process, pid "
               f"{vm_pid or 'unknown'}, has ended or can't be looked up), so it isn't watching", file=sys.stderr, flush=True)
         return 1
+    # Told to end (a kill, a cleanup), it goes on: the VM can still write. It ends when the VM's process has (watch_loop). A
+    # handler that does nothing, not SIG_IGN, which the programs it starts would inherit.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: None)
+    stop = {"now": False}                       # set once the VM is gone: the syncs' thread ends with it
     with open(watcher_pid_path(), "w") as f:
         f.write(str(os.getpid()))
-    stop = {"now": False}
-    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
-    signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
     known, ours, roots = {}, {}, {}
-    stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}}
+    # finished (each folder's, and all of them): the last pass, after the VM's end, went over it (late_folders).
+    stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}, "finished": False}
     names = [it["name"] for it in folders]
     rc = 1
     try:
@@ -5028,15 +5793,19 @@ def cmd_watch(a):
             snap = read_json(snap_path(it["name"])) or {}
             known[it["name"]] = {k: tuple(v) for k, v in snap.items()}
             ours[it["name"]] = set()
-            stats["folders"][it["name"]] = {"path": it["path"], "quarantined": 0, "restored": 0, "links_removed": 0,
-                                            "special_removed": 0, "errors": 0, "last_scan": None}
+            stats["folders"][it["name"]] = no_counts(it)
         if folders:
             stats["supervisor"] = start_supervisor(vm_pid, vm_start, [fd for fd, _ in roots.values()], names, stats)
+        atomic_json(watch_stats_path(), stats, mode=0o644)
         rc = watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs)
         finish_supervisor(b"Q")
     except BaseException as e:  # noqa: BLE001 - protection that can't run stops the VM, first
         reason = str(e) if isinstance(e, ProtectionFailure) else f"the watcher failed: {type(e).__name__}: {e}"
-        if folders:
+        if vm_gone(vm_pid, vm_start):
+            if folders:
+                print("metacomputer: the VM has ended, and the last pass over what it wrote didn't get through "
+                      f"({esc(reason)}): stop checks it late", file=sys.stderr, flush=True)
+        elif folders:
             fail_closed(reason, vm_pid, vm_start, stats, names)
         else:
             sync_ended(syncs, getattr(e, "strerror", None) or type(e).__name__)
@@ -5049,7 +5818,8 @@ def cmd_watch(a):
             except OSError:
                 pass
         try:
-            os.unlink(watcher_pid_path())
+            if watcher_pid() == os.getpid():        # (another run's watcher may have put its own there)
+                os.unlink(watcher_pid_path())
         except OSError:
             pass
     return rc
@@ -5066,8 +5836,35 @@ def cmd_kill_vm(a):
     return 0
 
 
+def no_counts(it):
+    """What the watcher counts for a folder, before its first pass."""
+    return {"path": it["path"], "quarantined": 0, "restored": 0, "links_removed": 0, "special_removed": 0, "errors": 0,
+            "last_scan": None}
+
+
+def report_pass(it, links, special, restored):
+    """The events of one pass over a read-write folder."""
+    if links:
+        emit("security", "symlink_neutralized",
+             f"The VM made {len(links)} link(s) leading out of the shared folder '{it['name']}'; removed",
+             data={"volume": it["name"], "folder": it["path"],
+                   "links": [{"path": r, "target": t} for r, t in links[:10]]}, origin="watcher")
+    if special:
+        emit("security", "special_file_removed",
+             f"The VM made {len(special)} FIFO(s), socket(s) or device(s) in the shared folder '{it['name']}'; removed",
+             data={"volume": it["name"], "folder": it["path"], "paths": special[:10]}, origin="watcher")
+    if restored > 0:
+        emit("security", "quarantine_restored",
+             f"The VM removed or changed the quarantine attribute on {restored} item(s) in the shared folder "
+             f"'{it['name']}'; put back", data={"volume": it["name"], "folder": it["path"]}, origin="watcher")
+
+
 def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs=()):
-    import procinfo
+    """Pass after pass over the folders until the VM's process is certainly gone (one that can't be told about may be
+    running, and its folder is protected), then a last one."""
+    def ended():
+        stop["now"] = stop["now"] or vm_gone(vm_pid, vm_start)
+        return stop["now"]
     last_write = 0
     if syncs:
         import threading
@@ -5088,31 +5885,21 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
     while True:
         t0 = time.monotonic()
         deadline = t0 + pass_limit()
-        # The VM's process is certainly gone: one that can't be told about may be running, and its folder is protected.
-        final = stop["now"] or procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+        final = ended()
         for it in folders:
             fs = stats["folders"][it["name"]]
             before = dict(fs)
             rootfd, rootcanon = roots[it["name"]]
             known[it["name"]], links, special = protect_fd(rootfd, rootcanon, known[it["name"]], ours[it["name"]], fs,
-                                                           deadline)
+                                                           deadline, last=final)
             fs["last_scan"] = now()
-            if links:
-                emit("security", "symlink_neutralized",
-                     f"The VM made {len(links)} link(s) leading out of the shared folder '{it['name']}'; removed",
-                     data={"volume": it["name"], "folder": it["path"],
-                           "links": [{"path": r, "target": t} for r, t in links[:10]]}, origin="watcher")
-            if special:
-                emit("security", "special_file_removed",
-                     f"The VM made {len(special)} FIFO(s), socket(s) or device(s) in the shared folder '{it['name']}'; removed",
-                     data={"volume": it["name"], "folder": it["path"], "paths": special[:10]}, origin="watcher")
-            if fs["restored"] > before["restored"]:
-                emit("security", "quarantine_restored",
-                     f"The VM removed or changed the quarantine attribute on {fs['restored'] - before['restored']} "
-                     f"item(s) in the shared folder '{it['name']}'; put back", data={"volume": it["name"],
-                                                                                      "folder": it["path"]},
-                     origin="watcher")
+            if final:
+                fs["finished"] = True
+                atomic_json(watch_stats_path(), stats, mode=0o644)      # (this one is done, whatever the next one does)
+            report_pass(it, links, special, fs["restored"] - before["restored"])
         elapsed = time.monotonic() - t0
+        if final:
+            stats["finished"] = True
         if final or time.monotonic() - last_write > 5:
             stats["interval_s"] = round(max(WATCH_EVERY, 5 * elapsed), 2)
             atomic_json(watch_stats_path(), stats, mode=0o644)
@@ -5120,22 +5907,44 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
         if final:
             return 0
         end = time.monotonic() + max(WATCH_EVERY, 5 * elapsed)
-        while time.monotonic() < end and not stop["now"]:
+        while time.monotonic() < end and not ended():
             beat()
             time.sleep(0.2)
 
 
-def watcher_alive():
+def watcher_pid():
     try:
-        pid = int(open(watcher_pid_path()).read().strip())
+        with open(watcher_pid_path()) as f:
+            return int(f.read().strip())
     except (OSError, ValueError):
         return 0
-    return pid if "storage.py watch" in command_of(pid) else 0
+
+
+def began(pid):
+    """When a process started, in seconds; 0 when there's none, or it can't be told."""
+    try:
+        return float(proc_start(pid))
+    except ValueError:
+        return 0.0
+
+
+def watcher_alive():
+    """The pid of this computer's watcher, 0 when it isn't running. A process that started after that pid was written down
+    is another one, with the pid of a watcher that's gone: another computer's watcher, even."""
+    pid = watcher_pid()
+    try:
+        written = os.stat(watcher_pid_path()).st_mtime
+    except OSError:
+        return 0
+    return pid if "storage.py watch" in command_of(pid) and began(pid) <= written + 5 else 0
 
 
 def watcher_start():
-    if watcher_alive():
-        return watcher_alive()
+    """This run's watcher, started unless it's there: one that started before the VM's process did watches the run before,
+    and ends with it."""
+    pid = watcher_alive()
+    if pid and began(pid) >= began(lume_pid()):
+        return pid
     log = os.path.join(os.environ.get("MCOMP_LOG_DIR") or os.path.join(LAB, "logs"), "storage-watcher.log")
     import handoff_gate
     with open(log, "a") as out:
@@ -5152,8 +5961,9 @@ def watcher_start():
     return p.pid if p.poll() is None else 0
 
 
-def watcher_stop(timeout=30):
-    """Stop the watcher after its last pass (the VM is off by now); returns its final stats."""
+def watcher_stop():
+    """Wait for the watcher's last pass, the VM being off (while it runs, the watcher goes on); returns its final stats. It
+    may be in the middle of a pass when the VM ends, so that's as long as two may take; past that it's stuck, and killed."""
     pid = watcher_alive()
     if pid:
         import signal
@@ -5161,12 +5971,147 @@ def watcher_stop(timeout=30):
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-        end = time.time() + timeout
-        while time.time() < end and watcher_alive() == pid:
+        t0, said = time.monotonic(), False
+        while time.monotonic() < t0 + 2 * pass_limit() + 30 and watcher_alive() == pid:
+            if not said and time.monotonic() > t0 + 5:
+                said = True
+                print("  waiting for the folder watcher's last pass over what the VM wrote (minutes, for a large folder)",
+                      file=sys.stderr, flush=True)
             time.sleep(0.2)
         if watcher_alive() == pid:
-            os.kill(pid, signal.SIGKILL)
-    return read_json(watch_stats_path())
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            st = read_json(watch_stats_path())
+            return dict(st if isinstance(st, dict) else {}, stuck=True)     # (also one that got stuck before its first word)
+    st = read_json(watch_stats_path())
+    return st if isinstance(st, dict) else None
+
+
+def late_folders(st, stats):
+    """The read-write folders of the run st records in which the VM may have written after the watcher's last pass over them
+    (it was killed, got stuck, ran out of time, the Mac restarted). An earlier version's watcher doesn't say."""
+    folders = [it for it in (st or {}).get("items", []) if writable_folder(it)]
+    if stats:
+        if "finished" not in stats and not stats.get("stuck"):
+            return []
+        done = stats.get("folders") or {}
+        return [it for it in folders if not (done.get(it["name"]) or {}).get("finished")]
+    try:                                           # no watcher at all: whether there was a VM (vm_start notes its pid then)
+        ran = os.stat(os.path.join(run_dir(), "lume.pid")).st_mtime >= os.stat(state_files()["plan"]).st_mtime
+    except OSError:
+        ran = False
+    return folders if ran else []
+
+
+UNCHECKED = re.compile(r"storage-unchecked-([a-z0-9][a-z0-9-]*)-[0-9a-f]{8}\.json")
+
+
+def note_unchecked(folders):
+    """Keep, for each folder, what was in it before the run began, until check_late has gone by it: a note of its own that
+    outlives the run's records. One that's there already is older, and stays."""
+    import hashlib
+    for it in folders:
+        which = hashlib.sha256(json.dumps([it["path"], it.get("ident")]).encode()).hexdigest()[:8]
+        p = os.path.join(run_dir(), f"storage-unchecked-{it['name']}-{which}.json")
+        if not os.path.lexists(p):
+            atomic_json(p, {"path": it["path"], "ident": it.get("ident"), "snap": read_json(snap_path(it["name"]))})
+
+
+def check_late(it):
+    """The check that the watcher owed the folder of it (attached now, or just let go of; its lock held), by each note there
+    is of it (note_unchecked). By now the user may have worked in it too, and nothing tells whose is whose. So what's new
+    or changed gets the quarantine attribute, and nothing is deleted, moved or rewritten: a link that leads out, a socket
+    or a FIFO is named. Without what was there before, all of it is new. Raises when the folder can't be gone over."""
+    try:
+        there = sorted(os.listdir(run_dir()))
+    except FileNotFoundError:
+        return
+    for f in there:
+        name = UNCHECKED.fullmatch(f)
+        note = os.path.join(run_dir(), f)
+        rec = read_json(note) if name else None
+        known = isinstance(rec, dict) and isinstance(rec.get("path"), str)
+        if not name or not (fold(rec["path"]) == fold(it["path"]) or rec.get("ident") and rec["ident"] == it.get("ident")
+                            if known else name[1] == it["name"]):
+            continue
+        fd = walk_dir(it["path"])
+        try:
+            if known and rec.get("ident") and by_numbers(rec, os.fstat(fd), drive_of(fd)) is False:
+                print(f"  ! volume '{it['name']}': another folder is at {esc(it['path'])} now. What the VM wrote last in the one that "
+                      f"was there wasn't checked: treat what's new in it like a download. To forget it: rm {shlex.quote(note)}",
+                      file=sys.stderr)
+                continue
+            snap = rec.get("snap") if known else None
+            marked, left = mark_new(fd, {k: tuple(v) for k, v in snap.items()} if isinstance(snap, dict) else {})
+        finally:
+            os.close(fd)
+        os.unlink(note)
+        print(f"  ✓ volume '{it['name']}': the last check of what the VM wrote was made late. {marked} file(s) and folder(s) "
+              + ("new or changed since the VM started" if isinstance(snap, dict) else "in it (what was there before isn't known)")
+              + " are quarantined, your own changes there too", file=sys.stderr)
+        if left:
+            more = f" and {len(left) - 20} more" if len(left) > 20 else ""
+            print(f"  ! volume '{it['name']}': left as they are, since the VM or you may have made them; look at them before you use "
+                  f"them: {', '.join(esc(x) for x in left[:20])}{more}", file=sys.stderr)
+
+
+def mark_new(rootfd, prev):
+    """The quarantine attribute on each file and folder that isn't as prev has it. Returns (how many, what's left as it is, in
+    words: links that lead out, what's neither file nor folder, and what's locked). Modes stay as they are, but for a folder that
+    can't be looked into: it gets its owner's permission back, as in every look at a shared folder (walk_fd)."""
+    marked, left = [0], []
+
+    def mark(fd, mode):
+        v = fget_xattr(fd, QUARANTINE)
+        if v is None or not QUAR_OK.match(v):
+            try:
+                fsetxattr_fd(fd, QUARANTINE, quarantine_value())
+            except PermissionError:                 # (a file that's only to be read has its mode back afterwards)
+                os.fchmod(fd, mode | 0o600)
+                try:
+                    fsetxattr_fd(fd, QUARANTINE, quarantine_value())
+                finally:
+                    os.fchmod(fd, mode)
+        marked[0] += 1
+
+    def visit(dfd, n, r, st):
+        t, mode, new = stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), prev.get(r) != _sig(st)
+        if not new and t != stat.S_IFDIR:
+            return None
+        if t == stat.S_IFLNK:
+            target = _readlink_at(dfd, n, st)
+            if target is not None and link_escapes(r, target):
+                left.append(f"{r} (a link to {target[:200]})")
+            return None
+        if t not in (stat.S_IFREG, stat.S_IFDIR):
+            left.append(f"{r} (a socket, a FIFO or a device)")
+            return None
+        cant = f"{r} (it couldn't be quarantined: it's locked, or not yours)"
+        try:
+            fd = _open_at(dfd, n, st, DIR_NOFOLLOW if t == stat.S_IFDIR else FILE_NOFOLLOW)
+        except PermissionError:
+            left.append(cant)
+            return None
+        if fd is None:
+            return None
+        try:
+            if new:
+                mark(fd, mode)
+        except PermissionError:
+            left.append(cant)
+        except BaseException:
+            os.close(fd)
+            raise
+        if t == stat.S_IFDIR:
+            return fd
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            os.fchmod(fd, mode)                      # (one that couldn't be read was opened with its owner's bits)
+        os.close(fd)
+        return None
+    walk_fd(rootfd, visit)
+    return marked[0], left
 
 
 def watcher_status():
@@ -5345,6 +6290,7 @@ def main(argv):
     p = ref.add_parser("delete")
     p.add_argument("name")
     p.add_argument("--yes", action="store_true")
+    p.add_argument("--keep-image", action="store_true")
     p.set_defaults(fn=cmd_refdisk_delete)
     p = sub.add_parser("prepare")
     p.add_argument("--pid", type=int, required=True)
@@ -5368,9 +6314,10 @@ def main(argv):
     p.add_argument("--grace", type=float, default=10.0)
     p.set_defaults(fn=cmd_kill_vm)
     p = sub.add_parser("checkpoint")
-    p.add_argument("op", choices=["save", "restore", "delete", "list"])
+    p.add_argument("op", choices=["save", "clear", "saved", "restore", "delete", "list"])
     p.add_argument("name")
     p.set_defaults(fn=cmd_checkpoint)
+    sub.add_parser("checkpoints").set_defaults(fn=cmd_checkpoints)
     p = sub.add_parser("status")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_status)

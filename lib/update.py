@@ -15,8 +15,9 @@ After any install (install.sh's last step, so `metacomputer update`, the install
   - a VM whose gateway is an older program is restarted (stop, start): at a terminal it asks first; without one,
     only with --restart (update) and otherwise it says what to run. A VM another session is using, or that you
     have in a handoff, is never stopped: `metacomputer stop` refuses, and that's reported;
-  - when the gateway program changed and a secrets vault exists: `metacomputer secrets bind` again (the vault pins
-    the gateway program; at a terminal it offers to run it);
+  - when a program that a secrets vault's binding pins changed: `metacomputer secrets bind` again, for each computer
+    concerned (at a terminal it offers to run it). For one on this Mac that's the gateway program; for one elsewhere,
+    the program of this checkout that connects to it;
   - a VM built from older guest files: what a rebuild would add (never rebuilt on its own).
 The installed version is kept in ~/.local/share/metacomputer/installed.json. `metacomputer status` shows an update
 that's available, from a check against the repository's tags at most once a day (UPDATE_CHECK=off turns it off). An
@@ -292,9 +293,18 @@ def tty():
 
 
 def ask(t, question, default_yes=True):
-    t.w.write(question + (" [Y/n] " if default_yes else " [y/N] "))
-    t.w.flush()
-    ans = t.r.readline().strip().lower()
+    """Whether they said yes. The end of the input (Ctrl-D, a terminal that's gone) is no answer: a no."""
+    try:
+        t.w.write(question + (" [Y/n] " if default_yes else " [y/N] "))
+        t.w.flush()
+        ans = t.r.readline()
+        if not ans.endswith("\n"):
+            t.w.write("\n")
+            t.w.flush()
+            return False
+    except OSError:
+        return False
+    ans = ans.strip().lower()
     return (ans in ("", "y", "yes")) if default_yes else ans in ("y", "yes")
 
 
@@ -309,8 +319,10 @@ def runinfo(vm=None):
 
 def mc(vm, *args, timeout=600, expect=None):
     """This checkout's command for one VM (main: none named), with no VM inherited from the caller; `expect` (the
-    VM's name and settings file hash as inspected) makes stop and start refuse another VM (expect_guard). A timeout
-    is a result (124), never the end of the whole run, and stops the command's whole process group."""
+    VM's name and settings file hash as inspected) says which VM it's for, so that what acts on the main one isn't
+    refused in an agent session that's on another computer (session_guard), and makes stop and start refuse another VM
+    (expect_guard). A timeout is a result (124), never the end of the whole run, and stops the command's whole
+    process group."""
     env = clean_env()
     if expect:
         env.update(MCOMP_EXPECT_VM=expect.get("vm") or "")
@@ -331,6 +343,19 @@ def mc(vm, *args, timeout=600, expect=None):
                 pass
         return 124, f"didn't finish in {timeout} s"
     return p.returncode, (out or "").strip()
+
+
+WHY_MAX = 300
+
+
+def why(out):
+    """Why a command failed, for one line of the report: the last line it printed in its own name ("metacomputer: ...":
+    what it did so far comes before that one, a refusal's list of ways to go on after it), else its first line. Whole,
+    or cut at its end."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()] or ["it didn't say why"]
+    named = [m[1] for m in (re.match(r"metacomputer(?: [a-z-]+)?: (.+)", x) for x in lines) if m]
+    line = (named[-1] if named else lines[0]).rstrip(".")
+    return line if len(line) <= WHY_MAX else line[:WHY_MAX].rsplit(" ", 1)[0] + " …"
 
 
 # --- the step every install ends with ---------------------------------------------------------------------------
@@ -388,6 +413,19 @@ def code_digest(root=None):
     return h.hexdigest()
 
 
+def tunnel_changed(prev, program):
+    """Whether the program that connects to a computer elsewhere (its _runinfo's "tunnel") isn't as it was at the last
+    install's commit. False too when there's none (plain SSH), when it's no file of this checkout (a provider's own
+    command: it updates on its own) and when that can't be told: the vault says it when it's next used."""
+    root, real, commit = os.path.realpath(LAB), os.path.realpath(program or "/"), str(prev.get("commit"))
+    if not real.startswith(root + os.sep) or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
+        return False
+    try:
+        return bool(git("diff", "--name-only", commit, "--", os.path.relpath(real, root)))
+    except (Refused, OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def after_install(restart="ask", quiet=False):
     """Bring what's running up to this checkout, say what's left, and record what's installed. Never raises."""
     prev = read_json(STAMP) or {}
@@ -402,8 +440,13 @@ def after_install(restart="ask", quiet=False):
     main = runinfo(None)
     vms = [None] + [v for v in (main.get("vms") or []) if isinstance(v, str)]
     gateway_changed = (prev.get("gateway") != now_gw) if prev.get("gateway") else None
-    pending = {k: v for k, v in (prev.get("bind_pending") or {}).items()
-               if isinstance(v, (int, float)) and time.time() - v < BIND_REMIND_S}
+
+    def waiting(key):
+        return {k: v for k, v in (prev.get(key) or {}).items()
+                if isinstance(v, (int, float)) and time.time() - v < BIND_REMIND_S}
+    # The computers whose vault is still to be bound again, by what a binding pins: the gateway, or, for a computer
+    # elsewhere, the program that connects to it. (Earlier versions put all of them in the first when the gateway changed.)
+    pending, pending_elsewhere = waiting("bind_pending"), waiting("bind_pending_elsewhere")
     for vm in vms:
         info = main if vm is None else runinfo(vm)
         label = info.get("vm") or vm or "main"
@@ -421,19 +464,19 @@ def after_install(restart="ask", quiet=False):
             # Only an idle hub is stopped: one with clients is left (it exits by itself after HUB_IDLE with none, and
             # the next call starts it on the new code). A VM restart below stops it after its own owners check.
             # The check and the stop are one command (`hub stop --if-idle`, the hub's own status report): exit 3 = in use.
-            rc, out = mc(vm, "hub", "stop", "--if-idle", timeout=60)
+            rc, out = mc(vm, "hub", "stop", "--if-idle", timeout=60, expect=pin)
             if rc == 0:
                 done.append(f"{label}: hub stopped (it starts again, on the new code, at the next call)")
             elif rc == 3:
                 todo.append(f"{label}: the hub runs older code and is in use ({out.strip().rsplit(': ', 1)[-1][:120]}): "
                             f"it restarts on the new code once it's idle, or run `{cmd} hub stop` then")
             else:
-                todo.append(f"{label}: hub not stopped: {out[-160:]}")
+                todo.append(f"{label}: hub not stopped: {why(out)}; later: {cmd} hub stop")
         if watcher and (watcher.get("started") or 0) + 2 < mtime:
-            rc1, _ = mc(vm, "events", "watcher", "stop", timeout=60)
-            rc2, out = mc(vm, "events", "watcher", "start", timeout=60)
-            (done if rc1 == 0 and rc2 == 0 else todo).append(
-                f"{label}: event watcher " + ("restarted" if rc1 == 0 and rc2 == 0 else f"not restarted: {out[-160:]}"))
+            rc1, out1 = mc(vm, "events", "watcher", "stop", timeout=60)
+            rc2, out2 = mc(vm, "events", "watcher", "start", timeout=60)
+            (done if rc1 == 0 and rc2 == 0 else todo).append(f"{label}: event watcher " + (
+                "restarted" if rc1 == 0 and rc2 == 0 else f"not restarted: {why(out1 if rc1 else out2)}"))
         if old_gw:
             if gateway_changed is None:
                 gateway_changed = True                     # no record of the last install: the running one is older
@@ -445,32 +488,41 @@ def after_install(restart="ask", quiet=False):
                 if rc1 == 0 and rc2 == 0:
                     done.append(f"{label}: VM restarted on the new gateway")
                 else:
-                    todo.append(f"{label}: VM not restarted ({(out1 if rc1 else out2)[-200:]}); later: {cmd} stop && {cmd} start")
+                    todo.append(f"{label}: VM not restarted ({why(out1 if rc1 else out2)}); later: {cmd} stop && {cmd} start")
             else:
                 todo.append(f"{label}: restart the VM to run the new gateway: {cmd} stop && {cmd} start")
         rec = info.get("build") if isinstance(info.get("build"), dict) else None
         want = info.get("guest_digest")
         if info.get("exists") is not False and want and (rec is None or rec.get("guest") != want):
             rebuild.append((label, vm, (rec or {}).get("version")))
-        if info.get("vault_exists") is not False and (gateway_changed or label in pending):
-            pending.setdefault(label, time.time())
-    for label in list(pending):
+        if info.get("elsewhere"):
+            waits, changed = pending_elsewhere, tunnel_changed(prev, info.get("tunnel"))
+            pending.pop(label, None)
+        else:
+            waits, changed = pending, gateway_changed
+            pending_elsewhere.pop(label, None)
+        if info.get("vault_exists") is not False and (changed or label in waits):
+            waits.setdefault(label, time.time())
+    to_bind = [(x, pending, "the gateway program") for x in pending]
+    to_bind += [(x, pending_elsewhere, "the program that connects to it") for x in pending_elsewhere]
+    for label, waits, pinned in to_bind:
         vm = None if label == (main.get("vm") or "main") else label
         cmd = command(vm, main.get("vm")) + " secrets bind"
-        if t is not None and ask(t, f"{label}: the secrets vault pins the gateway program, which changed. Run `{cmd}` now "
+        if t is not None and ask(t, f"{label}: the secrets vault pins {pinned}, which changed. Run `{cmd}` now "
                                     "(it asks you to approve)?"):
             t.close()
             r = subprocess.run([own("bin/metacomputer")] + (["--vm", vm] if vm else []) + ["secrets", "bind"],
-                               env=clean_env())
+                               env=clean_env(MCOMP_EXPECT_VM=label))     # (the VM it's for, as mc's expect names it)
             t = tty()
             if r.returncode == 0:
                 done.append(f"{label}: secrets bind done")
-                pending.pop(label)
+                waits.pop(label)
                 continue
         todo.append(f"{label}: if this VM's logins come from the secrets vault and you haven't since this update, run "
-                    f"`{cmd}` (the vault pins the gateway program, which changed; fills say so until you do)")
+                    f"`{cmd}` (the vault pins {pinned}, which changed; fills say so until you do)")
     new_stamp = {"version": st["version"], "tag": st["tag"], "after": st["after"], "commit": st["commit"],
-                 "checkout": LAB, "gateway": now_gw, "installed_at": time.time(), "bind_pending": pending}
+                 "checkout": LAB, "gateway": now_gw, "installed_at": time.time(), "bind_pending": pending,
+                 "bind_pending_elsewhere": pending_elsewhere}
     # install.sh says which agent steps didn't finish (MCOMP_INSTALL_INCOMPLETE=FLAG,...: the agents' flags): recorded, so the next
     # `metacomputer update` runs install.sh again even when the checkout is already at the release
     incomplete = [x for x in (os.environ.get("MCOMP_INSTALL_INCOMPLETE") or "").split(",") if x in AGENT_STEPS]
@@ -502,7 +554,7 @@ def after_install(restart="ask", quiet=False):
     if t is not None:
         t.close()
     return {"done": done, "todo": todo, "rebuild": [r[0] for r in rebuild], "version": st["version"],
-            "bind_pending": sorted(pending)}
+            "bind_pending": sorted([*pending, *pending_elsewhere])}
 
 
 # --- commands ---------------------------------------------------------------------------------------------------
@@ -666,7 +718,9 @@ def runinfo_json(argv):
                       "gateway_started": gs, "hub": hub, "watcher": proc(watcher), "vault_dir": vault_dir, "kind": kind,
                       "vms": vms, "vault_exists": vault_exists, "guest_digest": guest_digest(values),
                       "build": read_json(os.path.join(run_dir, "vm-build.json")) if run_dir else None,
-                      "exists": os.environ.get("MCOMP_G_EXISTS", "1") == "1"}))
+                      "exists": os.environ.get("MCOMP_G_EXISTS", "1") == "1",
+                      # a computer elsewhere, and the program its vault's binding pins (none over plain SSH)
+                      "elsewhere": os.environ.get("MCOMP_G_ELSEWHERE") == "1", "tunnel": os.environ.get("MCOMP_G_TUNNEL") or None}))
 
 
 def record_build(run_dir, digest=None, status=None):

@@ -961,9 +961,14 @@ own limit is the real backstop. See docs/payments.md.
 
 // MARK: - what the payment rails share (payments/<rail>/vault)
 
-/// Whether an origin is the VM's own loopback (a page served inside the VM, which this Mac can't reach).
+/// Whether an origin is the VM's own loopback (a page served inside the VM, which this Mac can't reach): by its host,
+/// whatever its scheme and port. The system reads an address in more forms than four numbers (127.1, 2130706433), and
+/// takes 0.0.0.0 for the computer it runs on.
 func isLoopbackOrigin(_ origin: String) -> Bool {
-    origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:")
+    let host = String(originAuthority(origin).prefix { $0 != ":" })
+    if host == "localhost" || host.hasSuffix(".localhost") { return true }
+    var a = in_addr()
+    return inet_aton(host, &a) == 1 && [0, 127].contains(UInt32(bigEndian: a.s_addr) >> 24)
 }
 
 /// host[:port] of an origin, as HTTP's @authority.

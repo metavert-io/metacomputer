@@ -26,9 +26,11 @@ opened folder, its flags set before it gets there. When one item fails, the othe
 taken off again by the mounts themselves, not by their paths.
 """
 import ctypes
+import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -44,10 +46,10 @@ VFS_TAG = "com.apple.virtio-fs.automount"
 PROC = "/proc/self"
 MAX_PLAN = 64 * 1024
 ROOTS = ("/volume", "/mnt", "/data", "/srv", "/workspace")
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-LABEL_RE = re.compile(r"^MC[0-9A-F]{12,30}$")
-COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+LABEL_RE = re.compile(r"^MC[0-9A-F]{12,30}\Z")
+COMP_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}\Z")
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOATIME, MS_REMOUNT, MS_BIND = 1, 2, 4, 1024, 32, 4096
 MNT_DETACH, UMOUNT_NOFOLLOW = 2, 8
 AT_FDCWD, OPEN_TREE_CLONE, MOVE_MOUNT_EMPTY_PATHS = -100, 1, 0x44      # (the last: both ends given as descriptors)
@@ -88,6 +90,8 @@ def sys_umount(target, flags):
 
 
 def run(cmd, timeout=600):
+    """timeout=None for what writes to a volume's filesystem (a check, a resize, a new one): on a large volume and a slow
+    drive that can take hours, and killed half way it can leave the filesystem damaged."""
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
 
@@ -385,7 +389,7 @@ def attach_disk(dev, it, pw, done):
             raise Refused(f"{name}: /dev/{dev} isn't blank but has no filesystem blkid recognizes; not formatting it")
         label = ("mc-" + name)[:16]
         r = run(["mkfs.ext4", "-q", "-U", it["uuid"], "-L", label, "-m", "0",
-                 "-E", f"root_owner={pw.pw_uid}:{pw.pw_gid}", path])
+                 "-E", f"root_owner={pw.pw_uid}:{pw.pw_gid}", path], timeout=None)
         if r.returncode != 0:
             raise Refused(f"{name}: mkfs.ext4 failed: {r.stderr.strip()[:300]}")
         formatted = True
@@ -395,15 +399,15 @@ def attach_disk(dev, it, pw, done):
                       f"(UUID {info.get('UUID', '-')}, expected {it['uuid']}); not mounting, not formatting")
     if not formatted:
         if dev_size(dev) - fs_bytes(dev) >= (1 << 20) and it.get("grow", True):
-            r = run(["e2fsck", "-f", "-p", path])
+            r = run(["e2fsck", "-f", "-p", path], timeout=None)
             if r.returncode >= 4:
                 raise Refused(f"{name}: e2fsck found problems it couldn't fix (exit {r.returncode}); not mounting")
-            r = run(["resize2fs", path])
+            r = run(["resize2fs", path], timeout=None)
             if r.returncode != 0:
                 raise Refused(f"{name}: resize2fs failed: {r.stderr.strip()[:300]}")
             grown = True
         else:
-            r = run(["e2fsck", "-p", path])
+            r = run(["e2fsck", "-p", path], timeout=None)
             if r.returncode >= 4:
                 raise Refused(f"{name}: e2fsck found problems it couldn't fix (exit {r.returncode}); not mounting")
     fd = open_mountpoint(it["mount"], pw)
@@ -455,13 +459,26 @@ def vfs_root():
 def host_holds_read_only(sfd):
     """For a read-only share: try, as root and through the raw virtiofs mount (which is read-write
     in this guest), to create a file. The Mac must refuse it; a guest's own read-only bind mount
-    alone wouldn't stop root in the VM."""
+    alone wouldn't stop root in the VM. A read-only file system is that. Apple's virtiofs answers EPERM
+    for a read-only share, to a new file and to fchmod alike. A denial can also come from the
+    folder's own mode instead, on a share whose subfolders can be written: its owner may always
+    set its mode, so the Mac must refuse to set the one it has, too. Any other error (a full
+    disk, say) tells nothing: Refused."""
     probe_name = f".metacomputer-ro-check-{os.getpid()}-{time.time_ns()}"
     try:
         fd = os.open(probe_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=sfd)
-    except OSError:
-        return True
+    except OSError as e:
+        if e.errno == errno.EROFS:
+            return True
+        if e.errno not in (errno.EACCES, errno.EPERM):
+            raise Refused("couldn't check that the Mac holds this folder read-only (making a test file in it: "
+                          f"{os.strerror(e.errno)}); not mounting it")
+        try:
+            os.fchmod(sfd, stat.S_IMODE(os.fstat(sfd).st_mode))
+        except OSError as e2:
+            return e2.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
+        return False
     os.close(fd)
     try:
         os.unlink(probe_name, dir_fd=sfd)
@@ -477,9 +494,12 @@ def attach_folder(vfd, it, pw, done):
     except OSError as e:
         raise Refused(f"{name}: the Mac's shared folder {it['share']!r} isn't in the VM's share ({os.strerror(e.errno)})")
     try:
-        if not it["rw"] and not host_holds_read_only(sfd):
-            raise Refused(f"{name}: the Mac doesn't hold this folder read-only (a test file could be created in it); "
-                          "not mounting it")
+        try:
+            held = it["rw"] or host_holds_read_only(sfd)
+        except Refused as e:
+            raise Refused(f"{name}: {e}")
+        if not held:
+            raise Refused(f"{name}: the Mac doesn't hold this folder read-only (the VM could change it); not mounting it")
 
         def bind(at):       # (a bind mount takes its flags on a remount)
             sys_mount(f"/proc/self/fd/{sfd}", at, None, MS_BIND)

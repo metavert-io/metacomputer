@@ -50,7 +50,11 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   (chosen on the Mac when it was created). A disk with any other filesystem, or ext4
   with another UUID, is refused: never formatted, never mounted.
 - **Mounted** `nodev,nosuid,noatime`, owned by the desktop user. Before each mount
-  the VM runs `e2fsck -p`; a filesystem it can't repair is refused.
+  the VM runs `e2fsck -p`; a filesystem it can't repair is refused. Checking or enlarging
+  a large volume on a slow drive can take hours. Nothing in the VM cuts that off, and the
+  Mac waits 15 minutes and, on top, as long as reading the volumes once at 64 MB/s takes.
+  `start` says when it's still at it: let it finish, because stopped half way it can leave
+  the volume damaged.
 - **One VM at a time.** A lock, held by the VM's own process while it runs, keeps
   another VM (from this checkout or any other on this Mac) from attaching the same
   image; that VM's `start` refuses and names the holder. A lock counts until its process
@@ -88,22 +92,44 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
   files on it (copy out what you need first). All of them, the lock file beside the image
   and the records of them are looked at before anything goes: where one is locked, or the
-  image can't be told to be the volume's, nothing is deleted. With `--keep-image` the image
+  image can't be told to be the volume's, nothing is deleted. Nor is anything while their
+  drive isn't connected: a file that isn't there counts as gone only when its drive is there
+  (its folder, for an item that doesn't name its drive yet). With `--keep-image` the image
   file stays where it is, no longer a volume and no longer protected; it can't be attached
-  again (create a new volume instead).
+  again (create a new volume instead). That's also the way to give up a volume whose drive is
+  gone for good.
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant
-  and takes no space until either copy changes; a copy otherwise).
+  and takes no space until either copy changes; a copy otherwise). When one of them can't be
+  found, or its record can't be read, nothing is saved. Saved again (`--replace`), the new
+  snapshots are made before the old ones go: when one can't be, the checkpoint there is stays
+  as it was. Where they're copies, there has to be room for both.
   `metacomputer restore NAME` then rolls those volumes back with the VM, and says so
   before it asks. Without `--with-volumes`, checkpoints leave volumes alone.
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes
-  their snapshots too. Saving, restoring and deleting a checkpoint each take the
-  checkpoint's lock first, then read its manifest (which nothing else can change now), then
-  hold exactly the volumes it names until every change is made (registry entries
-  included), so they take turns, and no VM can attach a volume meanwhile; a restore checks
-  that each volume is still the one in the checkpoint before it changes anything. A
-  `volume delete` takes the locks of the checkpoints that hold the volume too. Snapshots are copied from the
+  their snapshots first, then the VM's copy, also while the computer runs. When one of them
+  can't go (its drive isn't connected, say), the checkpoint stays. A checkpoint saved without volumes removes the snapshots
+  that are still there under its name. The snapshots change before the VM's copy does, so a delete, or a save over a
+  checkpoint that's there, leaves one that isn't whole when it's stopped in between or the old copy can't be deleted:
+  `checkpoints` says so, and `restore` refuses it until it's saved again or deleted. (To go back to its VM alone, first save
+  the computer as it is under another name, since that copy may be only part of one; then move the checkpoint's list,
+  `~/.local/share/metacomputer/storage/checkpoints/VM/NAME.json`, away and restore it.)
+  What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in `checkpoints` too,
+  and goes with `checkpoint --delete NAME` or the next save by that name.
+  Saving, restoring and deleting a checkpoint each take the
+  checkpoint's lock first, then read its manifest (which nothing else can change now).
+  Saving and restoring then hold exactly the volumes they copy or roll back until every
+  change is made (registry entries included), so they take turns, and no VM can attach a
+  volume meanwhile; a restore checks
+  that each volume is still the one in the checkpoint before it changes anything, and copies
+  every snapshot before one replaces an image: while one can't be copied, no volume is
+  rolled back. A restore that's stopped or killed part way leaves every volume usable, with the
+  files it had or with the checkpoint's: run it again. A
+  `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
+  that's there and can't be read stops each of them, `restore` before it asks, and every
+  `volume delete` (it may name that volume too): it's never taken for a checkpoint without
+  volumes. Snapshots are copied from the
   image's own descriptor (a link in its place is refused), sparse where they aren't clones,
   never past the size that was checked, and only with the free-space reserve left.
 
@@ -124,7 +150,9 @@ and its files stay.
 holds it read-only; the VM's own read-only mount is a second layer. At every start the
 VM's helper, as root and through the raw virtiofs mount (which the VM could remount
 however it liked), tries to create a file in each read-only folder, and refuses to
-mount the folder if the Mac lets it.
+mount the folder if the Mac lets it, or if that fails for a reason that doesn't tell (a
+full disk, an error), naming it. (A VM built before this takes any failure for a yes, until
+`metacomputer build --replace`.)
 
 **Read-write** (`:rw`) is for handing work back and forth. It's an explicit opt-in, and:
 - **One VM at a time.** A lock, like a disk volume's. Between what VMs and running
@@ -182,11 +210,27 @@ mount the folder if the Mac lets it.
   folder already over the limit isn't attached read-write at all. What a program in the VM
   removes or replaces while a pass is under way is no error: the next pass takes what's
   there then. The watcher finishes only once the VM's process has certainly ended; while
-  the Mac can't say, it goes on.
+  the Mac can't say, it goes on. Told to end before that (`kill`, `pkill`), it goes on too.
+  `stop` waits for its last pass, which takes minutes for a very large folder. When it
+  ended without one (it was killed, ran out of time, the Mac restarted), `stop` checks that
+  folder late, or the next `start` that attaches it read-write. By then nothing tells what
+  the VM made there from what you did, so what's new or changed since the VM booted gets
+  the quarantine attribute, yours too, and nothing is deleted, moved or rewritten: links
+  that lead out, sockets, FIFOs and what's locked are named, for you to look at. If what
+  was there before isn't known any more, all of it counts as new. `stop` leaves a folder
+  alone that the watcher got stuck in or that another VM has by now; that's said, and
+  the check waits, through starts without the folder too, for one that attaches it
+  read-write. `start` refuses that while the check can't be made. If another folder is in
+  its place by then, that's named. The check is kept for this computer and this folder:
+  another computer that shares it, or a share of a folder above or below it, doesn't make
+  it.
+  After a crash, `start` waits for its last pass before it looks at what's in the folder,
+  and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
-  twice a second, whatever the scans are doing.
+  twice a second, whatever the scans are doing. Once the VM has ended, none of that is
+  reported as a failure of its protection.
 
 What the VM can do through virtiofs, measured on macOS 27 with Apple's virtiofs
 (Lume 0.7.2): read and write files (they're owned by your Mac account), create links
@@ -277,8 +321,20 @@ again, and its first sync brings the bucket's files back.
   - a change on one side goes to the other; a file changed on both since the last
     exchange keeps both (the newer under its name, the other as `NAME.conflictN.EXT`),
     unless the two have the same contents (compared by SHA-256: the same size and time
-    isn't taken as proof); a deletion goes across unless the other side changed the file. Empty folders aren't
-    carried, as with rclone's bisync (buckets have no folders).
+    isn't taken as proof); a deletion goes across unless the other side changed the file,
+    and only once the file has been looked for again: one that a program was just swapping
+    for another (or a folder with it) when the sync read the copy stays, and the next sync
+    takes what's there then. Empty folders aren't
+    carried, as with rclone's bisync (buckets have no folders);
+  - names that differ only in capitals (or in how an accent is encoded) are one name to a
+    Mac's disk, unless it's a case-sensitive one: a file or folder renamed that way, in the
+    VM or in the bucket, is renamed on the other side in the same sync. With both copies on
+    disks that keep two such names apart, each is a file of its own. What can't go across (a
+    file that's being written just then or can't be read, one whose name something else has on
+    the other side, or a file or folder that can't be changed, renamed or deleted there
+    because it's locked, or the folder it's in is) is left as it is, a folder with all that's
+    in it, and the rest is synced. A new locked file goes across like any other; its copy
+    isn't locked. A sync says how many files that is, `volume sync` names them (up to twenty), and the next sync tries again.
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
   an older one on the Mac going to the backup folder below), every `S3_SYNC_INTERVAL`
@@ -319,14 +375,22 @@ again, and its first sync brings the bucket's files back.
   `--force`, and for a larger one the sync fails with an error event and
   `volume sync NAME --force` after you've checked. A failed sync never drops a write: the
   files stay where they are until the next sync succeeds (`task.s3_sync_failed` says so).
+- **Two names that are one on a Mac.** A bucket can hold `README.txt` beside `readme.txt`,
+  or a folder `Docs` beside `docs`; a Mac's disk takes the two for one name, and rclone
+  would write one file over the other, here and then in the bucket. So a sync lists the
+  bucket's names first and, when two of them are one here, stops before rclone changes
+  anything and says which two: rename or move one of them in the bucket, then sync again.
 - **Resyncs only when you ask.** A resync (rclone's `--resync`) doesn't rename conflicts:
   wherever both sides have a different file it keeps the newer one. So it's never run on
   its own: when rclone says one is needed, the sync fails with an event and the command to
   run (`volume sync NAME --resync`), and the first sync of a local copy that already holds
-  files waits for the same command (the first sync of an empty one is just a download).
+  files waits for the same command, unless the bucket is empty (with files on one side only,
+  a first sync just copies them). A sync that finds no file on either side leaves nothing to
+  go by, so the one after it is a first sync again.
   A resync keeps the Mac's older copies in the backup folder and, when the volume has a
-  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it; with bucket
-  versioning on, nothing is lost either way.
+  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it. Without a
+  prefix, an older copy in the bucket is lost, unless versioning is on there (`volume test`
+  says whether it is): the message that asks for a resync says which of the two it is.
 - **Keys** go into the macOS login Keychain (service `metacomputer-s3:NAME`, accounts
   `access_key_id` and `secret_access_key`) through `volume keys`, which runs macOS's own
   `security add-generic-password ... -w` prompt in your terminal: a key is never a
@@ -335,8 +399,16 @@ again, and its first sync brings the bucket's files back.
   only, as an rclone remote defined by environment variables (`RCLONE_CONFIG_MCS3_*`),
   with nothing else of yours in that environment and an empty `rclone.conf`. They never
   go in arguments, rclone.conf, logs, events or the VM, and rclone's output is scrubbed of
-  them before it's logged (`storage/s3/NAME/rclone.log`). `volume delete` removes them
+  them before it's logged (`storage/s3/NAME/rclone.log`): until then it's only in a file
+  without a name, one for each run, that's gone when the run ends. `volume delete` removes them
   from the Keychain (the bucket and the local copy stay).
+- **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
+  volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the
+  backups). The bucket and the local copy stay. It asks first, and says how many older
+  versions of files are in the backups: they may be nowhere else. When that folder can't be deleted, or only in
+  part, the volume stays too and the command says so: run it again. What the syncs go by goes
+  first, so one that comes in between takes no missing file for a deleted one. A new S3 volume
+  isn't made while the private folder of an earlier one by that name is still there.
 - **rclone** is pinned by version and SHA-256 in `config/defaults.env` and downloaded on
   first use by `scripts/fetch-artifacts.sh rclone`, like the build's other artifacts:
   rclone's `SHA256SUMS` must be signed by rclone's release key (fingerprint pinned; only
@@ -355,7 +427,7 @@ again, and its first sync brings the bucket's files back.
 ```bash
 metacomputer refdisk create NAME --from FOLDER [--dir PATH]
 metacomputer refdisk list [--json]
-metacomputer refdisk delete NAME [--yes]
+metacomputer refdisk delete NAME [--yes] [--keep-image]
 ```
 
 `create` packs a copy of the folder into a hybrid UDF and ISO 9660 image. Every file
@@ -372,7 +444,9 @@ anything else that goes into the VM ([below](#what-may-not-go-into-the-vm)).
 It's read-only at the hypervisor: the first reference disk is attached with
 `lume run --mount`, the others as USB storage, both read-only, and the VM mounts them
 read-only, `nodev,nosuid`. So any number of VMs can attach the same one at once, and
-none can change it. To update one, delete it and create it again.
+none can change it. To update one, delete it and create it again. While the drive its image
+is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the reference
+disk and leaves the image file.
 
 ## Attaching: VOLUMES and REFDISKS
 
@@ -502,7 +576,8 @@ metacomputer vm create other --storage external              # or make a new VM 
   reset, a checkpoint) are clones, as before, on an APFS drive.
 - **An interrupted move.** Ctrl-C, a `TERM` or a closed terminal (`HUP`) before the setting is written deletes the
   copies made so far, as a failure does, and exits with the signal's code (128 plus its number); after it, the move
-  stands (the VM is kept in `LOC`) and running it again deletes the originals left. A move whose process was killed
+  stands (the VM is kept in `LOC`) and running it again deletes the originals left. While the setting is being written,
+  the signal waits until it's known which of the two it is. A move whose process was killed
   outright leaves copies in `LOC` with the setting not written: the next `vm move` to `LOC` finds them, checks each
   against its original (the same MAC address, the same machine identifier and the same disk size: a copy that differs
   in any of them refuses the move, as a name in two locations always has) and asks which, changing nothing until told:
@@ -537,14 +612,22 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
   and Public themselves (a folder inside Documents is allowed), or any parent of them;
 - anything in `~/Library` (iCloud Drive is `~/Library/Mobile Documents`, other cloud
   drives `~/Library/CloudStorage`), in a dot-folder of your home (`.ssh`, `.aws`,
-  `.config`, ...) or in `SSH_DIR`;
+  `.config`, ...);
+- the folders each computer of this checkout keeps its SSH keys, its vault, its event
+  spool, its logs and its running state in (`SSH_DIR`, `VAULT_DIR`, `EVENTS_SPOOL`,
+  `LOG_DIR`, `RUN_DIR`), wherever its settings put them. When a settings file in `config/`
+  can't be read, no folder is shared until it's fixed. A computer whose settings file is
+  somewhere else counts only while `MCOMP_CONFIG` names it, so keep its folders out of what
+  you share yourself;
 - this metacomputer checkout, Lume's VMs (`~/.lume` and every storage location the runner
   lists, the one any VM's `VM_STORAGE` names among them: a VM's disks, baseline and
   checkpoints are there; when they can't be read, or one isn't absolute, has `..` in it
   or can't be read, no folder is shared), `STORAGE_DIR`
   itself and the storage registry;
 - the folder holding any disk volume's or reference disk's image (a VM writing there
-  could swap an image or a checkpoint snapshot for a link), and so any parent of it;
+  could swap an image or a checkpoint snapshot for a link), and so any parent of it. When a
+  volume's or reference disk's record can't be read, no folder is shared and no disk
+  volume or reference disk is made until it's fixed or moved away; the message names the file;
 - an S3 volume's staging folder (`.NAME.mcstage.noindex`, beside its local copy), and so
   the folder holding both. Cleanup there removes only what metacomputer made: temporary names
   carry the sync's own session prefix, recorded before any is used, and only those, after an
@@ -566,7 +649,9 @@ before (no Mac metadata or extended attributes; files owned by the desktop user)
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,
   `name (2).ext` and so on (folders as `name (1)`). `--overwrite` replaces the
-  existing file or folder instead.
+  existing file or folder instead: what was there is deleted only once the new one is in
+  its place, so a copy that fails leaves it as it was. If part of it can't be deleted then,
+  `put` says where that is.
 
 It prints each item's final path in the VM, and how many files were verified.
 
@@ -656,8 +741,9 @@ What isn't offered:
   (`RUN_DIR/storage-snap-NAME.json`, through descriptors), and the watcher starts from
   that, with the VM's process. Every folder attachment takes a record (read-write ones
   exclusive, read-only ones shared), so later starts can refuse the overlaps above.
-- `checkpoint --with-volumes`, `restore`, `checkpoint --delete`, `volume resize` and
-  `volume delete` hold each disk volume they work on (and a checkpoint its own lock) through
+- `checkpoint --with-volumes`, `restore`, `volume resize` and
+  `volume delete` hold each disk volume they work on (and a checkpoint its own lock, all that
+  `checkpoint --delete` needs) through
   the same locks, from before they check it until every change is made, registry entries
   included, so no VM can attach it in between (and they're refused while a VM holds it). An
   S3 sync holds its shared copy the same way. The rules between records are symmetric and

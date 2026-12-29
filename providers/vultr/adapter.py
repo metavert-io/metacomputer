@@ -26,7 +26,7 @@ Billed by the hour up to the monthly price; a stopped instance is billed in full
 charges."""
 import re
 
-from cloud.adapter import AdapterError, NotSupported
+from cloud.adapter import AdapterError, LeftAlone, NotSupported
 from cloud.vps import API, OP, Capacity, ProviderError, VPS, fw_name, fw_owner
 
 from .manifest import ENV_KEY, MANIFEST, REGIONS, SIZES  # noqa: F401  (its manifest: providers/vultr/manifest.py)
@@ -112,7 +112,7 @@ class VultrAPI(API):
         if d is None:
             return None
         if not INSTANCE.fullmatch(d["instance"].get("label") or ""):
-            raise AdapterError("that instance isn't labelled as metacomputer labels its own; metacomputer leaves it alone")
+            raise LeftAlone("that instance isn't labelled as metacomputer labels its own; metacomputer leaves it alone")
         return d["instance"]
 
     def instance(self, iid):
@@ -165,23 +165,22 @@ class VultrAPI(API):
                  "instances": g.get("instance_count")}
                 for g in self._groups() if fw_owner(g.get("description"))[0]]
 
-    def nsg(self, name):
-        for g in self._groups():
-            if fw_owner(g.get("description"))[0] == name:
-                return g["id"]
-        return None
-
     def nsg_owner(self, fw):
         """(computer, operation prefix) the firewall group with this id is described as, or None when it's gone."""
         d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
         return None if d is None else fw_owner((d.get("firewall_group") or {}).get("description"))
 
-    def nsgs_of_op(self, name, op):
-        return [g["id"] for g in self._groups() if fw_owner(g.get("description")) == (name, op[:12])]
+    def instance_nsgs(self, iid, known=()):
+        """The firewall group linked to the instance now (Vultr links one at most). None: the instance is gone."""
+        i = self._get(iid)
+        return None if i is None else [g for g in (i.get("firewall_group_id"),) if g]
 
-    def keys_of_op(self, name, op):
+    def nsgs_of_op(self, name, *ops):
+        return [g["id"] for g in self._groups() if fw_owner(g.get("description")) in [(name, op[:12]) for op in ops]]
+
+    def keys_of_op(self, name, *ops):
         return [k["id"] for k in self._all("/ssh-keys", "ssh_keys")
-                if (k.get("name") or "") == f"metacomputer-{name}-{op[:12]}"]
+                if (k.get("name") or "") in [f"metacomputer-{name}-{op[:12]}" for op in ops]]
 
     def make_nsg(self, name, egress, op, on_made=None):
         """A new firewall group of this operation's (never one found by name), its id to on_made as soon as the
@@ -211,7 +210,7 @@ class VultrAPI(API):
     def nsg_names(self):
         return [g["computer"] for g in self.firewalls()]
 
-    def _delete_group(self, fw):
+    def _delete_firewall(self, fw):
         def gone():
             try:
                 self.call("DELETE", f"/firewalls/{fw}", missing_ok=True)
@@ -221,19 +220,6 @@ class VultrAPI(API):
                     raise
                 return False            # still linked to an instance being deleted: a few tries
         self.wait(gone, 120, "deleting the firewall group (still linked)", step=5)
-
-    def delete_nsg(self, name):
-        gone = [g["id"] for g in self._groups() if fw_owner(g.get("description"))[0] == name]
-        for fw in gone:
-            self._delete_group(fw)
-        return bool(gone)
-
-    def delete_nsg_by_id(self, fw, name):
-        d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
-        if d is None or fw_owner(d["firewall_group"].get("description"))[0] != name:
-            return False
-        self._delete_group(fw)
-        return True
 
     # the first-boot key
     @staticmethod
@@ -258,14 +244,6 @@ class VultrAPI(API):
         self.call("DELETE", f"/ssh-keys/{kid}", missing_ok=True)
         return True
 
-    def delete_keys(self, name):
-        pat, n = self._key_of(name), 0
-        for k in self._all("/ssh-keys", "ssh_keys"):
-            if pat.fullmatch(k.get("name") or ""):
-                self.call("DELETE", f"/ssh-keys/{k['id']}", missing_ok=True)
-                n += 1
-        return n
-
 
 class Vultr(VPS):
     """Instances metacomputer makes at Vultr."""
@@ -279,6 +257,7 @@ class Vultr(VPS):
     SOFT_STOP = "guest"          # no shutdown call: metacomputer stop asks the guest over SSH first
     SEES_GUEST_POWEROFF = False  # found live: a guest that powered off stays "running"; and start restarts a running one
     STOP_WAIT_S = 120            # how long stop waits for Vultr's state to say stopped (it didn't, live) before saying so
+    GROUPS_IN_CONSOLE = "Network > Firewall, described as metacomputer-NAME.OPERATION"
     thing = "instance"
 
     @staticmethod

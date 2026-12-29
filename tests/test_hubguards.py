@@ -98,7 +98,8 @@ def call_of(name, args=None, acting=True, **kw):
 # steps (key_guard.*) came later, each right after the coordinate guard's at its point (and its count of acting calls
 # right before the coordinate guard's); the corpus was recorded again with them at their default (KEY_GUARD=note). The
 # replay guard's (replay.*) came later still: its gate first of the guards a read of the window satisfies (before the
-# coordinate guard's), its marker last at the send, its settling after the bot check's marks (REPLAY_GUARD=on).
+# coordinate guard's), its marker last at the send, its settling after the bot check's marks (REPLAY_GUARD=on). The look
+# at the owner's sitting (controller.sitting) is made again right before each send: one can begin while the guards run.
 ORDER = {
     "CALL": ["controller.sitting", "hub.normalise", "bounded.ended", "controller.status_reads", "hub.connect",
              "runtime_ids.untag", "controller.one_controller", "hub.session"],
@@ -106,8 +107,8 @@ ORDER = {
                "chrome_guard.check", "devices.foreground", "human_pacing.pace_call", "tracing.record_call",
                "key_guard.acted", "coordinate.acted"],
     "EVERY": ["site_secrets.screens", "coordinate.ask_layout", "key_guard.ask_record", "hidden_marks.prepare"],
-    "SEND": ["controller.one_controller_again", "devices.renew", "replay.inflight"],
-    "SEND_READ": ["runtime_ids.stale"],
+    "SEND": ["controller.sitting", "controller.one_controller_again", "devices.renew", "replay.inflight"],
+    "SEND_READ": ["controller.sitting", "runtime_ids.stale"],
     "MESSAGE": ["cards.mask", "site_secrets.mask"],
     # human_checks.look, first, only reads (the bot check's look at a read before a step reshapes it): the corpus is the
     # same byte for byte, recorded again or not.
@@ -172,7 +173,7 @@ def order_checks():
     hub = Stand(coord_on=True, bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, foreground_only=False, replay_mode="off",
                 pacing_on=False, bounded_mode=False, act_seq=0, coord_guard=lambda *a: ("coordinate's", {"code": "c"}),
                 bot_target=lambda *a: (7, "recaptcha"), chrome_guard=lambda *a: ("chrome's", None),
-                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}),
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}), call_parts=lambda n, a: [],
                 trace_call=lambda *a: None)
     out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
     check("ACTING: the coordinate guard's refusal comes before the bot check's and the Chrome guard's",
@@ -272,6 +273,49 @@ def win(wid, pid, app, title=None, z=0):
     return {"window_id": wid, "pid": pid, "app_name": app, "title": title or app, "z_index": z, "is_on_screen": True}
 
 
+def app_name_checks():
+    """A pid whose app the driver doesn't say (it's still starting, or the list didn't come) can't be told, and what was
+    asked for one call is never kept for the next."""
+    rx, chrome = chrome_guard.GUARDED_RE, win(2, 20, "Google-chrome", "Inbox", 2)
+
+    def hub(windows=(), answers=True):
+        h = TargetsHub(list(windows))
+        if not answers:
+            h.ask_up = lambda method, params, timeout=25, force=False: h.asked.append((method, params))
+        return h
+    for what, h in (("lists no window of it yet", hub([win(1, 10, "Mousepad")])), ("gives no answer", hub(answers=False))):
+        first, paced, kept = h.app_verdict({"pid": 20}, None, rx), h.app_verdict({"pid": 20}, None, rx, strict=False), \
+            dict(h.app_of)
+        asked = len(h.asked)
+        h.windows, h.call_seq = [win(1, 10, "Mousepad"), chrome], 2             # the next call: its window is there
+        h.__dict__.pop("ask_up", None)
+        check(f"a pid the driver {what} can't be told (None, \"app\"), for pacing as for the browser guard; one list a "
+              "call, nothing kept: at the next call it's the browser's", first == paced == (None, "app") and not kept
+              and asked == 1 and h.app_verdict({"pid": 20}, None, rx) == (True, None)
+              and h.app_of.get(20) == "Google-chrome", (first, paced, kept, asked, h.app_of))
+    h = hub([win(3, 30, "", "xeyes")])
+    got = h.app_verdict({"pid": 30}, None, rx)
+    h.windows, h.call_seq = [win(3, 30, "Chromium", "x")], 2
+    check("a window with no app name isn't the browser's, and its name counts once it has one",
+          got == (False, None) and h.app_verdict({"pid": 30}, None, rx) == (True, None), (got, h.app_of))
+    h = hub(answers=False)
+    h.learn_apps({"apps": [{"pid": 40, "name": "TextEdit"}]})
+    h.snapshots.update({"s0000000a": (50, 5, "Thunar"), "s0000000b": (60, 6, None)})
+    got = [h.app_verdict(a, None, rx) for a in ({"pid": 40}, {"element_token": "s0000000a:1"}, {"element_token": "s0000000b:1"})]
+    check("an app the hub was told of (a list of apps, a token's own read) needs no window list; a token of a read that "
+          "didn't say can't be told", got == [(False, None), (False, None), (None, "app")] and len(h.asked) == 1,
+          (got, h.asked))
+    h = hub()
+    g = type("G", (chrome_guard.ChromeGuard, TargetsHub), {})()
+    got = [g.chrome_guard(t, a)[0] for t, a in (
+        ("type_text", {"pid": 20, "text": "x"}), ("set_value", {"pid": 20, "value": "x"}),
+        ("run_steps", {"pid": 20, "steps": [{"tool": "press_key", "args": {"key": "a"}}]}),
+        ("run_steps", {"pid": 20, "steps": [{"wait_for": {"text": "x"}}]}), ("get_window_state", {"pid": 20}))]
+    text = chrome_guard.UNKNOWN_TARGET.get("app", ("-",))[0]
+    check("...and the browser guard refuses input there, saying what to do (app_unknown); a wait or a read goes on",
+          got == [text] * 3 + [None, None] and "list_windows" in text and "list_apps" in text, got)
+
+
 def targets_checks():
     print("targets.py: where a call's input goes")
     a = {"target": {"kind": "window", "pid": 7, "window_id": 9}}
@@ -292,6 +336,14 @@ def targets_checks():
     check("learn_apps: pid -> app, window -> pid, and whose tokens a read handed out", h.app_of.get(10) == "Mousepad"
           and h.window_pid.get(1) == 10 and h.snapshots.get("s00000001") == (10, 1, "Mousepad"),
           (h.app_of, h.window_pid, h.snapshots))
+    b = TargetsHub([win(1, 10, "Mousepad"), win(True, 20, "Thunar")])
+    b.learn_apps({"window_id": True, "snapshot_id": "s0000000b", "app_name": "Thunar", "steps": [
+        {"window_id": True, "pid": 20, "snapshot_id": "s0000000c"}]})
+    rec = b.named_record()
+    check("true or false where a window's number should be is no number, never window 1 or 0: whose tokens a read handed out "
+          "isn't known then, and a list with such a window isn't whole", "s0000000b" not in b.snapshots
+          and b.snapshots.get("s0000000c") == (20, None, None) and [w["window_id"] for w in rec.windows] == [1, None]
+          and rec.complete is False, (dict(b.snapshots), rec))
     for i in range(targets.MAX_SNAPSHOTS + 5):
         h.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1, "window_id": 1})
     check("what it learns is capped, oldest out first", len(h.snapshots) == targets.MAX_SNAPSHOTS)
@@ -338,6 +390,7 @@ def targets_checks():
           and len([a for a in h2.asked if a[0] == "tools/call"]) == 1, (verdict, len(lists), h2.asked))
     check("a token whose read the hub never saw can't be told (None, \"token\")",
           h.app_verdict({"element_token": "s0000ffff:3"}, None, rx) == (None, "token"))
+    app_name_checks()
     sw = h.step_windows({"pid": 10, "window_id": 1, "steps": [{"tool": "click", "args": {"x": 1, "y": 1}},
                                                               {"tool": "click", "args": {"pid": 20, "window_id": 2}},
                                                               {"tool": "type_text", "args": {"text": "a"}}]})
@@ -506,6 +559,24 @@ def coordinate_checks():
     coordinate.ask_layout(Stand(coord_on=True), c2)
     check("a screenshot read asks for its layout right before it goes; one without a screenshot doesn't",
           callable(c.pre) and c2.pre is None)
+    class Shots(coordinate.Coordinate, Stand):
+        _remember = staticmethod(targets.Targets._remember)
+
+        def capture_after(self, rec):
+            self.asked.append("list")
+    shots = Shots(layouts=collections.OrderedDict(), zooms=collections.OrderedDict())
+    picture, frame = {"content": [{"type": "image"}]}, {"x": 0, "y": 0, "width": 9, "height": 9}
+    for wid in (True, 1):
+        got = {"window_id": wid, "window_bounds": frame, "screenshot_width": 9, "screenshot_height": 9,
+               "screenshot_frame_valid": True}
+        for tool, sc, args in (("get_window_state", got, {}), ("run_steps", {"observation": {"state": got}}, {}),
+                               ("zoom", {}, {"window_id": wid, "x1": 1, "y1": 1, "x2": 5, "y2": 5})):
+            shots.note_layout(tool, picture, sc, "s", args, {"windows": None})
+            kept = len(shots.layouts) + len(shots.zooms)
+            check(f"a picture ({tool}) of window {json.dumps(wid)} is " + ("one of no window: nothing is kept for window 1"
+                  if wid is True else "kept for window 1"), bool(kept) == (wid is not True), (shots.layouts, shots.zooms))
+            shots.layouts.clear()
+            shots.zooms.clear()
     h = Stand(act_seq=4)
     coordinate.acted(h, call_of("click"))
     check("an acting call that passed every guard makes a window list read before it stale", h.act_seq == 5)
@@ -1072,7 +1143,7 @@ def key_guard_checks():
 def human_checks_checks():
     print("human_checks.py: a human check on screen")
     hub = Stand(bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, bot_target=lambda n, a, m: (7, "recaptcha"),
-                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}))
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}), call_parts=lambda n, a: [])
     out = human_checks.gate(hub, call_of("click", {"window_id": 7}))
     check("an acting call aimed at a marked window is refused (bot_check)", isinstance(out, Refusal)
           and out.structured["code"] == "bot_check" and out.structured["hint"] == human_checks.BOT_CHECK_HINT)
@@ -1197,9 +1268,8 @@ def human_checks_checks():
           "typing at x,y, a batch step or a batch on the desktop) could land on it: refused", all(
               hub.bot_target(n, a, hub.bot_marks) == (7, "recaptcha") for n, a in desk),
           [hub.bot_target(n, a, hub.bot_marks) for n, a in desk])
-    check("…a key with no point, a pointer move and a call aimed at another window aren't",
-          hub.bot_target("press_key", {"scope": "desktop", "key": "Tab"}, hub.bot_marks) is None
-          and hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}, hub.bot_marks) is None
+    check("…a pointer move and a call aimed at another window aren't",
+          hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}, hub.bot_marks) is None
           and hub.bot_target("click", {"window_id": 8, "x": 1, "y": 1}, hub.bot_marks) is None)
     check("drag_specs: each drag of parallel_mouse_drag by its window; one without a window id can't be placed",
           human_checks.drag_specs({"drags": [{"window_id": 7}, {"window_id": True}, "x"]})
@@ -1309,6 +1379,114 @@ def bot_race_checks():
           20 in hub.bot_marks and 30 not in hub.bot_marks, dict(hub.bot_marks))
 
 
+def bot_reach_checks():
+    """What the gate says to one call on a stand-in hub whose window 7 (a browser's, process 50) shows a check, or shows
+    one the person handled; window 8 is another program's."""
+    print("human_checks.py: which calls could reach a window that shows a check, or one whose check the person handled")
+    now = time.time()
+
+    def listed(wid, pid, app, title):
+        return {"pid": pid, "window_id": wid, "app": app, "title": title, "on_screen": True, "z": wid, "order": wid}
+    both = [listed(7, 50, "Google-chrome", "Sign in"), listed(8, 60, "Mousepad", "notes")]
+
+    def hub_with(cleared=False, windows=both):
+        hub = BotHub(listed=windows, listed_at=now)
+        if cleared:
+            hub.bot_cleared[7] = {"kind": "recaptcha", "pid": 50, "at": now, "title": "", "site": None,
+                                  "matches": frozenset(), "mode": "on", "since": now}
+        else:
+            hub.bot_marks[7] = ("recaptcha", 50, now)
+        return hub
+
+    def says(name, args, cleared=False, hub=None):
+        """None when the call goes on, "marked" when it's refused for a window that shows a check, else the reason it's
+        refused on a window whose check the person handled."""
+        out = human_checks.gate(hub or hub_with(cleared), call_of(name, args))
+        return None if out is None else out.structured.get("reason", "marked") if out.structured["code"] == "bot_check" else out
+    at7, at8 = {"pid": 50, "window_id": 7}, {"pid": 60, "window_id": 8}
+    menu = {"path": ["View", "Reload"]}
+    got = [says("invoke_menu", dict(at7, **menu)), says("invoke_menu", dict(at8, **menu)),
+           says("a_later_tool", at7), says("a_later_tool", at8), says("a_later_tool", {}), says("replay_trajectory", {"dir": "/x"})]
+    check("a menu picked in a window that shows a check is refused like any acting call aimed there, a tool the hub doesn't "
+          "know too, and so is a replay (its calls can't be placed); in another window, or naming none, they go on",
+          got == ["marked", None, "marked", None, None, "marked"], got)
+    named = getattr(human_checks, "NOT_LOOKED_AT", ())
+    got = {t: (says(t, at7), says(t, at7, cleared=True)) for t in named + ("get_window_state", "verify_state")}
+    check("...what only shows, moves or closes a window, opens a program, moves the cursor, or reads and attaches the page "
+          "tools goes on there", set(got.values()) == {(None, None)} and set(named) == {
+              "bring_to_front", "set_window_frame", "kill_app", "launch_app", "move_cursor", "page", "browser_prepare"}, got)
+    with open(os.path.join(LAB, "config", "driver-mcp-cache.json"), encoding="utf-8") as f:
+        tools = json.load(f)["tools"]["tools"]
+    passed = [t["name"] for t in tools if "window_id" in t["inputSchema"].get("properties", {})
+              and t["name"] not in controller.READ_ONLY and says(t["name"], at7) != "marked"]
+    check("...and every other tool of the driver's that names a window and isn't a read is refused there, but letting go of a "
+          "held button where it is", sorted(passed) == sorted(
+              set(named) - {"kill_app", "launch_app", "move_cursor"} | {"mouse_button_up"}), passed)
+    got = [says(t, a, cleared=True) for t, a in (("invoke_menu", dict(at7, **menu)), ("replay_trajectory", {"dir": "/x"}),
+                                                 ("a_later_tool", at7), ("a_later_tool", at8))]
+    check("on a window whose check the person handled, a menu goes on (it isn't in the page); a replay and a tool the hub "
+          "doesn't know are refused as unclear", got == [None, "unclear", "unclear", None], got)
+    hub = hub_with()
+    hub.bot_marks.clear()
+    says("invoke_menu", at7, hub=hub)
+    idle = hub.asked
+    hub = hub_with()
+    says("launch_app", {"name": "mousepad"}, hub=hub)
+    check("no window list is asked for when no window is marked, nor for a tool it doesn't look at",
+          idle is None and hub.asked is None, (idle, hub.asked))
+    # Input that names no window lands wherever the focus, the pointer or the held button is.
+    desk = {"kind": "desktop", "display_id": "primary"}
+    loose = (("press_key", {"scope": "desktop", "key": "Return"}), ("type_text", {"target": desk, "text": "x"}),
+             ("hotkey", {"scope": "desktop", "keys": ["ctrl", "a"]}), ("press_key", {"pid": True, "key": "Return"}),
+             ("run_steps", {"steps": [{"tool": "press_key", "args": {"scope": "desktop", "key": "Tab"}}]}),
+             ("run_steps", dict(at8, steps=[{"tool": "press_key", "args": {"target": desk, "key": "Tab"}}])),
+             ("mouse_drag", {"x": 1, "y": 1}), ("mouse_button_up", {"x": 1, "y": 1}), ("mouse_button_down", {"x": 1, "y": 1}))
+    got = [says(t, a) for t, a in loose]
+    check("keys on the desktop (directly, in a batch, or beside another window), a held button moved, or let go at a point, and "
+          "keys that name nothing the hub can place could reach a window that shows a check: refused",
+          got == ["marked"] * len(loose), got)
+    out = human_checks.gate(hub_with(), call_of("press_key", {"scope": "desktop", "key": "Return"}))
+    aimed = human_checks.gate(hub_with(), call_of("press_key", dict(at7, key="Return")))
+    check("...and the refusal says to name the window to work in another one; one for a call aimed at the window doesn't",
+          out is not None and getattr(botcheck, "UNAIMED", "-") in out.text and "window_id" in botcheck.UNAIMED
+          and aimed is not None and botcheck.UNAIMED not in aimed.text, (out and out.text, aimed and aimed.text))
+    got = [says(t, a) for t, a in (("press_key", dict(at8, key="Return")), ("press_key", {"app": "mousepad", "key": "Return"}),
+                                   ("mouse_button_up", at8), ("scroll", {"scope": "desktop", "x": 1, "y": 1}),
+                                   ("run_steps", dict(at8, steps=[{"tool": "press_key", "args": {"key": "Tab"}}])),
+                                   ("run_steps", {"steps": [{"tool": "scroll", "args": {"scope": "desktop"}}]}))]
+    check("...while input that names another window, and scrolling the desktop, go on", got == [None] * 6, got)
+    got = [says(t, a, cleared=True) for t, a in loose]
+    check("on a window whose check the person handled, keys to the focused element go on; a held button moved, or let go at a "
+          "point, with no window named is pixel input", got == [None] * 6 + ["pixels"] * 3, got)
+    # A button that was held when the check came up: letting go of it where it is presses and moves nothing.
+    up = "mouse_button_up"
+    let_go = ((up, {}), (up, at7), (up, {"session": "s1", "window_id": 7}), (up, {"coordinate_frame": "desktop"}),
+              (up, {"scope": "desktop", "x": None}), ("run_steps", {"steps": [{"tool": up, "args": {}}]}),
+              ("run_steps", dict(at7, steps=[{up: {}}], observe={})), ("run_steps", dict(at8, steps=[{up: at7}, {"click": dict(at8, x=1, y=1)}])))
+    got = [[says(t, a, cleared=c) for t, a in let_go] for c in (False, True)]
+    check("a held button can be let go where it is while a window shows a check, or shows one the person handled: with that "
+          "window named or none, on its own or in a batch", got == [[None] * len(let_go)] * 2, got)
+    at_point = ((up, dict(at7, x=1, y=1)), (up, dict(at7, x=0)), (up, {"target": {"kind": "window", "window_id": 7, "x": 1, "y": 1}}),
+                ("run_steps", dict(at7, steps=[{up: {"x": 1, "y": 1}}])), ("run_steps", dict(at7, steps=[{up: {}}, {"click": {"x": 1, "y": 1}}])))
+    got = [[says(t, a, cleared=c) for t, a in at_point] for c in (False, True)]
+    check("...let go at a point, or in a batch that does more there, it's refused as before",
+          got == [["marked"] * len(at_point), ["pixels"] * len(at_point)], got)
+    # A window named by its program or its title, when the driver's window list can't say whose it is.
+    named = [{"app": "chrome"}, {"window": "Verify"}, {"app": "mousepad"}]
+    acts = [("click", dict(at, role="button", name="Send")) for at in named] + [
+        ("run_steps", {"steps": [{"tool": "press_key", "args": dict(at, key="Return")}]}) for at in named]
+
+    def part():
+        hub = hub_with()
+        hub.named_record = lambda: targets.NamedList(1, both, False, now)      # a window skipped, or a title cut short
+        return hub
+    got = {what: [says(t, a, hub=hub()) for t, a in acts] for what, hub in (
+        ("no list", lambda: hub_with(windows=None)), ("part of it", part), ("the whole list", hub_with))}
+    check("a program or a title the window list can't settle (it can't be read, or it isn't whole) could be the window that "
+          "shows a check: refused; with the whole list, only one that matches it is", got == {
+              "no list": ["marked"] * 6, "part of it": ["marked"] * 6, "the whole list": ["marked", None, None] * 2}, got)
+
+
 def chrome_guard_checks():
     print("chrome_guard.py: the Chrome guard")
     check("strictest: guarded over unknown over not guarded", chrome_guard.strictest([(False, None), (None, "token"),
@@ -1325,6 +1503,105 @@ def chrome_guard_checks():
     check("set_value to the browser is refused, and the user hears of it once the client has its answer",
           out.text == chrome_guard.SET_VALUE_REFUSED and not events and out.after and (out.after() or events)
           == ["chrome_input_refused"])
+    # A script says where it works in its own text: a browser's name, or a number or an id the hub knows is its window's.
+    g = type("G", (chrome_guard.ChromeGuard, TargetsHub), {})()
+    g.learn_apps({"windows": [{"pid": 50, "app_name": "Mousepad", "window_id": 41943043, "snapshot_id": "s0000000a"},
+                              {"pid": 77, "app_name": "Google-chrome", "window_id": 58720262, "snapshot_id": "s0000000b"}]})
+    g.snapshots.update({"s0000000c": (77, None, None), "s0000000d": (None, 58720262, None)})
+    aims = {"its name": 'const a = await cua.getApp("Google-chrome")', "its pid": "await cua.getApp({pid: 77})",
+            "its window id": "const a = await cua.getApp({pid: p, windowId: 58720262}); await a.typeText('hi')",
+            "its window id in hex": "await cua.call('press_key', {window_id: 0x3800006, key: 'a'})",
+            "a token of its read": "await cua.call('click', {element_token: 's0000000b:4'})",
+            "a token of a read that named only its pid": "await a.click('s0000000c:4')",
+            "a token of a read that named only its window": "const s = `s0000000d`; await a.click(s + ':4')"}
+    got = {w: g.chrome_guard("run_script", {"script": s})[0] == chrome_guard.SCRIPT_REFUSED for w, s in aims.items()}
+    check("a run_script that names the browser is refused, by its name, its pid, its window id or an element token of it",
+          all(got.values()), got)
+    others = ("const a = await cua.getApp({pid: 50, windowId: 41943043}); await a.click('s0000000a:3'); await cua.sleep(500)",
+              "await cua.sleep(158720262); const id77 = 5872026; return [177, 770, 'xs0000000b', 's0000000b1']", "")
+    got = [g.chrome_guard("run_script", {"script": s})[0] for s in others]
+    check("...one that names another program's window, or only numbers like it, goes on", got == [None] * 3, got)
+    # On some computers window ids are as small as any number in a script.
+    g = type("G", (chrome_guard.ChromeGuard, site_secrets.SiteSecrets, TargetsHub), {})()
+    g.__dict__.update(env={}, up_gen=1, desk_lock=threading.Lock(), listed_apps=collections.OrderedDict(),
+                      window_seen=collections.OrderedDict(), capture=secretmask.CaptureState("t", None, None))
+    rows = [(500, 77, "Google Chrome", "Inbox", None, 1), (70000, 77, "Google Chrome", "News", None, 2), (9, 50, "TextEdit", "Notes", None, 3),
+            (80000, 50, "TextEdit", "Draft", None, 4)]
+
+    def answers(tool, sc):
+        targets.learn(g, hubguards.Result({"tool": tool, "client": None}, {}, {"structuredContent": sc}, None))
+
+    def lists(named, whole=True, keys=0, asked=None):
+        g.remember_listed([r for r in rows if r[0] in named], keys, asked or g.capture.next_seq(), whole=whole, gen=1)
+        answers("list_windows", {"windows": [{"window_id": w, "pid": p, "app_name": a} for w, p, a, *_ in rows if w in named]})
+
+    def refused(scripts):
+        return [g.chrome_guard("run_script", {"script": s})[0] == chrome_guard.SCRIPT_REFUSED for s in scripts]
+    lists((500, 70000, 9))
+    beside = ("const a = await cua.getApp({pid: p, windowId: 500})", 'await cua.call("click", {"window_id":500, x: 1, y: 2})',
+              "const window_id = 500; await cua.call('press_key', {window_id, key})", "args.set('windowId', 0x1F4)", "WINDOW_ID=500",
+              "a['window_id'] = 500", "if (w.windowId === 500) await w.focus()", "await cua.getApp({windowId: '500'})")
+    got = refused(beside)
+    check("a small window id of the browser's counts where the script uses it as one: beside window_id or windowId",
+          got == [True] * len(beside), got)
+    plain = ("await cua.sleep(500)", "for (let i = 0; i < 500; i++) n += 9", "await cua.getApp({pid: 50, windowId: 9}); await cua.sleep(500)",
+             "await a.click({window_id: 9, x: 500, y: 500})", "a.waitFor({text: 'windowId', timeout_ms: 500})", "return 0x1f4 + 0x4d")
+    got = refused(plain)
+    check("...any other small number is only a number", got == [False] * len(plain), got)
+    big = ("const id = 70000; await a.focus(id)", "const a = await cua.getApp({windowId: 70000})")
+    got = [refused(big)]
+    for named, whole in (((500, 9), False), ((500, 9), True), ((500, 70000, 9), True)):
+        lists(named, whole)
+        got.append(refused(big) + refused(beside[:1]))
+    check("...a larger one counts anywhere, until a list of every window no longer has it; a list of some says nothing",
+          got == [[True] * 2, [True] * 3, [False, False, True], [True] * 3], got)
+    # A window opened later can get a closed one's number.
+    new = {"pid": 78, "app_name": "Google Chrome", "window_id": 70000, "title": "News"}
+    shown = {"a launch's answer": lambda: answers("launch_app", {"pid": 78, "windows": [new]}),
+             "one whose windows give no pid": lambda: answers("launch_app", {"pid": 78, "windows": [{"window_id": 70000}]}),
+             "a batch's, without one too": lambda: answers("run_steps", {"steps": [{"tool": "launch_app", "result": {
+                 "pid": 78, "windows": [{"window_id": 70000, "title": "News"}]}}]}),
+             "a read of it": lambda: answers("get_window_state", {**new, "snapshot_id": "s0000000e"}),
+             "a batch's read of it": lambda: answers("run_steps", {"observation": {"state": {"pid": 78, "window_id": 70000}}}),
+             "a list of some windows": lambda: lists((70000,), whole=False),
+             "a list of every window with a key in it": lambda: lists((500, 70000, 9), keys=1),
+             "a list the hub asked for itself": lambda: g.saw_windows({"jsonrpc": "2.0", "id": 1, "result": {
+                 "structuredContent": {"windows": [new]}}})}
+    wrong = []
+    for what, show in shown.items():
+        lists((500, 70000, 9))
+        lists((500, 9))
+        got, before = [refused(big)], g.capture.next_seq()
+        show()
+        got.append(refused(big))
+        lists((500, 9), asked=before)           # (what it lists is from before the window was seen again, or may be)
+        got.append(refused(big))
+        lists((500, 9))
+        if got + [refused(big)] != [[False] * 2, [True] * 2, [True] * 2, [False] * 2]:
+            wrong.append((what, got, refused(big)))
+    check("...or until an answer shows a window with that number again: " + ", ".join(shown) + "; only a list asked for after that "
+          "can say it closed", not wrong, wrong)
+    answers("launch_app", {"pid": 50, "windows": [{"pid": 50, "app_name": "TextEdit", "window_id": 70000}]})
+    check("...and another program's window with that number is that program's", refused(big) == [False] * 2)
+    # A launch says its pid and its program once, for all its windows.
+    chrome, editor = "Google Chrome", "TextEdit"
+    turns = {"an editor's before, the browser's now": (80000, lambda p: {"pid": p, "name": chrome, "windows": [
+                 {"window_id": 80000, "title": "New"}]}, [True, chrome_guard.SET_VALUE_REFUSED]),
+             "the browser's before, an editor's now": (70000, lambda p: {"pid": 50, "name": editor, "windows": [
+                 {"window_id": 70000, "title": "New"}]}, [False, None]),
+             "one that says whose it is": (70000, lambda p: {"pid": p, "name": chrome, "windows": [
+                 {"window_id": 70000, "pid": 50, "app_name": editor}]}, [False, None])}
+    wrong = []
+    for pid, tool, wrap in ((80, "launch_app", lambda sc: sc), (81, "run_steps", lambda sc: {"steps": [{"tool": "launch_app", "result": sc}]})):
+        for what, (wid, sc, want) in turns.items():
+            lists((500, 70000, 9, 80000))
+            lists((500, 9))
+            answers(tool, wrap(sc(pid)))
+            got = refused((f"await a.focus({wid})",)) + [g.chrome_guard("set_value", {"window_id": wid, "value": "x"})[0]]
+            if got != want:
+                wrong.append((tool, what, got))
+    check("a launched program's windows are its own, whoever had their numbers before, alone and in a batch: " + ", ".join(turns),
+          not wrong, wrong)
     c = call_of("click")
     chrome_guard.check(Stand(chrome_guard=lambda n, a: (None, "metacomputer bridge (x): note")), c)
     check("input it sends in the foreground goes on, with its note", c.notes == ["metacomputer bridge (x): note"])
@@ -1379,6 +1656,12 @@ def pacing_and_tracing_checks():
     t.trace_call("click", {"pid": 1}, "s")
     t.trace_result("click", {}, "s")
     check("a trace that fails skips the record, never the call", len(t.notes) == 2)
+    kept = []
+    t = T(tracer=Stand(wants=lambda s: True, call=lambda n, a, s, app: kept.append(app)),
+          window_pid={1: 10}, app_of={1: "Chromium", 10: "Chromium"}, snapshots={})
+    for a in ({"pid": 1}, {"window_id": 1}, {"pid": True}, {"window_id": True}):
+        t.trace_call("click", a, "s")
+    check("a traced step's app comes from its pid or its window's; true is neither", kept == ["Chromium", "Chromium", "", ""], kept)
 
 
 class MarksHub(hidden_marks.HiddenMarks, Stand):
@@ -1470,6 +1753,8 @@ def capture_requests_checks():
     check("a capture's name is NS/NAME, a destination a plain word (as vault/Capture.swift)",
           capture_requests.CAPTURE_NAME_RE.match("proj/API_KEY") and not capture_requests.CAPTURE_NAME_RE.match("../x")
           and capture_requests.DEST_NAME_RE.match("vault") and not capture_requests.DEST_NAME_RE.match("a b"))
+    check("...and nothing after it, a line break neither", not capture_requests.CAPTURE_NAME_RE.match("proj/API_KEY\n")
+          and not capture_requests.DEST_NAME_RE.match("vault\n"))
     check("its answer's fields hold no value (no field is named for one)", "value" not in capture_requests.CAPTURE_ANSWER)
 
 
@@ -1695,6 +1980,14 @@ def result_checks():
         hub.shutdown()
 
 
+def read7(content, md):
+    """A read of window 7 with this tree, all of the window, as the driver answers one."""
+    n = len(md.split("\n"))
+    return {"content": content, "structuredContent": {
+        "window_id": 7, "pid": 50, "tree_markdown": md, "truncated": False, "elements_complete": True,
+        "returned_element_count": n, "total_element_count": n}}
+
+
 def bot_unchecked_checks():
     print("human_checks.py on lib/mcp_hub.py's Hub: a read the bot check couldn't look at keeps the window's mark")
     rh = RealHub("run-bot")
@@ -1702,9 +1995,6 @@ def bot_unchecked_checks():
     tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
     clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
     whole = {"pid": 50, "window_id": 7}
-
-    def read7(content, tree_md):
-        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": tree_md}}
     try:
         rh.answer("get_window_state", read7([{"type": "text", "text": tree}], tree), whole)
         check("a read of window 7 showing reCAPTCHA marks it", hub.bot_marks.get(7, ("",))[0] == "recaptcha",
@@ -1742,6 +2032,96 @@ def bot_unchecked_checks():
         check("a whole read it can check, without the challenge, still lifts the mark", 7 not in hub.bot_marks
               and not first(res).startswith("metacomputer hub"), (res, hub.bot_marks))
         audit_case(rh, tree)
+        # A read asked for as an element list: it has no tree, and the rows that can't be acted on aren't in it.
+        plain = {"element_index": 1, "role": "link", "label": "Terms", "value": None}
+        box = {"element_index": 3, "role": "check box", "label": "I'm not a robot", "value": None}
+
+        def listed(*elements):
+            return {"content": [{"type": "text", "text": "window_id=7 pid=50 snapshot_id=s00000001"}], "structuredContent": {
+                "window_id": 7, "pid": 50, "elements": list(elements), "truncated": False, "elements_complete": True,
+                "returned_element_count": len(elements), "total_element_count": len(elements)}}
+        asked = dict(whole, tree_format="elements")
+        for table in (hub.bot_marks, hub.bot_seen):
+            table.clear()
+        res = rh.answer("get_window_state", listed(plain, box), asked)
+        check("a read that is an element list marks the window when one of them is a check, and its note says to read the "
+              "window whole before handing it over", hub.bot_marks.get(7, ("",))[0] == "recaptcha" and 7 not in hub.bot_seen
+              and first(res) == botcheck.note("recaptcha", 7, True, unseen=True), (first(res), hub.bot_marks, hub.bot_seen))
+        rh.answer("get_window_state", listed(plain), asked)
+        kept = 7 in hub.bot_marks
+        hub.handoff_seen = time.time()
+        rh.answer("get_window_state", listed(plain, box), asked)
+        still = 7 in hub.bot_marks
+        hub.handoff_seen = time.time()
+        rh.answer("get_window_state", listed(plain), asked)
+        check("…one without the check doesn't lift the mark (it lacks rows the tree has); after a handoff it does, and one "
+              "that shows the check still doesn't", kept and still and 7 not in hub.bot_marks, (kept, still, hub.bot_marks))
+    finally:
+        hub.shutdown()
+
+
+def bot_cut_checks():
+    print("human_checks.py on lib/mcp_hub.py's Hub: a read that stops short of the whole window doesn't show that a check is gone")
+    rh = RealHub("run-bot-cut")
+    hub = rh.hub
+    form, plain = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot"', '- [0] document web "Sign in"'
+    asked = {"pid": 50, "window_id": 7}
+
+    def read(tree, args=None, title="Sign in", got=2, total=2, **sc):
+        rh.answer("get_window_state", res := {"content": [{"type": "text", "text": tree}], "structuredContent": dict({
+            "window_id": 7, "pid": 50, "window_title": title, "tree_markdown": tree, "truncated": False,
+            "elements_complete": True, "returned_element_count": got, "total_element_count": total}, **sc)},
+            dict(asked, **(args or {})))
+        return first(res)
+
+    def after(*reads, seen=True, handed=False, cleared=False, was="Sign in"):
+        """The window's state ("marked", "cleared", None) after a whole read that shows the check (seen; else a query's), its
+        title then (was), a handoff opened since (handed) or the person's hand-back (cleared), and then these reads; and the
+        last one's text."""
+        for table in (hub.bot_marks, hub.bot_seen, hub.bot_cleared):
+            table.clear()
+        hub.handoff_seen = 0.0
+        read(form, None if seen else {"query": "robot"}, title=was)
+        if handed:
+            hub.handoff_seen = time.time()
+        if cleared:
+            seen, now = hub.bot_seen[7], time.time()
+            hub.drop_mark(7)
+            hub.bot_cleared[7] = dict(seen, pid=50, at=now, mode="on", since=now)
+        said = ""
+        for args, kw in reads:
+            said = read(plain, args, **kw)
+        return "marked" if 7 in hub.bot_marks else "cleared" if 7 in hub.bot_cleared else None, said
+    whole = ({}, {})
+    cut = {"the driver cut it": ({}, {"truncated": True, "elements_complete": False}),
+           "fewer rows than the window has": ({}, {"total": 300}), "a cap of one row": ({"max_elements": 1}, {"got": 1, "total": 1}),
+           "a depth cap": ({"max_depth": 2}, {}), "it doesn't say": ({}, {"truncated": None})}
+    try:
+        got = {k: after(r) for k, r in cut.items()}
+        note = getattr(botcheck, "cut_note", lambda *a: "?")(7, "recaptcha")
+        check("a read that shows no check but isn't all of the window leaves its mark, and says so and to read the rest",
+              set(got.values()) == {("marked", note)} and "max_elements" in note and "stay refused" in note, got)
+        got = [after(cut["the driver cut it"], whole), after(whole)]
+        check("…a read of all of it lifts the mark, with no note", got == [(None, plain)] * 2, got)
+        moved = {"truncated": True, "title": "Garden news"}
+        got = [after(({}, moved)), after(({}, dict(moved, title="(2) Sign in"))), after(({}, dict(moved, title=None))),
+               after(({}, moved), seen=False)]
+        check("a window that has gone on to another page since (its title isn't the check's) loses the mark on a cut read "
+              "too; a count in front of the same title, no title, or a check no whole read showed isn't that",
+              [g[0] for g in got] == [None, "marked", "marked", "marked"], got)
+        fox = " \u2014 Mozilla Firefox"
+        same = (("Sign up", "Error: Sign up"), ("Sign up", "Sign up (12 left)"), ("Step 1 of 3", "Step 2 of 3"), ("Sign in", "SIGN IN"),
+                ("Sign up" + fox, "Sign up - Garden shop" + fox), ("Garden shop: 10:42", "Garden shop: 9:07"), ("404", "Garden news"))
+        other = (("Just a moment\u2026", "Garden shop"), ("Sign up" + fox, "Garden news" + fox), ("Step 1 of 3", "Your order 123"))
+        got = [[after(({}, dict(moved, title=now)), was=was, cleared=c)[0] for was, now in pairs] for pairs in (same, other) for c in (False, True)]
+        check("…so is a title that differs only in its digits or in case, one that holds the other, or one with no words: it can be the "
+              "same page",
+              got == [["marked"] * len(same), ["cleared"] * len(same), [None] * len(other), [None] * len(other)], got)
+        got = after(cut["the driver cut it"], handed=True)
+        check("after a handoff any read without the check lifts it, a cut one too", got == (None, plain), got)
+        got = [after(r, cleared=True)[0] for r in (cut["the driver cut it"], whole, ({}, moved))]
+        check("a check the person handled: a cut read doesn't end that; one of all of the window without the check, or of "
+              "another page, does", got == ["cleared", None, None], got)
     finally:
         hub.shutdown()
 
@@ -1823,7 +2203,10 @@ def batch_read_checks():
                 ("a script that returned the window's state, the check in it", "run_script", script(shows_script), {},
                  "recaptcha"),
                 ("…or several states, one with the check", "run_script",
-                 script({"before": clean_script, "after": shows_script}), {}, "recaptcha")):
+                 script({"before": clean_script, "after": shows_script}), {}, "recaptcha"),
+                ("…or the window's elements alone, the check among them", "run_script",
+                 script({"window_id": win, "pid": pid, "elements": [{"role": "check box", "label": "I'm not a robot"}]}), {},
+                 "recaptcha")):
             fresh()
             res = rh.answer(tool, res, args)
             check(f"{label}: the hub's note comes first, the window is marked, the user hears of it once",
@@ -1839,7 +2222,9 @@ def batch_read_checks():
                                                                 "structuredContent": {"ok": True, "executed": 1}}, asked),
                 ("a script that returned no window's state", "run_script", script({"title": box, "rows": [box]}), {}),
                 ("a script that searched the window for something that isn't there (an empty tree)", "run_script",
-                 script(dict(clean_script, tree_markdown="")), {})):
+                 script(dict(clean_script, tree_markdown="")), {}),
+                ("a script that returned a list of its own beside a window's number", "run_script",
+                 script({"window_id": win, "elements": ["Save", "Open"]}), {})):
             fresh()
             res = rh.answer(tool, res, args)
             check(f"{label}: no note, no mark", not bot_notes(res) and not hub.bot_marks and not events,
@@ -1877,6 +2262,13 @@ def batch_read_checks():
             check(f"a batch whose observation can't be looked at ({label}): the answer says it wasn't checked, and the "
                   "mark stays", bot_notes(res) == [botcheck.unchecked_note(win, "recaptcha")] and win in hub.bot_marks,
                   (bot_notes(res), dict(hub.bot_marks)))
+        fresh()
+        most = {"role": "text", "label": "x" * (botcheck.MAX_SCAN - len('text ""'))}
+        res = rh.answer("run_script", script({"window_id": win, "pid": pid, "elements": [
+            most, {"role": "check box", "label": "I'm not a robot"}]}))
+        check("a script that returned more of a window's elements than the hub looks at, the check among the rest: the answer "
+              "says it wasn't checked", bot_notes(res) == [botcheck.unchecked_note(win)] and not hub.bot_marks,
+              (bot_notes(res), dict(hub.bot_marks)))
         for label, where, name in (("the look at it raises", botcheck, "scan"), ("the step that marks raises", hub,
                                                                                "mark_bot_check")):
             fresh("recaptcha")
@@ -2088,9 +2480,6 @@ def decided_checks():
     clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
     whole = {"pid": 50, "window_id": 7}
 
-    def read7(content, md):
-        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": md}}
-
     def failing_log(prefix):
         def note(text, kind=None):
             if text.startswith(prefix):
@@ -2236,6 +2625,28 @@ def answer_shape_checks():
               hubguards.malformed_error("mcomp-hub-part")] and usable is False, seen)
     finally:
         registry.RESULT = saved
+        hub.shutdown()
+
+
+def closing_checks():
+    print("lib/mcp_hub.py: why the driver connection closed is the action log's relay's word, never the VM's")
+    rh, ends = RealHub("run-closing"), []
+    hub = rh.hub
+    hub._upstream_closed = lambda proc, gen, why=None: ends.append(why)
+
+    def told(reason):
+        line = json.dumps({"jsonrpc": "2.0", "method": "notifications/metacomputer/closing", "params": {"reason": reason}})
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(line.encode() + b"\n")})(), hub.up_gen)
+        return ends.pop()
+    try:
+        hub.action_log = False
+        got = [told(why) for why in ("oversize", "protocol", "a\nline of its own")]
+        check("with no action log there's no relay: a closing notice came from the VM, and says nothing", got == [None] * 3, got)
+        hub.action_log = True
+        got = [told(why) for why in ("oversize", "error", f"why\n{CARD}", "a\x1b[2J\nline of its own")]
+        check("with one, its reason is taken: on one line, no control characters, masked as results are",
+              got[:2] == ["oversize", "error"] and got[2].startswith("why[card") and got[3] == "a[2Jline of its own", got)
+    finally:
         hub.shutdown()
 
 
@@ -3834,6 +4245,7 @@ def main():
     key_guard_checks()
     human_checks_checks()
     bot_race_checks()
+    bot_reach_checks()
     chrome_guard_checks()
     devices_checks()
     pacing_and_tracing_checks()
@@ -3844,10 +4256,12 @@ def main():
     dispatch_checks()
     result_checks()
     bot_unchecked_checks()
+    bot_cut_checks()
     batch_read_checks()
     bool_window_checks()
     decided_checks()
     answer_shape_checks()
+    closing_checks()
     error_text_checks()
     replay_unit_checks()
     replay_source_checks()

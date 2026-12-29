@@ -14,12 +14,15 @@ settings, vault or keys is read or changed.
 import json
 import os
 import re
+import resource
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -465,7 +468,95 @@ def start_stop_checks(td):
                   (r.stdout[-200:], r.stderr[-300:], run))
             check(f"{say}: ...and so does the forced stop", stops == ["stop demo --force" + (" --storage ext" if setting else "")],
                   stops)
+            # A copy of the VM that someone started: how to stop it is a runner command a person runs.
+            b.reset([dict(name="demo", loc=setting or "home"), dict(name="demo-baseline", loc=setting or "home", status="running")])
+            r = b.run("vm", "delete", "demo", "--confirm", "demo", "--force")
+            check(f"{say}: ...and what it says to run to stop its baseline", r.returncode == 1
+                  and f"/mcomp-vm stop demo-baseline{' --storage ext' if setting else ''})" in r.stderr, r.stderr[-400:])
     finally:
+        b.close()
+
+
+def stand_in_gateway(run):
+    """A VM's gateway as `start` leaves one (RUN: that VM's run folder): its settings file on its command line, its pid
+    kept. It ends when it's stopped, or with this test (its input closes)."""
+    os.makedirs(run, exist_ok=True)
+    p = subprocess.Popen(["/bin/bash", "-c", "read -r x", "gateway", "-config", os.path.join(run, "gw.json")],
+                         stdin=subprocess.PIPE)
+    write(os.path.join(run, "netgw.pid"), f"{p.pid}\n")
+    threading.Thread(target=p.wait, daemon=True).start()     # (reaped as it ends: what stops it waits for that)
+    return p
+
+
+def linked_checkout_checks(td):
+    print("\na checkout reached through a link: its scripts and bin/metacomputer keep the same folders and gateway")
+    b = Lab(td, "linked")
+    gw = None
+    try:
+        link, real = os.path.join(td, "a link to it"), os.path.realpath(b.co)
+        os.symlink(b.co, link)
+        run = os.path.join(real, ".run-vms", "demo")          # (bin/metacomputer resolves the checkout's folder first)
+        gw = stand_in_gateway(run)
+
+        def lib(way, do):
+            r = subprocess.run(["/bin/bash", "-c", f'. "$1/scripts/lib.sh"; {do}', "_", way], capture_output=True, text=True,
+                               timeout=120, env=b.env(MCOMP_VM="demo"))
+            return r.stdout.splitlines(), r.stderr[-300:]
+        said = 'printf "%s\\n" "$LAB_ROOT" "$RUN_DIR" "$SOCK_DIR" "$(netgw_pid)"'
+        direct, linked = lib(real, said), lib(link, said)
+        check("a script run through a link to the checkout has the folders and the gateway's sockets the command has",
+              direct[0][:2] == [real, run] and linked[0][:3] == direct[0][:3], (direct, linked))
+        check("... and knows the VM's gateway", direct[0][3:] == linked[0][3:] == [str(gw.pid)], (gw.pid, direct, linked))
+        lib(link, "netgw_stop")
+        check("... so stopping the VM ends it, rather than leaving it on the VM's ports", gw.poll() is not None)
+    finally:
+        if gw and gw.poll() is None:
+            gw.kill()
+        b.close()
+
+
+def other_spelling_checks(td):
+    print("\nMCOMP_CONFIG naming a settings file of this checkout, spelled another way: that VM, never a second one")
+    b = Lab(td, "spelled")
+    gws = {}
+    try:
+        b.settings("config/vms/demo.env", "VM_NAME=demo\nBASELINE_NAME=demo-baseline\nSSH_PORT=2401\nVNC_PORT=6101\n")   # (as vm create writes it)
+        link, upper = os.path.join(td, "a link to config"), os.path.join(b.co, "CONFIG")
+        os.symlink(os.path.join(b.co, "config"), link)
+        ways = [("its folder through a link", os.path.join(link, "vms", "demo.env"), os.path.join(link, "local.env"))]
+        if os.path.isdir(upper):
+            ways += [("its folder in another case", os.path.join(upper, "VMS", "demo.env"), os.path.join(upper, "local.env")),
+                     ("its own name in another case", os.path.join(b.co, "config", "vms", "demo.ENV"),
+                      os.path.join(b.co, "config", "LOCAL.ENV")),
+                     ("its folder and its name in another case", os.path.join(upper, "VMS", "DEMO.env"),
+                      os.path.join(upper, "Local.env"))]
+        else:
+            print("  (this disk tells capitals from small letters: the checks in another case were skipped)")
+        for way, demo, main_vm in ways:
+            for name, rel, path in (("demo", "config/vms/demo.env", demo), ("mainvm", "config/local.env", main_vm)):
+                b.reset([dict(name="mainvm", status="running"), dict(name="demo", status="running")])
+                env = b.env(MCOMP_CONFIG=path, MCOMP_STOP_DEADLINE="0")
+                r = b.run("vm", "list", "--json", env=env)
+                d = json.loads(r.stdout) if r.returncode == 0 else {}
+                got = [(v["name"], v["settings"], v["selected"]) for v in d.get("vms", [])]
+                check(f"{rel}, {way}: vm list has each VM once, {name} the one chosen, and no problem",
+                      got == [("mainvm", "config/local.env", name == "mainvm"), ("demo", "config/vms/demo.env", name == "demo")]
+                      and d.get("problems") == [], (got, d.get("problems"), r.stderr[-300:]))
+                gws = {n: stand_in_gateway(os.path.join(os.path.realpath(b.co), *run))
+                       for n, run in (("mainvm", (".run",)), ("demo", (".run-vms", "demo")))}
+                r = b.run("stop", env=env)
+                gone = [n for n, p in gws.items() if p.poll() is not None]
+                state = {v["name"]: v["status"] for v in json.load(open(b.state))["vms"]}
+                check(f"... and stop stops {name} with its own gateway, and nothing of the other VM's",
+                      r.returncode == 0 and gone == [name] and [n for n in state if state[n] == "stopped"] == [name],
+                      (r.returncode, gone, state, r.stderr[-300:]))
+                for p in gws.values():
+                    if p.poll() is None:
+                        p.kill()
+    finally:
+        for p in gws.values():
+            if p.poll() is None:
+                p.kill()
         b.close()
 
 
@@ -944,6 +1035,62 @@ def create_and_list_checks(td):
         b.close()
 
 
+def full_disk_checks(td):
+    """A settings file is written whole or not at all. The disk that fills up halfway is stood in for by a limit on the
+    size of a file: a write past it fails as one on a full disk does."""
+    print("\nsettings written when the disk fills up halfway")
+    b = Lab(td, "full")
+
+    def limited(*args, most=1024):
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)       # (the write fails; the program isn't ended)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+        return subprocess.run([b.mc, *args], env=b.env(), capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL, preexec_fn=limit, restore_signals=False)
+    try:
+        rel = "config/local.env"
+        path = os.path.join(b.co, rel)
+        text = ("VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n" + "".join(f"# note {i} {'x' * 60}\n" for i in range(30))
+                + "MODE=human\nBROWSER_PACING=human\nEVENTS=off\n")
+        for words, line in ((("default", "chrome"), "BROWSER=chrome"), (("mode", "page"), "MODE=page"),
+                            (("pacing", "fast"), "BROWSER_PACING=fast")):
+            write(path, text, 0o640)
+            r = limited("browser", *words)
+            left = [f for f in os.listdir(os.path.dirname(path)) if f.startswith((".settings-", "local.env."))
+                    and f != "local.env.example"]
+            check(f"browser {' '.join(words)} with no room to write: refused, saying so, the settings file as it was",
+                  r.returncode == 1 and open(path).read() == text and "nothing was changed" in r.stderr and not left
+                  and line.split("=")[1] not in r.stdout, (r.returncode, len(open(path).read()), r.stdout, r.stderr[-300:], left))
+            r = b.run("browser", *words)
+            key = line.split("=")[0]
+            want = "".join(x for x in text.splitlines(True) if not x.startswith(key + "=")) + line + "\n"
+            check(f"...with room: {line} written, every other line and the file's mode kept", r.returncode == 0
+                  and open(path).read() == want and stat.S_IMODE(os.stat(path).st_mode) == 0o640,
+                  (r.returncode, r.stderr[-300:], oct(os.stat(path).st_mode)))
+        write(path, "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        r = limited("vm", "create", "tight", "--no-build", most=512)
+        there = [f for f in os.listdir(os.path.join(b.co, "config/vms")) if f.startswith("tight")]
+        check("vm create with no room to write its settings: refused, saying so, no settings file left",
+              r.returncode == 1 and "couldn't write" in r.stderr and not there, (r.returncode, r.stderr[-400:], there))
+        bare = [f"{os.path.relpath(p, LAB)}: {ln.strip()}" for p in [os.path.join(LAB, "bin", "metacomputer")]
+                + [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(LAB, "providers")) for f in fs if f == "cli.sh"]
+                for ln in open(p).read().replace("\\\n", " ").splitlines() if re.search(r"(?<![\w`])browser_set [A-Z]", ln)
+                and "||" not in ln.split("browser_set ", 1)[1]]
+        check("every command that writes a setting says so when it couldn't (its status is looked at)", not bare, bare)
+        # Two at once: both settings are there afterwards.
+        write(path, text)
+        ps = [subprocess.Popen(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; settings_set "$2" "$3" x', "_", b.co, path, f"K_{i}"],
+                               env=b.env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              for i in range(8)]
+        ended = [p.wait(timeout=60) for p in ps]
+        got = open(path).read()
+        check("eight settings written at the same time: all eight there, every other line kept", ended == [0] * 8
+              and got.startswith(text) and sorted(got[len(text):].split()) == [f"K_{i}=x" for i in range(8)],
+              (ended, got[len(text):]))
+    finally:
+        b.close()
+
+
 # --- review round 1: every copy's state, aliased locations, folder volumes, interrupts, and the rest -------------------
 def move_state_checks(td):
     print("\nvm move: anything of the VM running, in either location, refuses (its run process too)")
@@ -1107,6 +1254,25 @@ def folder_volume_checks(td):
         r = b.run("volume", "create", "docs9", "--folder", outside, env=b.env(FAKE_CONFIG_FAIL="1"))
         check("...and where the runner keeps VMs can't be told (its config get failing): refused, never shared on a guess",
               r.returncode != 0 and "can't be told" in r.stdout + r.stderr, (r.stdout + r.stderr)[-300:])
+        # Settings that bash fills in ($HOME, $LAB_ROOT) are read as bash reads them: their folders are refused, and no other.
+        own = os.path.join(base, "home")
+        os.makedirs(own)
+        b.settings("config/local.env", b.setting("config/local.env")
+                   + 'VAULT_DIR="$HOME/own-vault"\nEVENTS_SPOOL="$LAB_ROOT/own-spool"\n')
+        alone = [PY, "-B", os.path.join(b.co, "lib", "storage.py")]
+        for how, run in (("metacomputer", b.run), ("lib/storage.py on its own", lambda *a, env: subprocess.run(
+                [*alone, *a], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL))):
+            env = b.env(HOME=own)
+            os.makedirs(os.path.join(own, ".local"), exist_ok=True)
+            if not os.path.lexists(os.path.join(own, ".local", "bin")):
+                os.symlink(os.path.join(b.home, ".local", "bin"), os.path.join(own, ".local", "bin"))
+            tag = "a" if how == "metacomputer" else "b"
+            os.makedirs(os.path.join(own, "own-vault", "in"), exist_ok=True)
+            r = run("volume", "create", "vault" + tag, "--folder", os.path.join(own, "own-vault", "in"), env=env)
+            check(f"VAULT_DIR with $HOME and EVENTS_SPOOL with $LAB_ROOT ({how}): the vault's folder refused",
+                  r.returncode != 0 and "own-vault, which stays private" in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
+            r = run("volume", "create", "docs" + tag, "--folder", outside, env=env)
+            check(f"...and a folder of its own still made a volume ({how})", r.returncode == 0, (r.stdout + r.stderr)[-400:])
     finally:
         b.close()
         shutil.rmtree(base, ignore_errors=True)
@@ -1137,6 +1303,58 @@ def interrupt_checks(td):
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
         check("...run again: the originals left are deleted", r.returncode == 0
               and set(b.vms_at()) == {(n, "ext") for n, _ in FULL}, (r.stderr[-300:], b.vms_at()))
+        # As the settings file is replaced: a stand-in for each program that could do it (Python, mv) does its work and
+        # then, once the file says ext, sends the signal: to the command alone, or to every program of it as a Ctrl-C
+        # does (the one that did the work then says it failed).
+        tools = os.path.join(b.root, "tools")
+        os.makedirs(tools)
+        for tool, real in (("python3", PY), ("mv", "/bin/mv")):
+            write(os.path.join(tools, tool), f"""#!/bin/bash
+{shlex.quote(real)} "$@"; rc=$?
+if [ ! -e "$SIG_MARK" ] && grep -q '^VM_STORAGE=ext' "$FAKE_WATCH"; then
+  : > "$SIG_MARK"
+  g="$(ps -o pgid= $$ | tr -d ' ')"
+  if [ "$SIG_TO" = all ]; then kill -s INT -- "-$g"; else kill -s "$SIG_TO" "$g"; fi
+fi
+exit $rc
+""", 0o755)
+        for to, code in (("all", 130), ("TERM", 143), ("HUP", 129)):
+            move_setup(b)
+            mark = os.path.join(b.root, "sent-" + to)
+            r = b.run_alone("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(
+                PATH=tools + os.pathsep + b.env()["PATH"], PY=os.path.join(tools, "python3"), SIG_MARK=mark, SIG_TO=to,
+                FAKE_WATCH=os.path.join(b.co, rel)))
+            at, says = b.vms_at(), "VM_STORAGE=ext" in b.setting(rel)
+            whole = all((n, "ext" if says else "home") in at for n, _ in FULL)
+            left = [f for f in os.listdir(os.path.dirname(os.path.join(b.co, rel))) if f.startswith((".settings-", "demo.env."))]
+            check(f"{'Ctrl-C' if to == 'all' else to} right as the settings file is replaced: exit {code}, everything of "
+                  "the VM is where its settings say, nothing left beside them", os.path.exists(mark)
+                  and r.returncode == code and "interrupted" in r.stderr and whole and not left,
+                  (r.returncode, says, at, left, r.stderr[-400:]))
+        # The setting neither read back nor put back: nothing deleted, and the file as it was is named.
+        write(os.path.join(tools, "mv"), """#!/bin/bash
+case "$*" in *.move-backup.*) exit 1 ;; esac
+exec /bin/mv "$@"
+""", 0o755)
+        vm = os.path.join(b.co, "scripts/vm-commands.sh")
+        code_was = open(vm).read()
+        write(vm, code_was + '\neval "real_$(declare -f mc_load_settings)"\n'
+              'mc_load_settings() { ! grep -q "^VM_STORAGE=ext" "$LOCAL_CONFIG" && real_mc_load_settings "$@"; }\n', 0o755)
+        try:
+            move_setup(b)
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                      env=b.env(PATH=tools + os.pathsep + b.env()["PATH"]))
+        finally:
+            write(vm, code_was, 0o755)
+        d = os.path.dirname(os.path.join(b.co, rel))
+        back = [f for f in os.listdir(d) if ".move-backup." in f]
+        at = b.vms_at()
+        check("the setting neither read back nor put back: no original and no copy deleted, the file as it was named",
+              r.returncode == 1 and len(back) == 1 and os.path.join(d, back[0]) in r.stderr
+              and open(os.path.join(d, back[0])).read() == text and all((n, x) in at for n, _ in FULL for x in ("home", "ext")),
+              (r.returncode, back, at, r.stderr[-500:]))
+        for f in back:
+            os.remove(os.path.join(d, f))
         # A move killed outright (no trap ran): copies in ext that check out, the settings not yet changed.
         for mode in ("refused", "--finish", "--undo"):
             move_setup(b)
@@ -1651,6 +1869,20 @@ else echo "REFUSED $MC_REFUSAL"; fi
 """
 
 
+def other_spellings(co):
+    """This checkout's settings files with their folder or their own name in another case, where this disk takes both:
+    {the matrix's words for it: (its path, the words for the same file by its own name)}."""
+    if not os.path.isdir(os.path.join(co, "CONFIG", "VMS")):
+        return {}
+    return {f"MCOMP_CONFIG {odd} (in another case)": (os.path.join(co, *odd.split("/")), f"MCOMP_CONFIG {plain}")
+            for odd, plain in (("CONFIG/VMS/work.env", "config/vms/work.env"),
+                               ("config/VMS/archive/work.env", "config/vms/archive/work.env"),
+                               ("CONFIG/local.env", "config/local.env"),
+                               ("config/vms/work.ENV", "config/vms/work.env"),
+                               ("CONFIG/VMS/WORK.env", "config/vms/work.env"),
+                               ("config/LOCAL.ENV", "config/local.env"))}
+
+
 def settings_choice_cases(td, co):
     """The matrix: which settings file a command acts on (MCOMP_CONFIG set or not, there or not, in config/vms/ or not,
     a valid stem or not, its VM_NAME its stem's or not; MCOMP_VM unset, the default name or another, its file there or
@@ -1678,11 +1910,15 @@ def settings_choice_cases(td, co):
             "MCOMP_CONFIG config/vms/.env": os.path.join(vms, ".env"),
             "MCOMP_CONFIG config/vms/missing.env": os.path.join(vms, "missing.env"),
             "MCOMP_CONFIG config/local.env": local}
+    spelled = other_spellings(co)
+    cfgs.update({what: path for what, (path, _) in spelled.items()})
+    odd_work, odd_sub = ([path for path, plain in spelled.values() if plain.endswith(end)]
+                         for end in (" config/vms/work.env", "/archive/work.env"))
     out = []
     for vm in ("", "metacomputer", "work"):
         for cl, cfg in cfgs.items():
             for dv in (("", None), ("default-vm work", "work\n")) if not vm and not cl else (("", None),):
-                wset = works if (vm == "work" or cfg in (work, alias) or (cfg and "/../" in cfg) or dv[1]) \
+                wset = works if (vm == "work" or cfg in (work, alias, *odd_work) or (cfg and "/../" in cfg) or dv[1]) \
                     else {"no work.env": None}
                 mset = metas if (vm == "metacomputer" or cfg == meta) else {"no metacomputer.env": None}
                 for ll, lt in locals_.items():
@@ -1693,7 +1929,7 @@ def settings_choice_cases(td, co):
                             for odd in (os.path.join(vms, "-bad.env"), os.path.join(vms, ".env")):
                                 files[odd] = "SSH_PORT=2413\nVNC_PORT=6113\n" if cfg == odd else None
                             files[alias] = ("link", work) if cfg == alias else None
-                            files[sub] = "SSH_PORT=2414\nVNC_PORT=6114\n" if cfg == sub else None
+                            files[sub] = "SSH_PORT=2414\nVNC_PORT=6114\n" if cfg in (sub, *odd_sub) else None
                             env = {}
                             if vm:
                                 env["MCOMP_VM"] = vm
@@ -1735,7 +1971,7 @@ def settings_choice_checks(td):
         finally:
             sys.path[:] = saved_path
         cases = settings_choice_cases(td, b.co)
-        differ, locked, got_py = [], [], ""
+        differ, locked, got_py, answers = [], [], "", {}
         for label, files, extra, unreadable in cases:
             for f, text in files.items():
                 if os.path.lexists(f):
@@ -1765,6 +2001,7 @@ def settings_choice_checks(td):
                 os.chmod(unreadable, 0o755 if os.path.isdir(unreadable) else 0o600)
             if unreadable == os.path.join(b.co, "config", "vms"):
                 locked.append((label, got, got_py if py == "REFUSED" else py))
+            answers[label] = (bash, py)
             if bash != py:
                 differ.append(f"{label}: lib.sh {got[:160]!r}, strict_choice {py!r}")
         print(f"  {len(cases)} cases, {len(differ)} disagreeing")
@@ -1772,6 +2009,14 @@ def settings_choice_checks(td):
             print("    " + d.replace(b.co, "CO").replace(td, "TD"))
         check(f"strict_choice chooses what mc_load_settings chooses, refusals included, in every one of {len(cases)} cases",
               not differ and len(cases) > 200, f"{len(differ)} disagree")
+        # A settings file of this checkout, its folder or its own name in another case: the answer that file gets by its
+        # own name.
+        twins = [(label, label.replace(what, plain)) for what, (_, plain) in other_spellings(b.co).items()
+                 for label in answers if what in label]
+        wrong = [(label, answers[label], answers.get(twin)) for label, twin in twins if answers[label] != answers.get(twin)]
+        check(f"MCOMP_CONFIG naming a settings file of this checkout in another case: chosen, or refused, as the file by its "
+              f"own name is, on both sides, in every one of {len(twins)} cases",
+              not wrong and (len(twins) > 80 or not other_spellings(b.co)), (len(wrong), wrong[:3]))
         # config/vms/ that can't be entered: both refuse in words of their own (never every file taken for one in a
         # folder under it, as an empty prefix would make it).
         # config/vms/ that can't be entered is looked at before anything is looked for in it, whichever file would be
@@ -1805,7 +2050,52 @@ def settings_choice_checks(td):
         check("mc_realpath and lib/labconfig.py's mirror of it agree (links, .., a trailing slash, a missing folder; a .. "
               "after a missing folder, a file or a dangling link)",
               r.stdout.splitlines() == mine, list(zip(odd, r.stdout.splitlines(), mine)))
-        # computers() (what the handoff gates read) refuses as scripts/lib.sh does: a file in a folder under
+        # mc_given_config and lib/labconfig.py's mirror of it: the same name for a path that leads into this checkout's
+        # config/ (from the folder it's used in, through a link, with .. or a doubled slash, in another case), and any
+        # other left alone. What's in config/ under a name of its own is no settings file in another case: not a link
+        # there to one, nor another file, a missing one or one in a folder under config/vms/.
+        write(os.path.join(b.co, "config", "vms", "work.env"), "SSH_PORT=2411\nVNC_PORT=6111\n")
+        write(os.path.join(b.co, "config", "local.env"), "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        write(os.path.join(b.co, "config", "vms", "notes.txt"), "")
+        os.makedirs(os.path.join(b.co, "config", "vms", "archive"), exist_ok=True)
+        os.symlink(os.path.join(b.co, "config"), os.path.join(td, "to-config"))
+        for own, to in (("mine.env", "vms/work.env"), ("vms/.old.env", "work.env"), ("vms/archive/old.env", "../work.env")):
+            os.symlink(to, os.path.join(b.co, "config", own))
+        there = os.path.join(os.path.realpath(b.co), "config")
+        into = {"config/vms/work.env": "vms/work.env", "./config//vms//work.env": "vms/work.env", "config/local.env": "local.env",
+                "bin/../config/vms/work.env": "vms/work.env", "config/vms/../vms/work.env": "vms/work.env",
+                "config/vms/gone.env": "vms/gone.env", os.path.join(td, "to-config", "vms", "work.env"): "vms/work.env",
+                os.path.join(td, "to-config", "local.env"): "local.env", "config/vms/GONE.env": "vms/GONE.env",
+                "config/vms/NOTES.txt": "vms/NOTES.txt", "config/DEFAULTS.env": "DEFAULTS.env", "config/mine.env": "mine.env",
+                "config/vms/.old.env": "vms/.old.env", "config/vms/archive/old.env": "vms/archive/old.env"}
+        for what, (path, plain) in other_spellings(b.co).items():
+            into[path] = plain.split(" config/")[1]
+        into = {p: f"{there}/{rel}" for p, rel in into.items()}
+        into.update({p: p for p in ("", "/", "work.env", "/nonexistent/config/vms/work.env", os.path.join(td, "clean.env"),
+                                    os.path.join(td, "rp", "real", "file"))})
+        sh = ('MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" >/dev/null 2>&1; shift; '
+              'for p in "$@"; do mc_given_config "$p"; printf "%s\\n" "$MC_GIVEN"; done')
+        r = subprocess.run(["/bin/bash", "-c", sh, "given", b.co, *into], cwd=b.co, env=b.env(), capture_output=True, text=True)
+        os.chdir(b.co)
+        try:
+            mine = [os.path.join(os.path.realpath(b.co), os.path.relpath(g, b.co)) if g.startswith(b.co + os.sep) else g
+                    for g in (lc._given_config(p) if hasattr(lc, "_given_config") else "none" for p in into)]
+        finally:
+            os.chdir(here)
+        check("a path into this checkout's config/, however it's spelled, is that file by its own name, on both sides; any other "
+              "is left as it was given", r.stdout.splitlines() == mine == list(into.values()),
+              [x for x in zip(into, into.values(), r.stdout.splitlines() + ["none"] * len(into), mine) if len(set(x[1:])) != 1][:4])
+        # computers() (what the handoff gates read): the same computers, or refusal, for a settings file in another case.
+        def known(path):
+            try:
+                return [(c["name"], c["file"], c["run_dir"]) for c in lc.computers(root=b.co, home=b.home, env={"MCOMP_CONFIG": path})]
+            except (OSError, lc.Unclear) as x:
+                return type(x).__name__
+        got = {odd: (known(odd), known(os.path.join(b.co, *plain.split(" ")[1].split("/"))))
+               for odd, plain in other_spellings(b.co).values()}
+        check(f"computers(): a settings file in another case: what the file by its own name gives ({len(got)} spellings)",
+              all(odd == plain for odd, plain in got.values()), [x for x in got.items() if x[1][0] != x[1][1]][:2])
+        # computers() refuses as scripts/lib.sh does: a file in a folder under
         # config/vms/, and a link to config/vms/work.env as MCOMP_CONFIG beside MCOMP_VM=work.
         for f in (os.path.join(b.co, "config", "local.env"),):
             if os.path.exists(f):
@@ -1831,9 +2121,9 @@ def settings_choice_checks(td):
         b.close()
 
 
-SECTIONS = (plumbing_checks, start_stop_checks, build_checks, location_checks, move_checks, move_dry_run_checks,
-            move_failure_checks, move_refusal_checks, create_and_list_checks, move_state_checks, alias_checks,
-            folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks,
+SECTIONS = (plumbing_checks, start_stop_checks, linked_checkout_checks, other_spelling_checks, build_checks, location_checks,
+            move_checks, move_dry_run_checks, move_failure_checks, move_refusal_checks, create_and_list_checks, full_disk_checks, move_state_checks,
+            alias_checks, folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks,
             guard_checks, settings_choice_checks)
 
 

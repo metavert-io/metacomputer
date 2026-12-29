@@ -18,8 +18,8 @@ offers). No VM, no network, no AWS account.
   hop limit of 1, no key pair, no instance profile, an encrypted disk; a lost answer sent again with the same token (one
   instance), a mismatch refused, throttling waited out, a failed create never sent twice; the metadata service turned
   off after the first boot, read back, and again at start if it came back; egress set and read back; delete and
-  teardown (subnet, network ACL, security group, a tagged Elastic IP and key pair, the network), each safe to run
-  again; doctor's checks; rates.
+  teardown (subnet, network ACL, security group, a tagged Elastic IP, the network), each safe to run again; doctor's
+  checks; rates.
 - Refusals: no credentials (named, never shown), a region or size it doesn't have, an instance without metacomputer's
   tag, one tagged for another operation (lib/remote.py's owned()), errors scrubbed of the keys, the API hosts on
   lib/provider_http.py's allowlist.
@@ -1076,10 +1076,10 @@ def network_and_launch():
                                      "ReplaceNetworkAclAssociation", "AssociateRouteTable", "RunInstances")]
     check("...in that order: the group, the network ACL, the subnet, its ACL and route table, then the launch",
           order == sorted(order), [acts[i] for i in sorted(order)])
-    check("the journal: the network and the group by id as they're made, then the launch sent, its instance, made",
-          [w for w, _r in journal] == ["made_network", "made_nsg", "launch_state", "made_instance", "launch_state"]
+    check("the journal: the network and the group by id as they're made, then the launch sent, and its instance (that it's "
+          "made is for a read to show)", [w for w, _r in journal] == ["made_network", "made_nsg", "launch_state", "made_instance"]
           and journal[1][1] == made["nsg"] and journal[3][1] == made["instance"]
-          and [r for w, r in journal if w == "launch_state"] == ["sent", "made"], journal)
+          and [r for w, r in journal if w == "launch_state"] == ["sent"], journal)
     p = h.params("RunInstances")[0]
     check("RunInstances: the operation and the zone as its ClientToken", p["ClientToken"] == f"{OP1}-us-east-2b")
     check("...IMDSv2 tokens required, a hop limit of 1, on for the first boot, no tags or IPv6 endpoint in it",
@@ -1190,6 +1190,29 @@ def token_retries():
     made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
     check("an instance EC2's reads don't know yet (eventual consistency) isn't taken for gone",
           a.api.wait_state(made["instance"], "RUNNING") == "RUNNING")
+    # The id a launch was answered with can't be written here: that instance is terminated at once, if EC2, asked by that id,
+    # shows it as this launch's. Another computer's in the account is left as it is.
+
+    def disk_full(what, rid):
+        if what == "made_instance":
+            raise OSError(28, "No space left on device")
+    for lag in (False, True):
+        h = StandIn()
+        h.lag = lag
+        why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=disk_full)
+        check("an instance whose id can't be recorded is terminated at once" + (", also while EC2's reads don't know it yet" if lag
+                                                                                else ""),
+              why and "No space left" in why and h.actions().count("TerminateInstances") == 1
+              and [i["state"] in ("shutting-down", "terminated") for i in h.ins.values()] == [True], (why, h.ins))
+    h = StandIn()
+    other = adapter_on(h, "else").create("else", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP2,
+                                         made=lambda w, r: None)["instance"]
+    launch = h.a_RunInstances
+    h.a_RunInstances = lambda p: dict(launch(p), instancesSet=[{"instanceId": other}])
+    why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=disk_full)
+    check("a launch answered with another computer's instance, whose id can't be recorded: that one isn't terminated",
+          why and "No space left" in why and "TerminateInstances" not in h.actions()
+          and h.ins[other]["state"] in ("pending", "running"), (why, h.actions()[-3:], h.ins[other]["state"]))
 
 
 def zones_with_no_room():
@@ -1200,7 +1223,8 @@ def zones_with_no_room():
         a = adapter_on(h)
         args = dict(user_data="#cloud-config\n", op=OP1, made=lambda w, r: journal.append((w, r)))
         out = raises(a.create, "box", REGION, size, kind=kind, **args) if kind else a.create("box", REGION, size, **args)
-        return a, out, [r for w, r in journal if w == "launch_state"], journal
+        return a, out, ["its instance" if w == "made_instance" else r for w, r in journal
+                        if w in ("launch_state", "made_instance")], journal
 
     def zones_asked(h, subnets):
         return [subnets[p["NetworkInterface.1.SubnetId"]] for p in h.params("RunInstances")]
@@ -1223,7 +1247,8 @@ def zones_with_no_room():
     check("...the full zone's subnet and network ACL are gone: what's left is the instance's own, associated with each other",
           list(h.subnets) == [made["subnet"]] and own == [made["nacl"]] and list(h.acls[made["nacl"]]["assoc"].values()) == [made["subnet"]]
           and len([g for g in h.sgs.values() if g["tags"].get("metacomputer") == "box"]) == 1, (list(h.subnets), own, made))
-    check("...journaled each time: sent, refused, sent, made", states == ["sent", "refused", "sent", "made"], journal)
+    check("...journaled each time: sent, refused, sent, and its instance", states == ["sent", "refused", "sent", "its instance"],
+          journal)
     h = StandIn()
     h.no_room = set(ZONES)
     a, why, states, journal = make(h, "t3.medium", Capacity)
@@ -1238,20 +1263,20 @@ def zones_with_no_room():
     a, made, states, journal = make(h)
     check("a capacity refusal of a launch that did make its instance: the same request again gives that instance, whatever the "
           "listings say; no other zone asked, one instance", len(h.ins) == 1 and made["instance"] in h.ins
-          and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1] and states == ["sent", "made"],
+          and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1] and states == ["sent", "its instance"],
           (made, states, h.actions()[-6:]))
     h = StandIn()
     h.launched_then_no_room, h.lag = 2, True
     a, made, states, journal = make(h)
     check("...refused twice, and the operation's tag shows an instance all the same (listed late): that one is used", len(h.ins) == 1
           and made["instance"] in h.ins and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1]
-          and states == ["sent", "made"], (made, states, h.actions()[-6:]))
+          and states == ["sent", "its instance"], (made, states, h.actions()[-6:]))
     h = StandIn()
     h.no_room = {ZONES[1]}
     h.on_no_room = h.no_room.clear
     a, made, states, journal = make(h)
     check("room made in that zone between the two: the instance goes there", len(h.ins) == 1 and made["ad"] == ZONES[1]
-          and h.ins[made["instance"]]["zone"] == ZONES[1] and states == ["sent", "made"], (made, states))
+          and h.ins[made["instance"]]["zone"] == ZONES[1] and states == ["sent", "its instance"], (made, states))
     h = StandIn()
     h.no_room = {ZONES[1]}
     h.on_no_room = lambda: (h.no_room.clear(), h.lose.__setitem__("RunInstances", 1000))
@@ -1331,6 +1356,19 @@ def metadata_and_egress(td):
         why = raises(R.cmd_egress, s, type("A", (), {"set": "off"})(), kind=R.NotOwned)
         check("...a group now tagged for another operation: no rule changed (NotOwned)", why and sg["out"], why)
         sg["tags"]["metacomputer-op"] = OP1
+        # Another group put on it in the console, and its own taken off: what's on it counts, not what's recorded.
+        R.cmd_egress(s, type("A", (), {"set": "off"})())
+        extra = h.nid("sg")
+        h.sgs[extra] = dict(sg, groupId=extra, groupName="wide-open", out=[("-1", None, "0.0.0.0/0")], tags={})
+        i["extra_sgs"] = [extra]
+        check("a second security group on it that lets everything out: its egress outside doesn't read as off",
+              a.egress("box")["outside"] == "internet", a.egress("box"))
+        i["sg"], i["extra_sgs"] = extra, []
+        why = raises(R.cmd_egress, s, type("A", (), {"set": "off"})(), kind=R.NotOwned)
+        check("...its own taken off it: net egress refuses, changing no rule, and says what to do", why and "isn't on it"
+              in why and "vm delete box" in why and h.sgs[extra]["out"] == [("-1", None, "0.0.0.0/0")], why)
+        i["sg"] = sg["groupId"]
+        R.cmd_egress(s, type("A", (), {"set": "internet"})())
     finally:
         R.API_FACTORY = None
     stt = a.status("box")
@@ -1971,15 +2009,16 @@ def teardown(td):
         check("...the failed build's clean-up finds it by its operation's tag and deletes it, with its parts",
               all(i["state"] == "terminated" for i in h.ins.values()) and not h.subnets
               and not [g for g in h.sgs.values() if g["groupName"] != "default"], [i["state"] for i in h.ins.values()])
-        # vm delete of a set-up computer, with a key pair tagged for it; then again.
+        # vm delete of a set-up computer, with a key pair somebody tagged with its name; then again.
         R.write_state(rd, {})
         R.cmd_create(s, type("A", (), {"op": OP3})())
         st = R.read_state(rd)
         h.keys["key-1"] = {"id": "key-1", "name": "someone", "tags": {"metacomputer": "box"}}
         h.busy[st["nsg"]] = 1
         R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())
-        check("vm delete: its instance, subnet, network ACL, group, a key pair tagged for it and the network, all gone",
-              h.ins[st["instance"]]["state"] == "terminated" and not h.subnets and not h.keys and not h.vpcs
+        check("vm delete: its instance, subnet, network ACL, group and the network, all gone; a key pair that only has its "
+              "name stays (no build makes one)",
+              h.ins[st["instance"]]["state"] == "terminated" and not h.subnets and list(h.keys) == ["key-1"] and not h.vpcs
               and not [a for a in h.acls.values() if not a["default"]], (list(h.subnets), h.keys, h.vpcs))
         R.write_state(rd, dict(R.read_state(rd), instance=st["instance"], op=OP3, nsg=st["nsg"]))
         rc = R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())
@@ -2025,6 +2064,187 @@ def teardown(td):
         os.environ.pop("MCOMP_LOCK_DIR", None)
 
 
+def not_shown_yet(td):
+    print("\nan instance that EC2's reads don't show yet, and one that ended right after its launch")
+    import io
+    import remote as R
+    saved = {k: getattr(R, k, None) for k in ("user_data", "LOST_LAUNCH_GAP_S", "FIRST_LOOKS_S", "unresolved_dir", "LAB")}
+    udir = os.path.join(td, "not-shown")
+    os.makedirs(udir)
+    R.user_data, R.LOST_LAUNCH_GAP_S, R.FIRST_LOOKS_S = (lambda s: "#cloud-config\n"), 0, (0, 0)
+    R.unresolved_dir, R.LAB = (lambda: udir), udir
+    os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks-not-shown")
+
+    def abort(s, op):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = R.cmd_abort(s, A(op=op, keep=False))
+        return rc, err.getvalue()
+
+    def hide(h):
+        """EC2 shows no instance until the list this returns holds False."""
+        real, hidden = h.a_DescribeInstances, [True]
+
+        def describe(p):
+            if not hidden[0]:
+                return real(p)
+            if h.ids(p, "InstanceId"):
+                raise Err("InvalidInstanceID.NotFound")
+            return {"reservationSet": []}
+        h.a_DescribeInstances = describe
+        return hidden
+    try:
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        s = settings("box", os.path.join(td, "not-shown-box"))
+        os.makedirs(s["RUN_DIR"])
+        hidden = hide(h)
+        why = raises(R.cmd_create, s, A(op=OP1))
+        iid = next(iter(h.ins))
+        rc, err = abort(s, OP1)
+        st = R.read_state(s["RUN_DIR"])
+        check("a launch whose instance EC2 doesn't show yet: the build fails, and its clean-up says that it may still come up, "
+              "naming it and its region (exit 3); its security group, subnet and journal stay", why and rc == 3 and iid in err
+              and REGION in err and "got no answer" not in err and (st.get("launching"), st.get("made_instance")) == (OP1, iid)
+              and st.get("made_nsg") in h.sgs and h.subnets and h.ins[iid]["state"] == "pending", (why, rc, err, st))
+        hidden[0] = False
+        rc, err = abort(s, OP1)
+        check("...once EC2 shows it: terminated, with everything made for it", rc == 0
+              and h.ins[iid]["state"] == "terminated" and st["made_nsg"] not in h.sgs and not h.subnets, (rc, err, h.ins[iid]))
+        # EC2 can end an instance right after its launch (a quota of the account's, say), and shows it as terminated for
+        # about an hour: that's an answer.
+        for cut in (False, True):
+            h = StandIn()
+            api, _c = api_on(h)
+            s = settings("box", os.path.join(td, f"ended-box-{cut}"))
+            os.makedirs(s["RUN_DIR"])
+            run = h.a_RunInstances
+
+            def ended_at_once(p, h=h, run=run):
+                d = run(p)
+                h.ins[d["instancesSet"][0]["instanceId"]]["state"] = "terminated"
+                return d
+            h.a_RunInstances = ended_at_once
+            looks, times = R.wait_shown, []
+            if cut:         # the build is cut off before it has looked
+                R.wait_shown = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())
+            try:
+                why = raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+            finally:
+                R.wait_shown = looks
+            real_time = R.time
+
+            class Clock:
+                def __getattr__(self, k):
+                    return getattr(real_time, k)
+
+                def sleep(self, secs):
+                    times.append(secs)
+            R.time = Clock()
+            try:
+                rc, err = abort(s, OP2)
+            finally:
+                R.time = real_time
+            check("an instance that EC2 ended right after its launch" + (", the build cut off before it looked" if cut else
+                  ": the build says so") + ": its clean-up finishes, never saying that one may still come up",
+                  why and (cut or "terminated at Amazon EC2" in why) and rc == 0 and not h.subnets
+                  and "launching" not in R.read_state(s["RUN_DIR"]), (why, rc, err))
+            check("...and it doesn't wait for another look, EC2 having said so at the first", not times, times)
+        # Its record can't be written either: nothing is left to delete, and nothing says that it may be running.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "ended-box-full"))
+        os.makedirs(s["RUN_DIR"])
+        run, write = h.a_RunInstances, R.write_state
+
+        def ended_launch(p):
+            d = run(p)
+            h.ins[d["instancesSet"][0]["instanceId"]]["state"] = "terminated"
+            return d
+
+        def disk_full(d, st):
+            if st.get("instance"):
+                raise OSError(28, "No space left on device")
+            write(d, st)
+        h.a_RunInstances, R.write_state = ended_launch, disk_full
+        try:
+            why = raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+        finally:
+            R.write_state = write
+        check("...and that can't be recorded: the build doesn't say that it may be running", why and "No space left" in why
+              and "may be running" not in why and "nothing is left billing" in why, why)
+        # Its id couldn't be journaled either (once): the clean-up still knows that the launch was seen to end.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "ended-box-no-id"))
+        os.makedirs(s["RUN_DIR"])
+        run, h.a_RunInstances = h.a_RunInstances, ended_launch
+
+        def no_id(d, st):
+            if st.get("made_instance") or st.get("instance"):
+                raise OSError(28, "No space left on device")
+            write(d, st)
+        R.write_state = no_id
+        try:
+            raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+        finally:
+            R.write_state = write
+        rc, err = abort(s, OP2)
+        check("...nor its id: the clean-up finishes, never saying that one may still come up", rc == 0 and not h.subnets
+              and "launching" not in R.read_state(s["RUN_DIR"]), (rc, err, R.read_state(s["RUN_DIR"])))
+        # A launch that was let go while EC2 didn't show its instance, which has ended by itself since.
+        for forget in (None, OP3):
+            h = StandIn()
+            api, _c = api_on(h)
+            s = settings("box", os.path.join(td, f"let-go-{bool(forget)}"))
+            os.makedirs(s["RUN_DIR"])
+            hidden = hide(h)
+            raises(R.cmd_create, s, A(op=OP3))
+            with contextlib.redirect_stderr(io.StringIO()):
+                R.cmd_delete(s, A(network_too=False, checked_provider=True))
+            listed, err = [e["op"] for e in R.unresolved_launches()], io.StringIO()
+            hidden[0] = False
+            for i in h.ins.values():
+                i.update(state="terminated", tags={})       # (EC2 can take its tags off meanwhile)
+            with contextlib.redirect_stderr(err):
+                why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=forget))
+            check("a launch that was let go before EC2 showed its instance, which has ended since: cloud teardown"
+                  + (" --forget" if forget else "") + " settles it, with its security group and subnet"
+                  + (", and doesn't say that nothing of it is found" if forget else ""), listed == [OP3] and not why
+                  and not R.unresolved_launches() and not h.subnets and not [g for g in h.sgs.values() if g["groupName"] != "default"]
+                  and "is found" not in err.getvalue(), (listed, why, err.getvalue(), R.unresolved_launches(), h.sgs))
+            R.update_unresolved(lambda entries: [])
+        # That teardown is cut off, and EC2 no longer shows the instance when it's run again.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "let-go-cut-off"))
+        os.makedirs(s["RUN_DIR"])
+        hidden = hide(h)
+        raises(R.cmd_create, s, A(op=OP3))
+        down, parts = A(provider="aws", action="teardown", json=True, forget=None), R.forget_parts
+        with contextlib.redirect_stderr(io.StringIO()):
+            R.cmd_delete(s, A(network_too=False, checked_provider=True))
+            hidden[0] = False
+            for i in h.ins.values():
+                i.update(state="terminated", tags={})
+            R.forget_parts = lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+            try:
+                cut = raises(R.cmd_cloud, down, kind=BaseException)
+            finally:
+                R.forget_parts = parts
+            hidden[0] = True
+            why = raises(R.cmd_cloud, down)
+        check("...cut off, and run again once EC2 doesn't show the instance any more: settled all the same", cut and not why
+              and not R.unresolved_launches() and not h.subnets, (cut, why, R.unresolved_launches()))
+        R.update_unresolved(lambda entries: [])
+    finally:
+        R.API_FACTORY = None
+        for k, v in saved.items():
+            setattr(R, k, v)
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+
+
 def refusals():
     print("\nrefusals and what's never shown")
     import provider_http
@@ -2052,6 +2272,15 @@ def refusals():
         StandIn.error = staticmethod(real_error)
     check("EC2's error that echoes the access key, the secret and the session token: all three scrubbed",
           why and "UnauthorizedOperation" in why and AKID not in why and SECRET not in why and TOKEN not in why, why)
+    left = []
+    for v in (AKID, SECRET, TOKEN):
+        for n in range(200, 1200, 4):
+            api._http = lambda *a: (403, {}, real_error("UnauthorizedOperation", "z " * (n // 2) + v + " z" * 2000))
+            why = raises(api.network, kind=ProviderError) or v
+            if v[:8] in why or len(why) > 1000:
+                left.append((n, why[-60:]))
+    check("...in a long message, wherever they stand in it: cut to length, with no part of them left", not left, left[:3])
+    api._http = h
     check("a session token is signed into every request", h.signed and all(h.signed))
     h.ins["i-untagged"] = {"id": "i-untagged", "state": "running", "type": "t3.medium", "zone": "us-east-2a", "subnet": "s",
                            "sg": "g", "tags": {}, "md": {"httpEndpoint": "enabled", "state": "applied"}, "ip": "3.1.1.1",
@@ -2605,6 +2834,37 @@ def mac_host_script(td):
           raises(machost.user_data, "x", "ssh-rsa AAAA", key, kind=AdapterError) is not None)
 
 
+def mac_host_bundle(td):
+    print("\nEC2 Mac: the commit a host is sent")
+    import remote as R
+    here, other, sent = (os.path.join(td, n) for n in ("this-checkout", "another-repository", "sent.bundle"))
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+
+    def git(d, *args):
+        return subprocess.run(["git", "-C", d, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args], env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    for d in (here, other):
+        os.mkdir(d)
+        git(d, "init", "-q")
+        git(d, "commit", "-q", "--allow-empty", "-m", os.path.basename(d))
+
+    class Here:
+        LAB = here
+        child_env = staticmethod(R.child_env)
+    was = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = os.path.join(other, ".git")
+    try:
+        with open(sent, "wb") as f:
+            f.write(machost.git_bundle(Here))
+    finally:
+        os.environ.pop("GIT_DIR")
+        if was is not None:
+            os.environ["GIT_DIR"] = was
+    heads = git(here, "bundle", "list-heads", sent)
+    check("it's this checkout's, also where GIT_DIR names another repository (a git hook's environment)",
+          heads.split()[:1] == [git(here, "rev-parse", "HEAD")], heads)
+
+
 def fresh_records(R):
     """No host records, host settings or host keys left by an earlier check."""
     from hostkit import hosts as H
@@ -3039,6 +3299,53 @@ def mh_lost_launch(td):
         check("...an instance that shows later under its tags: the next sweep terminates it and records it",
               h.ins[late]["state"] in ("shutting-down", "terminated") and rec.get("instance") == late
               and not machost.unresolved(rec), rec)
+
+
+def mh_not_ended(td):
+    # an end whose termination EC2 refuses, of a setup that was cut off and of one whose clean-up had failed before: the
+    # host isn't called ended, and the command fails, saying why and that it can run again
+    for state in ("making", "ended"):
+        h = StandIn()
+        with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+            fresh_records(R)
+            pick(R, allocate_host=True)
+            rec = machost.read_rec(R, "ec2-mac-1")
+            rec.update({"state": state, "pid": dead_pid(), "pstart": "Mon Jan  1 00:00:00 2024", "mac": machost.MAC_ID} if state == "making"
+                       else {"state": state, "abandon_error": "Amazon EC2 didn't answer"})
+            machost.write_rec(R, "ec2-mac-1", rec)
+            what = "a setup that was cut off" if state == "making" else "a clean-up that had failed before"
+            iid, hid = rec["instance"], rec["host"]
+            h.fail["TerminateInstances"] = (403, "UnauthorizedOperation", 10 ** 6)
+            for late in (False, True):
+                if late:
+                    h.now += datetime.timedelta(hours=25)
+                rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+                rec = machost.read_rec(R, "ec2-mac-1")
+                check(f"EC2 refuses the termination at the end of {what}{', and its 24 hours are over' if late else ''}: the command "
+                      "fails, says the instance may still run and why, and never that it's ended",
+                      rc == 1 and ans is None and "instance is ended" not in err and "stays allocated (and billed) until" not in err
+                      and "may still run" in err and f"an instance runs on it ({iid})" in err and "UnauthorizedOperation" in err
+                      and "run again" in err and h.ins[iid]["state"] == "running" and rec.get("abandon_error"), (rc, ans, err[-900:]))
+            del h.fail["TerminateInstances"]
+            rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+            check("...run again once EC2 takes it: its instance ended, its dedicated host released, and that's what is said",
+                  rc == 0 and ans == {"host": "ec2-mac-1", "instance": "terminated", "dedicated_host": "released"}
+                  and h.ins[iid]["state"] == "terminated" and h.hosts[hid]["state"] == "released"
+                  and not machost.read_rec(R, "ec2-mac-1"), (rc, ans, err[-500:]))
+    # its instance ended and its 24 hours over, and EC2 doesn't release the host: why, not a time that has passed
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        h.now += datetime.timedelta(hours=25)
+        real = api.release_host
+        api.release_host = lambda hid, op=None: (False, "Amazon EC2 didn't release it (Client.InvalidHost.Occupied: later)")
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        api.release_host = real
+        check("its instance ended, and EC2 doesn't release its dedicated host after its 24 hours: said with EC2's reason, and "
+              "that the next command tries again", rc == 0 and ans.get("dedicated_host") == "kept"
+              and "didn't release it" in err and "stays allocated (and billed) until" not in err and "tries again" in err,
+              (rc, ans, err[-700:]))
 
 
 def mh_lost_allocation(td):
@@ -3830,11 +4137,67 @@ def mh_reservation_retry(td):
               "the place is free", rc3 == 3 and rc4 == 0 and a4 == {"host": "ec2-mac-1", "made": False}, (rc3, rc4))
 
 
+def mh_idle(td):
+    # a host that goes on billing with no VM of this checkout's on it, or whose end was cut off, is named by the commands
+    # that ask EC2, with the one that ends it
+    h = StandIn()
+    ends = "metacomputer host remove ec2-mac-1"
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+
+        def ask():
+            return quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))[1]
+        pick(R, allocate_host=True, vm_name="m1")
+        on["ec2-mac-1"] = ["m1"]
+        pick(R, vm_name="m2")
+        _rc, _ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        said = ask()
+        check("a create that fails on a host with another VM lets go of its place: nothing is said of the host, then or by the "
+              "next command", ends not in err and ends not in said, (err, said))
+        pick(R, vm_name="m2")
+        on["ec2-mac-1"] = []            # m1 is deleted while m2's create goes on: the host is kept for that one
+        said = ask()
+        check("...nor while a create has a place there", ends not in said, said)
+        rc, ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...and when that create fails too: the host keeps no VM, and it says at once what it goes on billing and the "
+              "command that ends it", rc == 0 and ans.get("unreserved") is True and "keeps no VM of yours" in err
+              and "USD 1.23 an hour" in err and ends in err, (rc, ans, err))
+        said = [ask(), ask()]
+        check("...as does each command after it that asks EC2, until it's ended",
+              all("keeps no VM of yours" in x and "USD 1.23 an hour" in x and ends in x for x in said)
+              and h.ins[rec["instance"]]["state"] == "running", said)
+        for minutes, named in ((19, False), (21, True)):
+            rec["reserved"] = {"m3": (machost.now() - datetime.timedelta(minutes=minutes)).isoformat()}
+            machost.write_rec(R, "ec2-mac-1", rec)
+            said = ask()
+            check(f"a create killed before its VM's settings were written, {minutes} minutes ago: "
+                  + ("its place has lapsed, and the host is named" if named else "its place is still kept, and nothing is said"),
+                  (ends in said) is named, said)
+
+        def unread(_R, _name):
+            raise machost.Refused("couldn't read this checkout's computers' settings (one of them)")
+        real, machost.computers_on = machost.computers_on, unread
+        said = ask()
+        machost.computers_on = real
+        check("...with this checkout's settings unreadable, whether it keeps a VM can't be told: it isn't said, and the "
+              "look at EC2 goes on", ends not in said and "couldn't look for" not in said, said)
+        rec["state"] = "ending"
+        machost.write_rec(R, "ec2-mac-1", rec)
+        said = ask()
+        check("an end that was cut off: the next command says it hasn't finished, and what goes on with it",
+              "hasn't finished" in said and "USD 1.23 an hour" in said and ends in said and h.ins[rec["instance"]]["state"] == "running", said)
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        said = ask()
+        check("...which ends it, and nothing more is said", rc == 0 and ans.get("instance") == "terminated"
+              and h.ins[rec["instance"]]["state"] == "terminated" and ends not in said, (rc, ans, err[-300:], said))
+
+
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
-                   mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
+                   mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_not_ended, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
                    mh_launch_not_asked, mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
-                   mh_reservations, mh_reservation_retry)
+                   mh_reservations, mh_reservation_retry, mh_idle)
 
 
 def manifest_options():
@@ -4072,12 +4435,14 @@ def main():
         remote_fixes(td)
         where_it_was_made(td)
         teardown(td)
+        not_shown_yet(td)
         refusals()
         build_step()
         dedicated_hosts()
         mac_host_zones(td)
         mac_host_setup(td)
         mac_host_script(td)
+        mac_host_bundle(td)
         mac_host_recovery(td)
         manifest_options()
         mac_host_shell(td)

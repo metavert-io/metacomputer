@@ -210,7 +210,7 @@ def resolution(td):
         check("--vm demo: config/vms/demo.env", rc == 0 and s.get("VM_NAME") == "demo" and s.get("KIND") == "vm", (rc, err))
         check("...its baseline, keys and runtime folders are its own",
               s.get("BASELINE_NAME") == "demo-baseline" and s.get("SSH_DIR") == f"{home}/.ssh/metacomputer-demo"
-              and s.get("RUN_DIR") == f"{co}/.run-vms/demo" and s.get("LOG_DIR") == f"{co}/logs-vms/demo", s)
+              and s.get("RUN_DIR") == os.path.realpath(co) + "/.run-vms/demo" and s.get("LOG_DIR") == os.path.realpath(co) + "/logs-vms/demo", s)
         check("...and its own vault folder and spool", s.get("VAULT") == f"{app}/demo"
               and s.get("EVENTS_SPOOL") == f"{app}/demo/events/spool", s)
         check("...passed on to what it starts as its settings file (MCOMP_CONFIG), not a name",
@@ -2706,8 +2706,8 @@ def final2_fixes(td):
             drop(os.path.join(co, f"config/vms/{n}.env"))
         b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
         rc, s, err = b.resolve("demo")
-        check("a per-VM file's own folders (the defaults) are in nobody's", rc == 0 and s.get("RUN_DIR") == f"{co}/.run-vms/demo"
-              and s.get("LOG_DIR") == f"{co}/logs-vms/demo" and s.get("VAULT") == f"{b.app}/demo", (err[-300:], s))
+        check("a per-VM file's own folders (the defaults) are in nobody's", rc == 0 and s.get("RUN_DIR") == os.path.realpath(co) + "/.run-vms/demo"
+              and s.get("LOG_DIR") == os.path.realpath(co) + "/logs-vms/demo" and s.get("VAULT") == f"{b.app}/demo", (err[-300:], s))
         drop(os.path.join(co, "config/vms/demo.env"))
 
         # 4. build-vm.sh: the identity rule before anything is deleted (the seed folder under RUN_DIR), for the main VM
@@ -3414,6 +3414,75 @@ def final7_fixes(td):
         b.close()
 
 
+def vms_folder_unread(td):
+    """config/vms/ there, but not to be listed or searched: its computers' folders aren't known, so nothing is deleted that
+    might be one, and no computer passes the identity rule."""
+    b = Box(td, "vms-unread")
+    vms_dir = os.path.join(b.co, "config", "vms")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/work.env", "SSH_PORT=2402\nVNC_PORT=6102\n")
+        keys, plain = os.path.join(b.home, ".ssh", "metacomputer-work"), os.path.join(b.root, "plain")
+        os.makedirs(keys)
+        os.makedirs(plain)
+
+        def said(path):
+            r = subprocess.run([PY, os.path.join(b.co, "lib", "safedelete.py"), "check", "--", path], env=b.env(),
+                               capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stderr
+        rule = '. "$1/scripts/lib.sh"; if mc_identity_check --no-ports; then echo passed; else echo "refused: $MC_REFUSAL"; fi'
+
+        def identity():
+            r = subprocess.run(["/bin/bash", "-c", rule.replace('. "$1', 'MC_LIB_DEFS_ONLY=1 . "$1', 1) + "\nexit 0", "_", b.co],
+                               env=b.env(VM_NAME="metacomputer", SSH_DIR=os.path.join(b.home, ".ssh", "metacomputer"),
+                                         LUME=os.path.join(b.home, ".local", "bin", "mcomp-vm")), capture_output=True, text=True,
+                               timeout=120)
+            return r.stdout + r.stderr
+        check("(config/vms/ readable: another computer's keys folder is refused, a plain folder isn't)", said(keys)[0] == 1
+              and said(plain)[0] == 0 and identity() == "passed\n", (said(keys), said(plain), identity()))
+        for mode in (0o000, 0o111, 0o444):
+            os.chmod(vms_dir, mode)
+            try:
+                got, other, ident = said(keys), said(plain), identity()
+            finally:
+                os.chmod(vms_dir, 0o755)
+            check(f"config/vms/ of mode {mode:03o}: neither another computer's keys folder nor any other is deleted, naming "
+                  "config/vms/", got[0] == 1 and other[0] == 1 and "config/vms/" in got[1] and "can't be read" in got[1]
+                  and "Traceback" not in got[1], (got, other))
+            check("...and the identity rule refuses too", "refused: " in ident and "config/vms/" in ident, ident[-300:])
+        away = os.path.join(vms_dir, "away.env")
+        os.symlink(os.path.join(b.root, "not-connected", "away.env"), away)
+        got = said(plain)
+        os.unlink(away)
+        check("a settings file there that's a link leading nowhere: refused as well", got[0] == 1 and "config/vms/" in got[1], got)
+    finally:
+        os.chmod(vms_dir, 0o755)
+        b.close()
+
+
+def folder_names_folded(td):
+    """macOS takes the two Unicode forms of a name, and its cases, for one name: so do the checks before a delete."""
+    d = os.path.realpath(tempfile.mkdtemp(dir=td))
+    nfc, nfd = "caf\u00e9", "cafe\u0301"
+    real, lib = os.path.join(d, "real"), os.path.join(LAB, "lib")
+    os.makedirs(os.path.join(real, "vault"))
+    os.symlink(real, os.path.join(d, nfc))
+    if not os.path.lexists(os.path.join(d, nfd)):
+        print("SKIP this disk tells the two Unicode forms of a name apart")
+        return
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport safedelete, vms\nhome, vault, new = sys.argv[2:5]\n"
+            "prot = safedelete.protected(home, owners={'VM x': {'VAULT_DIR': [vault], 'LOG_DIR': [new]}})\n"
+            "for p in sys.argv[5:]:\n    try:\n        safedelete.check(p, prot, home)\n        print('passed')\n"
+            "    except safedelete.Refused as e:\n        print('refused')\n"
+            "print(vms.identity(new, home) == vms.identity(sys.argv[5] + 'x/logs', home))\n")
+    for name, others in ((nfc, (nfd, nfc.upper(), nfd.upper())), (nfd, (nfc, nfc.upper()))):
+        r = subprocess.run([PY, "-B", "-c", code, lib, d, os.path.join(d, name, "vault"), os.path.join(d, name + "x", "logs"),
+                            *[os.path.join(d, n) for n in others]], capture_output=True, text=True, timeout=120)
+        check("a link on the way to a vault, named in its other Unicode form or case: it isn't deleted, and a folder not made "
+              f"yet is one folder in both ({name.encode('unicode_escape').decode()})",
+              r.stdout.split() == ["refused"] * len(others) + ["True"], (r.stdout, r.stderr[-300:]))
+
+
 # The recursive deletes that aren't made through lib/safedelete.py (scripts/safe-rmtree.sh), each with why:
 #   runner   the runner's delete of a VM, baseline or checkpoint: one place, scripts/lib.sh runner_delete, which checks
 #            the VM's folder with lib/safedelete.py first (check-runner); called only after the identity rule
@@ -3421,14 +3490,15 @@ def final7_fixes(td):
 #   guest    runs inside the VM, not on the Mac
 #   text     not a delete: a hint printed for the user
 DELETE_EXCEPTIONS = [
+    ("bench/bench.py", "rm -rf /tmp/lo-bench-setup", "guest"),       # SETUP_LIB: a task's setup, run in the VM
     ("scripts/lib.sh", '"$LUME" delete "$1" --force', "runner"),     # runner_delete: its folder checked first
     ("bin/metacomputer", "gssh ops 'rm -rf ~/metacomputer-runs/*'", "guest"),
     ("lib/guest_profiles.py", "shutil.rmtree(name, dir_fd=root)", "guest"),   # a browser profile, in the VM
     ("scripts/build-vm.sh", "gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'", "guest"),
-    ("lib/guest_put.py", "shutil.rmtree(target)", "guest"),
+    ("lib/guest_put.py", "shutil.rmtree(held, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", "shutil.rmtree(tmp, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", 'remote(ssh, f"rm -rf -- {shlex.quote(tmp)}"', "guest"),
-    ("lib/harness.py", 'guest(f"rm -rf {self.guest_dir}', "guest"),
+    ("lib/harness.py", 'guest(f"rm -rf {shlex.quote(self.guest_dir)}', "guest"),
     ("lib/check.py", "trap 'rm -rf \\\"$d\\\"' EXIT", "guest"),     # a check's fresh folder in the guest, removed there
     ("lib/vm_claude_guest.sh", 'rm -rf "$work"', "guest"),
     ("lib/vm_claude_guest.sh", 'rm -rf "$STATE"', "guest"),
@@ -3470,6 +3540,14 @@ DELETE_WALK_EXCEPTIONS = {
                                          ["write_json(STAMP, new_stamp)"]),
     ("lib/update.py", "record_build"): ("build-vm.sh: hashes the guest files; writes only RUN_DIR/vm-build.json",
                                         ['write_json(os.path.join(run_dir, "vm-build.json")']),
+    # An agent's settings file, or a note of metacomputer's own, and what's beside it:
+    ("lib/agent_setup.py", "_clear_left"): ("beside the file about to be written: only put_whole's own new files for it, by "
+                                            "their whole name, regular files, an hour old at least",
+                                            ['re.fullmatch(re.escape(name + NEW) + "(-[0-9a-f]{16})?", n)',
+                                             "if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_S:"]),
+    ("lib/agent_setup.py", "put_whole"): (NAMED + ": the new file it's writing, put in the old one's place",
+                                          ['tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False', "os.replace(tmp, path)",
+                                           "os.unlink(tmp)"]),
     # A developer's tool in the checkout, never run by an installed metacomputer:
     ("scripts/build-openai-plugin.py", "main"): ("packages the plugin's skills for OpenAI's plugin directory: lists only "
                                                  "the checkout's plugin/ skill folders to read them; writes only the ZIP "
@@ -3492,8 +3570,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/events.py", "flush_admin"): ("rewrites or deletes journal entries _admin_records found: its own names only, "
                                        "in a folder that isn't a link; deletes through safedelete.remove_records",
                                        ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
-    ("lib/events.py", "recover_journal"): ("the same journal entries, the same way",
-                                           ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
+    ("lib/events.py", "finish_change"): ("the same journal entries, the same way",
+                                         ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
     ("lib/storage.py", "update_holder"): ("rewrites this VM's own lock records: lock names only (LOCK_NAME) that name "
                                           "this VM and checkout",
                                           ['same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"])']),
@@ -3502,6 +3580,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/storage.py", "clear_state"): ("storage's own fixed names only (its state files, storage-snap-*, "
                                         "storage-watch.json), never a folder",
                                         ['f.startswith("storage-snap-") or f == "storage-watch.json"']),
+    ("lib/storage.py", "check_late"): ("this VM's own notes in its run folder (UNCHECKED), each deleted by its name once it's "
+                                       "been gone by", ["UNCHECKED.fullmatch(f)", "os.unlink(note)"]),
     ("lib/storage.py", "clean_stage"): ("only names of this program's own sessions, by descriptor, in a staging folder "
                                         "it made (its identity checked); folders only when empty",
                                         ["n.startswith(prefixes)", "os.rmdir(n, dir_fd=fd)", "S_ISREG"]),
@@ -3512,7 +3592,7 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/vm_shell_guest.py", "sweep"): ("runs inside the VM, not on the Mac", []),
     ("lib/vm_shell_guest.py", "main"): ("runs inside the VM, not on the Mac", []),
     # Files it names itself; the listing elsewhere in the function (or a function it calls) only reads:
-    ("lib/events.py", "_config_drift"): (NAMED, ["write_private(hp, cur)", 'write_private(gp, raw.decode("utf-8", "replace"))']),
+    ("lib/events.py", "_config_drift"): (NAMED, ["write_private(hp, cur)", "remember_config(raw if raw is not None else "]),
     ("lib/events.py", "change_sink"): (NAMED + ": the journal entry it's writing", ["write_private(path, json.dumps(rec))"]),
     ("lib/events.py", "journal_announcement"): (NAMED + ": a new journal entry", ["write_private(path, json.dumps(rec))"]),
     ("lib/events.py", "next_seq"): (NAMED + ": the sequence counter", ["write_private(p, str(n))"]),
@@ -3713,7 +3793,8 @@ def guest_side_programs():
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
     (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/), the guests'
-    (guests/<os>/), the browsers' (browsers/<name>/) and the payment rails' (payments/<rail>/), less what a provider or a
+    (guests/<os>/), the browsers' (browsers/<name>/), the payment rails' (payments/<rail>/) and the benchmark's programs (bench/*.py;
+    its other folders go into the computer), less what a provider or a
     guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/, and the programs its
     manifest has the Mac send there: guest_side_programs)."""
     sent = guest_side_programs()
@@ -3725,6 +3806,7 @@ def mac_side_files():
                     or (top == "guests" and set(rel_d.split(os.sep)[2:3]) & {"provision", "remote"}):
                 continue
             out += [r for r in (os.path.relpath(os.path.join(d, f), LAB) for f in fs) if r not in sent]
+    out += [os.path.join("bench", f) for f in os.listdir(os.path.join(LAB, "bench")) if f.endswith(".py")]
     return ["install.sh"] + sorted(out)
 
 
@@ -4088,6 +4170,8 @@ def main():
         final5_fixes(td)
         final6_fixes(td)
         final7_fixes(td)
+        vms_folder_unread(td)
+        folder_names_folded(td)
         delete_inventory(td)
         reap_inventory(td)
         claude_flow(td)

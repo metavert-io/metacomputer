@@ -459,10 +459,11 @@ class SiteSecrets:
         """What a list_windows reply (its request numbered seq) says of each window it names: {pid, app, title, shape},
         the hub's own record for desktop_blank, kept only from a whole list (every window, each with an id). A reply
         to an older request than a window's record changes nothing for it; one that showed a key or kept value leaves
-        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name. Returns, for a
-        whole list that showed nothing, {window id: its desk_key} for each window it shows as one of the desktop's (what
-        windows_listed checks the windows counted through the exemption against); else None. gen: the driver connection
-        its call went out on: a reply on an older one records nothing (same_gen)."""
+        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name, and those had closed
+        when it was asked for (closed_windows: chrome_guard window_closed). Returns, for a whole list that showed nothing,
+        {window id: its desk_key} for each window it shows as one of the desktop's (what windows_listed checks the windows
+        counted through the exemption against); else None. gen: the driver connection its call went out on: a reply on an
+        older one records nothing (same_gen)."""
         apps = desktop_apps(self.env)
         named = set()
         shapes = desktop_shapes(rows, apps) if whole and not n else {}
@@ -494,7 +495,8 @@ class SiteSecrets:
                                     != (pid, title)):
                     put(wid, None)      # (a key in it, or a window that changed: unrecorded)
             if whole and not n:
-                for wid in [w for w, (s_, r_) in self.listed_apps.items() if w not in named and s_ < seq]:
+                self.closed_windows = {w: seq for w, (s_, r_) in self.listed_apps.items() if w not in named and s_ < seq}
+                for wid in self.closed_windows:
                     self.listed_apps[wid] = (seq, None)
             while len(self.listed_apps) > MAX_LISTED_APPS:
                 self.listed_apps.popitem(last=False)
@@ -639,6 +641,7 @@ class SiteSecrets:
         copies from the computer takes them without the owner. True when the hub knew of one running."""
         known = bool(self.recordings)
         dirs = [d for d in self.recording_dirs.values() if d]
+        placed = known and all(self.recording_dirs.get(label) for label in self.recordings)     # (every folder known)
         self.recordings.clear()
         self.recording_dirs.clear()
         if dirs:
@@ -647,14 +650,14 @@ class SiteSecrets:
         def stopped(m):
             res = (m or {}).get("result") if isinstance(m, dict) else None
             if not isinstance(res, dict) or res.get("isError"):
-                if known and not dirs:
+                if known and not placed:
                     self.capture.quarantine([None])
                 return
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             said = [sc.get(k) for k in ("output_dir", "dir", "path") if isinstance(sc.get(k), str)]
             if said:
                 self.capture.quarantine(said)
-            elif known and not dirs or sc.get("was_recording") is True:
+            elif not placed and (known or sc.get("was_recording") is True):
                 self.capture.quarantine([None])
         self.ask_up_async("tools/call", {"name": "stop_recording", "arguments": {}}, stopped)
         if known:

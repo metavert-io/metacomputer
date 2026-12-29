@@ -54,6 +54,7 @@ import datetime
 import glob
 import gzip
 import hashlib
+import io
 import json
 import math
 import os
@@ -81,7 +82,7 @@ sys.path.insert(0, BENCH)
 import metrics  # noqa: E402
 import report  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "lib"))
-import safedelete  # noqa: E402  (the throwaway HOME of a session goes through it)
+import safedelete  # noqa: E402  (every folder deleted here goes through it)
 import check  # noqa: E402  (the checks' runner, shared with metacomputer task verify)
 import defaultvm  # noqa: E402  (which computer is your default one)
 import procinfo  # noqa: E402  (the processes an agent's session leaves: its launcher's end)
@@ -126,10 +127,12 @@ DEFAULTS = {"model": hooks(DEFAULT_AGENT).DEFAULT_MODEL, "skill": os.path.join(L
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
+import termsafe  # noqa: E402  (the VM's words on their way to a terminal)
 
 
 def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    # (a setup's error and a check's score come from the VM)
+    print(f"[{time.strftime('%H:%M:%S')}] {termsafe.escape_for_terminal(msg)}", flush=True)
 
 
 def note(msg):
@@ -603,8 +606,10 @@ def lessons_record(sw):
 
 
 def read_or_none(path):
+    """A file's bytes as they are (what's compared with it later, or put back, has to be exactly them), or None when it
+    can't be read."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, "rb") as f:
             return f.read()
     except OSError:
         return None
@@ -759,8 +764,11 @@ def agent_version(agent, prog):
 
 
 def git_info():
+    # None of the caller's GIT_* (a git hook's GIT_DIR, say): git would answer for another repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
     def g(*a):
-        return subprocess.run(["git", "-C", LAB, *a], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", LAB, *a], capture_output=True, text=True, env=env).stdout.strip()
     return {"sha": g("rev-parse", "HEAD"), "branch": g("rev-parse", "--abbrev-ref", "HEAD"),
             "dirty": bool(g("status", "--porcelain", "--untracked-files=no"))}
 
@@ -862,15 +870,24 @@ def spent_so_far(recs, reservations):
     return spent, outstanding
 
 
-def write_meta(rdir, meta):
-    """run.json, replaced atomically (a reservation must never be lost to a half-written file)."""
-    p = os.path.join(rdir, "run.json")
+def write_whole(p, text):
+    """A file of a run, replaced by rename: what it held stays until all of the new one is on the disk."""
     tmp = p + f".tmp-{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(meta, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, p)
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def write_meta(rdir, meta):
+    """run.json (a reservation must never be lost to a half-written file)."""
+    write_whole(os.path.join(rdir, "run.json"), json.dumps(meta, indent=2))
 
 
 def main_vm():
@@ -951,6 +968,24 @@ def require_config(allow_main):
     return vc
 
 
+def check_run_id(run_id):
+    """A run's folder is one of its own in the results folder: its tasks' folders are deleted and made again."""
+    if run_id in (".", "..") or "/" in run_id or any(ord(c) < 32 or ord(c) == 127 for c in run_id):
+        sys.exit("--run-id is the name of a folder in the results folder: no / in it, and not . or ..")
+    return run_id
+
+
+def check_deletes(rdir, tasks):
+    """Refuses a run whose task folders may not be deleted (lib/safedelete.py) before any VM is reset or budget kept."""
+    dirs = [d for d in (os.path.join(rdir, t["id"]) for t in tasks) if os.path.lexists(d)]
+    try:
+        prot = safedelete.protected() if dirs else []
+        for d in dirs:
+            safedelete.check(d, prot)
+    except safedelete.Refused as e:
+        sys.exit(f"nothing was run: this run's earlier results can't be replaced: {e}")
+
+
 def cmd_run(a):
     # Before any of metacomputer's commands (the settings require_config reads too): they never get those variables.
     sessions_only({"pass_env": a.pass_env or os.environ.get("BENCH_PASS_ENV", "")})
@@ -961,8 +996,9 @@ def cmd_run(a):
     h = hooks(sw["agent"])
     if hasattr(h, "refuse"):               # before any VM is reset: refused now rather than at the first session
         h.refuse(B, sw, trusted_prog(None, prog_of(sw["agent"])))
-    run_id = a.run_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_id = check_run_id(a.run_id or datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     rdir = os.path.join(RESULTS, run_id)
+    check_deletes(rdir, tasks)
     os.makedirs(rdir, exist_ok=True)
     tokens = tokens_only(sw["agent"])         # an agent that reports tokens: no dollars to count
     agent_v = agent_version(sw["agent"], trusted_prog(None, prog_of(sw["agent"])))
@@ -1059,7 +1095,10 @@ def cmd_run(a):
                 write_meta(rdir, meta)
             finally:
                 if work:
-                    shutil.rmtree(work, ignore_errors=True)
+                    kept = io.StringIO()
+                    safedelete.rmtree(work, quiet=True, out=kept)
+                    if kept.getvalue():
+                        note(kept.getvalue().strip())
                 if not a.keep_running:
                     note(f"stopping {vc['vm']}")
                     mc("stop", timeout=300)
@@ -1072,7 +1111,7 @@ infra_reason = report.infra_reason
 
 def run_task(t, sw, rdir, work, cfg, shim):
     tdir = os.path.join(rdir, t["id"])
-    shutil.rmtree(tdir, ignore_errors=True)
+    safedelete.rmtree(tdir)
     os.makedirs(tdir)
     rec = {"task": t["id"], "title": t.get("title"), "route": t.get("route"), "apps": t.get("apps", []),
            "set": t.get("set", "standard"), "targets": list(t.get("targets") or []),
@@ -1138,10 +1177,9 @@ def cmd_remetric(a):
             times.append(ev.pop("t", 0.0))
             events.append(ev)
         rec["metrics"] = metrics.analyze(events, times)
-        json.dump(rec, open(os.path.join(rdir, rec["task"], "result.json"), "w"), indent=2)
-    with open(os.path.join(rdir, "results.jsonl"), "w") as f:
-        for rec in recs:
-            f.write(json.dumps(rec) + "\n")
+        write_whole(os.path.join(rdir, rec["task"], "result.json"), json.dumps(rec, indent=2))
+    # (what the run has spent and which tasks are done is read from it when the run is resumed)
+    write_whole(os.path.join(rdir, "results.jsonl"), "".join(json.dumps(rec) + "\n" for rec in recs))
     print(report.write_summary(rdir))
 
 

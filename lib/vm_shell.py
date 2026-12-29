@@ -874,7 +874,7 @@ def masked_streams(o, streams):
     """{stdout|stderr: the bytes shown, masked} (SECURITY.md, "Keys a site makes (capture)"): every value the hub
     holds (a key a page showed, as its handle) and every key the detectors find, in each part before it's put together,
     whatever the bytes are (output that isn't UTF-8 is checked all the same: lib/capture_gate.py). Output that can't be
-    checked is withheld. (shown, how many hidden)."""
+    checked is withheld. Each stream gets "hidden": whether what's shown of it was changed. (shown, how many hidden)."""
     names = [k for k in ("stdout", "stderr") if streams.get(k)]
     parts = {k: shown_parts(streams[k]) for k in names}
     flat = [p.decode("utf-8", "surrogateescape") for k in names for p in parts[k]]
@@ -886,10 +886,13 @@ def masked_streams(o, streams):
     except Exception:       # noqa: BLE001  (capture_gate.Unknown, anything else: fail closed)
         MASK_INFO["withheld"] = True
         hint = capture_gate.stale_hint()
+        for k in names:
+            streams[k]["hidden"] = True
         return {k: (WITHHELD[:-1] + f" ({hint})\n".encode() if hint else WITHHELD) for k in names}, 1
     out = {}
     for k in names:
         st = streams[k]
+        st["hidden"] = masked[k] != parts[k]
         if st["truncated"]:
             left_out = st["bytes"] - len(st["head"]) - len(st["tail"])
             note = (f"\n[metacomputer sh: {left_out:,} bytes of {k} left out here; it was {st['bytes']:,} bytes in all. "
@@ -961,7 +964,10 @@ def finish(o, res, exit_code):
             st = streams.get(k)
             out[k] = shown[k].decode("utf-8", "replace") if st else ""
             if st:
-                out[k + "_bytes"], out[k + "_sha256"], out[k + "_truncated"] = st["bytes"], st["sha256"], st["truncated"]
+                out[k + "_bytes"], out[k + "_truncated"] = st["bytes"], st["truncated"]
+                # (It would tell a right guess at what was hidden, or at a secret in the part that was left out.)
+                if not st["hidden"] and not st["truncated"]:
+                    out[k + "_sha256"] = st["sha256"]
         if hid:
             out["secrets_hidden"] = hid
         o["showing"] = True
@@ -1040,7 +1046,8 @@ def main(argv):
         _parsed_end(argv)
         script = read_script(o)
     except Usage as e:
-        if o.get("json", "--json" in argv):      # (the word anywhere in a command line that isn't understood)
+        # (Where it wasn't understood: the word anywhere before --, after which everything is the script's own.)
+        if o.get("json", "--json" in (argv[:argv.index("--")] if "--" in argv else argv)):
             print(json.dumps({"status": "usage", "exit": EXIT_USAGE, "message": str(e)}))
         else:
             print(f"metacomputer sh: {clean(str(e))}\n\n{USAGE}", file=sys.stderr)
@@ -1139,8 +1146,9 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
 
     def refuse(msg):
         if open_log() is None:
-            log.refused(args, msg)
-            log.close()
+            with contextlib.suppress(OSError):      # (no room for it on the disk: refused all the same)
+                log.refused(args, msg)
+                log.close()
         return {**base, "status": "refused", "message": msg}, EXIT_REFUSED
 
     allowed, why = shell_allowed(s["vm_shell"], s["driver_mode"])
@@ -1218,11 +1226,16 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     err = open_log()
     if err:
         return {**base, "status": "refused", "message": err}, EXIT_REFUSED
-    log.call(args)
-    if not log.sign_now():
-        msg = "the action log couldn't be signed (ACTION_LOG_KEY); not running unsigned"
-        log.result(0, {"status": "refused", "kind": "log", "error": True, "message": msg})
-        log.close()
+    msg = None
+    try:
+        log.call(args)
+        if not log.sign_now():
+            msg = "the action log couldn't be signed (ACTION_LOG_KEY); not running unsigned"
+            log.result(0, {"status": "refused", "kind": "log", "error": True, "message": msg})
+            log.close()
+    except OSError as e:
+        msg = msg or f"the action log couldn't be written ({e.strerror or type(e).__name__}); not running unlogged"
+    if msg:
         return {**base, "status": "refused", "kind": "log", "message": msg}, EXIT_REFUSED
 
     header = {"cwd": cwd, "timeout": o["timeout"], "max_output": o["max_output"], "desktop": not o["read_only"],
@@ -1287,11 +1300,17 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
                 res = {**base, "status": "error", "kind": "internal", "exit_code": None,
                        "message": "metacomputer sh stopped unexpectedly"}
             if log.log:
-                log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
-                if not log.close():
+                why = None
+                try:
+                    log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
+                    if not log.close():
+                        why = "signed (ACTION_LOG_KEY)"
+                except OSError as e:
+                    why = f"written ({e.strerror or type(e).__name__})"
+                if why:
                     res = {**res, "status": "error", "kind": "log", "message":
                            (f"the script ended ({res.get('status')}, exit code {res.get('exit_code')}) but its "
-                            "action-log record couldn't be signed (ACTION_LOG_KEY); treat this run as unlogged")}
+                            f"action-log record couldn't be {why}; treat this run as unlogged")}
                     code = EXIT_FAILED
             if not o["read_only"]:
                 refresh()

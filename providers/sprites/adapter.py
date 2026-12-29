@@ -301,7 +301,7 @@ class Sprites(RemoteVM):
         t0 = time.monotonic()
         rc, _o, err = self.cli.exec(org, sprite, ["true"], timeout=120)
         if rc != 0:
-            why = static_scrub(" ".join(err.decode(errors="replace").split())[-160:], 160)
+            why = static_scrub(" ".join(err.decode(errors="replace").split()), None)[-160:]
             raise AdapterError(f"{name}'s Sprite didn't answer ({why or 'no reason given'})")
         return dict(self.status(name), woke_in_s=round(time.monotonic() - t0, 2))
 

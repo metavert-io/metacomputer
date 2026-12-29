@@ -161,28 +161,35 @@ let importMaxBytes = 256 << 20
 let importMaxSeconds: TimeInterval = 60
 nonisolated(unsafe) var importDeadline = Moment.distantPast
 
+/// A statement on a copied database, which may be anyone's: SQLite prepares none that would use a virtual table.
+func prepareRead(_ db: OpaquePointer, _ sql: String) -> OpaquePointer? {
+    var stmt: OpaquePointer?
+    return sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil) == SQLITE_OK ? stmt : nil
+}
+
 /// Refuse unless each name is an ordinary table: a view or a virtual table runs code of the file's choosing
 /// (a recursive query, a join without end) each time it's read, and Chrome's databases have neither there.
 func requireTables(_ db: OpaquePointer, _ names: [String]) throws {
     for n in names {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT type, sql FROM sqlite_master WHERE name = ?1 COLLATE NOCASE", -1, &stmt, nil) == SQLITE_OK,
-              let s = stmt else { throw VaultError("the database's schema can't be read") }
+        guard let s = prepareRead(db, "SELECT type FROM sqlite_master WHERE name = ?1 COLLATE NOCASE") else {
+            throw VaultError("the database's schema can't be read")
+        }
         defer { sqlite3_finalize(s) }
         sqlite3_bind_text(s, 1, n, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         var kinds: [String] = []
-        var virtual = false
         var rc = sqlite3_step(s)
         while rc == SQLITE_ROW {
             kinds.append(sqlite3_column_text(s, 0).map { String(cString: $0) } ?? "")
-            let sql = sqlite3_column_text(s, 1).map { String(cString: $0) } ?? ""
-            if sql.uppercased().replacingOccurrences(of: " ", with: "").hasPrefix("CREATEVIRTUAL") { virtual = true }
             rc = sqlite3_step(s)
         }
         guard rc == SQLITE_DONE else { throw VaultError("the database's schema can't be read") }
-        guard kinds == ["table"], !virtual else {
+        // The schema calls a virtual table a table too, and only its text tells them apart, which has more than one spelling: whether
+        // SQLite would read this one (prepareRead) doesn't depend on that.
+        let read = kinds == ["table"] ? prepareRead(db, "SELECT 1 FROM \(n)") : nil
+        defer { sqlite3_finalize(read) }
+        guard read != nil else {
             throw VaultError(kinds.isEmpty ? "the database has no \(n) table: not one Chrome wrote"
-                             : "the database's \(n) isn't an ordinary table (\(virtual ? "a virtual table" : kinds.joined(separator: ", "))): not one Chrome wrote, so it isn't read")
+                             : "the database's \(n) isn't an ordinary table (\(kinds == ["table"] ? "a virtual table" : kinds.joined(separator: ", "))): not one Chrome wrote, so it isn't read")
         }
     }
 }
@@ -190,8 +197,7 @@ func requireTables(_ db: OpaquePointer, _ names: [String]) throws {
 /// The rows of a query, each column by name (text, integer or blob), at most importMaxRows rows and importMaxBytes
 /// of values; anything that stops the query early (an error, the time limit) is an error, never a shorter list.
 func sqliteRows(_ db: OpaquePointer, _ sql: String) throws -> [[String: Any]] {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+    guard let s = prepareRead(db, sql) else {
         throw VaultError("the database doesn't have what was expected (\(String(cString: sqlite3_errmsg(db))))")
     }
     defer { sqlite3_finalize(s) }
@@ -499,18 +505,19 @@ func sitesLess(_ sites: [String], _ have: [String]) -> [String] {
 }
 
 /// Imported values against the stored secrets of their kind: one rule, for logins and for 2FA codes. A value matches each stored
-/// one with any site of it and its username (only the one that holds it already, when one does). It never widens where a
-/// secret goes: a stored one changes only when that one value was saved for every site it covers. Two values that differ, or
-/// one that matches two stored ones, change nothing about them. Returns the stored ones each value matches, and what becomes
-/// of each by its name (nothing when no value that matches it is to come in). `compare` false (a dry run): `stored` has no
-/// values, so `updated` means "if its value is a new one".
+/// one with any site of it and its username (only the one that holds it already, when one does; of several, the one with just
+/// its sites). It never widens where a secret goes: a stored one changes only when that one value was saved for every site it
+/// covers. Two values that differ, or one that matches two stored ones, change nothing about them. Returns the stored ones each
+/// value matches, and what becomes of each by its name (nothing when no value that matches it is to come in). `compare` false (a
+/// dry run): `stored` has no values, so `updated` means "if its value is a new one".
 func judgeImport(_ values: [ImportedValue], _ stored: [String: Secret], compare: Bool, one: String, several: String)
     -> (matched: [[String]], verdicts: [String: ImportVerdict]) {
     var at: [String: [String]] = [:]        // "SITE\nUSERNAME": the stored ones there
     for (name, x) in stored { for o in Set(x.origins) { at[o + "\n" + (x.username ?? ""), default: []].append(name) } }
     let matched: [[String]] = values.map { v in
         let found = Set(v.origins.flatMap { at[$0 + "\n" + v.username] ?? [] }).sorted()
-        if compare, let holder = found.first(where: { stored[$0]!.value == v.value && Set(v.origins).isSubset(of: stored[$0]!.origins) }) { return [holder] }
+        let sites = Set(v.origins), holders = compare ? found.filter { stored[$0]!.value == v.value && sites.isSubset(of: stored[$0]!.origins) } : []
+        if let holder = holders.first(where: { Set(stored[$0]!.origins) == sites }) ?? holders.first { return [holder] }
         return found
     }
     // Stored ones that one value matches are judged together, under the first of them.
@@ -596,8 +603,9 @@ func planImport(_ s: inout ImportSummary, _ secrets: [String: Secret], compare: 
                 x.brings = x.brings && matched[j].count == 1
                 return x
             }
-            e.codes += planCodes(its, of: name, sites: stored[name]!.origins,
-                                 own: compare ? (stored[name]!.id.flatMap { codesOf[$0] } ?? [:]) : nil, &taken)
+            let others = stored.filter { $0.key != name && ($0.value.username ?? "") == l.username }.compactMap(\.value.id)
+            e.codes += planCodes(its, of: name, sites: stored[name]!.origins, own: compare ? (stored[name]!.id.flatMap { codesOf[$0] } ?? [:]) : nil,
+                                 others: others.flatMap { codesOf[$0].map { Array($0.values) } ?? [] }, &taken)
         }
         // A seed whose login matches several stored ones could be any of theirs: left, unless the vault has it for those sites.
         for j in coming where matched[j].count > 1 {
@@ -622,8 +630,9 @@ func planImport(_ s: inout ImportSummary, _ secrets: [String: Secret], compare: 
 /// The 2FA codes that come with one login's imported logins. `own`: the codes recorded as that login's (totp_for: the
 /// login's id), nil when a dry run can't know them. Only such a code is replaced, never another account's, not even one
 /// whose login had this name before, and by judgeImport's rule; a seed for none of their sites is a new code, for those of
-/// its sites the login covers.
-func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [String: Secret]?, _ taken: inout Set<String>) -> [ImportCode] {
+/// its sites the login covers, unless one of `others` (the codes of the stored logins with the same username) is that code there.
+func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [String: Secret]?, others: [Secret] = [],
+               _ taken: inout Set<String>) -> [ImportCode] {
     let seeds = rows.compactMap { r in r.seed.map { ImportedValue(value: $0, origins: r.login.origins, brings: r.brings) } }
     let coming = seeds.filter(\.brings)
     guard !coming.isEmpty else { return [] }
@@ -642,6 +651,7 @@ func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [Str
                                       seed: v.value, why: v.why))
             }
         } else {
+            if others.contains(where: { $0.value == x.value && Set(sites.filter(x.origins.contains)).isSubset(of: $0.origins) }) { continue }
             i = out.firstIndex { $0.what == .new && $0.seed == x.value } ?? i
             if i == out.count {
                 let name = totpImportName(login, taken)
@@ -982,6 +992,9 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         oprint("Dry run: no cookie was opened and nothing was saved." + (idp ? " (It would reach an identity provider: every load would ask.)" : ""))
         return Exit.ok
     }
+    guard !cookies.isEmpty else {
+        throw VaultError((n == 1 ? "this cookie couldn't" : "none of these \(n) cookies could") + " be opened, so nothing was saved: a session without any signs nobody in")
+    }
     guard let key else { return Exit.failed }
     var payload = Array(jsonLine(["kind": "cookies", "version": 1, "source": "chrome:\(profile)", "sites": sites, "cookies": cookies]).utf8)
     defer { wipe(&payload) }
@@ -991,19 +1004,20 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let pl = payload
     var rules: [String] = []
     try updateVault(paths, key) { p in
-        guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
-        try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: pl, aad: Array("mcomp-session|1|\(name)".utf8)))
+        // What `--replace` is for is the session there when this began.
+        guard sessionGen(p.sessions[name]) == sessionGen(existing?.sessions[name]) else {
+            throw VaultError("the sealed session \(name) was saved, changed or deleted while Chrome's cookies were read: nothing was saved. Look at it, then run it again")
+        }
         // A replacement starts at `each` again, without the rules made for what it replaces, and keeps an identity provider's
         // mark from it.
         let keepIdp = idp || p.sessions[name]?.identity_provider == true
         rules = p.dropRules(session: name)
-        p.sessions[name] = SessionMeta(vm: vm, profile: target, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0, approval: "each",
-                                       identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites,
-                                       gen: newGen())
+        try p.seal(paths, name, SessionMeta(vm: vm, profile: target, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0, approval: "each",
+                                            identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites,
+                                            gen: newGen()), pl)
     }
     audit(paths, ["op": "import_session", "result": "ok", "name": name, "vm": vm, "profile": target, "source": "chrome:\(profile)",
                   "sites": sites, "cookies": cookies.count, "identity_provider": idp], macKey: vaultAuditKey(paths, key))
-    _ = existing
     let ruled = recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was replaced")
     oprint("Sealed \(cookies.count) cookies as the session \(name), for profile \(target) on VM \(vm). Every load asks first"
            + (idp ? " (always: it reaches an identity provider)." : " (`session policy \(name) --approval session` relaxes it for that VM)."))

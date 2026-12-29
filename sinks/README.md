@@ -57,8 +57,9 @@ the kind and the field (tests/hostile_manifests.py tries each with what would br
 `lib/events.py` finds a kind's behaviour by what its `sink.py` brings, never by its name, and passes itself as `E`:
 
 - `check_url(E, u)`: the kind's rules for its URL (`u` is `urllib.parse.urlsplit`'s), after the ones every kind has
-  (no credentials in it, no fragment, a port); raise `E.EventsError` with what's wrong. A kind that posts over HTTP calls
-  `E.require_https(u)` (https, or http only to this Mac's loopback).
+  (no credentials in it, no fragment, a port, only ASCII and no space in its path and query); raise `E.EventsError` with
+  what's wrong, without quoting the URL. A kind that posts over HTTP calls `E.require_https(u)` (https, or http only to
+  this Mac's loopback).
 - `request(E, sink, batch, extra)`: for a kind that POSTs, (the URL, the body, the headers) for one request; `extra` is
   the sink's own headers. lib/events.py sends it (no redirects, no proxies, within the deadline): a 2xx is delivered;
   400, 413, 415 and 422 refuse the batch for good (it's sent again one event at a time, and an event refused three
@@ -71,7 +72,8 @@ the kind and the field (tests/hostile_manifests.py tries each with what would br
 
 What a kind may use from `E`: `dumps` (the queue's JSON), `clean_str` (the cleaning every event got), `host_name`,
 `iso_to_ns`, `service_version`, `FAMILY_LABEL`, `PROVENANCE` (how a message for a person says where an event came
-from), `USER_AGENT`, `SIGNATURE_HEADER`, `tls_context`, `short_error`, `require_https`, `EventsError`. A kind's
+from), `USER_AGENT`, `SIGNATURE_HEADER`, `tls_context`, `short_error` (why a delivery failed, for the user to see: never an
+exception's own text, which can quote the URL, a header or what the server sent), `require_https`, `EventsError`. A kind's
 `sink.py` reads its own manifest's `format`.
 
 Everything the guards decide stays shared and unchanged: what an event may hold and how it's cleaned (before any kind

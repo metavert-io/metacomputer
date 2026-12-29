@@ -8,7 +8,7 @@ import tempfile
 
 from agentkit import mcp_entry   # MCP_ARGS: the arguments metacomputer's server is registered with
 from agent_setup import (Agent, manifest_words, NAME, SETTINGS_CAP, home, tilde, _entry_res,  # the framework
-                         jsonc_loads, classify, replace_if_unchanged, _nofollow)
+                         jsonc_loads, classify, put_whole, replace_if_unchanged, _nofollow)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # How Cursor's docs say to name your home folder in mcp.json (${userHome}), and how cursor-plugin/mcp.json names it
@@ -63,7 +63,7 @@ class Cursor(Agent):
         if not d:
             xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
             d = os.path.join(xdg, "cursor") if xdg else os.path.join(home(env), ".cursor")
-        return os.path.join(d, "cli-config.json")
+        return os.path.abspath(os.path.join(d, "cli-config.json"))
 
     def permissions(self, env):
         return os.path.join(home(env), ".cursor", "permissions.json")
@@ -77,7 +77,7 @@ class Cursor(Agent):
     def _load(self, path):
         """(bytes, document, why): the file read whole (bytes None: not there; an empty file is an empty document), as
         plain JSON; why says why it can't be rewritten (it couldn't be read, is past 4 MB, isn't text, has comments or
-        trailing commas, or isn't JSON at all), else None."""
+        trailing commas, or isn't JSON at all), else None. The document is None when it can't be read, but not for comments."""
         try:
             with open(path, "rb") as f:
                 data = f.read(SETTINGS_CAP + 1)
@@ -98,8 +98,8 @@ class Cursor(Agent):
         except (ValueError, RecursionError):
             pass
         try:
-            jsonc_loads(text, trailing_commas=True)
-            return data, None, "has comments or trailing commas, which a rewrite would lose"
+            doc = jsonc_loads(text, trailing_commas=True)
+            return data, doc, "has comments or trailing commas, which a rewrite would lose"
         except (ValueError, RecursionError):
             return data, None, "isn't JSON this can read"
 
@@ -261,61 +261,46 @@ class Cursor(Agent):
 
     def _remember(self, env, key, value):
         """Note (value) or forget (None) one thing this install added, by key ("cli": the CLI's rule, "allowlist": the
-        allowlist's entry); the note is a new file (0600, in a 0700 folder) put in its place, never through a link, and
-        goes when it holds nothing. False when it couldn't be written; the new file never stays behind (one an earlier run
-        left, under the same agent lock this runs under, is taken away first), so a failed note doesn't stop the next."""
+        allowlist's entry); the note is a new file (put_whole: 0600, in a 0700 folder), never written through a link, and
+        goes when it holds nothing. False when it couldn't be written."""
         path = self.record(env)
         d = {k: v for k, v in self._recorded(env).items() if k in ("cli", "allowlist") and k != key}
         if value is not None:
             d[key] = value
-        tmp, made = path + ".metacomputer-new", False
         try:
             if not d:
                 if os.path.lexists(path):
                     os.unlink(path)
                 return True
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            try:
-                os.unlink(tmp)                  # (the name itself: a link there is removed, never followed)
-            except FileNotFoundError:
-                pass
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            made = True
-            try:
-                os.write(fd, (json.dumps(d) + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-            os.replace(tmp, path)
-            return True
+            return put_whole(path, (json.dumps(d) + "\n").encode("utf-8"))
         except OSError:
-            if made:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
             return False
 
     @staticmethod
     def _strings(v):
         return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
-    def _cli_rule(self, env, out, add):
+    def _cli_rule(self, path, env, out, add):
         """Add (add) or take out the CLI's rule for metacomputer's tools, exactly Mcp(metacomputer:*), in permissions.allow
-        of cli-config.json; nothing else in the file changes. A missing file is made (the CLI fills in its other settings
-        when it starts); one with comments, another shape or a link stays as it is (said). A deny rule of yours for them
-        (or for every MCP tool) wins: no allow rule goes next to it. "added", "removed", "there" (already as wanted),
-        "theirs" or None (left, said)."""
-        path, rule = self.cli_config(env), self.allow
+        of path, a cli-config.json; nothing else in the file changes. A missing file is made (the CLI fills in its other
+        settings when it starts); one with comments, another shape or a link stays as it is (said: marked ! when the rule
+        may still be there after an uninstall). A deny rule of yours for them (or for every MCP tool) wins: no allow rule
+        goes next to it. "added", "removed", "there" (already as wanted), "theirs" or None (left, said)."""
+        rule, tell = self.allow, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{rule}\" {'to' if add else 'out of'} permissions.allow in "
                    f"{tilde(path, env)} yourself")
         data, doc, why = self._load(path)
-        if why:
-            out("say", f"Cursor's cli-config.json {why}, so it was left as it is; {by_hand}")
-            return None
         perms = doc.get("permissions", {}) if isinstance(doc, dict) else None
-        if (not isinstance(perms, dict) or not self._strings(perms.get("allow", []))
-                or not self._strings(perms.get("deny", []))):
-            out("say", f"Cursor's cli-config.json has permissions of another shape, so it was left as it is; {by_hand}")
+        known = (isinstance(perms, dict) and self._strings(perms.get("allow", []))
+                 and self._strings(perms.get("deny", [])))
+        if known and not add and rule not in perms.get("allow", []):
+            return "there"
+        if why:
+            out(tell, f"Cursor's cli-config.json {why}, so it was left as it is; {by_hand}")
+            return None
+        if not known:
+            out(tell, f"Cursor's cli-config.json has permissions of another shape, so it was left as it is; {by_hand}")
             return None
         allow = list(perms.get("allow", []))
         if add:
@@ -329,49 +314,47 @@ class Cursor(Agent):
                 return "theirs"
             new_allow = allow + [rule]
         else:
-            if data is None or rule not in allow:
-                return "there"
             new_allow = [x for x in allow if x != rule]
         doc = dict(doc)
         doc["permissions"] = dict(perms, allow=new_allow)
         got = self._write(path, data, doc)
         if got != "ok":
-            out("say", f"Cursor's cli-config.json {self._left(got)}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's cli-config.json {self._left(got)}, so it was left as it is; {by_hand}")
             return None
         return "added" if add else "removed"
 
-    def _allowlist(self, env, out, add):
-        """Append (add) metacomputer:* to mcpAllowlist in ~/.cursor/permissions.json, only when that list is already
+    def _allowlist(self, path, env, out, add):
+        """Append (add) metacomputer:* to mcpAllowlist in path, ~/.cursor/permissions.json, only when that list is already
         there (a list of words), or take it out. Never makes the file or the key: defining mcpAllowlist there replaces the
         allowlist kept in Cursor's settings. "added", "removed", "there" (already as wanted), "none" (no list there) or
-        None (left, said)."""
-        path, entry = self.permissions(env), self.listed
+        None (left, said as _cli_rule does)."""
+        entry, tell = self.listed, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{entry}\" {'to' if add else 'out of'} mcpAllowlist in "
-                   "~/.cursor/permissions.json yourself")
+                   f"{tilde(path, env)} yourself")
         data, doc, why = self._load(path)
         if data is None and not why:
             return "none"
+        listed = doc.get("mcpAllowlist", []) if isinstance(doc, dict) else None
+        if not add and self._strings(listed) and entry not in listed:
+            return "there"
         if why:
-            out("say", f"Cursor's permissions.json {why}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's permissions.json {why}, so it was left as it is; {by_hand}")
             return None
         if not isinstance(doc, dict) or "mcpAllowlist" not in doc:
             return "none"
-        listed = doc["mcpAllowlist"]
         if not self._strings(listed):
-            out("say", f"Cursor's permissions.json has an mcpAllowlist of another shape, so it was left as it is; "
-                       f"{by_hand}")
+            out(tell, f"Cursor's permissions.json has an mcpAllowlist of another shape, so it was left as it is; "
+                      f"{by_hand}")
             return None
         if add:
             if entry in listed or "*:*" in listed:
                 return "there"
             new = listed + [entry]
         else:
-            if entry not in listed:
-                return "there"
             new = [x for x in listed if x != entry]
         got = self._write(path, data, dict(doc, mcpAllowlist=new))
         if got != "ok":
-            out("say", f"Cursor's permissions.json {self._left(got)}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's permissions.json {self._left(got)}, so it was left as it is; {by_hand}")
             return None
         return "added" if add else "removed"
 
@@ -379,14 +362,14 @@ class Cursor(Agent):
         """This run added the server: the CLI's rule (when the CLI is installed or its settings are there), and the
         allowlist's entry when that list is there; else the one step in Cursor's settings."""
         if prog is not None or os.path.exists(self.cli_config(env)):
-            got = self._cli_rule(env, out, add=True)
+            got = self._cli_rule(self.cli_config(env), env, out, add=True)
             if got == "added" and not self._remember(env, "cli", {"rule": self.allow, "file": self.cli_config(env)}):
                 out("say", f"couldn't note that this install added \"{self.allow}\" to Cursor's cli-config.json, so "
                            "--uninstall will leave it: take it out yourself then")
             if got in ("added", "there"):
                 out("ok", f"its tools allowed in Cursor's CLI without asking (\"{self.allow}\" in "
                           f"{tilde(self.cli_config(env), env)}; take it out to be asked before each call)")
-        got = self._allowlist(env, out, add=True)
+        got = self._allowlist(self.permissions(env), env, out, add=True)
         if got == "added" and not self._remember(env, "allowlist", {"entry": self.listed, "file": self.permissions(env)}):
             out("say", f"couldn't note that this install added \"{self.listed}\" to Cursor's permissions.json, so "
                        "--uninstall will leave it: take it out yourself then")
@@ -397,14 +380,17 @@ class Cursor(Agent):
             out("say", SETTINGS_STEP)
 
     def removed(self, env, out):
-        """What this install added to the approvals goes (each as its note says, from the file it names), and the note
-        with it; the same words of yours stay."""
+        """What this install added to the approvals goes, from the file its note names (the CLI's settings can be in
+        another folder by now), and the note with it; the same words of yours stay."""
         rec, done = self._recorded(env), True
         for key, what, change, word, path in (
                 ("cli", self.allow, self._cli_rule, "rule", self.cli_config(env)),
                 ("allowlist", self.listed, self._allowlist, "entry", self.permissions(env))):
             mine = rec.get(key)
-            if not (isinstance(mine, dict) and mine.get(word) == what and mine.get("file") == path):
+            noted = mine.get("file") if isinstance(mine, dict) and mine.get(word) == what else None
+            if not (isinstance(noted, str) and os.path.basename(noted) == os.path.basename(path)):
+                noted = None
+            if noted != path:
                 try:
                     with open(path, "rb") as f:
                         theirs = f'"{what}"'.encode() in f.read(SETTINGS_CAP + 1)
@@ -412,14 +398,15 @@ class Cursor(Agent):
                     theirs = False
                 if theirs:
                     out("say", f"\"{what}\" in {tilde(path, env)} stays: metacomputer's install didn't add it")
+            if noted is None:
                 continue
-            got = change(env, out, add=False)
+            got = change(noted, env, out, add=False)
             if got is None:
                 done = False
                 continue
             self._remember(env, key, None)
             if got == "removed":
-                out("ok", f"took \"{what}\" out of {tilde(path, env)} (this install had added it)")
+                out("ok", f"took \"{what}\" out of {tilde(noted, env)} (this install had added it)")
         return done
 
 

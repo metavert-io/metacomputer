@@ -62,9 +62,11 @@ FORMATS_FILE = os.path.join(HERE, "secret_formats.json")
 OPEN, CLOSE = "⟦", "⟧"                    # a handle's brackets: never left in the VM's own text (neutral())
 # The longest body Handle.text() writes: a length of up to 8 digits (a message is at most 64 MiB), " chars, looks
 # like ", the longest kind (28: "a key in a connection string") and the longest site (https:// with a 253-character
-# host and a port: 267), with the commas: 324 (tests/test_secret_capture.py computes it). Room above that.
+# host and a port: 267), with the commas: 324, and 21 more in last_of (tests/test_secret_capture.py computes it). Room
+# above that.
 HANDLE_BODY_MAX = 400
 HANDLE_RE = re.compile(r"⟦secret (h[a-z2-7]{6}): [^⟦⟧\n]{1,%d}⟧" % HANDLE_BODY_MAX)
+LAST_RE = re.compile(r"⟦secret h[a-z2-7]{6}: the last (\d+) of ")        # (one that stands for its value's end: last_of)
 HANDLE_ID_RE = re.compile(r"^h[a-z2-7]{6}$")
 MASK = "[secret hidden by metacomputer]"  # the stateless form (the action log): no handle, no value
 TTL_S = 300                               # a handle lives this long after its value was last seen in a read
@@ -74,6 +76,7 @@ MAX_STICKY = 16                           # ...and values a --from capture took,
                                           # by found ones)
 MAX_RELEASED = 256                        # values the owner released, per computer, for the hub's life (then refused)
 MAX_TAKEN = 256                           # values --from captures took that the hub still looks for (then refused)
+ROW_WORDS = 32                            # how many of a table row's cells are looked at for a label
 MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
 MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 MAX_DIGESTS = 65536                       # values every window's display keeps digests of (past it: it can't end)
@@ -130,6 +133,10 @@ SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦sec
 # as field_name() gives a field's name: the card masks (lib/cardmask.py) read the same ones.
 CUE_KEYS = {"name", "label", "title", "description", "placeholder", "arialabel", "help", "roledescription"}
 VALUE_KEYS = {"value", "text", "content", "currentvalue", "valuetext"}
+# ...and a row's own words, which can be all it shows (ROW): a label in a row of a list before it counts for them too, as for a
+# string that is a row, but not for what reads as a name (reads_as_name). Not its title: a window's or a tab's, whose list is no
+# page's rows.
+ROW, ROW_KEYS = "row", {"label", "name"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
                "screenshot_file_path")
 # The tools whose results say which page a window shows, and how: a window's read (its tree, the browser's own address
@@ -150,6 +157,7 @@ PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert", "alert dialog", "file chooser
 # One row of the driver's markdown tree: its indent, index, role, name and (when it has one) value.
 _ROW = re.compile(r'^( *)- \[(\d{1,7})\] ([a-z][a-z ]{0,40}?) "((?:[^"\\\n]|\\.){0,400})"(?: value="((?:[^"\\\n]|\\.){0,4096})")?')
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+_TOKEN_REST = re.compile(r"[A-Za-z0-9+/=_-]*")
 # A token that is a name, '=' and a value (window_id=12345678, pid=1482): when the name is lowercase words joined by
 # underscores (each a word: _word_piece), its value is judged first, then the whole token; a value of digits alone or
 # a driver id is passed over. Never a random string's own '=' padding.
@@ -160,6 +168,12 @@ _WORD_PIECE = re.compile(r"\d{0,4}([A-Za-z]{2,12})\d{0,4}")
 _HEX_PIECE = re.compile(r"[0-9a-fA-F]{8,}")
 _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time's joint, a time's zone (02T14, 22Z)
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
+# The parts of a name (reads_as_name()), the words run together in one (camelCase), and what a word has at least one of.
+_NAME_SEP = re.compile(r"[-_/+=]")
+_NAME_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_VOWEL = re.compile(r"[aeiouy]", re.I)
+_CONSONANTS5 = re.compile(r"[b-df-hj-np-tv-xz]{5}", re.I)
+NAME_MAX = 256                            # (a longer token is no name)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format)
 # The driver's own ids, told by their shape and never by the field that holds one (a script's result has any fields it
@@ -330,8 +344,8 @@ class Detector:
 
     def spans(self, text, strong=False, cue=False, words_ok=False, names=None):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
-        object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
-        of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
+        object or a row before it is labelled so; with ROW, unless it reads as a name); with strong, every long high-entropy
+        token (but, with words_ok, a run of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
         qualifies (the value alone when it does), and passed over only when its value is digits alone, a driver id or one
         of names (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or
         whose value it covers whole) is the known format's; one it covers only in part is still judged. names: the
@@ -377,6 +391,8 @@ class Detector:
 
         def judged(tok, start):
             """(start, end, kind) of what a guess hides of a token; () when it's passed over, None when it's no key's."""
+            if len(tok) > MAX_VALUE and media_bytes(tok):
+                return ()                   # (a picture's or a sound's own bytes in a text, as in a field of theirs)
             if tok.startswith("//"):
                 n = self._address(text, tok, start)
                 tok, start = tok[n:], start + n
@@ -461,19 +477,17 @@ class Detector:
         rnd, lab = got
         if rnd:
             return rnd
-        if lab and (cue or self.cue_before(text, start, cues)):
+        if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):
             return LABELLED
         return None
 
 
 def entropic(tok, min_len, min_bits):
     """A long string that looks random: at least min_len characters and min_bits of Shannon entropy per character,
-    with letters and digits both (or 32+ characters of mixed case at 4 bits). Never one longer than MAX_VALUE, padding
-    included (a token of a key and 60 MB of "=" isn't one)."""
-    if len(tok) > MAX_VALUE:
-        return False
-    t = tok.strip("=")
-    if len(t) < min_len or len(t) > MAX_VALUE:
+    with letters and digits both (or 32+ characters of mixed case at 4 bits). One longer than MAX_VALUE, padding not
+    counted, is judged by its first MAX_VALUE characters."""
+    t = tok.strip("=")[:MAX_VALUE]
+    if len(t) < min_len:
         return False
     counts = collections.Counter(t)
     bits = -sum(c / len(t) * math.log2(c / len(t)) for c in counts.values())
@@ -530,6 +544,25 @@ def wordy(tok):
     return all(len(p) <= 3 for p in pieces if not _word_piece(p))
 
 
+def reads_as_name(tok):
+    """Whether a token reads as a name, as a button, a link or a menu entry has one (a path, a slug, a file's name): each of its
+    parts is a number, at most four characters, or words with up to four digits around them; at least one is a word; and they
+    aren't three or more of one length (a code in groups). A key's digits and capitals can stand anywhere in it. (wordy() is
+    for a command's output, where every token is judged, near a label or not.)"""
+    parts = [p for p in _NAME_SEP.split(tok) if p] if len(tok) <= NAME_MAX else []
+    if len(parts) > 2 and len(set(map(len, parts))) == 1:
+        return False
+    named = False
+    for p in parts:
+        core = p.strip("0123456789")
+        word = (core.isalpha() and not _CONSONANTS5.search(core)
+                and all(_VOWEL.search(w) or (w.isupper() and len(w) <= 4) for w in _NAME_WORD.findall(core)))
+        if core and len(p) > 4 and not (word and len(p) - len(core) <= 4):
+            return False
+        named = named or (word and len(core) > 2)
+    return named
+
+
 _DETECTOR = None
 _DET_LOCK = threading.Lock()
 
@@ -560,6 +593,10 @@ def _host_ok(host):
     return all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", lab) for lab in host.split("."))
 
 
+# A scheme at an address's start: one further on is of another address, in its path, its query or its fragment.
+SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
 def origin_of(url, assume_https=False):
     """'https://Example.com:443/a?b' -> 'https://example.com'; 'example.com/x' -> 'https://example.com' with
     assume_https (an address bar leaves out https://); None without an origin the vault can name. The same canonical
@@ -570,7 +607,7 @@ def origin_of(url, assume_https=False):
     t = url.strip()
     if not t or len(t) > 4096 or any(c.isspace() for c in t):
         return None
-    if "://" not in t:
+    if not SCHEME_RE.match(t):
         if not assume_https:
             return None
         host = re.split(r"[/?#]", t, maxsplit=1)[0].lower()
@@ -770,12 +807,18 @@ class _EverySite(frozenset):
 
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
-MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
+MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (a longer one by its first MAX_VALUE characters when it's one
+#                             token, as a guess's is; any other: no read ends it, fail-closed)
+FIRST_PART = -MAX_VALUE     # (in place of a length: such a longer one's first characters, not a value of that length)
 MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 96: forms())
 FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (more: likewise, and no more are made)
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
 HASH_MAX = 32 << 20         # bytes hashed by those checks in one message (more: likewise)
+FEW_VALUES = 64             # what's found is replaced: up to this many different starts of a value are looked for by one
+#                             pattern, more by a look at each place (which costs as much as this many, however many there are)
+LOOK_MAX = 1 << 29          # characters looked through for them in one message, each counted once for every such start (up to
+#                             FEW_VALUES), with the places checked: about a second (more: likewise)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"\r\n|[\r\n\t]")
 _UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])')
@@ -879,8 +922,9 @@ def find_held(value, index, salt):
     every position. index: (the keyed hash of each form's first DIGEST_Q characters -> its lengths, every form's salted
     digest, the digests of the values as seen). Each position whose first DIGEST_Q characters hash to one of them
     (Python's keyed string hash, at C speed) is checked whole (salted SHA-256): no splitting, so a value inside a path,
-    a quoted or escaped string, brackets or a sentence is found. Raises Unfinished past SCAN_MAX characters, CHECKS_MAX
-    checks or HASH_MAX bytes hashed: a message it can't search whole isn't passed on."""
+    a quoted or escaped string, brackets or a sentence is found. One kept by its first characters (FIRST_PART) is taken
+    with the rest of its token. Raises Unfinished past SCAN_MAX characters, CHECKS_MAX checks or HASH_MAX bytes hashed: a
+    message it can't search whole isn't passed on."""
     pre, digests, raw = index
     found, found_raw = set(), set()
     if not pre:
@@ -896,26 +940,32 @@ def find_held(value, index, salt):
         if chars > SCAN_MAX:
             raise Unfinished("too much text to search for what every window's shield saw")
         heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))
-        slen = len(s)
+        slen, past = len(s), 0
         for i in compress(count(), map(has, heads)):
             for n in pre.get(hash(s[i:i + DIGEST_Q]), ()):
+                first = n == FIRST_PART
+                if first and i < past:      # (in one found already: hidden with it)
+                    continue
                 checks += 1                 # (every candidate counts, before anything is cut or hashed)
                 if checks > CHECKS_MAX:
                     raise Unfinished("too many places to check for what every window's shield saw")
+                n = abs(n)
                 if i + n > slen:
                     continue
-                data = s[i:i + n].encode("utf-8", "surrogateescape")
+                data = s[i:i + n].encode("utf-8", "surrogateescape") + b"\0" * first
                 hashed += len(data)
                 if hashed > HASH_MAX:
                     raise Unfinished("too many places to check for what every window's shield saw")
-                piece = s[i:i + n]
                 h = base.copy()
                 h.update(data)
                 dg = h.digest()
                 if dg in digests:
-                    found.add(piece)
+                    end = i + n
+                    if first:
+                        end = past = _TOKEN_REST.match(s, end).end()
+                    found.add(s[i:end])
                     if dg in raw:
-                        found_raw.add(piece)
+                        found_raw.add(s[i:end])
     return found, found_raw
 
 
@@ -991,6 +1041,19 @@ def field_name(key):
     return _NOT_LETTERS.sub("", str(key).lower())
 
 
+def _row_label(row, det):
+    """Whether a row of a list (an object, a string, or a list of strings: a table's) names a key for the rows after it, and
+    shows none itself."""
+    if isinstance(row, dict):
+        words = [y for k, y in row.items() if isinstance(y, str) and field_name(k) in CUE_KEYS | VALUE_KEYS]
+        shown = row.values()
+    else:
+        words = shown = row[:ROW_WORDS] if isinstance(row, list) else (row,)
+    if not det.labels.search(" ".join(y for y in words if isinstance(y, str) and len(y) <= 200)):
+        return False
+    return not any(isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0) for y in shown)
+
+
 def _walk_strings(value):
     """Every string in a JSON value (keys too), with whether it's a key, its field's name, whether its object or a row
     before it is labelled as a secret, and how to put a new one in its place. Bounded, without recursion."""
@@ -1016,17 +1079,11 @@ def _walk_strings(value):
                 stack.append((v, key, str(key), cue or (labelled and field_name(key) in VALUE_KEYS)))
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
+            held = cue and field_name(field or "") in VALUE_KEYS       # (a labelled object's list of values)
             for i, x in enumerate(v):
-                row_cue = cue or any(prev)
-                stack.append((v, i, field, row_cue))
-                if isinstance(x, dict):
-                    words = " ".join(str(y) for kk, y in x.items() if isinstance(y, str) and len(y) <= 200
-                                     and field_name(kk) in CUE_KEYS | VALUE_KEYS)
-                    prev.append(bool(det.labels.search(words)) and not any(
-                        isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0)
-                        for y in x.values()))
-                else:
-                    prev.append(False)
+                after = any(prev)               # (a string that is a row itself has no field)
+                stack.append((v, i, None if after and not held else field, cue or after))
+                prev.append(isinstance(x, (dict, list, str)) and _row_label(x, det))
         elif isinstance(v, str):
             yield ("value", holder, k, field, cue)
     return root[0]
@@ -1042,30 +1099,81 @@ def find_values(value, strong=False, words_ok=False, names=None):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok,
-                                    names=names):
+        if cue and field_name(field or "") not in VALUE_KEYS:
+            cue = ROW if field is None or field_name(field) in ROW_KEYS else False
+        for a, b, kind in det.spans(s, strong=strong, cue=cue, words_ok=words_ok, names=names):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind
     return found
 
 
+def last_of(text, n):
+    """A value's handle (or the mask) for where only its last n characters are left: it starts inside the one before it."""
+    return text.replace(": ", f": the last {n} of ", 1) if text.startswith(OPEN) else text
+
+
 def replace_values(value, values, replace, neutralize=True):
-    """Every occurrence of each of values (longest first) in every string of a JSON value (keys too) replaced by
-    replace(found value) -> text, and (neutralize) the VM's handle brackets neutralised; in place. Returns how many it
-    replaced."""
-    rx = re.compile("|".join(re.escape(x) for x in sorted(values, key=len, reverse=True))) if values else None
-    count = [0]
+    """Every occurrence of each of values (the longest that starts at a place) in every string of a JSON value (keys
+    too) replaced by replace(found value) -> text, with nothing of a value left where two run into each other (there the
+    second one's handle says so: last_of), and (neutralize) the VM's handle brackets neutralised; in place. Returns how
+    many it replaced. Raises Unfinished past LOOK_MAX, before it replaces anything: the caller passes nothing on, and no
+    handle was made for it."""
+    values = set(filter(None, values))
+    q = min([DIGEST_Q, *map(len, values)])
+    heads = {}                          # {the first q characters: the lengths of the values that start so}
+    for v in values:
+        heads.setdefault(v[:q], set()).add(len(v))
+    heads = {h: sorted(lengths, reverse=True) for h, lengths in heads.items()}
+    few = re.compile("|".join(map(re.escape, heads))) if len(heads) <= FEW_VALUES else None
+    done, left = [0], [LOOK_MAX]
+
+    def spend(n):
+        left[0] -= n
+        if left[0] < 0:
+            raise Unfinished("too many values to look for in that much text")
+
+    def places(s):                      # (where one of heads stands, wherever another one does)
+        if few is None:
+            yield from compress(count(), map(heads.__contains__, map(s.__getitem__, map(slice, count(), range(q, len(s) + 1)))))
+            return
+        m = few.search(s)
+        while m:
+            yield m.start()
+            m = few.search(s, m.start() + 1)
+
+    where = {}
+
+    def look(s):
+        """((start, end) of each value to replace in s, ...), looked for once."""
+        if s not in where:
+            out, at = [], 0             # (what's done with, up to at)
+            for i in places(s):
+                for n in heads[s[i:i + q]]:
+                    spend(256)          # (what a look at one place costs, in characters looked through)
+                    if at < i + n <= len(s):
+                        spend(n)
+                        if s[i:i + n] in values:
+                            at = i + n
+                            out.append((i, at))
+                            break
+            where[s] = tuple(out)
+        return where[s]
+    if values:
+        texts = list(_strings(value))
+        spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))
+        for s in texts:
+            look(neutral(s) if neutralize else s)
 
     def sub(s):
         s = neutral(s) if neutralize else s
-        if rx is None:
-            return s
-
-        def one(m):
-            count[0] += 1
-            return replace(m.group())
-        return rx.sub(one, s)
+        out, at = [], 0
+        for i, end in look(s) if values else ():
+            text = replace(s[i:end])
+            out += s[at:i], text if i >= at else last_of(text, end - at)
+            done[0] += 1
+            at = end
+        return "".join(out) + s[at:] if out else s
     root = [value]
     stack = [(root, 0)]
     seen = 0
@@ -1079,17 +1187,18 @@ def replace_values(value, values, replace, neutralize=True):
             skip = media_fields(v)
             items = list(v.items())
             v.clear()
+            pairs = {}
             for key, x in items:
                 nk = sub(key) if isinstance(key, str) else key
                 v[nk] = x
-                if key not in skip:
-                    stack.append((v, nk))
+                pairs[nk] = key                 # two keys that end up alike: the last one's value stays, looked at once
+            stack.extend((v, nk) for nk, key in pairs.items() if key not in skip)
         elif isinstance(v, list):
             for i in range(len(v)):
                 stack.append((v, i))
         elif isinstance(v, str):
             holder[k] = sub(v)
-    return count[0]
+    return done[0]
 
 
 def mask_value(value, strong=False, extra=(), words_ok=False):
@@ -2106,7 +2215,11 @@ class CaptureState:
     def _forms_of(self, value, known=False):
         """[(the keyed hash of its first DIGEST_Q characters, its length, its salted digest)] for each form a value can
         stand in (forms(), known as there), never the form itself; (None, its length, None) for a form outside
-        DIGEST_Q..MAX_DIGEST_VALUE (not hashed: it can't be kept); or None (the value can't be searched for)."""
+        DIGEST_Q..MAX_DIGEST_VALUE (not hashed: it can't be kept); or None (the value can't be searched for). A longer one
+        that is one token (a guess's always is) is kept by its first MAX_VALUE characters, with FIRST_PART for a length and a
+        digest no value of that length has: find_held takes the rest."""
+        if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):
+            return [(hash(value[:DIGEST_Q]), FIRST_PART, _digest(self._salt, value[:MAX_VALUE] + "\0"))]
         fl = forms(value, known) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
         if fl is None:
             return None
@@ -2127,7 +2240,7 @@ class CaptureState:
             kept[v] = fl
             if fl:
                 left[0] -= sum(1 for _h, _n, dg in fl if dg is not None and dg not in dset)
-                left[1] -= sum(n for _h, n, _dg in fl)
+                left[1] -= sum(abs(n) for _h, n, _dg in fl)
             else:
                 left[1] -= len(v)
         return kept
@@ -2137,7 +2250,7 @@ class CaptureState:
         hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
         digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
         (the lengths kept as a set of their own); readers only look things up. A value it can't search for (shorter
-        than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, a form outside those lengths, past MAX_LENGTHS
+        than DIGEST_Q, longer than MAX_DIGEST_VALUE and more than one token, a control character, a form outside those lengths, past MAX_LENGTHS
         lengths or MAX_DIGESTS digests, or one whose forms weren't made: _forms_for) makes it full: no read ends it then
         (fail-closed). kept: each value's forms (_forms_of), never the forms themselves. digs: digests already made.
         Each value has one record (vals), by its digest: [its forms, the browsers whose tabs showed it, whether reads
@@ -2297,10 +2410,10 @@ class CaptureState:
             self._unrelease(value)
 
     def unmask(self, text, strict=False):
-        """Text the hub itself masked, with its live handles' values put back (the hub's own reads only: a field or the
-        clipboard read for a capture, never anything an agent gets). strict: None when a handle in it is no longer live
-        (pushed out, or its page moved on), so it can't be put back: the caller refuses, never takes the handle's text
-        for a value."""
+        """Text the hub itself masked, with its live handles' values put back, each as far as it stood there (last_of): the
+        text as it was (the hub's own reads only: a field or the clipboard read for a capture, never anything an agent
+        gets). strict: None when a handle in it is no longer live (pushed out, or its page moved on), so it can't be put
+        back: the caller refuses, never takes the handle's text for a value."""
         if not isinstance(text, str):
             return text
         with self.lock:
@@ -2308,12 +2421,12 @@ class CaptureState:
 
             def back(m):
                 h = self.handles.get(m.group(1))
-                if h is not None and h.value:
-                    return h.value
-                if m.group(1) in self.loans:
-                    return self.loans[m.group(1)]
-                lost.append(m.group(1))
-                return m.group()
+                v = h.value if h is not None and h.value else self.loans.get(m.group(1))
+                if not v:
+                    lost.append(m.group(1))
+                    return m.group()
+                last = LAST_RE.match(m.group())
+                return v[-int(last.group(1)):] if last else v
             out = HANDLE_RE.sub(back, text)
             return None if strict and lost else out
 

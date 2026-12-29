@@ -109,9 +109,10 @@ extension UnlockServer {
     // MARK: results
 
     /// Like finish(): the answer for the client and one audit record (op, result, the card's label, never a value), a line
-    /// on the unlock terminal, the sinks flushed.
+    /// on the unlock terminal, the sinks flushed. `event`: the record's audit event where the op and the result don't say it
+    /// (a rail's checkout that has ended is recorded as `pay`, like a purchase that has started).
     func payFinish(_ op: String, _ fields: [String: Any], _ res: [String: Any], _ who: Requester, approval: String,
-                   requestID: String? = nil) -> [String: Any] {
+                   requestID: String? = nil, event: String? = nil) -> [String: Any] {
         var out = fields
         for k in ["ok", "status", "reason", "route"] { if let v = res[k] { out[k] = v } }
         if let id = requestID { out["request_id"] = id }
@@ -133,7 +134,9 @@ extension UnlockServer {
         rec["result"] = status
         rec["approval"] = approval
         rec["requester"] = who.record
-        if status == "ok" {
+        if let event {
+            rec["event"] = event
+        } else if status == "ok" {
             rec["event"] = op == "pay_fill" ? "payment.fill" : railSuccessEvent(op)
         } else if status == "denied" || status == "locked" {
             rec["event"] = "payment.denied"
@@ -730,7 +733,7 @@ extension UnlockServer {
         for (part, _) in fills.map({ ($0[0], $0[1]) }) where card.part(part) == nil {
             return payFinish("pay", fields, denied("\(name) has no \(cardPartWords[part] ?? part) stored; leave out --fill \(part)"), who, approval: "-")
         }
-        guard let t = target(p, vm) else { return payFinish("pay", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let t = target(p, vm) else { return payFinish("pay", fields, failed(notBound(vm)), who, approval: "-") }
         if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
             return payFinish("pay", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
@@ -829,9 +832,9 @@ extension UnlockServer {
         return nil
     }
 
-    /// One part into the tab on the purchase's site: the card and its policy still the approved ones, the total read
-    /// again, the tab checked without the value (the shop as the tab's own site, a frame only from the sites approved),
-    /// the purchase in the spending record, then the part. Each part once.
+    /// One part into the tab on the purchase's site: every required audit sink has this part's record, the card and its
+    /// policy still the approved ones, the total read again, the tab checked without the value (the shop as the tab's own
+    /// site, a frame only from the sites approved), the purchase in the spending record, then the part. Each part once.
     func payPartFill(_ pu: Purchase, part: String, selector: String?, _ who: Requester) -> [String: Any] {
         var fields: [String: Any] = ["purchase": pu.id, "name": pu.name, "label": pu.label, "vm": pu.vm, "field": part]
         if pu.human { fields["mode"] = "human" }
@@ -841,6 +844,13 @@ extension UnlockServer {
         }
         guard (pu.tries[part] ?? 0) < purchasePartTries else {
             return payFinish("pay_fill", fields, denied("\(part) was tried \(purchasePartTries) times in this purchase: hand payment to the user"), who, approval: pu.approval)
+        }
+        // The sinks had the purchase's record before it was approved: one may have gone down since. Not counted as a try,
+        // since nothing reaches the page. What was filled already comes first: a long reason is cut at its end.
+        if let why = requiredSinkProblem("pay_fill", fields, who) {
+            let before = pu.filled.isEmpty ? "" : " (filled before: \(pu.filled.joined(separator: ", ")))"
+            let open = pu.claudePID == nil && pu.hostPID == nil ? "" : "; the purchase stays open until it expires, so try this part again once that's fixed"
+            return payFinish("pay_fill", fields, denied("nothing was typed this time\(before)\(open): \(why)"), who, approval: pu.approval)
         }
         pu.tries[part, default: 0] += 1
         let p: Payload

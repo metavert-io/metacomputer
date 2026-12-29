@@ -25,6 +25,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -117,11 +118,235 @@ def make_cookies(path, rows, version=24, key=MAC_KEY):
     db.close()
 
 
+def replaced_whole(td):
+    """import-session --replace, when the vault can't be saved or the command is stopped on the way: the session's file and the vault's
+    record of it are both the old ones or both the new ones, for every reader."""
+    chrome = os.path.join(td, "whole-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "whole", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        def put(*argv, **env):
+            """Seals localhost's cookies, or google.com's in their place, which reach an identity provider."""
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load(says=None):
+            """The sites of the cookies a load sent, and what the vault says it holds: without a question, unless one is expected."""
+            sent = os.path.join(v.stubdir, "loaded-cookies.json")
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=says)
+            got = [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else r.stdout
+            return got, v.payload()["sessions"]["work"]["sites"]
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        ask, old, new = ("Type work to allow", "work"), (["localhost"], ["localhost"]), ([".google.com"], ["google.com"])
+        put(*local)
+        v.own("session", "policy", "work", "--approval", "session")
+        v.unlock()
+        check("a session that loads without a question, to replace", load() == old)
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = put(*google)
+        os.chmod(v.dir, 0o700)
+        got = load()
+        check("import-session --replace that can't save the vault: it fails, and the session is the one it was, its cookies too, not an identity "
+              "provider's under a record that doesn't ask", rc not in (0, None) and got == old and files() == ["work.sealed"], (rc, got, files(), out[-200:]))
+        other = os.path.join(chrome, "Profile 1", "Network", "Cookies")
+        make_cookies(other, [("localhost", "mc_session", COOKIE_LOCAL + "2"), ("localhost", "mc_more", COOKIE_LOCAL + "3")])
+        db = sqlite3.connect(other)
+        db.execute("UPDATE cookies SET encrypted_value = ?", (b"v11" + bytes(48),))
+        db.commit()
+        db.close()
+        rc, out = put(*local, "--profile", "Profile 1")
+        got = load()
+        check("...one that can open none of the site's cookies: it says so, and saves no session without any", rc == 1 and "none of these 2 cookies" in out
+              and got == old and files() == ["work.sealed"], (rc, got, files(), out[-300:]))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="1")
+        got = load()
+        check("...stopped just before the vault is saved: the same", rc == 9 and got == old and files() == ["work.sealed"], (rc, got, files()))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        left, got = files(), load(ask)
+        check("...stopped just after: the new session whole, and a load of it asks", rc == 9 and left != ["work.sealed"] and got == new
+              and files() == ["work.sealed"], (rc, left, got, files()))
+        # The vault saved by an unlock process of an earlier version in between, which keeps no generation (SessionMeta.gen).
+        put(*local)
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        p = v.payload()
+        gen = p["sessions"]["work"].pop("gen", None)
+        v.put_payload(p)
+        got = load(ask)
+        check("...also when an earlier version saved the vault meanwhile", rc == 9 and gen and got == new, (rc, gen, got))
+        for what, argv in (("rotate-session-key", ["rotate-session-key"]), ("`session policy --approval each`", ["session", "policy", "work", "--approval", "each"])):
+            put(*local)
+            rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            rc2, out2 = v.own(*argv)
+            got = load(ask)
+            check(f"...{what} takes the new one along", rc == 9 and rc2 == 0 and got == new and files() == ["work.sealed"],
+                  (rc, rc2, out2[-300:], got, files()))
+
+
+def waits_for_its_place(td):
+    """A new session's archive that couldn't take the old one's place: it's the one that every load sends, and nothing changes the vault's
+    record of it until it's there. No other archive is ever sent under that record."""
+    chrome = os.path.join(td, "place-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "place", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        folder, sent = os.path.join(v.dir, "sessions"), os.path.join(v.stubdir, "loaded-cookies.json")
+        place = os.path.join(folder, "work.sealed")
+
+        def put(*argv, **env):
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load():
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=("Type work to allow", "work"))
+            return [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else json.loads(r.stdout or "{}").get("reason")
+        policy = lambda: v.own("session", "policy", "work", "--approval", "each")  # noqa: E731
+        v.unlock()
+        for what, has_gen in (("", True), (" (its record saved by an earlier version)", False)):
+            put(*local)
+            put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            p = v.payload()
+            if not has_gen:
+                p["sessions"]["work"].pop("gen", None)
+                v.put_payload(p)
+            os.chflags(place, stat.UF_IMMUTABLE)        # the old archive can't be replaced, though the folder takes changes
+            try:
+                first, (rc, out), files, second = load(), policy(), len(os.listdir(folder)), load()
+                now = v.payload()["sessions"]["work"]
+            finally:
+                os.chflags(place, 0)
+            check(f"an archive that can't take its place: loads send it, and a change of its record is refused, with the reason{what}",
+                  first == second == [".google.com"] and rc == 1 and "nothing was changed" in out and files == 2
+                  and now.get("gen") == p["sessions"]["work"].get("gen"), (first, second, rc, out[-300:], files, now))
+            rc, out = policy()
+            got = load()
+            check(f"...and once it can, it's there and the record changes{what}", rc == 0 and got == [".google.com"]
+                  and os.listdir(folder) == ["work.sealed"], (rc, out[-300:], got, os.listdir(folder)))
+        put(*local)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chflags(place, stat.UF_IMMUTABLE)
+        rc, out = put(*local)
+        got = load()
+        os.chflags(place, 0)
+        check("...a session saved over it meanwhile is the one that loads", rc == 0 and got == ["localhost"], (rc, out[-300:], got))
+        load()
+        old = open(place, "rb").read()
+        put(*google)
+        with open(place, "wb") as f:
+            f.write(old)
+        got = load()
+        check("the archive that was there before, put back under the new session's record: nothing is sent", isinstance(got, str)
+              and "missing or was changed" in got, got)
+        put(*local)
+        p = v.payload()
+        p["sessions"]["work"].pop("sha256", None)
+        v.put_payload(p)
+        got = load()
+        check("...and a session of an earlier version, whose record doesn't say what its archive holds, loads", got == ["localhost"], got)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chmod(folder, 0o500)
+        files = [os.path.join(folder, f) for f in sorted(os.listdir(folder))]
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(folder, 0o700)
+        said = out.replace("\r\n", "")
+        check("session delete names each archive that it couldn't delete, one that waited too", rc == 1 and len(files) == 2
+              and "work" not in v.payload()["sessions"] and all(re.search(re.escape(f) + r"[,. ]", said) for f in files), (rc, said[-500:], files))
+
+
+def saved_meanwhile(td):
+    """import-session, when a session of that name was saved between its start and its writing (macOS's question can take a while)."""
+    chrome = os.path.join(td, "meanwhile-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"), [("localhost", "mc_session", COOKIE_LOCAL)])
+    with ts.OwnVault(td, "meanwhile", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        put = ["import-session", "--browser", "chrome", "--site", "localhost", "--vm", "vm", "--to-profile", "work", "--name"]
+        v.own(*put, "there")
+        for name, more in (("new", []), ("there", ["--replace"])):
+            lock = os.open(os.path.join(v.dir, "vault.lock"), os.O_RDWR)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = ts.Pty([v.bin, *put, name, *more], v.env)
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            p.expect("localStorage and IndexedDB: not imported")    # it has looked for the name by now, and waits for the lock to write
+            now = v.payload()
+            now["sessions"][name] = dict(now["sessions"]["there"], profile="mine", gen="ab" * 8)
+            v.put_payload(now)
+            os.close(lock)
+            rc = p.wait(60)
+            p.close()
+            check(f"import-session{' --replace' if more else ''}: a session saved under its name while it waited is kept, and it says to run it again",
+                  rc == 1 and "run it again" in p.text() and v.payload()["sessions"][name]["profile"] == "mine", (rc, p.text()[-300:]))
+
+
+def same_export_twice(td):
+    """An export imported again brings no second copy of a 2FA code, also where two logins in it have a site, a username and a password in
+    common."""
+    with ts.OwnVault(td, "twice") as v:
+        one, two = "https://one.example", "https://two.example"
+        path = os.path.join(td, "bitwarden.csv")
+
+        def imported(seed=SEED, password="Dummy-shared-1"):
+            with open(path, "w") as f:
+                f.write("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n"
+                        f',,login,both,,,0,"{one}/,{two}/",jane,{password},\n,,login,one of them,,,0,{two}/,jane,{password},{seed}\n')
+            rc, out = v.own("import-passwords", "--csv", path)
+            s = v.payload()["secrets"]
+            return rc, out, {n: (x["origins"], next((k for k, y in s.items() if y["id"] == x.get("totp_for")), None), x["value"])
+                             for n, x in s.items() if x["kind"] == "totp"}
+        want = lambda seed: {"two.example-otp": ([two], "two.example", seed)}       # noqa: E731
+        rc, out, first = imported()
+        rc2, out2, again = imported()
+        check("an export with two logins that share a site, a username and a password, imported twice: its 2FA code is there once, its own "
+              "login's", (rc, rc2) == (0, 0) and first == again == want(SEED) and "2FA codes: 0 new" in out2, (first, again, out2))
+        rc, out, now = imported(SEED2)
+        check("...a new seed in it goes to that login's code", rc == 0 and now == want(SEED2), (now, out))
+        rc, out = v.own("set", "two.example", "--kind", "password", "--origin", two, "--username", "jane", "--replace",
+                        says=[("Vault passphrase", PASS), ("Password for", "Dummy-newer-1"), ("same password again", "Dummy-newer-1")])
+        rc2, out2, now = imported(SEED2)
+        s = v.payload()["secrets"]
+        check("...and once that login has a newer password of its own, the same export still brings no second code", (rc, rc2) == (0, 0)
+              and now == want(SEED2) and s["two.example"]["value"] == "Dummy-newer-1", (now, out2))
+
+
+def virtual_tables(td):
+    """A database someone else prepared, whose table is a virtual one: refused before any row is read, however the file spells it."""
+    chrome = os.path.join(td, "virtual-chrome")
+    os.makedirs(os.path.join(chrome, "Default", "Network"))
+    with ts.OwnVault(td, "virtual", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        for path, table, columns, row, argv in (
+                ("Login Data", "logins", "origin_url, username_value, password_value, blacklisted_by_user", ("https://made.example/", "made-user", b"v10x", 0),
+                 ["import-passwords"]),
+                ("Network/Cookies", "cookies", "host_key, name, value, encrypted_value", ("made.example", "made-cookie", "", b"v10x"),
+                 ["import-session", "--site", "made.example", "--name", "made", "--vm", "vm", "--to-profile", "work"])):
+            read = []
+            for spelled in ("CREATE VIRTUAL TABLE", "CREATE\tVIRTUAL TABLE", "create\nvirtual table", "CREATE/**/VIRTUAL TABLE", "CREATE -- a\nVIRTUAL TABLE"):
+                file = os.path.join(chrome, "Default", path)
+                if os.path.exists(file):
+                    os.remove(file)
+                db = sqlite3.connect(file)
+                db.execute("CREATE TABLE meta(key, value)")
+                db.execute("INSERT INTO meta VALUES ('version', '24')")
+                db.execute(f"CREATE VIRTUAL TABLE {table} USING fts5({columns})")
+                db.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?)", row)
+                db.execute("PRAGMA writable_schema = ON")
+                db.execute("UPDATE sqlite_master SET sql = replace(sql, 'CREATE VIRTUAL TABLE', ?) WHERE name = ?", (spelled, table))
+                db.commit()
+                db.close()
+                rc, out = v.own(*argv, "--browser", "chrome", "--dry-run", says=())
+                if rc != 1 or f"the database's {table} isn't an ordinary table" not in out or "made.example" in out:
+                    read.append((spelled, rc, out[-300:]))
+            check(f"{argv[0]}: a database whose {table} is a virtual table is refused, however its schema spells that", not read, read)
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvi-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        for checks in (replaced_whole, waits_for_its_place, saved_meanwhile, same_export_twice, virtual_tables):
+            checks(td)
     finally:
         for p in procs:
             try:
@@ -295,7 +520,7 @@ def run(td, procs):
     rc, out = tty([BIN, "import-passwords", "--browser", "chrome"], [("Vault passphrase", PASS + "\n")])
     check("import from Chrome: 4 new logins, the v11 one and the others skipped, values never shown", rc == 0
           and "Imported 4 new" in out and "can't open" in out and not any(v in out for v in VALUES), out)
-    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="6"))
+    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30"))
     procs.append(u)
     u.expect("Vault passphrase: ")
     u.send(PASS + "\n")
@@ -961,6 +1186,88 @@ def run(td, procs):
     check("--site outside what the session holds is refused before anything is sent", r.returncode == 2 and "only, not bank.example" in r.stdout + r.stderr,
           r.stdout + r.stderr)
 
+    # What a load would do is shown whole wherever it can be allowed (here, in `requests`, in macOS's dialog), or it isn't asked.
+    def load_for(sites, name="multi", vm="ivm"):
+        """A load of a session's cookies for these sites: the request it files (empty when it ends without one), and the command."""
+        proc = background("session", "load", name, "--vm", vm, *sum((["--site", x] for x in sites), []))
+        while proc.poll() is None:
+            waiting = json.loads(client("requests", "--json").stdout or "{}").get("requests")
+            if waiting:
+                return waiting[0], proc
+            time.sleep(0.2)
+        return {}, proc
+    under = [f"{x * 60}.{y * 60}.github.com" for x, y in ("ab", "cd", "ef")]
+    n = len(calls())
+    req, proc = load_for([*under, "localhost"])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("a load for more sites than can be shown whole isn't asked: the last one, and the computer it's for, would be allowed unseen",
+          not req and rc == 2 and "fewer sites" in js(out).get("reason", "") and not [c for c in calls()[n:] if c["kind"] == "cookies:load"],
+          (req.get("summary"), rc, out))
+    fits = [under[0], f"{'g' * 60}.{'h' * 30}.github.com"]
+    req, proc = load_for(fits)
+    rc, out = tty([BIN, "approve", req.get("id", "0" * 8), "--passphrase"], [("Vault passphrase", PASS + "\n")]) if req else (999, "")
+    if rc:
+        client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    whole = f"load the sealed session multi into profile work (only the cookies for {', '.join(fits)}) on VM ivm, asked by "
+    check("...one that fits is listed whole, and can be approved with the passphrase", req.get("summary", "").startswith(whole) and rc == rc2 == 0
+          and whole in out.replace("\r\n", ""), (req.get("summary"), rc, out[-600:], out2))
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", *sum((["--site", x] for x in under), []), "--name", "many",
+                   "--vm", "ivm", "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    at = len(u.text())
+    proc = background("session", "load", "many", "--vm", "ivm")
+    u.expect("Type many to allow")
+    u.send("many\n")
+    rc2, out2, _ = finish(proc)
+    check("a load of all a session holds asks, however many sites it was imported for, and names the profile and the computer", rc == rc2 == 0
+          and "the cookies imported for 4 sites" in u.text()[at:] and "into profile work on VM ivm?" in u.text()[at:], (rc, rc2, out2, u.text()[at:][:900]))
+    # The profile's cookie store is looked at before anyone is asked, and the provider of a computer elsewhere before that look: its second
+    # answer here, which names another computer, is no answer, or doesn't come until the command is stopped (from a pipe nobody writes to).
+    asked, second, far = (os.path.join(td, x) for x in ("far-asked", "far-second", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                         f"if [ $(wc -l < {asked}) = 2 ]; then exec cat {second}; fi\necho '{{\"id\": \"far-0001\"}}'\n")
+    os.chmod(far, 0o755)
+    open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+    rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                   "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                   sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a computer behind its provider's tunnel", rc == 0, out)
+    for says, want, why, what in (('{"id": "far-9999"}\n', 2, "isn't the one bound", "names another computer"),
+                                  ("try later\n", 4, "couldn't be asked", "can't say which computer it is")):
+        open(second, "w").write(says)
+        n = len(calls())
+        req, proc = load_for([], vm="farvm")
+        if req:
+            client("deny", req["id"])
+        rc, out, _ = finish(proc)
+        check(f"a load whose provider {what} at the look at the profile's cookie store: refused there, and nobody is asked", not req
+              and rc == want and why in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
+        for f in (asked, second):
+            os.remove(f)
+    open(os.path.join(stubdir, "remember-session-next"), "w").close()       # (the look's ssh ends with a status that no step uses)
+    n = len(calls())
+    req, proc = load_for([])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("...and one whose look comes to nothing in the VM: it ends there, and nobody is asked", not req and rc == 4
+          and "the VM couldn't load it" in js(out).get("reason", "") and [c["kind"] for c in calls()[n:]] == ["session:leak"],
+          (req.get("summary"), rc, out, [c["kind"] for c in calls()[n:]]))
+    os.mkfifo(second)
+    n, t0 = len(open(alog).read().splitlines()), time.time()
+    proc = background("session", "load", "multi", "--vm", "farvm")
+    while proc.poll() is None and time.time() - t0 < 60 and not (os.path.exists(asked) and len(open(asked).readlines()) == 2):
+        time.sleep(0.05)
+    there = proc.poll() is None
+    proc.send_signal(signal.SIGINT)
+    rc, out, _ = finish(proc)
+    ops = [(x["op"], x["result"]) for x in map(json.loads, open(alog).read().splitlines()[n:])]
+    check("...and one that's stopped (Ctrl-C) during that look ends there: nobody is asked", there and rc == 4 and ops == [("session_load", "cancelled")],
+          (there, rc, out, ops))
+
     # replacing keeps an identity provider's mark
     rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", "--name", "g", "--vm", "ivm", "--to-profile", "work",
                    "--replace"], [("Vault passphrase", PASS + "\n")])
@@ -1011,6 +1318,27 @@ def run(td, procs):
     again = asks()
     check("...and so does an answer that stood for it (`NAME unlock`), also when both were saved in the same second", rc == 0 and saved() == first
           and stood == (True, False) and again, (rc, first, saved(), stood, again))
+    stood = [asks()]
+    rc, out = tty([BIN, "session", "policy", "local", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
+    stood += [asks(), asks()]
+    rc2, _ = tty([BIN, "session", "delete", "local"], [("Vault passphrase", PASS + "\n")])
+    rc3, _ = tty([BIN, *put_local], [("Vault passphrase", PASS + "\n")])
+    stood.append(asks())
+    check("...session policy --approval each ends that answer, and says so; a session imported under a deleted one's name asks too",
+          rc == rc2 == rc3 == 0 and "approvals already given for it have ended" in out and stood == [False, True, False, True], (out[-300:], stood))
+    # An earlier version left the rule for a session it deleted.
+    rc, out = tty([BIN, "rule", "add", "--session", "local", "--project", td, "--for", "1h", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+    t0 = time.time()
+    while int(time.time()) == int(t0):          # (times are kept to the second)
+        time.sleep(0.05)
+    for cmd in (["session", "delete", "local"], put_local):
+        tty([BIN, *cmd], [("Vault passphrase", PASS + "\n")], extra={"MCOMP_VAULT_TEST_KEEP_RULES": "1"})
+    was = [x.get("id") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    rc2, out2 = tty([BIN, "session", "policy", "local", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    left = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules")
+    check("a rule an earlier version left for a session it deleted goes the next time the passphrase is typed, not on to the one that has its "
+          "name now", rc == rc2 == 0 and was == [rid] and left == [] and rid in out2, (rid, was, left, out2[-400:]))
 
     # the loader itself, against a VM-side profile made here
     loader = shlex.split(load_cmd[load_cmd.index("exec python3"):])[4] if "exec python3" in load_cmd else ""
@@ -1045,6 +1373,32 @@ def run(td, procs):
 
     u.send("\x03")
     u.wait(15)
+
+    # Where the unlock terminal takes no typed answers, a question is as whole as anywhere: this one's first line is over 400 characters,
+    # and where the cookies go comes last in it.
+    long = [f"{x * 60}.{y * 36}.github.com" for x, y in ("kl", "mn", "pq")]
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "github.com", "--site", long[0], "--name", "near", "--vm", "ivm",
+                   "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    u = ts.Pty([BIN, "unlock", "--for", "1h", "--touch-id"], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30",
+                                                                TMUX="/tmp/tmux-test/default,1,0", MCOMP_VAULT_TEST_LOCAL_AUTH="wait"))
+    procs.append(u)
+    u.expect("Vault passphrase: ")
+    u.send(PASS + "\n")
+    u.expect("unlocked until")
+    for _ in range(600):
+        if os.path.exists(sock):
+            break
+        time.sleep(0.05)
+    req, proc = load_for(long[1:], "near")
+    if req:
+        u.expect("typed answers are refused here")
+    client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    client("lock")
+    u.wait(15)
+    check("inside tmux, a load's question is shown whole too: every site it's for, the profile and the computer", rc == 0 and bool(req) and rc2 == 2
+          and f"only the cookies for {', '.join(long[1:])} (of those imported for" in u.text() and "into profile work on VM ivm?" in u.text(),
+          (rc, req.get("summary"), rc2, out2, u.text()[-1500:]))
 
     # --- the audit log and every output -------------------------------------------------------------------
     text = open(alog).read()

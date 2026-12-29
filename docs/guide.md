@@ -177,9 +177,9 @@ metacomputer restart
 
 One Claude Code session controls the VM at a time. While another session has
 acted in the last 10 minutes, a second session's actions and shell runs are
-refused (reads still work), and `stop`, `reset`, `restore`, `baseline` and
-`test` refuse unless given `--override`. Claude asks you before taking over;
-`metacomputer release` hands the VM over.
+refused (reads still work), and `stop`, `reset`, `restore`, `baseline`,
+`build --replace` and `test` refuse unless given `--override`. Claude asks you
+before taking over; `metacomputer release` hands the VM over.
 
 ### Use desktop apps
 
@@ -215,7 +215,7 @@ metacomputer sh --json -c 'pdftotext -layout ~/Inbox/invoice.pdf - | head -40'
 metacomputer sh --read-only -c 'ls ~/Documents'                # a check that changes nothing
 ```
 
-- `--timeout SECONDS` (default 120, at most 3600) stops the script and everything in its process group. `--max-output BYTES` (default 64 KB per stream, at most 1 MB) keeps the first and last part; the full size and SHA-256 are reported.
+- `--timeout SECONDS` (default 120, at most 3600) stops the script and everything in its process group. `--max-output BYTES` (default 64 KB per stream, at most 1 MB) keeps the first and last part and reports the full size.
 - Exit status is the script's own; 124 means it timed out, 125 that it was refused (`VM_SHELL`, bounded mode, another session), 255 that it couldn't run (VM off, SSH, a malformed answer from the VM).
 - `~` and `$HOME` are the desktop user's home in the VM; nothing is expanded on the Mac.
 - To start an app on the desktop from a script, detach it: `setsid -f mousepad FILE </dev/null >/tmp/mousepad.log 2>&1`.
@@ -498,7 +498,7 @@ metacomputer claude stop --revoke                  # end it and its token
   proxy inside the VM, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` keeps telemetry and
   update checks off.
 - **Talking to it goes through tmux, not the screen.** `send` pastes the prompt (so it
-  arrives whole, newlines included) and presses Enter; `--wait` returns once the screen
+  arrives whole, newlines included; other control characters but a tab are left out) and presses Enter; `--wait` returns once the screen
   has held still for a few seconds, with the screen. `read` captures the screen and its
   history. Keystrokes sent to its window through the desktop get lost, so Claude doesn't
   use them.
@@ -543,9 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
-`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
-projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
-more than before. To drop a setting, delete the secret and set it again.
+`set --replace` changes the value and what you type with it. Type again what the secret is: its `--kind`, and all its
+sites (`--origin`) or an API key's `--api-host`; a card needs only its `--kind`. Everything else stays: whether the
+secret asks, its projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names
+whatever allows more than before. To drop a setting, delete the secret and set it again.
 
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The
@@ -573,8 +574,8 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
 any record the vault didn't write or that was changed since, any gap, and a log that's
 gone or whose beginning is. Records cut off its end while the vault was locked are simply
-missing, so copies sent off the Mac as events happen are the record to rely on. There are
-four kinds of these **audit sinks**, all optional:
+missing (a gap shows only after what a sink had got), so copies sent off the Mac as events
+happen are the record to rely on. There are four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |
@@ -589,8 +590,8 @@ metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.e
 metacomputer secrets audit-sink add phone --kind ntfy --url ask     # the topic is typed, not echoed
 ```
 
-- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (a Shop checkout's too, before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
-- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`.
+- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (each part of a card too, and a Shop checkout before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
+- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`. They're told the same way when the log no longer has the last record they had: it was cut back, replaced or deleted. A sink whose saved place (`sinks/NAME.state` beside the vault) was deleted or changed gets a notice too, and all its events again.
 - `scripts/verify-audit.py --key KEY FILE...` checks what a sink received: signatures, hashes, chain and gaps (`--require-verified` also fails on records a locked client wrote).
 - Adding or removing a sink needs your terminal and the passphrase. `audit-sink list` works from anywhere, though while the vault is locked it shows only each sink's delivery state, not its settings. `audit-sink test NAME` works from anywhere while the vault is unlocked; while it's locked, it asks for the passphrase in your terminal.
 
@@ -789,7 +790,11 @@ metacomputer inspect --json
 VM. It shows windows (with the ids the driver tools use), apps with their
 helper processes, CPU and memory, listening ports, recent files, downloads
 (`.part` means still running), the default browser and whether a recording is
-running. Command lines are masked.
+running. In command lines it masks what it knows as a secret: long key-like words,
+the value of a password, token or key option (`--password X`, `api_key=X`),
+`-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address. The rest of the
+line is masked too where `inspect` can't tell where such a value ends. A program that takes a password
+any other way (`mysql -pX`) still shows it.
 
 ### Watch or take over
 
@@ -900,10 +905,12 @@ without the vault confirming that it stopped, the handoff first runs
 It also unsticks the live view itself. The live view's server can fall behind on
 a viewer's input (a Screen Sharing window left open for days): each click or key
 then waits behind hours of old ones. Opening a handoff, and `metacomputer view
---open`, restart the server when that has happened (or when it runs without the
-setting that keeps it from happening, on a VM built before this): the message says
-so in one line, and a viewer that was open needs to reconnect (the handoff checks
-it before it shows its instructions, and its time limit starts after that).
+--open`, restart the server when that has happened, when it has stopped passing
+on the screen, when it runs without the settings that pass your clicks and keys on
+as they come (on a VM built before this), or when it still holds many connections
+that have ended: the message says so in one line, and a viewer that was open needs
+to reconnect (the handoff checks it before it shows its instructions, and its time
+limit starts after that).
 `metacomputer input-reset`
 in your own terminal does the same. Claude's own `input-reset` only looks, and its
 `view --open` only looks while another session is using the computer and does
@@ -1104,11 +1111,11 @@ metacomputer vm delete staging --delete-vault   # its vault folder too (only a V
 ```
 
 It deletes the VM, its baseline and `config/vms/staging.env`; it keeps its volumes
-(`--delete-volumes` deletes the ones only it attaches, each asking again), its vault
-folder (`--delete-vault`), its logs and SSH keys. It refuses while the VM has
-checkpoints, and refuses the VM this checkout uses without `--vm`, a running VM or
-one a session holds unless you add `--force`. `--yes` never confirms it; without a
-terminal, `--confirm staging` does. The typed name guards against a slip, not
+(`--delete-volumes` deletes the ones only it attaches, each asking again; a folder
+volume is only forgotten), its vault folder (`--delete-vault`), its logs and SSH keys.
+It refuses while the VM has checkpoints, and refuses the VM this checkout uses without
+`--vm`, a running VM or one a session holds unless you add `--force`. `--yes` never
+confirms it; without a terminal, `--confirm staging` does. The typed name guards against a slip, not
 against a program: anything that can run a command in a terminal can type it, so
 Claude passes `--confirm` only for a VM you named for deletion. It never deletes
 another VM's VM, baseline or copies, or a folder that is or holds another VM's; it
@@ -1365,7 +1372,7 @@ plain process that `start` and `stop` manage.
 **Events** ([docs/events.md](events.md)):
 - Best effort and at least once: a receiver that's down long enough can miss events, and a receiver should drop repeats by `id`.
 - Against a program running as you, sink changes are detected and announced, not prevented.
-- Rate limits hold back bursts (10 per family in 10 minutes; a phone also 30 an hour) and sum them up later.
+- Rate limits hold back bursts (10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also 30 an hour) and sum them up later.
 
 **Recording:** the sound in whole-desktop recordings is within about 50 ms of
 the picture. That's fine for watching; nudge it in an editor if a sound must
@@ -1391,6 +1398,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | "Paused: the user has the computer" | A handoff is open (`metacomputer handoff status`): Claude waits for you. Run `metacomputer handoff done` when you've finished in the live view, or `handoff cancel`. `release` doesn't end it. |
 | Screen Sharing rejects the password | It wants the live-view password, not your Mac's. `metacomputer view --open` brings the password Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard for 45 s instead (paste with Cmd+V). |
 | `view --open` says it needs the Mac's own screen | You're in over SSH. Run it in Terminal on the Mac's screen (in person, or through Screen Sharing or another remote-desktop app), or use the SSH tunnel `metacomputer view` prints, or `view --tailnet`. |
+| The live view closed by itself | The size of the virtual computer's screen changed (in its display settings), or your viewer took nothing for 20 seconds (your Mac was asleep, say). Open it again. |
 | A site's "Verify you are human" check keeps failing or looping | The site is refusing the VM's automated browser (page-mode Chrome is driven through DevTools). Do that step on your own computer; Claude won't try to get around it ([Known limitations](#known-limitations)). |
 | Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open, and restarts the live view's server if that has fallen behind; reconnect then). |
 | An app stops answering (`atspi_app_unresponsive`) | It has to be closed (`kill_app`). `metacomputer desktop-restart` logs the desktop out and in, which closes every app. |
@@ -1409,7 +1417,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
-| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks, or the log was cut back, replaced or deleted. The sinks got an `audit_tamper` notice. `metacomputer secrets audit --verify` names what it finds; your sinks' copies show what's missing. |
 | `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |

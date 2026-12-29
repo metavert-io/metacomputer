@@ -246,8 +246,9 @@ page's markers anywhere in it), and only a "not found" (404 or 410) as none. A f
 KiB), one served as a web page or anything else, one with a web page in it, another answer or no answer means "can't
 tell": an agent card refuses there, and an asking card's question and its summary (Touch ID, `requests`, a passphrase
 approval) say "can't tell" so you decide. A UCP profile counts only when it's served as JSON. Only rule names, payment-handler
-ids and yes/no answers come out of what's read, never its words. A test page served on the VM's own loopback
-(`http://localhost:8000`) isn't checked (this Mac can't reach it), which is "can't tell" too.
+ids and yes/no answers come out of what's read, never its words. A page served on the VM's own loopback
+(`http://localhost:8000`, or over https on `localhost` or an address that starts with 127) isn't checked, since this Mac
+can't reach it: that's "can't tell" too.
 
 A store that blocks shopping agents: the agent doesn't try to get past the block; it hands the step to you.
 
@@ -409,13 +410,18 @@ Each record's `event` field names it:
 | `payment.authorize` | you allowed it, or an agent card's policy did (`approval: policy:agent`) |
 | `payment.fill` | a part was typed (`field` names which part, never its value) |
 | `payment.denied` | refused, by you, a cap, the merchant's rules, or a locked vault |
-| `payment.end` | the purchase ended (`done`, `expired`, `locked`, `card_changed`, or a Shop checkout's outcome) |
+| `payment.end` | the purchase ended (`outcome`: `done`, `expired`, `locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`) |
+| `payment.card` | a Shop spend request's single-use card was saved in the vault |
 | `payment.mandate` | AP2 mandates were signed |
+| `payment.resolved` | you settled a Shop completion by hand (`secrets spend-resolve`) |
+| `payment.pending_rejected` | `spend-pending.jsonl` in the vault's folder holds records the vault can't verify: no purchase until you've checked |
 
 With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
-ahead until every required sink has acknowledged that step's record: a card purchase before it asks you, an AP2 signature
-before it asks, a Shop checkout before it's approved and again right before it's counted and completed, a Shop spend
-request's card before Shop's CLI runs. While one can't be reached, those are refused.
+ahead until every required sink has acknowledged that step's record: a card purchase before it asks you and again before
+each part is typed, an AP2 signature before it asks, a Shop checkout before it's approved and again right before it's
+counted and completed, a Shop spend request's card before Shop's CLI runs. While one can't be reached, those are refused.
+When that happens between two parts of a card, the answer says which were filled already, and the purchase stays open
+until it expires: `pay --purchase KEY --field PART` goes on once the sink is back.
 
 ## Commands
 

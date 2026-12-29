@@ -169,6 +169,8 @@ ACTION_OPTIONS = {"start": {"--token", "--ttl", "--model", "--skip-permissions",
 COMMON_OPTIONS = {"--session", "--json", "--override", "-h", "--help"}
 VALUE_OPTIONS = {"--session", "--token", "--ttl", "--model", "--cwd", "--file", "--timeout", "--quiet", "--lines"}
 
+PASTE_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")      # control characters but a line break and a tab
+
 
 def parse(argv):
     o = {"action": "start", "session": "claude", "json": False, "override": False, "help": False,
@@ -210,6 +212,8 @@ def parse(argv):
             return v
 
         def flag():
+            if eq:                              # (--skip-permissions=false would have turned it on)
+                raise Usage(f"{opt} takes no value")
             if a in given:                      # a flag once: a second is refused, as a second value is
                 raise Usage(f"{a} given twice")
             given.add(a)
@@ -356,7 +360,12 @@ def read_text(o, stdin=None):
         raise Usage("the text isn't UTF-8")
     if "\0" in text:
         raise Usage("the text holds a NUL character")
-    return text
+    # The end of a paste is itself a control sequence, and what follows it is typed as keys: only a line break and a tab
+    # reach the terminal, and Windows' line breaks as plain ones.
+    shown = PASTE_UNSAFE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    if text and not shown:
+        raise Usage("the text holds nothing but control characters")
+    return shown
 
 
 # --- the secret and its header --------------------------------------------------------------
@@ -697,7 +706,8 @@ def do_start(transport, o):
     vm = os.environ.get("MCOMP_VM_NAME", "")
     bound = next((v for v in listing.get("vms") or [] if isinstance(v, dict) and v.get("name") == vm), None)
     if bound is None:
-        raise Failed(EXIT_REFUSED, f"the VM {vm} isn't bound to the vault: the user runs `metacomputer secrets bind` "
+        import handoff         # (its words for a command to this VM, as in step_failure)
+        raise Failed(EXIT_REFUSED, f"the VM {vm} isn't bound to the vault: the user runs `{handoff.cli_words()} secrets bind` "
                      "in their own terminal")
     if not bound.get("proxy_user"):
         raise Failed(EXIT_REFUSED, f"the vault has no proxy account for {vm} (bound before API tokens, or the VM was "

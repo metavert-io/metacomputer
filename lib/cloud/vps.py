@@ -60,16 +60,27 @@ def scrub_exception(e, scrub):
     """The one place an exception is made fit to print once it leaves the provider's facade or its adapter (every
     method of both goes through it: scrub_errors): a ProviderError's message and code, and every exception's text,
     through `scrub` (the API's: its token and anything credential-shaped replaced). Whatever the provider said that
-    went into it, in a refusal, an action's error, a timeout's description or anything else, comes out scrubbed. An
-    OSError keeps its own fields (its text is the system's, not the provider's)."""
+    went into it, in a refusal, an action's error, a timeout's description or anything else, comes out scrubbed. The
+    system's own OSError keeps its fields; one without an error number was worded by a program, and is scrubbed."""
     if isinstance(e, ProviderError):
         e.message, e.code = scrub(e.message), scrub(e.code, 80)
-    if not isinstance(e, OSError):
+    if not isinstance(e, OSError) or e.errno is None:
         e.args = tuple(scrub(x, 1000) if isinstance(x, str) else x for x in e.args)
     return e
 
 
 def _scrubbing(fn, scrubber):
+    if inspect.isgeneratorfunction(fn):         # (its errors come while it's read, not when it's called)
+        @functools.wraps(fn)
+        def lines(self, *a, **k):
+            try:
+                yield from fn(self, *a, **k)
+            except Exception as e:  # noqa: BLE001  (as below)
+                scrub_exception(e, scrubber(self))
+                raise
+        lines.scrubs_errors = True
+        return lines
+
     @functools.wraps(fn)
     def run(self, *a, **k):
         try:
@@ -92,10 +103,11 @@ def scrub_errors(cls, scrubber):
 
 
 class ProviderError(AdapterError):
-    """The provider refused a call: its status, its error code and its message (never the request)."""
+    """The provider refused a call: its status, its error code and its message (never the request). The message is whole
+    until scrub_exception has it: a credential cut in two is nothing scrub() would know, so the cut comes last."""
 
     def __init__(self, label, status, code, message, what=""):
-        self.status, self.code, self.message = status, str(code or ""), CONTROL.sub(" ", str(message or ""))[:400]
+        self.status, self.code, self.message = status, str(code or ""), CONTROL.sub(" ", str(message or ""))
         head = " ".join(x for x in (str(status), self.code) if x)
         super().__init__(f"{label} refused{(' ' + what) if what else ''}: {head}" + (f": {self.message}" if self.message else ""))
 
@@ -293,16 +305,30 @@ class API:
     def security_rules(self):
         return None
 
-    def attach_firewall(self, fw, iid):
-        """A provider that can't name the firewall when the server is made applies it right after."""
+    def attach_firewall(self, fw, iid, name, op):
+        """A provider that can't name the firewall when the server is made applies it right after, to a server that
+        carries computer `name`'s and operation `op`'s marks only."""
 
     def inventory(self):
         """What metacomputer has at this provider besides servers (cloud status): firewalls and keys, by name."""
         return {"firewalls": self.firewalls(), "ssh_keys": self.keys()}
 
-    # Each driver: instances, instance, public_ip, image, launch, action, terminate, nsg, make_nsg, nsg_egress,
-    # nsg_rules, egress_of, firewalls, delete_nsg, delete_nsg_by_id, nsg_names, make_key, keys, delete_key_by_id,
-    # delete_keys.
+    def delete_nsg_by_id(self, fw, name, *ops, legacy=False):
+        """Deletes the firewall with this id only while it's marked, read now, for computer `name` and one of the
+        operations `ops` (nsg_owner: the operation, or its first 12 digits); one that carries none, as an earlier version
+        made them, only with `legacy`. Returns whether it did."""
+        comp, mark = self.nsg_owner(fw) or (None, None)
+        if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):
+            return False
+        self._delete_firewall(fw)
+        return True
+
+    # Each driver: instances, instance, public_ip, image, launch, action, terminate, make_nsg, nsg_owner, nsg_egress,
+    # nsg_rules, egress_of, firewalls, _delete_firewall, nsg_names, make_key, keys, delete_key_by_id; nsgs_of_op(name, *ops)
+    # and keys_of_op(name, *ops): the ids of what's marked for computer `name` and one of these operations, listed once;
+    # and instance_nsgs(iid, known): the ids of the firewalls the provider applies to a server now, however they were put
+    # on it and whatever they're called (None: the server is gone). `known`: ids to read one by one too, where a listing
+    # can lag behind. Nothing looks a firewall or a key up by the computer's name alone: it may be another Mac's.
 
 
 scrub_errors(API, API.scrubber)
@@ -455,18 +481,15 @@ class VPS(RemoteVM):
                 made("launch_state", "refused")
             raise
         try:
-            made("made_instance", iid)       # journaled before anything else is asked of it
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled before anything else is asked of it: "sent" until a read shows it
         except Exception:
-            with contextlib.suppress(Exception):
-                api.terminate(iid)           # one that can't be recorded is deleted at once
+            self.end_launched(iid, name, op, made)       # one that can't be recorded is deleted at once
             raise
         try:
-            api.attach_firewall(fw, iid)
+            api.attach_firewall(fw, iid, name, op)
         except Exception:
             # Never left running without its outside layer: deleted at once (and its id is in the journal).
-            with contextlib.suppress(Exception):
-                api.terminate(iid)
+            self.end_launched(iid, name, op, made)
             raise
         return {"instance": iid, "ad": rg, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": fw, "key": kid, "region": rg}
@@ -535,14 +558,28 @@ class VPS(RemoteVM):
         if self.api.instance(st["instance"]) is not None:
             self.api.terminate(st["instance"])
             self.api.wait_state(st["instance"], "TERMINATED", timeout=900)
-        # By the ids recorded when they were made first (a provider's listings can lag behind: one's did, found live),
-        # then whatever else is listed under its name.
-        if st.get("nsg"):
-            self.api.delete_nsg_by_id(st["nsg"], name)
-        if st.get("key"):
-            self.api.delete_key_by_id(st["key"], name)
-        self.api.delete_nsg(name)
-        self.api.delete_keys(name)
+        self.delete_groups(name, st)
+
+    @staticmethod
+    def recorded_ops(st):
+        """Every operation this Mac's record says it started for the computer (lib/remote.py keeps them: `ops`)."""
+        ops = [o for o in (st.get("op"), st.get("launching"), *(st.get("ops") or [])) if isinstance(o, str)]
+        return [o for o in dict.fromkeys(ops) if OP.fullmatch(o)]
+
+    def delete_groups(self, name, st):
+        """The computer's firewalls and first-boot keys, as its record names them, and nothing found by its name alone
+        (another Mac may be making a computer of that name): by the ids it recorded (a provider's listings can lag behind:
+        one's did, found live), then any marked for `name` and one of the operations recorded for it (one whose create
+        answer, or whose clean-up, was lost). A firewall goes only while it carries one of those operations; one that an
+        earlier version made carries none, and goes only by the id recorded as this computer's own."""
+        api, ops = self.api, self.recorded_ops(st)
+
+        def recorded(*fields):
+            return [st[f] for f in fields if isinstance(st.get(f), str) and st[f]]
+        for fw in dict.fromkeys(recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)):
+            api.delete_nsg_by_id(fw, name, *ops, legacy=fw == st.get("nsg"))
+        for key in dict.fromkeys(recorded("key", "made_key") + api.keys_of_op(name, *ops)):
+            api.delete_key_by_id(key, name)
 
     def set_egress(self, name, allow):
         raise NotSupported(self.name, "egress allowlist", f"{self.manifest['label']}'s computers have no allowlist of "
@@ -570,6 +607,19 @@ class VPS(RemoteVM):
         self._state(name)
         return []
 
+    def on_server(self, iid, known=()):
+        """(ids, rules): the firewalls the provider applies to the server now, and all their rules, which it adds up.
+        That's what holds it: a firewall found by the computer's name, or the one its record names, may not be on it.
+        None instead of the ids when it can't be told: the server is gone, or one of its firewalls was deleted since they
+        were read (with no rule to read, it would pass for off)."""
+        on, rules = self.api.instance_nsgs(iid, known), []
+        for fw in on or ():
+            its = self.api.nsg_rules(fw)
+            if not its and self.api.nsg_owner(fw) is None:
+                return None, []
+            rules += its
+        return on, rules
+
     def egress(self, name):
         st = self.states.get(check_name(name)) or {}
         s = self._settings(name)
@@ -578,18 +628,23 @@ class VPS(RemoteVM):
             if not self.manifest["outside_egress"]["enforced"]:
                 out["outside"] = "none"
                 return out
+            label = self.manifest["label"]
             try:
                 api = self.api              # the provider's API, when its token is here (else: not known)
             except AdapterError:
                 api = None
-            fw = (st.get("nsg") or api.nsg(name)) if api else None
-            rules = api.nsg_rules(fw) if fw is not None else []
-            if fw is None or not rules and api.nsg_owner(fw) is None:
-                out["outside"] = None       # a firewall that isn't there holds nothing: not known, never "off"
-            elif self.RESOLVER_EXCEPTION:
-                out["outside"] = api.egress_of(rules, resolvers=st.get("resolvers") or [])
+            on, rules = self.on_server(st["instance"], [st["nsg"]] if st.get("nsg") else []) if api else (None, [])
+            if on is None:
+                out["outside"] = None       # not asked, or the server is gone: not known
+            elif not on:
+                out.update(outside="none", why=f"no firewall is on it at {label}, so nothing outside it holds its egress. "
+                           f"Put its own back on it in {label}'s console, or delete it and make it again")
             else:
-                out["outside"] = api.egress_of(rules)
+                kw = {"resolvers": st.get("resolvers") or []} if self.RESOLVER_EXCEPTION else {}
+                out["outside"] = api.egress_of(rules, **kw)
+                if out["outside"] == "other" and len(on) > 1:
+                    out["why"] = (f"{len(on)} firewalls are on it at {label}, which adds up their rules. Only its own "
+                                  f"should be: metacomputer cloud status {self.name} lists metacomputer's")
         return out
 
     def status(self, name):
@@ -628,14 +683,15 @@ class VPS(RemoteVM):
             out.append({"check": f"token scope {scope}", "ok": ok, "detail": detail})
         enforced = self.manifest["outside_egress"]["enforced"]
         for i in servers:
-            fw = api.nsg(i["name"])
-            rules = api.nsg_rules(fw) if fw else []
-            out.append({"check": f"{i['name']}: its own firewall lets in SSH only", "ok": bool(fw) and inbound_ok(rules),
-                        "detail": f"{len(rules)} rules" if fw else "no firewall"})
+            on, rules = self.on_server(i["id"])     # what's on it, not what's named for it
+            one = len(on or ()) == 1
+            detail = f"{len(rules)} rules" if one else f"{len(on)} firewalls are on it" if on else "no firewall is on it"
+            out.append({"check": f"{i['name']}: its own firewall lets in SSH only", "ok": one and inbound_ok(rules),
+                        "detail": detail})
             if enforced:
-                eg = api.egress_of(rules) if fw else None
+                eg = api.egress_of(rules) if one else None
                 out.append({"check": f"{i['name']}: its firewall lets out public addresses only, or nothing",
-                            "ok": eg in ("internet", "off"), "detail": eg or "no firewall"})
+                            "ok": eg in ("internet", "off"), "detail": eg or detail})
         if not enforced:
             out.append({"check": "egress outside the computer", "ok": True,
                         "detail": f"none: {self.manifest['label']}'s firewall filters only what comes in; each "

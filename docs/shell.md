@@ -50,7 +50,9 @@ A script can also exit with 124, 125 or 255 itself; `--json` tells them apart
 
 `--json` gives `status`, `exit_code`, `exit` (this command's status),
 `stdout`, `stderr`, `stdout_bytes`, `stdout_sha256`, `stdout_truncated` (and
-the same for stderr), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
+the same for stderr; the SHA-256 is left out when a secret was hidden in that
+stream, or when it couldn't be checked for one, as in a truncated one, whose
+middle is never looked at), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
 desktop's environment was loaded), `held_open` (a program the script left
 running still had its output), `max_output`, `logged` (the action-log file,
 if any), `message`, and when they apply `kind` (`timeout`, `protocol`,
@@ -60,7 +62,7 @@ own run process still runs; `confine`: a `--read-only` run its guest couldn't co
 (`{"landlock": ABI, "network": "web"|"none"}`; `null` for a run stopped before it could say).
 
 On a terminal, control characters in the output (but newline and tab), C1
-controls and bidirectional overrides are shown escaped (`\x1b`, `\u202e`), so
+controls, bidirectional overrides and tag characters are shown escaped (`\x1b`, `\u202e`), so
 the VM can't move the cursor, rewrite the screen or set the clipboard (OSC
 52). `--raw` prints them as they came. Output to a pipe or a file, as Claude
 Code reads it, is always exact. Messages from the command are always
@@ -307,9 +309,10 @@ the script contains, its arguments, everything it printed and everything the
 VM said in its own words is a size and a keyed hash.
 
 If logging applies, the log must open and sign the call before anything
-runs; otherwise the run is refused (125) rather than run unlogged. If the
-final signature fails, the command exits 255 and says the run is unlogged,
-though the script did run and its output is shown. A signer that doesn't
+runs; otherwise the run is refused (125) rather than run unlogged. If its
+result can't be logged (the disk is full, say) or the final signature fails,
+the command exits 255 and says the run is unlogged, though the script did run
+and its output is shown. A signer that doesn't
 answer within 10 s is stopped and counts as a failure. `metacomputer actions show` prints a run as
 `-> vm_shell {...}` and `<- vm_shell exit 0 (82 ms; stdout 18 B, stderr 0 B)`;
 `metacomputer actions verify` checks these files like any other, and a

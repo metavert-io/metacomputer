@@ -568,10 +568,10 @@ gs_macos_approver_make() {
     { out="$(gs_macos_approver_root "$pw" "dscl . -delete $u AuthenticationAuthority \";DisabledUser;\"; dscl . -create $u UserShell /bin/zsh && sysadminctl -resetPasswordFor $GS_MACOS_APPROVER -newPassword -")" \
         && printf '%s\n' "$pw" | gssh admin "dscl . -authonly $GS_MACOS_APPROVER" >/dev/null 2>&1 \
         && out="$(gs_macos_approver_root "" "dseditgroup -o edit -a $GS_MACOS_APPROVER -t user admin; dseditgroup -o checkmember -m $GS_MACOS_APPROVER admin")"; } \
-      || die "couldn't give $GS_MACOS_APPROVER, the one-time approval account that an earlier approval left in $VM_NAME, a new password: $(printf '%s' "$out" | tail -n 3 | term_safe). Set MACOS_SETUP_HELP=type in $MC_SETTINGS_LABEL (metacomputer then types the setup admin's password for you), and run this again"
+      || die "couldn't give $GS_MACOS_APPROVER, the one-time approval account that an earlier approval left in $VM_NAME, a new password: $(printf '%s' "$out" | tail -n 3 | esc_lines). Set MACOS_SETUP_HELP=type in $MC_SETTINGS_LABEL (metacomputer then types the setup admin's password for you), and run this again"
   else
     out="$(gs_macos_approver_root "$pw" "sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password - && dscl . -create $u IsHidden 1")" \
-      || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+      || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | esc_lines)"
     gs_macos_approver_there || die "couldn't make the one-time approval account in $VM_NAME: it isn't there after sysadminctl"
   fi
   GS_MACOS_APPROVER_PW="$pw"
@@ -624,7 +624,7 @@ gs_macos_approver_remove() {
   there=0; gs_macos_approver_there || there=$?
   if [ "$there" != 1 ]; then
     # (sysadminctl's own words, when it refused: macOS keeps SSH from deleting accounts)
-    [ -z "$out" ] || say "sysadminctl over SSH: $(printf '%s' "$out" | tail -n 1 | term_safe)"
+    [ -z "$out" ] || say "sysadminctl over SSH: $(printf '%s' "$out" | tail -n 1 | esc_lines)"
     say "macOS keeps SSH from deleting accounts: delete $GS_MACOS_APPROVER in the VM's window (System Settings > Users & Groups > $GS_MACOS_APPROVER > Delete User), then press Return here"
     gssh ops "open 'x-apple.systempreferences:com.apple.Users-Groups-Settings.extension'" </dev/null >/dev/null 2>&1 || true
     read -r _ </dev/tty || true
@@ -632,7 +632,7 @@ gs_macos_approver_remove() {
   fi
   if [ "$there" != 1 ]; then
     out="$(gs_macos_approver_off)" \
-      || die "couldn't disable $GS_MACOS_APPROVER: $(printf '%s' "$out" | tail -n 3 | term_safe); the baseline wasn't taken"
+      || die "couldn't disable $GS_MACOS_APPROVER: $(printf '%s' "$out" | tail -n 3 | esc_lines); the baseline wasn't taken"
     warn "$GS_MACOS_APPROVER is disabled (no admin, no shell) but still listed; delete it in Users & Groups when you like"
   else
     ok "the one-time approval account is gone"

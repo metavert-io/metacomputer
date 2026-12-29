@@ -28,11 +28,15 @@ value is a dummy, made here by joining pieces (so no file holds one whole). Cove
 Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
+import base64
 import collections
+import datetime
 import concurrent.futures
 import contextlib
 import copy
+import fcntl
 import glob
+import hashlib
 import http.server
 import io
 import json
@@ -118,6 +122,7 @@ PNG = "iVBORw0KGgo="
 PNG_LONG = "iVBORw0KGgo" + "A" * 85
 out = sys.stdout
 SESSIONS = []            # (the labels its callers gave, in a call or a batch's step)
+CLIP_READ = []           # (the clipboard was read since it was last written)
 def log(m):
     with open(os.path.join(STATE, "calls.jsonl"), "a") as f:
         f.write(json.dumps(m) + "\n")
@@ -254,18 +259,23 @@ for line in sys.stdin:
     elif name == "run_script":
         ok(mid, json.dumps({"rows": W.get("script_rows")}), {"result": {"rows": W.get("script_rows")}})
     elif name == "clipboard_read":
+        CLIP_READ.append(1)
         t = open(os.path.join(STATE, "clipboard")).read() if os.path.exists(os.path.join(STATE, "clipboard")) else None
         ok(mid, "clipboard: text/plain" + ("\n" + t if t and a.get("include_text") else ""),
            {"supported": True, "types": ["text/plain"], "text": t if a.get("include_text") else None,
             "privacy_sensitive": True, "content_redacted_from_telemetry": True})
+    elif name == "clipboard_write" and W.get("clipboard_stuck") and CLIP_READ:
+        CLIP_READ.clear()                        # (the first write after a read fails, as while a program holds it)
+        ok(mid, "the clipboard can't be written", err=True)
     elif name == "clipboard_write":
+        CLIP_READ.clear()
         open(os.path.join(STATE, "clipboard"), "w").write(a.get("text") or "")
         ok(mid, "written", {"supported": True, "written_type": "text/plain", "types": ["text/plain"],
                             "privacy_sensitive": True, "content_redacted_from_telemetry": True})
     elif name == "hotkey":
         if a.get("keys") == W.get("copy_keys", ["ctrl", "c"]) and w and w.get("selection"):
             open(os.path.join(STATE, "clipboard"), "w").write(w["selection"])
-        ok(mid, "hotkey sent", {"effect": "confirmed"})
+        ok(mid, "hotkey sent", {"effect": "confirmed"}, err=bool(W.get("hotkey_error")))
     elif name == "verify_state" and w:
         # A result that carries an image under a field the old check didn't look for (image_base64).
         ok(mid, "verified", {"window_id": int(a["window_id"]), "ok": True, "image_base64": PNG_LONG})
@@ -281,9 +291,10 @@ for line in sys.stdin:
         open(os.path.join(STATE, "recording"), "w").write("on")
         ok(mid, "recording", {"recording": True})
     elif name == "stop_recording":
-        if os.path.exists(os.path.join(STATE, "recording")):
+        was = os.path.exists(os.path.join(STATE, "recording"))
+        if was:
             os.remove(os.path.join(STATE, "recording"))
-        ok(mid, "stopped", {"recording": False})
+        ok(mid, "stopped", {"recording": False, "was_recording": was})
     elif name == "get_recording_state":
         r = os.path.exists(os.path.join(STATE, "recording"))
         ok(mid, "state", {"recording": r, "video_active": r})
@@ -431,6 +442,10 @@ DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of 
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+BASE32 = "KRUGS4ZA" + "NF2WY3DP"
+GROUPS = "7QK2-M9XD" + "-4RTB-W8LP"
+SYLLABLES = "rofJyd-" + "xuwvy7-pibjaz"
+WORDS = "red-fox-" + "94-jumping"
 SLASHES = "dQm7Zx2" + "//Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0"            # base64 with two slashes in a row
 SLASHES_FIRST = "//" + "Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0dQm7"       # ...that starts with them
 MUST_MASK_GUESSES = [
@@ -468,6 +483,21 @@ MUST_MASK_GUESSES = [
      {"next_call": {"arguments": {"content": {"label": "Secret access key", "value": SHORT22}}}}, SHORT22, ("normal",)),
     ("...and in a hint, a follow-up", {"hint": f"Secret access key {SHORT22}", "follow_up": f"API key {SHORT22}"},
      SHORT22, ("normal",)),
+    ("a key in the row after its label, both as elements' labels (a list of elements with no tree)",
+     {"elements": [{"role": "static", "label": "Secret access key"}, {"role": "static", "label": SHORT22}]}, SHORT22, ("normal",)),
+    ("...as names, a row between them", {"refs": [{"ref": "p1:2", "role": "text", "name": "API token"}, {"role": "button", "name": "Copy"},
+                                                  {"role": "text", "name": SHORT22}]}, SHORT22, ("normal",)),
+    ("...as plain strings in a list (a script's answer)", {"value": ["Secret access key", SHORT22]}, SHORT22, ("normal",)),
+    ("...in any list, a string between them", {"found": ["API key", "shown once", f"id {SHORT22}"]}, SHORT22, ("normal",)),
+    ("...a string after an element's row", [{"label": "Client secret"}, SHORT22], SHORT22, ("normal",)),
+    ("...an element's label after a string", ["Client secret", {"label": SHORT22}], SHORT22, ("normal",)),
+    ("...a table's row below its header", {"table": [["Name", "Secret key"], ["prod", SHORT22]]}, SHORT22, ("normal",)),
+    ("...a setup key for codes, all capitals", {"elements": [{"label": "Setup key"}, {"label": BASE32}]}, BASE32, ("normal",)),
+    ("...a code in groups", {"refs": [{"name": "Secret"}, {"name": f"Copy {GROUPS}"}]}, GROUPS, ("normal",)),
+    ("...a password of made-up syllables", ["Password", SYLLABLES], SYLLABLES, ("normal",)),
+    ("...after a prefix of words", ["API key", {"label": "my-app_live_" + R20}], R20, ("normal",)),
+    ("a value made of words in a labelled object, after another that is a label", {"label": "API keys", "value": ["Token", WORDS]}, WORDS,
+     ("normal",)),
     ("a known format in an id field", {"window_id": AKID}, AKID, ("normal", "strong")),
     ("an unlabelled random string", f"x {UNLABELLED} y", UNLABELLED, ("strong",)),
     ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
@@ -529,6 +559,14 @@ DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref"
               "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
               "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
 HOST_ID = "preview-7f3a9c2e41-build-2026"         # a host's name that looks random
+# What a settings page's buttons, links and menu entries are called, two after each heading that names a key.
+SETTINGS = [x for heading, *names in (
+    ("API keys", "open-settings-page-2", "documentation/v2/getting-started"),
+    ("Reset your password", "/help/articles/360012345678-Reset-your-password", "/settings/organizations/42/members"),
+    ("Access tokens", "Rotate now: guides/rotate-every-90-days", "workspace-subscriptions-3"),
+    ("Secret keys", "ListItemLinkSettings2", "next=/account/settings/api-keys-2"),
+    ("Credentials", "projects/my-project-471123/serviceAccounts/ci-bot", "quickstart-python-3-11"),
+    ("API key", "gpt-4-turbo-2024-04-09", "Screenshot_2026-12-28_at_14")) for x in (heading, *names)]
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -582,6 +620,20 @@ MUST_NOT_MASK = [
     ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
      ("normal", "strong", "output")),
     ("...under any other name", {"note": list(DRIVER_IDS.values())}, ("normal", "strong", "output")),
+    ("a commit three rows below a label's, in a list of elements or of strings",
+     {"elements": [{"label": "Secret access key"}, {"label": "Copy"}, {"label": "Done"}, {"label": f"commit {HEX40}"}],
+      "lines": ["Secret access key", "Copy", "Done", f"commit {HEX40}"]}, ("normal",)),
+    ("...beside its label in a row's other fields, or in a list in a field of the row after", {"elements": [
+        {"label": "Secret access key", "id": HEX40}, {"label": "Copy", "help": HEX40, "at": {"commit": HEX40}, "states": [HEX40]}]},
+     ("normal",)),
+    ("a settings page's buttons, links and menu entries in the two rows after a heading that names a key, in a list of elements",
+     {"elements": [{"role": "link", "label": x} for x in SETTINGS]}, ("normal",)),
+    ("...in a page tool's refs", {"refs": [{"ref": f"p1:{i}", "role": "button", "name": x} for i, x in enumerate(SETTINGS)]}, ("normal",)),
+    ("...as strings (a script's answer) and in a table", {"value": SETTINGS, "table": [[x, "Open"] for x in SETTINGS]}, ("normal",)),
+    ("a file's name in a window's or a tab's title, in a list where another is on a page of keys", {"windows": [
+        {"app_name": "Firefox", "title": "API keys - Console", "window_id": 11},
+        {"app_name": "Files", "title": "erdos-504-FG-TASK3-claude.zip", "window_id": 12}], "tabs": [
+            {"title": "Passwords", "tab_id": f"tab-{UUID}"}, {"title": "consult5-cliff1-distance-three.zip"}]}, ("normal",)),
     ("a commit three lines below a line that starts with a label, in JSON text as in plain text",
      json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
     ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
@@ -656,6 +708,225 @@ def after_code_checks():
     secretmask.mask_value(box)
     check("...after a log's lines with numbers in brackets, too", box == [log + json.dumps({"a": f"API key: x\n{secretmask.MASK}"})],
           box[0][-120:])
+
+
+def blob(name, n):
+    """n characters of base64 that look random and are the same in every run (a key made of nothing: a counter's hashes)."""
+    raw = b"".join(hashlib.sha256(f"{name}-{i}".encode()).digest() for i in range(n // 40 + 1))
+    return base64.b64encode(raw).decode().rstrip("=")[:n]
+
+
+def long_value_checks():
+    """A key longer than any handle's (MAX_VALUE: a credentials file in base64) is masked whole, and never cut to one."""
+    top = secretmask.MAX_VALUE
+    keys = {"one more than a handle takes": blob("a", top + 1), "a credentials file": blob("b", 9300),
+            "...with padding": blob("c", 9302) + "==", "a large one": blob("d", 200_000)}
+    wrong = []
+    for what, key in keys.items():
+        for mode, strong, before in (("labelled", False, "Secret key:"), ("on a rule's site", True, "look:"),
+                                     ("name=value", True, "blob_data=")):
+            box = [f"{before} {key}\nnext".replace("= ", "=")]
+            secretmask.mask_value(box, strong=strong)
+            if key[:40] in box[0] or key[-40:] in box[0] or not box[0].endswith(secretmask.MASK + "\nnext"):
+                wrong.append((what, mode, box[0][:80]))
+    check(f"a random string of more than {top:,} characters is masked whole: labelled, on a rule's site, after a name=",
+          not wrong, wrong)
+    key = keys["a credentials file"]
+    check("...and passed over where a shorter one is: with no label, on no rule's site", not secretmask.find_values([f"x {key} y"]))
+    conn = "postgres://app:" + BR9 + "@db.example.com/app"
+    box = [f"{key}={conn} {AKID}{key} {key[:5000]}{AKID}{key[5000:]}"]
+    secretmask.mask_value(box, strong=True)
+    left = [w for w in (key[:40], key[-40:], key[4960:5000], key[5000:5040], AKID, BR9) if w in box[0]]
+    check("...beside or around a key in a known format, too: nothing of either stays", not left, (left, box[0][:300]))
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    m = {"result": {"content": [{"type": "text", "text": f"Secret key: {key}"}], "structuredContent": {"value": key}}}
+    n, made, _newly = st.mask_message(m, 7, 1, CONSOLE)
+    on = st.shielded(7)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "the list of keys"}]}}, 7, 1, CONSOLE, whole=True)
+    check("...in a read it's hidden with no handle (the vault stores none that long, and a part of it is no key); its window "
+          "is on display until a whole read shows none", n == 2 and not made and not st.handles and key[:40] not in dumps(m)
+          and on and not st.shielded(7), (n, made, len(st.handles), on, st.status()))
+    # One in a script's answer withholds every window's pictures until reads show that it's gone, however long it is.
+    def say(text, window=None):
+        m = {"result": {"content": [{"type": "text", "text": text}]}}
+        st.mask_message(m, window, 1 if window else None, None, whole=window is not None)
+        return m["result"]["content"][0]["text"]
+    wrong = []
+    for size in (top + 1, secretmask.MAX_DIGEST_VALUE, secretmask.MAX_DIGEST_VALUE + 1, 3_000_000):
+        st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), blob(f"s{size}", size)
+        first = say(f"API key: {key}")
+        st.windows_listed({7, 8})
+        got = [say("Overview", 7), say(f"src=data:font/x;base64,{key}; next", 8)]
+        st.windows_listed({7, 8})
+        on = [st.shielded(7), st.shielded(8)]
+        say("Overview", 8)
+        st.windows_listed({7, 8})
+        if (first, got[1], on, st.shielded(7), st.shielded(8)) != (f"API key: {secretmask.MASK}", f"src=data:font/x;base64,{secretmask.MASK}; next",
+                                                                   [True, True], False, False):
+            wrong.append((size, first[:60], got[1][:60], got[1][-60:], on, st.shielded(7), st.shielded(8), st.every_window_words()))
+    check("...one from no window keeps every window's pictures back until each window was read whole without it, however long it "
+          "is; a read that shows it again, with no label, has it masked whole and keeps them back", not wrong, wrong)
+    st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), "abcdefg1" * 1_000_000
+    say(f"API key: {key}")
+    t0_ = time.process_time()
+    again = say(f"x {key} y", 7)
+    took = time.process_time() - t0_
+    print(f"MEASURE: a string of {len(key):,} characters that repeats itself, seen before, searched for again: {took:.2f} s")
+    check("...one that repeats itself is found again in time", again == f"x {secretmask.MASK} y" and took < 5, (again[:80], took))
+    # One of exactly as many characters as a handle takes, with more of a token right behind it, is that value and no more.
+    wrong, line = [], blob("l", top - 2)
+    for what, value, shown in (("as it is", key8 := blob("k", top), key8), ("in JSON", line + "\n", line + "\\n")):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        h, got = st.register(value, 7, 1, None, "a value from the field"), []
+        text = h.text()
+        try:
+            got.append(say(f"x {shown}abc", 8))
+            st.release(h.hid)
+            got += [say(f"x {shown}abc", 7), st.shielded(7)]
+        except KeyError as e:
+            got.append(type(e).__name__)
+        if got != [f"x {text}abc", f"x {secretmask.MASK}abc", False]:
+            wrong.append((what, [str(g)[:60] + "..." + str(g)[-60:] for g in got]))
+    check(f"a captured value that comes to {top:,} characters, as it is or in JSON, is found with more of a token right behind it: "
+          "it alone is masked, and once released it puts no window back on display", not wrong, wrong)
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    first, again = say(f"API key: {key8}"), say(f"x {key8}abc", 7)
+    check("...one every window's display saw, too: its own handle, and the text behind it stays", secretmask.HANDLE_RE.search(first)
+          and again == f"x {first[len('API key: '):]}abc", (first, again[:60], again[-60:]))
+    t, key, rest = [0.0], blob("e", 70_000), "!7hJ9kL2m"
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t[0])
+    first = say(f"API key: {key}\npassword={key[-8:]}{rest}")
+    t[0] = 1000.0                           # (its handle is gone: only every window's display looks for it)
+    again = say(f"x {key}{rest} y", 7)
+    check("...and a value that starts inside the end of a longer one goes whole", rest[:4] not in first and not st.held()
+          and again == f"x {secretmask.MASK}{secretmask.MASK} y", (first, again))
+    picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest()
+                                                                 for i in range(400))).decode()
+    found = secretmask.find_values([f"<img src='data:image/png;base64,{picture}'>"], strong=True)
+    check("...a picture's own bytes in a page's text aren't a key (checked, as in a field of their own)", len(picture) > top
+          and not found, [len(k) for k in found])
+    many = {"rows": [blob(f"r{i}", top + 100) for i in range(300)], "text": " ".join(blob(f"t{i}", top + 100) for i in range(100))}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(many, strong=True)
+    took = time.process_time() - t0_
+    check("400 of them in one message are masked in time", n == 400 and took < 20, (n, took))
+
+
+def many_value_checks():
+    """What was found is looked for in the whole message in about a second, however much was found; more isn't passed on."""
+    def replaced(text, values):
+        box, t = [text], time.process_time()
+        try:
+            n = secretmask.replace_values(box, values, lambda _v: "\0")
+        except secretmask.Unfinished:
+            n = None
+        return n, box[0], round(time.process_time() - t, 2)
+    prose = "the settings page of this console lists every key it made and who asked for each one, by day " * 11_000
+    short, mid, long = ([blob(f"m{n}-{i}", n) for i in range(m)] for n, m in ((24, 3000), (8000, 300), (9000, 1000)))
+    links = [f"https://cdn.example.com/{i}?sig={blob(f'l{i}', 40 + i % 300)}" for i in range(3000)]
+    wrong, said = [], {}
+    for what, values, text, want in (
+            ("50 values, 2 MB of text", short[:50], prose, 50), ("1,000 values, 2 MB", short[:1000], prose, 1000),
+            ("3,000 values, 3 MB", short, prose * 2, 3000), ("3,000 that start alike, 3 MB", links, prose, 3000),
+            ("300 of 8,000 characters, 4 MB", mid, prose, 300), ("one value, 40 MB", short[:1], prose * 40, 1),
+            ("100 values, 10 MB", short[:100], prose * 9, None), ("1,000 of 9,000 characters, 20 MB", long, prose * 10, None),
+            ("100 that start alike, a text of such starts", ["abcdefg1" * n + "x" for n in range(1, 101)], "abcdefg1" * 12_000, None)):
+        n, out, took = replaced(prose + " ".join(values) + text, values)
+        said[what] = (n, took)
+        if n != want or took > 4 or (n and any(v[:12] in out for v in values)):
+            wrong.append((what, n, took))
+    print(f"MEASURE: values looked for in one message (how many replaced, seconds): {said}")
+    check("thousands of values in megabytes of text are all replaced in time; what would take longer isn't looked through "
+          "(the message isn't passed on)", not wrong, wrong)
+    # The same as looking for each value at every place, wherever they stand in one another.
+    rng, wrong = random.Random(5), []
+    for _ in range(3000):
+        text = "".join(rng.choices("ab1", k=rng.randrange(8, 60)))
+        values = {text[i:i + 8 + n] for i, n in ((rng.randrange(len(text)), rng.randrange(12)) for _ in range(4)) if i + 8 + n <= len(text)}
+        values |= {"".join(rng.choices("ab1", k=9)) for _ in range(rng.choice((0, 2, 90)))}
+        hide = {k for v in values for i in range(len(text)) if text.startswith(v, i) for k in range(i, i + len(v))}
+        _n, out, _took = replaced(text, values)
+        if re.sub("\0+", "\0", out) != re.sub("\0+", "\0", "".join("\0" if k in hide else c for k, c in enumerate(text))):
+            wrong.append((text, values, out))
+    check("...nothing of a value stays, also where one runs into another, and nothing else goes", not wrong, wrong[:2])
+    # A message that isn't passed on, however far it was looked through, leaves what the hub holds as it was.
+    def rows(*texts):
+        return {"result": {"content": [{"type": "text", "text": t} for t in texts]}}
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    for i in range(secretmask.MAX_HANDLES):
+        st.mask_message(rows(f"API key: {blob(f'o{i}', 40)}"), 7, 1, None)
+    held, shown = list(st.handles), {w: sorted(d["saw"]) for w, d in st.displays.items()}
+    new = blob("new", 40)
+    m = rows(f"API key: {new}", *(f"{new} {i}" for i in range(700)))
+    top, secretmask.LOOK_MAX = secretmask.LOOK_MAX, sum(map(len, secretmask._strings(m))) * secretmask.FEW_VALUES + 100 * (256 + 40)
+    try:
+        n = st.mask_message(m, 8, 1, None)[0]       # (looked through for as many as 100 places of the 701)
+    except secretmask.Unfinished:
+        n = None
+    finally:
+        secretmask.LOOK_MAX = top
+    check("...one that isn't passed on makes no handle, pushes none out and puts no window on display", n is None
+          and list(st.handles) == held and {w: sorted(d["saw"]) for w, d in st.displays.items()} == shown,
+          (n, len(set(held) - set(st.handles)), list(st.displays)))
+
+
+def overlap_checks():
+    """Where one found value starts inside another: nothing of either shows, and a capture gets the text back to the character."""
+    print("# values that run into each other")
+    mail, jwt = (next(v for v, kind in MUST_MASK if kind == k) for k in ("a mail API key", "a signed token (JWT)"))
+    words, quoted = "my words " + AKID[:10], 'my "own" words ' + AKID[:10]
+    first, second = "correct horse battery", "battery staple"
+    texts = {"a key in a known format and a random string": mail + "_extra12345678", "a signed token and a path": jwt + "/" + TAIL20,
+             "a captured value and a key": words + AKID[10:], "a captured value in JSON and a key": quoted.replace('"', '\\"') + AKID[10:],
+             "two captured values": f"{first}{second[7:]}", "three values": f"{words}{AKID[10:]}-{TAIL20}"}
+    wrong = []
+    for what, text in texts.items():
+        for mode in ("plain", "in a shield", "released"):
+            for capture in (False, True):
+                st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+                for v in (words, quoted, first, second):
+                    st.register(v, 8, 1, None, "a value from the field")
+                m = {"result": {"content": [{"type": "text", "text": f"Secret: {text}"}]}}
+                if mode == "in a shield":
+                    st.begin(8, None, 600)
+                elif mode == "released":
+                    st.mask_message(copy.deepcopy(m), 8, 1, None)
+                    st.release(None)
+                with st.lending():
+                    st.mask_message(m, 9 if mode == "plain" else 8, 1, None, capture=capture)
+                    said = m["result"]["content"][0]["text"]
+                    back = st.unmask(said, strict=True)
+                hid = len(re.findall(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), said))
+                # (what an agent reads can have a value's handle for its form in JSON, or the mask; a capture's own read never)
+                exact = capture or (mode != "released" and "in JSON" not in what)
+                if hid < 2 or re.sub(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), "", said) != "Secret: " or (
+                        exact and back != f"Secret: {text}"):
+                    wrong.append((what, mode, capture, said, back))
+    check("nothing of either shows, and what the hub puts back for a capture is the text itself, to the character: "
+          + "; ".join(texts), not wrong, wrong[:2])
+    rng, wrong = random.Random(9), []
+    for _ in range(400):
+        text = "".join(rng.choices("ab1", k=rng.randrange(12, 60)))
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for i, n in ((rng.randrange(len(text)), rng.randrange(8, 20)) for _ in range(5)):
+            if len(text[i:i + n]) >= 8:
+                st.register(text[i:i + n], 7, 1, None, "a value from the field")
+        m = {"structuredContent": {"value": text}}
+        with st.lending():
+            st.mask_message(m, 9, 1, None, capture=True)
+            back = st.unmask(m["structuredContent"]["value"], strict=True)
+        if back != text:
+            wrong.append((text, [h.value for h in st.handles.values()], m, back))
+    check("...wherever they stand in one another, however many", not wrong, wrong[:2])
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.begin(8, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"{mail}_extra12345678"}]}}
+    st.mask_message(m, 8, 1, None)
+    a, b = (h.value for h in st.handles.values())
+    check("...the second one's handle says how much of it is left there, and holds all of it", (a, b) == (
+        mail, mail[26:] + "_extra12345678") and f": {len(mail)} chars, looks like a mail API key" in m["result"]["content"][0]["text"]
+        and f": the last 14 of {len(b)} chars, looks like a long random string" in m["result"]["content"][0]["text"],
+        (a, b, m["result"]["content"][0]["text"]))
 
 
 def false_positive_checks():
@@ -789,15 +1060,19 @@ def false_positive_checks():
     check("spans of 1,000,000 distinct name=value tokens (17 MB) in one string: what it remembers is bounded (peak "
           "under 48 MB above the text; unbounded it was about 500 MB) and it finishes", peak < 48 << 20,
           (peak >> 20, round(took, 1)))
-    padded = "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000
-    found = secretmask.find_values({"text": padded})
+    padded = {"text": "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000 + " end"}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(padded)
+    took = time.process_time() - t0_
+    check("a 60 MB token of a key and '=' padding is masked whole, in a few seconds (no pattern is made of it)",
+          padded["text"] == f"Secret: {secretmask.MASK} end" and n == 1 and took < 20, (len(padded["text"]), n, took))
     del padded
-    check("a 60 MB token of a key and '=' padding is not a found value (never one longer than MAX_VALUE, padding "
-          "included)", not found, [len(k) for k in found])
+    long_value_checks()
+    many_value_checks()
     kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
              + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
     longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"
-    longest = max(len(f"{10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
+    longest = max(len(f"the last {10 ** 8 - 1} of {10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
                   for s in (longest_site, secretmask.SITE_HIDDEN, "no site"))
     host245 = ".".join(["long-host-name-" + "x" * 45] * 3 + ["long-host-name-" + "x" * 43]) + ".com"
     st33 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
@@ -949,6 +1224,20 @@ def detector_checks():
     box = ["a page says ⟦secret hfakeid: 40 chars⟧"]
     secretmask.replace_values(box, {}, lambda v: v)
     check("a page can't show something that reads as a handle (its brackets are taken out)", "⟦" not in box[0] and "⟧" not in box[0], box)
+    said, wrong = f"API key: {SHORT22}", []
+    for first, last in (("a⟦", "a["), (f"{AKID}⟧", f"{AKID}]")):
+        for what, held in (("a text", lambda t: t), ("a list in an object", lambda t: {"b": [t]})):
+            box = [{first: held("x"), last: held(said)}]
+            n = secretmask.replace_values(box, {SHORT22}, lambda v: f"<{v}>")
+            st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+            m = {"structuredContent": {first: held("x"), last: held(said)}}
+            with st.lending():
+                st.mask_message(m, 7, 1, None, capture=True)
+                back = [st.unmask(t, strict=True) for t in secretmask._strings(m["structuredContent"])]
+            if (n, box) != (1, [{last: held(f"API key: <{SHORT22}>")}]) or SHORT22 in dumps(m) or (back[0], back[-1]) != (last, said):
+                wrong.append((last, what, n, box, m, back))
+    check("...where two fields' names are the same without them, or with what's in them masked, the last one's value stays, gone over once: "
+          "its handle can be used", not wrong, wrong)
     GWS = "get_window_state"
     check("a site from a page tool's url (the browser's for the tab)",
           secretmask.site_of({"structuredContent": {"url": CONSOLE + "/a?b"}}, "get_browser_state") == CONSOLE
@@ -2023,6 +2312,95 @@ def owner_hold_checks():
 
 # --- review fixes, round 2: placeholders are never captured; a message's own screenshots -------------------------------
 W_PH, W_EV = 19, 20
+
+
+def mask_portions_checks():
+    print("# more texts than the hub masks in one request")
+    import capture_gate
+    import guest_put
+    base_world()
+    key = GHP
+    box = tempfile.mkdtemp(prefix="portions-", dir=TD)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none"))
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
+
+    def refused(texts):
+        try:
+            return not capture_gate.ask({"action": "mask", "texts": texts}, renv)
+        except capture_gate.Unknown as e:
+            return "up to 64" in str(e)
+    try:
+        check("the hub masks 64 texts in one request, and refuses 65", not refused(["a"] * 64) and refused(["a"] * 65))
+        for n in (64, 65, 200):
+            texts = [f"file {i}" for i in range(n - 1)] + [f"file {key}"]
+            got = capture_gate.quoted(texts, env=renv)
+            check(f"{n} names from the VM are shown, the secret in the last one masked", got[:-1] == texts[:-1]
+                  and got[-1].startswith("file ") and got[-1] != capture_gate.NOT_SHOWN and key not in got[-1], (len(got), got[:1]))
+        odd = "Zq9x-Lw2pTn8vRb4"                # (no key's format: only its label, in the first text, says what it is)
+        got = capture_gate.quoted([f"password={odd}"] + ["file"] * 70 + [f"file {odd}"], env=renv)
+        check("...a secret that one of them gives away is masked in all of them", got[1] == "file" and not any(odd in t for t in got), len(got))
+        got = capture_gate.quoted(["one", "a " * (5 << 20), "two", "\x01 " * (1 << 19), "é " * (1 << 19), "three"], env=renv)
+        check("...one that's too long to ask about isn't shown, the others are", (got[0], got[1], got[2], got[5])
+              == ("one", capture_gate.NOT_SHOWN, "two", "three") and capture_gate.NOT_SHOWN not in got[3:], [t[:60] for t in got])
+        got = capture_gate.quoted(["é " * (1 << 19)] * 3, env=renv)
+        check("...long ones that don't go in one message together are shown", capture_gate.NOT_SHOWN not in got, [t[:60] for t in got])
+
+        # `recordings`, three texts for each video. A description can be long, with a secret where it's cut.
+        rec = os.path.join(box, "rec")
+        os.makedirs(rec)
+        for i in range(25):
+            open(os.path.join(rec, f"clip {i}.mp4"), "w").close()
+            with open(os.path.join(rec, f"clip {i}.json"), "w") as f:
+                json.dump({"task": f"task {i} {key} end" if i else f"task 0 {'x ' * 1990}{key}{key}" + " y" * (1 << 20), "result": "passed"}, f)
+        cfg = os.path.join(box, "test.env")
+        with open(cfg, "w") as f:
+            f.write(f'VM_NAME={renv.get("MCOMP_VM_NAME", "fake-portions-vm")}\nRUN_DIR="{renv["MCOMP_RUN_DIR"]}"\nLOG_DIR="{box}/logs"\n'
+                    f'ACTION_LOG=off\nRECORD_DIR="{rec}"\n')
+        run = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "recordings", "25"], env=dict(renv, MCOMP_CONFIG=cfg),
+                             capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        rows = [x for x in run.stdout.splitlines() if "/clip " in x]
+        check("`metacomputer recordings 25` shows every name and task, their secrets masked", run.returncode == 0 and len(rows) == 25
+              and all(f"/clip {i}.mp4  task {i} " in run.stdout for i in range(25)) and run.stdout.count("[passed]") == 25
+              and capture_gate.NOT_SHOWN not in run.stdout and key not in run.stdout and max(map(len, rows)) < 1000,
+              (run.returncode, len(rows), run.stdout[:600], run.stderr[-300:]))
+
+        # `put` of 65 files, one name taken: the VM a shell on this Mac.
+        files, inbox = [os.path.join(box, f"f{i}.txt") for i in range(65)], os.path.join(os.path.realpath(box), "inbox")
+        os.makedirs(inbox)
+        for p in (*files, os.path.join(inbox, "f64.txt")):
+            with open(p, "w") as f:
+                f.write("x")
+        asked, real, keep = [], capture_gate.ask, dict(os.environ)
+
+        def count(params, *a, **k):
+            asked.extend(params.get("texts") or [])
+            return real(params, *a, **k)
+        capture_gate.ask = count
+        os.environ.update(renv)
+        try:
+            items, _n = guest_put.put(["/bin/sh", "-c"], files, inbox, False, "u")
+        finally:
+            capture_gate.ask = real
+            os.environ.clear()
+            os.environ.update(keep)
+        check("`put` of 65 files, one renamed: each path is shown, and only the renamed one's is asked about",
+              [i["shown"] for i in items] == [f"{inbox}/f{i}.txt" for i in range(64)] + [f"{inbox}/f64 (1).txt"]
+              and asked == [f"{inbox}/f64 (1).txt"], ([i["shown"] for i in items][-2:], len(asked)))
+
+        read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})          # (the hub holds the console's key now)
+        info = {}
+        got, n = capture_gate.mask_text(["a word"] * 199 + [f"out {SECRET}"], env=renv, info=info)
+        check("what the hub holds is masked in the last of 200 texts too, and it says that it holds something", n >= 1 and len(got) == 200
+              and got[0] == "a word" and SECRET not in got[-1] and info.get("strong") is True and "What holds it:" in info.get("why", ""),
+              (n, len(got), info))
+        got, n = capture_gate.mask_text([f"found {key}"] + ["a word"] * 198 + [f"out {SECRET}"], env=renv)
+        check("...its handle stays whole when another text has a key as well", "\u27e6secret h" in got[-1] and "\u27e7" in got[-1]
+              and key not in got[0], (got[0][:80], got[-1][:160]))
+    finally:
+        h.close()
+        r.stop()
+        base_world()
 
 
 def fix2_checks():
@@ -3527,7 +3905,7 @@ def fix11_checks():
                                    None, m2)
     hubx = types.SimpleNamespace(window_pid=collections.OrderedDict(), app_of=collections.OrderedDict(),
                                  snapshots=collections.OrderedDict(), window_title=collections.OrderedDict(),
-                                 saw_windows=lambda r: None)
+                                 saw_windows=lambda r: None, saw_window=lambda wid: None)
     hubx.learn_apps = types.MethodType(targets.Targets.learn_apps, hubx)
     hubx._remember = targets.Targets._remember
     hubx.browser_targets = collections.OrderedDict()
@@ -6376,7 +6754,7 @@ class Vault:
 
     def start_unlock(self):
         p = ts.Pty([self.bin, "unlock", "--for", "30m", "--allow-multiplexer"],
-                   dict(self.env, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="20"))
+                   dict(self.env, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
         p.expect("unlocked until")
@@ -6506,6 +6884,9 @@ def capture_checks(v, store, deploy):
         check("...the read's own screenshot is taken out, with a note saying why", not g.images
               and "withheld the screenshot" in text, g.raw.get("content"))
         check("...the hub's note says how to capture, never the value", "metacomputer secrets capture HANDLE" in text)
+        stop = time.time() + 20             # (the hub asks for it beside the read's answer)
+        while os.path.exists(os.path.join(STATE, "recording")) and time.time() < stop:
+            time.sleep(0.05)
         check("...the driver's recording was stopped (it lives in the VM), and the result says so",
               not os.path.exists(os.path.join(STATE, "recording")) and calls("stop_recording")
               and "stopped the driver's recording" in text)
@@ -6640,8 +7021,11 @@ def capture_checks(v, store, deploy):
         check("--from field: the field's value read by the hub (never returned), stored under the rule",
               res.returncode == 0 and open(os.path.join(store, "proj__API_FIELD")).read() == SECRET2, res.stdout)
         ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+        # (a key in a known format with more behind it: on this site a random string of its own, which starts inside the key)
+        run_on = next(v for v, kind in MUST_MASK if kind == "a mail API key") + "_extra12345678"
         world(windows={**ws, "61": {"pid": 61, "app": "browser", "title": "Phrases", "url": CONSOLE + "/phrases",
                                     "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC),
+                                                                ("text", "Run together", run_on),
                                                                 ("text", "Too long", "\u00e9 " * 2731)]}})
         # (--to keys: the other destination takes one line)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61", "--pid", "61",
@@ -6655,6 +7039,10 @@ def capture_checks(v, store, deploy):
                   "--as", "proj/SEL_PHRASE_JSON", "--to", "keys", "--json")
         check("...and a field that holds it escaped is stored as that field shows it", res.returncode == 0
               and open(os.path.join(store, "proj__SEL_PHRASE_JSON")).read() == PHRASE_ESC, res.stdout)
+        res = cli(env, "--from", "field", "--role", "text", "--name", "Run together", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_RUN_ON", "--to", "keys", "--json")
+        check("...and one in which a found value starts inside another is stored to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__SEL_RUN_ON")).read() == run_on, res.stdout)
         held_ = len(r.hub.capture.handles)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Too long", "--window-id", "61", "--pid", "61",
                   "--as", "proj/SEL_PHRASE_LONG", "--to", "keys", "--json")
@@ -6688,7 +7076,43 @@ def capture_checks(v, store, deploy):
         check("--from clipboard inside it: stored (its site the window's), and the VM's clipboard cleared", res.returncode == 0
               and open(os.path.join(store, "proj__API_CLIP")).read() == CLIP
               and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
+        open(os.path.join(STATE, "clipboard"), "w").write(run_on)
+        res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_RUN_ON", "--json")
+        check("...also one in which a found value starts inside another, to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__API_CLIP_RUN_ON")).read() == run_on, res.stdout)
+        check("...and the answer says so", jres(res).get("clipboard_cleared") is True, res.stdout)
+        world(clipboard_stuck=True)
+        try:
+            open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_LEFT", "--json")
+            left = open(os.path.join(STATE, "clipboard")).read()
+            open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+            said = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_LEFT2")
+            check("--from clipboard when it can't be cleared afterwards: stored, and the answer says that the key may still "
+                  "be on it, as JSON and in words", res.returncode == 0 and jres(res).get("clipboard_cleared") is False
+                  and open(os.path.join(store, "proj__API_CLIP_LEFT")).read() == CLIP and left == CLIP
+                  and said.returncode == 0 and "stored proj/API_CLIP_LEFT2" in said.stdout
+                  and "clipboard couldn't be cleared" in said.stdout, (res.stdout, left == CLIP, said.stdout, said.stderr))
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "other/NOT_A_RULES", "--json")
+            said = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "other/NOT_A_RULES")
+            check("...a refusal after it was read says it too", res.returncode == 2 and jres(res).get("clipboard_cleared") is False
+                  and said.returncode == 2 and "clipboard couldn't be cleared" in said.stderr, (res.stdout, said.stderr))
+            open(os.path.join(STATE, "clipboard"), "w").write("short")
+            res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_SHORT", "--json")
+            check("...also when what it held isn't one the hub takes", res.returncode == 2
+                  and jres(res).get("clipboard_cleared") is False, res.stdout)
+        finally:
+            world(clipboard_stuck=False)
         cli(env, "--end", "--json")
+        world(hotkey_error=True)
+        try:
+            res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
+        finally:
+            world(hotkey_error=False)
+        check("--from selection when the copy key's answer is an error: refused, and the clipboard is cleared all the same (the "
+              "copy may have gone through)", res.returncode == 2 and "copy key" in jres(res).get("reason", "")
+              and not os.path.exists(os.path.join(store, "proj__SEL_KEY"))
+              and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
         n0 = len(calls("hotkey"))
         res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
         hk = calls("hotkey")[n0:]
@@ -6719,15 +7143,106 @@ def capture_checks(v, store, deploy):
         read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})   # (fresh: its TTL)
         box = {}
         th = threading.Thread(target=lambda: box.setdefault("r", cli(env, e_hid, "--as", "proj/ASKED", "--to", "keys", "--json")))
+        at = len(v.unlock.text())
         th.start()
-        v.unlock.expect("Capture: store a key", timeout=30)
+        v.unlock.expect("store a key a page showed", timeout=30)
         v.unlock.expect("Type proj/ASKED", timeout=10)
+        question = v.unlock.text()[at:]
         v.unlock.send("proj/ASKED\n")
         th.join(60)
         res = box.get("r")
         check("...a capture no rule covers asks the owner once at the unlock terminal; allowed there, it's stored",
               res is not None and res.returncode == 0 and jres(res).get("asked") is True
               and open(os.path.join(store, "proj__ASKED")).read() == EVIL, res and res.stdout)
+        check("...its question names the computer it's from, and who asks", "Capture on VM captest: store a key a page showed" in question
+              and re.search(r"\n +Asked by [^\r\n]*pid \d+", question) is not None, question)
+
+        print("# the vault as it is once you've answered, and once the checks are done")
+        # A destination that takes its time: `check` or `set` waits while late-hold-OP is there, once late-waits says so.
+        waits, hold = os.path.join(TD, "late-waits"), os.path.join(TD, "late-hold-")
+        late = standin(os.path.join(TD, "dests", "late"), f"""import os, sys, time
+op, name, place = sys.argv[1:4]
+if os.path.exists({hold!r} + op):
+    open({waits!r}, "w").close()
+    while os.path.exists({hold!r} + op):
+        time.sleep(0.02)
+if op == "check":
+    sys.exit(1)
+open(os.path.join({store!r}, place + "-" + name.replace("/", "__")), "w").write(sys.stdin.read())
+""")
+
+        def owner(*argv, then=()):
+            """A command of the owner's at a terminal of their own: whether it worked."""
+            return v.tty([*argv], [("Vault passphrase", PASS + "\n"), *then])[0] == 0
+
+        def late_dest(place, *more, check=True):
+            return owner("dest", "add", "late", "--run", late, "--arg", "set", "--arg", "{name}", "--arg", place, "--stdin", "value",
+                         *(sum((["--check-arg", x] for x in ("check", "{name}", place)), []) if check else []), *more)
+
+        def mine(name):
+            """A secret of the owner's own, stored as the vault destination would name it."""
+            return owner("set", name, "--kind", "text", "--origin", "https://mine.example", then=[(f"Value for {name}", "the-owner-s-own\n")])
+
+        def secret_kind(name):
+            return {x["name"]: x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", [])}.get(name)
+
+        def asked(name, *to, waiting=None, during=None):
+            """A capture outside the rules, allowed at the unlock terminal: WAITING is what the owner does while the question waits,
+            DURING while its destination `late` does (its OP, what). Whether they worked, the exit code and the answer."""
+            read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})   # (fresh: its TTL)
+            if during:
+                open(hold + during[0], "w").close()
+            box = {}
+            th = threading.Thread(target=lambda: box.setdefault("r", cli(env, e_hid, "--as", name, *sum((["--to", x] for x in to), []), "--json")))
+            th.start()
+            v.unlock.expect(f"Type {name}", timeout=60)
+            done = waiting() if waiting else True
+            v.unlock.send(name + "\n")
+            if during:
+                end = time.time() + 60
+                while not os.path.exists(waits) and time.time() < end:
+                    time.sleep(0.05)
+                done = os.path.exists(waits) and during[1]()
+                os.remove(hold + during[0])
+            th.join(120)
+            if os.path.exists(waits):
+                os.remove(waits)
+            r_ = box.get("r")
+            return done, r_ and r_.returncode, jres(r_) if r_ else {}
+        got = lambda place, name: os.path.exists(os.path.join(store, f"{place}-proj__{name}"))      # noqa: E731
+        ok0 = late_dest("one")
+        ok, rc, j = asked("proj/ASK_NEW", "late", waiting=lambda: late_dest("two", "--replace"))
+        check("a destination the owner replaces while the question waits: the value goes where it says now, never where it said before",
+              ok0 and ok and rc == 0 and got("two", "ASK_NEW") and not got("one", "ASK_NEW"), (ok0, ok, rc, j))
+        ok, rc, j = asked("proj/ASK_BLIND", "late", waiting=lambda: late_dest("two", "--replace", check=False))
+        check("...replaced by one that can't say whether the name exists: refused, nothing sent", ok and rc == 2
+              and "checked again" in j.get("reason", "") and not got("two", "ASK_BLIND"), (ok, rc, j))
+        ok, rc, j = asked("proj/ASK_MINE", "vaultkeys", waiting=lambda: mine("proj.ASK_MINE"))
+        check("a secret the owner stores under the name while the question waits: refused, and theirs stays", ok and rc == 2
+              and "already exists" in j.get("reason", "") and secret_kind("proj.ASK_MINE") == "text", (ok, rc, j, secret_kind("proj.ASK_MINE")))
+        ok, rc, j = asked("proj/ASK_OFF", "keys", waiting=lambda: owner("capture-policy", "--outside-rules", "refuse"))
+        check("captures outside the rules turned off while the question waits: refused", ok and rc == 2 and "checked again" in j.get("reason", "")
+              and not os.path.exists(os.path.join(store, "proj__ASK_OFF")), (ok, rc, j))
+        ok0 = owner("capture-policy", "--outside-rules", "ask") and late_dest("one", "--replace")
+        ok, rc, j = asked("proj/ASK_LATE", "late", during=("check", lambda: late_dest("two", "--replace")))
+        left = [c["name"] for c in json.loads(v.run("capture-info", "--json").stdout or "{}").get("captured", [])]
+        check("a destination replaced while it's being asked whether it has the name: nothing is sent, and nothing is left under the name",
+              ok0 and ok and rc == 2 and "changed while this was being checked" in j.get("reason", "") and not got("one", "ASK_LATE")
+              and not got("two", "ASK_LATE") and "proj/ASK_LATE" not in left, (ok0, ok, rc, j, left))
+        records = lambda: {c["name"]: c for c in json.loads(v.run("capture-info", "--json").stdout or "{}").get("captured", [])}      # noqa: E731
+        first = asked("proj/ASK_AGAIN", "keys")[1]
+        for name, to, what in (("ASK_MEANWHILE", ["late", "vaultkeys"], "a new name"),
+                               ("ASK_AGAIN", ["keys", "late", "vaultkeys"], "a key that one of its destinations has already")):
+            was = records().get("proj/" + name)
+            ok, rc, j = asked("proj/" + name, *to, during=("check", lambda name=name: mine("proj." + name)))
+            check(f"a secret the owner stores under {what} while a destination is asked whether it has it: nothing is sent, theirs stays and the "
+                  "record is what it was", first == 0 and ok and rc == 2 and "changed while this was being checked" in j.get("reason", "")
+                  and not got("one", name) and not got("two", name) and secret_kind("proj." + name) == "text"
+                  and records().get("proj/" + name) == was, (first, ok, rc, j, was, records().get("proj/" + name)))
+        ok, rc, j = asked("proj/ASK_NEXT", "late", "vaultkeys", during=("set", lambda: mine("proj.ASK_NEXT")))
+        check("a secret the owner stores under the name while the first destination takes the value: the vault keeps theirs", ok and rc == 4
+              and [(x["name"], x["ok"]) for x in j.get("dests", [])] == [("late", True), ("vaultkeys", False)]
+              and secret_kind("proj.ASK_NEXT") == "text", (ok, rc, j, secret_kind("proj.ASK_NEXT")))
 
         print("# expiry, another computer, a page that moved on, a locked vault")
         rb = Running(MCOMP_RUN_DIR=RUN_B, MCOMP_VM_NAME="captestb", MCOMP_CAPTURE_TTL_S="2")
@@ -6767,6 +7282,112 @@ def capture_checks(v, store, deploy):
     shields = [json.loads(x) for x in open(os.path.join(RUN, secretmask.SHIELDS_FILE))]
     check("when the hub ends, every shield's record is closed (so `shot` and record stop see none open)",
           not secretmask.open_shields(RUN), shields[-4:])
+
+
+def names_held_checks(td):
+    """A captured key that takes the name of another account's login has nothing of the login's with it."""
+    print("# a capture into the vault, and what's there under its name already")
+    pw, enter = "Dummy-login-pw-1", ("Vault passphrase", ts.PASS)
+    typed = [enter, ("Password for", pw), ("The same password again", pw)]
+    outputs.append(pw)
+    with ts.OwnVault(td, "names") as v:
+        def login(user):
+            return v.own("set", "proj.KEY", "--kind", "password", "--origin", ts.SITE, "--username", user, "--replace", says=typed)
+
+        def tied(*names):
+            """These codes tied to the login under proj.KEY, as an import does it."""
+            p = v.payload()
+            for n in names:
+                p["secrets"][n]["totp_for"] = p["secrets"]["proj.KEY"]["id"]
+            v.put_payload(p)
+            return p["secrets"]["proj.KEY"]["id"]
+
+        def capture(name, value, says=None, dests=()):
+            return v.ask(says, op="capture", name=name, value=value, site=CONSOLE, kind="a secret", vm="vm", source="handle", dests=list(dests))
+        made = [login("jane")]
+        for n in ("jane-otp", "kim-otp", "other-otp"):
+            made.append(v.own("set", n, "--kind", "totp", "--origin", ts.SITE, says=[enter, ("TOTP seed", "JBSWY3DPEHPK3PXP")]))
+        made.append(v.own("dest", "add", "vaultkeys", "--vault", "--kind", "api", "--api-host", "api.example.com"))
+        made.append(v.own("rule", "add", "capture", "--site", CONSOLE, "--names", "proj/*", "--to", "vaultkeys", "--rotate", "--passphrase"))
+        jane = tied("jane-otp")
+        p = v.payload()
+        p["secrets"]["other-otp"]["totp_for"] = p["secrets"]["other-otp"]["id"]          # (another's: it stays)
+        v.put_payload(p)
+        v.unlock()
+        first = capture("proj/KEY", VKEY)
+        now, rec, said = v.payload()["secrets"], v.audit()[-1], v.unlocked.text()
+        check("a key captured under the name of a login: the login's 2FA code belongs to no login now, which is said and recorded, as "
+              "for set --replace", [r[0] for r in made] == [0] * 6 and first.get("ok") is True and now["proj.KEY"]["kind"] == "api"
+              and now["proj.KEY"]["id"] != jane and "totp_for" not in now["jane-otp"] and "totp_for" in now["other-otp"]
+              and rec["op"] == "capture" and rec.get("totp_unlinked") == ["jane-otp"]
+              and "No longer tied to a login (proj.KEY now holds another account): jane-otp." in said,
+              ([r[0] for r in made], first, {k: x.get("totp_for") for k, x in now.items()}, rec.get("totp_unlinked"), said[-200:]))
+        again = capture("proj/KEY", VKEY + "-2")
+        check("...and the next key says nothing of it", again.get("rotated") is True and "totp_unlinked" not in v.audit()[-1], (again, v.audit()[-1]))
+        rc = login("kim")[0]
+        tied("kim-otp")
+        back, out = v.own("capture-rollback", "proj/KEY")
+        now, rec = v.payload()["secrets"], v.audit()[-1]
+        check("...a capture rollback that takes a login's name does the same", (rc, back) == (0, 0) and now["proj.KEY"]["value"] == VKEY
+              and "totp_for" not in now["kim-otp"] and rec["op"] == "capture_rollback" and rec.get("totp_unlinked") == ["kim-otp"]
+              and "No longer tied to a login (proj.KEY now holds another account): kim-otp." in out,
+              (rc, back, {k: x.get("totp_for") for k, x in now.items()}, rec.get("totp_unlinked"), out[-200:]))
+
+
+def minted_names_checks(td):
+    """A name whose key the vault made is never a capture's while the vendor may still have that key, and nothing else changes a name while a
+    capture of it is on its way."""
+    print("# captures and the names of keys the vault made")
+    with ts.OwnVault(td, "minted") as v:
+        def made(state, **more):
+            path = os.path.join(td, "mint.json")
+            json.dump({"kind": "stand-in", "target": "ci", "state": state, "id_name": "other/MADE_ID", "key_id": "K1", "targets": ["vaultkeys"],
+                       "dests": ["vaultkeys"], "created": "2026-12-01T00:00:00Z", **more}, open(path, "w"))
+            return v.own("test-mint-record", "proj/MADE", path)[0]
+
+        def capture(name, says=None):
+            return v.ask(says, op="capture", name=name, value=VKEY, site=CONSOLE, kind="a secret", vm="vm", source="handle", dests=["vaultkeys"])
+
+        def lock_of(name):
+            return os.path.join(v.dir, "mint-locks", hashlib.sha256(name.encode()).hexdigest()[:32] + ".lock")
+        ok = [v.own("dest", "add", "vaultkeys", "--vault", "--kind", "api", "--api-host", "api.example.com")[0],
+              v.own("rule", "add", "capture", "--site", CONSOLE, "--names", "proj/*", "--to", "vaultkeys", "--rotate", "--passphrase")[0],
+              v.own("capture-policy", "--outside-rules", "ask")[0], made("active")]
+        v.unlock(MCOMP_VAULT_TEST_PROMPT_TIMEOUT="15")
+
+        def refused(*names):
+            got = [capture(n) for n in names]
+            return [] if all(j.get("status") == "denied" and "belongs to the key minted as proj/MADE" in j.get("reason", "")
+                             and "`metacomputer secrets mint revoke proj/MADE`" in j.get("reason", "") for j in got) else got
+        wrong = refused("proj/MADE", "other/MADE_ID")
+        p = v.payload()
+        check("a capture under the name of a key the vault made, or of its id, is refused, with a rule that says --rotate too, and nobody is "
+              "asked: nothing is stored", ok == [0] * 4 and not wrong and not p["secrets"] and not p.get("captured")
+              and "Type other/MADE_ID" not in v.unlocked.text(), (ok, wrong, sorted(p["secrets"])))
+        ok = made("revoked", old_key_id="K0")
+        wrong = refused("proj/MADE")
+        ok2, j = made("revoked"), capture("proj/MADE")
+        check("...also while the key it replaced isn't deleted yet; once none is left, the name is free", (ok, ok2) == (0, 0) and not wrong
+              and j.get("ok") is True, (ok, ok2, wrong, j))
+        os.makedirs(os.path.dirname(lock_of("proj/BUSY")), mode=0o700, exist_ok=True)
+        with open(lock_of("proj/BUSY"), "w") as f:                      # (a mint, a retry or the owner's revoke holds it like this)
+            fcntl.flock(f, fcntl.LOCK_EX)
+            j = capture("proj/BUSY")
+        check("a capture of a name that's being changed is refused, saying to try again", j.get("status") == "denied"
+              and "being changed right now" in j.get("reason", "") and capture("proj/BUSY").get("ok") is True, j)
+        held = []
+
+        def look():
+            try:
+                with open(lock_of("other/ASKED"), "r+") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except OSError as e:
+                held.append(isinstance(e, BlockingIOError))
+            return "other/ASKED"
+        j = capture("other/ASKED", ("Type other/ASKED", look))
+        look()
+        check("...and a capture holds its name from before it asks until it's done", j.get("ok") is True and held == [True, False], (j, held))
 
 
 def scan_checks():
@@ -6874,6 +7495,25 @@ def unit_fix_checks():
             {"element_index": 1, "role": "combo box", "label": "Search or enter address", "value": CONSOLE, "parent_index": 0},
             {"element_index": 2, "role": "document web", "label": "x", "parent_index": 0}]}}
         check("...nor an entry named like the bar outside the browser's toolbar", secretmask.site_of(outside, GWS) is None)
+
+        def bar(value):
+            """The site read when the browser's address bar shows value: from its element list, from its markdown tree."""
+            els = [{"element_index": 0, "role": "frame", "label": "x"},
+                   {"element_index": 1, "role": "tool bar", "label": "Navigation", "parent_index": 0},
+                   {"element_index": 2, "role": "entry", "label": "Search or enter address", "value": value, "parent_index": 1},
+                   {"element_index": 3, "role": "document web", "label": "x", "parent_index": 0}]
+            md = ('- [0] frame "x"\n  - [1] tool bar "Navigation"\n    - [2] entry "Search or enter address" value="' + value
+                  + '"\n  - [3] document web "x"')
+            return [secretmask.site_of({"structuredContent": sc}, GWS) for sc in ({"elements": els}, {"tree_markdown": md})]
+        want = {"console.example.com/login?next=https://other.example.com/home": CONSOLE,
+                "console.example.com/r/http://other.example/x": CONSOLE, "console.example.com#https://other.example": CONSOLE,
+                "console.example.com:8443/?u=https://other.example": CONSOLE + ":8443",
+                "http://localhost:8000/?u=https://other.example": "http://localhost:8000",
+                "view-source:https://console.example.com/": None, "file:///home/u/x.html?u=https://console.example.com": None,
+                "u=https://console.example.com": None, "about:blank#https://console.example.com": None}
+        got = {v: bar(v) for v in want}
+        check("a page whose address holds another one (a sign-in's next=https://...) is on its own site; a bar that shows no "
+              "page's address still gives none", got == {v: [o, o] for v, o in want.items()}, got)
         prompt = {"structuredContent": {"elements": [
             {"element_index": 0, "role": "frame", "label": "x"},
             {"element_index": 1, "role": "tool bar", "label": "Navigation", "parent_index": 0},
@@ -7098,6 +7738,30 @@ def unit_fix_checks():
                   capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x", "/home/u") == ["--exclude=./recording"]
                   and capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x/recording", "/home/u") is None,
                   capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x", "/home/u"))
+            # One whose folder the hub couldn't learn: it can be anywhere in the run folder, by any name.
+            qu = os.path.join(TD, "run-q-unknown")
+            os.makedirs(qu, exist_ok=True)
+            secretmask.CaptureState("t", qu, None).quarantine([None])
+            os.environ["MCOMP_RUN_DIR"] = qu
+            runs = "/home/u/metacomputer-runs"
+            places = [runs, runs + "/mcomp-x", runs + "/mcomp-x/recording", runs + "/mcomp-x/files/rec", runs + "/mine/a/trajectory"]
+            got = {p: capture_gate.excludes(p, "/home/u") for p in places}
+            check("a recording whose folder isn't known: nothing of the run folder is copied, whichever part of it is asked "
+                  "for (the folder of a recording by any name included), as `get` refuses it",
+                  all(v is None for v in got.values()) and all(capture_gate.in_quarantine(p, "/home/u") for p in places), got)
+            check("...a copy of what's around it leaves the run folder out, and anything else is free",
+                  capture_gate.excludes("/home/u", "/home/u") == ["--exclude=./metacomputer-runs"]
+                  and capture_gate.excludes("/home/u/Downloads", "/home/u") == []
+                  and not capture_gate.in_quarantine("/home/u/Downloads/a.txt", "/home/u"),
+                  (capture_gate.excludes("/home/u", "/home/u"), capture_gate.excludes("/home/u/Downloads", "/home/u")))
+            r = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "excludes", runs + "/mcomp-x", "--home", "/home/u"],
+                               env=dict(os.environ), capture_output=True, text=True)
+            r2 = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "in-quarantine", runs + "/mcomp-x/files", "--home",
+                                 "/home/u"], env=dict(os.environ), capture_output=True, text=True)
+            check("...and the commands that copy are told that, and say why",
+                  r.stdout.strip() == "ALL" and "isn't known" in r.stderr and r2.returncode == 3 and "isn't known" in r2.stderr,
+                  (r.stdout, r.stderr, r2.returncode, r2.stderr))
+            os.environ["MCOMP_RUN_DIR"] = qd
             md = os.path.join(TD, "copied")
             os.makedirs(md, exist_ok=True)
             pic = os.path.join(md, "shot.png")
@@ -7162,7 +7826,7 @@ def unit_fix_checks():
         get_src = src[src.index("do_get() {"):src.index("\ndo_shot()")]
         check("metacomputer get asks the hub first (nothing copied while a value is held or shown), leaves quarantined "
               "recordings and pictures made while a secret showed out (but at your own terminal)",
-              get_src.index("capture_gate check") < get_src.index("gssh ops") and "in-quarantine" in get_src
+              get_src.index("capture_gate check") < get_src.index("vm_tar_copy") and "in-quarantine" in get_src
               and "media-sweep" in get_src and "user_tty" in get_src)
         fin = src[src.index("    finish)\n"):src.index("verdicts", src.index("    finish)\n"))]
         check("task finish: refused while a value is held or shown; quarantined recordings left out; pictures swept",
@@ -7186,6 +7850,9 @@ FIXKEY2 = "dummyFix" + "Secret/1Qa5Ws9Ed3Rf7Tg2Yh"
 NLVAL = "dummyNew" + "Line/8Kd2Lp\nDATABASE_URL=postgres://attacker@evil.example/db"
 PLAINVAL = "Plain" + "Code" + "Value" + "77"                   # no label, no known format: no detector finds it
 VALUES += [FIXKEY, FIXKEY2]       # (NLVAL and PLAINVAL are no detector's: masked only once a --from capture holds them)
+TOLD_SITE = "https://told.example.com"
+TURNS = ["dummyTurn" + "Secret/" + n + "Kd8Wq4Zp7Lm2Xv9Bc" for n in "123"]      # one name's values, in turn
+VALUES += TURNS
 
 
 class SinkRx(http.server.BaseHTTPRequestHandler):
@@ -7560,7 +8227,7 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             res = cli(renv, hid, "--as", "proj/" + "Q" * 60, "--to", "keys", "--json")
             check("a question too long to show whole isn't asked (refused, nothing at the unlock terminal)",
                   res.returncode == 2 and "too long" in jres(res).get("reason", "")
-                  and "Capture: store" not in v.unlock.text()[n_unlock:], res.stdout)
+                  and "store a key a page showed" not in v.unlock.text()[n_unlock:], res.stdout)
             base_world()
             fix_world()
             g = read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})
@@ -7603,6 +8270,7 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             read(h, "get_window_state", {"pid": 55, "window_id": W_PLAIN})       # (nothing shown there)
             r.hub.recordings["q"] = time.time()
             r.hub.recording_dirs["q"] = "/home/u/metacomputer-runs/mcomp-q/recording"
+            open(os.path.join(STATE, "recording"), "w").write("on")      # (the driver says one was running, not where)
             w = json.load(open(os.path.join(STATE, "world.json")))
             w["windows"][str(W_PLAIN)]["rows"] = [("text", "Token", FIXKEY)]
             world(windows=w["windows"])
@@ -7611,6 +8279,16 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             dirs, unknown = secretmask.quarantined(RUN)
             check("a driver recording a shield stopped is quarantined (its folder recorded: never copied without the owner)",
                   "/home/u/metacomputer-runs/mcomp-q/recording" in dirs and len(calls("stop_recording")) > n0, (dirs, unknown))
+            check("...and only that folder: the hub knew it, whatever the driver's answer leaves out", unknown is False, (dirs, unknown))
+            for rows in ([("text", "Status", "ready")], [("text", "Token", FIXKEY2)]):       # (off display, then a key again)
+                open(os.path.join(STATE, "recording"), "w").write("on")
+                w["windows"][str(W_PLAIN)]["rows"] = rows
+                world(windows=w["windows"])
+                read(h, "get_window_state", {"pid": 55, "window_id": W_PLAIN, "include_screenshot": False})
+            time.sleep(0.5)
+            dirs, unknown = secretmask.quarantined(RUN)
+            check("...one that the driver had running and this hub didn't know of: where it is isn't known, and that's recorded",
+                  unknown is True, (dirs, unknown))
             base_world()
             fix_world()
         safe("owner-only removal, the gate, quarantine", f9)
@@ -7659,6 +8337,541 @@ gssh() {
 vm_answer() { shift 2; gssh ops "$@"; }
 vm_copy_video() { echo "COPY $*" >> "$TD/calls"; [ -z "${FAKE_COPY_DELAY:-}" ] || sleep "$FAKE_COPY_DELAY"; cp "$FAKE_VIDEO" "$2"; }
 '''
+
+
+def sites_untold_checks(v):
+    """capture-sites.json can't be written (a folder is in its place): the rule is made, and the owner is told that the hub
+    doesn't know its site, by the command that made it, at the unlock terminal and at the next unlock."""
+    path = os.path.join(VDIR, "capture-sites.json")
+    late = ["https://late1.example.com", "https://late2.example.com", "https://late3.example.com"]
+
+    def add(site, *more):
+        rc, out = v.tty(["rule", "add", "capture", "--site", site, "--names", "late/X_*", "--to", "keys", *more],
+                        [("Vault passphrase", PASS + "\n")] if more else [("Rule ", None)])
+        return rc, " ".join(out.split())
+    os.rename(path, path + ".aside")
+    os.mkdir(path)
+    try:
+        rc, out = add(late[0], "--passphrase")
+        check("a capture rule made with the passphrase whose site the hub can't be told: made, and said so",
+              rc == 0 and "Rule " in out and "couldn't be told the capture rules' sites" in out and "secrets unlock" in out, out[-900:])
+        v.start_unlock()
+        try:
+            check("...an unlock that can't tell it says so in its terminal", until(
+                lambda: "couldn't be told the capture rules' sites" in v.unlock.text()), v.unlock.text()[-900:])
+            n = v.unlock.text().count("couldn't be told")
+            rc, out = add(late[1])
+            check("...and a rule confirmed in macOS's dialog: the command that made it says so to the end (what "
+                  "to run), and the unlock terminal too",
+                  rc == 0 and "Rule " in out and "couldn't be told the capture rules' sites" in out
+                  and "`metacomputer secrets lock`, `metacomputer secrets unlock`" in out
+                  and until(lambda: v.unlock.text().count("couldn't be told") > n), (out[-900:], v.unlock.text()[-500:]))
+            os.rmdir(path)
+            rc, out = add(late[2])
+            sites = json.load(open(path))["sites"]
+            check("...once it can be written again: nothing to say, and every rule's site is in it", rc == 0
+                  and "couldn't be told" not in out and set(late) <= set(sites), (out[-400:], sites))
+        finally:
+            v.unlock.send("\x03")
+            v.unlock.wait(15)
+    finally:
+        if os.path.isdir(path):
+            os.rmdir(path)
+        if os.path.exists(path):
+            os.unlink(path + ".aside")
+        else:
+            os.rename(path + ".aside", path)
+
+
+def delivery_checks(v, store, deploy):
+    """What a capture and its rollback write down of each destination, and what they say: a destination that was sent a value and
+    never said it has it, a stop between two of them, a record that can't be written, and both of one name at once."""
+    one, two, three = TURNS
+    do, hold, full, leave, late = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail", "told-leave", "capture-late"))
+
+    def told(*what):
+        """What the destination `told` does with the next value it gets: stores it (not with `drop`), then `full` (no record can be
+        written from then on), `wait` (until told-hold is gone), `flood` (its output passes what the vault reads, so it's stopped
+        there), or a number, its exit code."""
+        open(do, "w").write(" ".join(what))
+
+    def in_(dest, name):
+        f = os.path.join(store if dest == "keys" else deploy, ("" if dest == "keys" else "told__") + name.replace("/", "__"))
+        return next((f"value {i + 1}" for i, x in enumerate(TURNS) if x == open(f).read()), "another") if os.path.exists(f) else None
+
+    def cap(name, value, *dests):
+        """A program's capture, straight to the vault (the hub's part has its own checks)."""
+        import socket
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(60)
+            c.connect(os.path.join(VDIR, "vault.sock"))
+            c.sendall((json.dumps({"op": "capture", "value": value, "name": name, "dests": list(dests), "site": TOLD_SITE,
+                                   "kind": "a secret", "vm": "captest", "source": "handle"}) + "\n").encode())
+            line = c.makefile().readline()
+        outputs.append(line)
+        ans = json.loads(line or "{}")
+        return ans, ans.get("reason", ""), {x["name"]: x for x in ans.get("dests", [])}
+
+    def entry(name):
+        info = json.loads(v.run("capture-info", "--json").stdout or "{}")
+        return next((c for c in info.get("captured", []) if c["name"] == name), {})
+
+    def line(name):
+        return next((x for x in v.run("capture-info").stdout.splitlines() if x.startswith(f"  {name} ")), "")
+
+    def rollback(name, *more):
+        rc, out = v.tty(["capture-rollback", name, *more], [("Vault passphrase", PASS + "\n")],
+                        extra={"MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL": full})
+        outputs.append(out)
+        return rc, " ".join(out.split())
+
+    def background(fn, *args):
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", fn(*args)))
+        th.start()
+        return th, box
+
+    def unlock():
+        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], dict(v.env, MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL=full,
+                                                                                         MCOMP_VAULT_TEST_CAPTURE_HOLD=late))
+        p.expect("Vault passphrase: ")
+        p.send(PASS + "\n")
+        p.expect("unlocked until")
+        until(lambda: os.path.exists(os.path.join(VDIR, "vault.sock")))
+        v.unlock = p
+
+    def end(sig=signal.SIGINT):
+        os.kill(v.unlock.pid, sig)
+        try:
+            v.unlock.wait(20)
+        finally:
+            v.unlock.close()
+
+    prog = standin(os.path.join(TD, "dests", "told"), f"""import os, sys, time
+op, path = sys.argv[1], os.path.join({deploy!r}, "told__" + sys.argv[2].replace("/", "__"))
+if op == "check":
+    if os.path.exists({leave!r}):       # (this program can't be run any more after this)
+        os.chmod({os.path.join(TD, "dests", "told")!r}, 0o644)
+    sys.exit(0 if os.path.exists(path) else 1)
+value, do = sys.stdin.read(), []
+if os.path.exists({do!r}):
+    do = open({do!r}).read().split()
+    os.remove({do!r})
+if "drop" not in do:
+    open(path, "w").write(value)
+if "full" in do:
+    open({full!r}, "w").close()
+if "wait" in do:
+    open({hold!r}, "w").close()
+    while os.path.exists({hold!r}):
+        time.sleep(0.02)
+if "flood" in do:
+    sys.stdout.write("x" * 200000)
+    sys.stdout.flush()
+    time.sleep(60)
+sys.exit(next((int(x) for x in do if x.isdigit()), 0))
+""")
+    rcs = [v.tty(["dest", "add", *args], [("Vault passphrase", PASS + "\n")])[0] for args in (
+        ["told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value"],
+        ["toldvault", "--vault", "--kind", "text", "--origin", TOLD_SITE])]
+    for names, to in (("new/*", ["told", "keys"]), ("turn/*", ["told", "keys", "--rotate"]), ("back/*", ["keys", "told", "--rotate"]),
+                      ("land/*", ["told", "toldvault"]), ("same/*", ["told", "toldvault", "--rotate"])):
+        args = [x for d in to if d != "--rotate" for x in ("--to", d)] + [x for x in to if x == "--rotate"]
+        rcs.append(v.tty(["rule", "add", "capture", "--site", TOLD_SITE, "--names", names, *args, "--passphrase"],
+                         [("Vault passphrase", PASS + "\n")])[0])
+    check("(a destination that does what it's told, first and second, for new names and under rotation rules)", rcs == [0] * 7, rcs)
+    unlock()
+
+    def _given():
+        # A destination that got the value and never said it's stored: it may have it, and the vault keeps what it sent.
+        told("flood")
+        ans, why, d = cap("new/MAY", one)
+        e, row = entry("new/MAY"), line("new/MAY")
+        check("a first destination stopped after it stored the value: the answer, the record and capture --rules say it may have it",
+              ans.get("ok") is False and in_("told", "new/MAY") == "value 1" and d.get("told", {}).get("may_hold") is True
+              and "told may have it" in why and "no destination took it" not in why and e.get("may_hold") == ["told"] and not e.get("dests")
+              and "may be in told" in row and "keys" not in d, (ans, e, row))
+        ans, why, d = cap("new/MAY", one)
+        check("...the same value again, for new names only: the one that has the name isn't sent it again, and the answer says it may have been "
+              "sent this value", ans.get("status") == "denied" and "told, which may have been sent this value before" in why, ans)
+        ans, why, d = cap("new/MAY", one, "keys")
+        e = entry("new/MAY")
+        check("...and the other one gets it when it's named: the record goes on naming both", ans.get("ok") is True
+              and in_("keys", "new/MAY") == "value 1" and e.get("dests") == ["keys"] and e.get("may_hold") == ["told"], (ans, e))
+        told("drop", "flood")
+        cap("new/LOST", one)
+        ans, why, d = cap("new/LOST", one)
+        e = entry("new/LOST")
+        check("...one that was stopped before it stored it: the same value again reaches both", ans.get("ok") is True
+              and [in_(x, "new/LOST") for x in ("told", "keys")] == ["value 1"] * 2 and e.get("dests") == ["told", "keys"] and "may_hold" not in e,
+              (ans, e))
+        told("5")
+        ans, why, d = cap("new/NO", one)
+        check("a new name whose destination stored the value and then failed: no record is kept, and the answer names who may have it",
+              ans.get("ok") is False and "told had it before it failed" in why and d.get("told", {}).get("may_hold") is True
+              and in_("told", "new/NO") == "value 1" and not entry("new/NO"), (ans, entry("new/NO")))
+
+        cap("turn/ONE", one)
+        told("5")
+        ans, why, d = cap("turn/ONE", two)
+        e, row = entry("turn/ONE"), line("turn/ONE")
+        check("a rotation whose first destination stored the new value and then failed: said, and both values are kept", ans.get("ok") is False
+              and in_("told", "turn/ONE") == "value 2" and in_("keys", "turn/ONE") == "value 1" and "told may have it" in why
+              and "secrets capture rollback turn/ONE" in why and ans.get("previous_kept") is True and e.get("may_hold") == ["told"]
+              and e.get("previous_kept") is True and "may be in told" in row, (ans, e, row))
+        rc, out = rollback("turn/ONE")
+        check("...so your rollback puts the earlier value back there", rc == 0 and in_("told", "turn/ONE") == "value 1"
+              and in_("keys", "turn/ONE") == "value 1" and "may_hold" not in entry("turn/ONE"), out[-400:])
+        cap("turn/TWO", one)
+        told("5")
+        cap("turn/TWO", two)
+        ans, why, d = cap("turn/TWO", three)
+        rc, out = rollback("turn/TWO")
+        check("a value that no destination said it has is replaced: the one kept for a rollback is the one before it", ans.get("ok") is True
+              and rc == 0 and [in_(x, "turn/TWO") for x in ("told", "keys")] == ["value 1"] * 2, (ans, out[-400:]))
+        cap("turn/THREE", one)
+        told("drop", "5")
+        cap("turn/THREE", two)
+        ans, why, d = cap("turn/THREE", two)
+        e = entry("turn/THREE")
+        check("a rotation finished by capturing the same value again: the one it replaced is still kept", ans.get("ok") is True
+              and ans.get("rotated") is True and ans.get("previous_kept") is True and [in_(x, "turn/THREE") for x in ("told", "keys")] == ["value 2"] * 2
+              and e.get("previous_kept") is True and "may_hold" not in e, (ans, e))
+    safe("a destination that was sent a value and never said it has it", _given)
+
+    def _earlier():
+        # A rotation that not every destination got: the ones that still have the earlier value stay known.
+        def held(name):
+            e = entry(name)
+            return {k: e.get(k, []) for k in ("dests", "may_hold", "earlier_in")}
+        cap("turn/STILL", one)
+        told("drop", "5")
+        ans, why, d = cap("turn/STILL", two)
+        was, row = held("turn/STILL"), line("turn/STILL")
+        rc, out = rollback("turn/STILL", "--to", "keys")
+        half = entry("turn/STILL")
+        rc2, out2 = rollback("turn/STILL")
+        check("a rotation that failed at its first destination: the one that still has the earlier value is listed as having it, and a rollback "
+              "takes its name", ans.get("ok") is False and was == {"dests": [], "may_hold": ["told"], "earlier_in": ["keys"]}
+              and "may still have an earlier value: keys" in row and rc == 0 and half.get("rollback_reached") == ["keys"] and rc2 == 0
+              and [in_(x, "turn/STILL") for x in ("told", "keys")] == ["value 1"] * 2
+              and held("turn/STILL") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}, (ans, was, row, out[-300:], half, out2[-300:], held("turn/STILL")))
+        cap("turn/ON", one)
+        told("drop", "5")
+        cap("turn/ON", two)
+        ans, why, d = cap("turn/ON", two)
+        check("...and once it's captured again, nothing has the earlier one", ans.get("ok") is True
+              and held("turn/ON") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}, (ans, held("turn/ON")))
+        cap("turn/SOME", one)
+        ans, why, d = cap("turn/SOME", two, "told")
+        was = held("turn/SOME")
+        rc, out = rollback("turn/SOME")
+        check("...a rotation sent to one of two: the other still has the earlier value, and a rollback leaves both with it", ans.get("ok") is True
+              and was == {"dests": ["told"], "may_hold": [], "earlier_in": ["keys"]} and rc == 0
+              and held("turn/SOME") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}
+              and [in_(x, "turn/SOME") for x in ("told", "keys")] == ["value 1"] * 2, (ans, was, out[-300:], held("turn/SOME")))
+        cap("turn/REMOVED", one)
+        f = os.path.join(TD, "told-record.json")
+        json.dump({"value": two, "previous": one, "fingerprint": "0" * 16, "kind": "a secret", "site": TOLD_SITE, "dests": ["told", "keys"],
+                   "earlier": ["removed"], "created": "2026-12-01T00:00:00Z"}, open(f, "w"))
+        rc0 = v.tty(["test-mint-record", "turn/REMOVED", "--captured", f], [("Vault passphrase", PASS + "\n")])[0]
+        os.remove(f)
+        rc, out = rollback("turn/REMOVED")
+        check("...and one that you've removed since stops no rollback, and stays listed", rc0 == 0 and rc == 0
+              and held("turn/REMOVED") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": ["removed"]}, (out[-400:], held("turn/REMOVED")))
+    safe("a destination that still has the earlier value", _earlier)
+
+    def _two_parts():
+        # A rollback in two parts, the first to a destination that only may have the value.
+        cap("back/PARTS", one)
+        told("flood")
+        cap("back/PARTS", two)
+        was = entry("back/PARTS")
+        rc, out = rollback("back/PARTS", "--to", "told")
+        half = entry("back/PARTS")
+        rc2, out2 = rollback("back/PARTS")
+        e = entry("back/PARTS")
+        check("a rollback in two parts: the destination of the first is still known when the second ends it", was.get("may_hold") == ["told"] and rc == 0
+              and half.get("rollback_reached") == ["told"] and rc2 == 0 and e.get("dests") == ["keys", "told"] and "rollback_reached" not in e
+              and "keys, told" in out2 and [in_(x, "back/PARTS") for x in ("keys", "told")] == ["value 1"] * 2, (was, half, out2[-300:], e))
+    safe("a rollback in two parts", _two_parts)
+
+    def _stopped():
+        # The unlock process killed between two destinations.
+        cap("back/CUT", one)
+        told("wait")
+        th, box = background(cap, "back/CUT", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        e, row = entry("back/CUT"), line("back/CUT")
+        rc, out = rollback("back/CUT")
+        check("a rotation cut off between two destinations: the record names the one that has it and the one that may, and your rollback "
+              "sends the earlier value to both", up and e.get("dests") == ["keys"] and e.get("may_hold") == ["told"] and "in keys" in row
+              and "may be in told" in row and rc == 0 and [in_(x, "back/CUT") for x in ("keys", "told")] == ["value 1"] * 2,
+              (e, row, out[-400:]))
+
+        # A rollback killed at its first destination.
+        cap("turn/CUT", one)
+        cap("turn/CUT", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "turn/CUT"], v.env)
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        up = until(lambda: os.path.exists(hold))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(20)
+        p.close()
+        os.remove(hold)
+        e = entry("turn/CUT")
+        ans, why, d = cap("turn/CUT", two)
+        check("a rollback cut off at its first destination: the record says that one may have either value, and the current one captured again "
+              "is sent there (never 'had it already')", up and e.get("may_hold") == ["told", "keys"] and ans.get("ok") is True
+              and "reason" not in d.get("told", {"reason": 1}) and in_("told", "turn/CUT") == "value 2", (e, ans))
+        cap("back/HALF", one)
+        cap("back/HALF", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "back/HALF"], v.env)
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        up = until(lambda: os.path.exists(hold))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(20)
+        p.close()
+        os.remove(hold)
+        e = entry("back/HALF")
+        ans, why, d = cap("back/HALF", two)
+        rc, out = rollback("back/HALF")
+        check("...cut off after its first: that one is recorded, no capture of the name goes ahead, and the next rollback sends the rest", up
+              and e.get("rollback_reached") == ["keys"] and e.get("may_hold") == ["told"] and ans.get("status") == "denied" and "rollback" in why
+              and rc == 0 and [in_(x, "back/HALF") for x in ("keys", "told")] == ["value 1"] * 2
+              and "rollback_reached" not in entry("back/HALF"), (e, ans, out[-400:]))
+    safe("a capture and a rollback, cut off", _stopped)
+
+    def _full():
+        # The disk is full when a rollback starts, then when it ends.
+        cap("back/FULL", one)
+        cap("back/FULL", two)
+        open(full, "w").close()
+        rc, out = rollback("back/FULL")
+        os.remove(full)
+        check("a rollback while no record can be written: nothing is sent, and it says so", rc != 0 and "nothing was sent" in out
+              and [in_(x, "back/FULL") for x in ("keys", "told")] == ["value 2"] * 2, out[-400:])
+        told("full")
+        rc, out = rollback("back/FULL")
+        os.remove(full)
+        e = entry("back/FULL")
+        rc2, out2 = rollback("back/FULL")
+        check("...one that reaches every destination while its record can't be written: said, and the next one finishes it", rc != 0
+              and "couldn't be written" in out and "Rolled back/FULL back" not in out and e.get("rollback_reached") == ["keys"] and rc2 == 0
+              and [in_(x, "back/FULL") for x in ("keys", "told")] == ["value 1"] * 2, (out[-500:], e, out2[-300:]))
+        told("wait")
+        th, box = background(cap, "land/KEY", one)
+        up = until(lambda: os.path.exists(hold))
+        os.chmod(VDIR, 0o300)           # (a write fails once the new file is in place: its folder can't be opened to flush it)
+        try:
+            os.remove(hold)
+            th.join(60)
+        finally:
+            os.chmod(VDIR, 0o700)
+        ans = box.get("r", ({},))[0]
+        e, listed = entry("land/KEY"), v.run("list", "--json").stdout
+        check("a value and a record that were written though the vault's folder couldn't be flushed count as written", up and ans.get("ok") is True
+              and e.get("dests") == ["told", "toldvault"] and not e.get("pending") and "land.KEY" in listed, (ans, e))
+        # The vault has the very same value under that name already, as another account's, when its write fails.
+        rc = v.tty(["set", "same.KEY", "--kind", "password", "--origin", TOLD_SITE, "--username", "jane"],
+                   [("Vault passphrase", PASS + "\n"), ("Password for", one + "\n"), ("same password again", one + "\n")])[0]
+        told("wait")
+        th, box = background(cap, "same/KEY", one)
+        up = until(lambda: os.path.exists(hold))
+        os.chmod(VDIR, 0o500)           # (nothing can be written there)
+        try:
+            os.remove(hold)
+            th.join(60)
+        finally:
+            os.chmod(VDIR, 0o700)
+        ans, why, d = box.get("r", ({}, "", {}))
+        listed = [x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", []) if x.get("name") == "same.KEY"]
+        check("a value that the vault couldn't write, though another account's secret of that name holds the same one: failed, never said to be stored",
+              rc == 0 and up and d.get("toldvault", {}).get("ok") is False and "couldn't be written" in d["toldvault"].get("reason", "")
+              and listed == ["password"], (rc, ans, listed))
+        v.tty(["delete", "same.KEY"], [("Vault passphrase", PASS + "\n")])
+    safe("a full disk", _full)
+
+    def _older():
+        # What an earlier version's capture and rollback left: no word of who may have what.
+        def wrote(name, **more):
+            cap(name, one)
+            f = os.path.join(TD, "told-record.json")
+            json.dump(dict({"value": two, "previous": one, "fingerprint": "0" * 16, "kind": "a secret", "site": TOLD_SITE, "dests": [],
+                            "created": "2026-12-01T00:00:00Z", "rotated": "2026-12-01T00:00:00Z"}, **more), open(f, "w"))
+            rc = v.tty(["test-mint-record", name, "--captured", f], [("Vault passphrase", PASS + "\n")])[0]
+            os.remove(f)
+            return rc
+        rc0 = wrote("turn/OLDCUT", pending=True)
+        row = line("turn/OLDCUT")
+        rc, out = rollback("turn/OLDCUT")
+        ans, why, d = cap("turn/OLDCUT", two)
+        rc2, out2 = rollback("turn/OLDCUT")
+        check("an earlier version's record of a rotation cut off: it doesn't say where the value went, so a rollback sends nothing until the "
+              "value is captured again", rc0 == 0 and "where it went isn't recorded" in row and rc != 0 and "nothing was sent" in out
+              and "capture it again first" in out and ans.get("ok") is True and rc2 == 0
+              and [in_(x, "turn/OLDCUT") for x in ("told", "keys")] == ["value 1"] * 2, (row, out[-300:], ans, out2[-300:]))
+        rc0 = wrote("turn/OLDHALF", dests=["told", "keys"], rolled=["told"])
+        for x in (os.path.join(deploy, "told__turn__OLDHALF"), os.path.join(store, "turn__OLDHALF")):
+            open(x, "w").write(two)
+        ans, why, d = cap("turn/OLDHALF", two)
+        rc, out = rollback("turn/OLDHALF")
+        check("...and of a rollback that reached one of two: the next one sends the other", rc0 == 0 and ans.get("status") == "denied" and rc == 0
+              and [in_(x, "turn/OLDHALF") for x in ("told", "keys")] == ["value 2", "value 1"] and "rollback_reached" not in entry("turn/OLDHALF"),
+              (ans, out[-300:]))
+    safe("an earlier version's records", _older)
+
+    def _same_record():
+        # A rotation's record is the earlier value's until the destinations were tried: when that was captured stays while it's under way.
+        made = lambda: entry("turn/MADE").get("created")
+        cap("turn/MADE", one)
+        was, seen = made(), {}
+        until(lambda: datetime.datetime.now().astimezone().isoformat(timespec="seconds") > was)         # (another second than that one)
+        open(leave, "w").close()
+        ans, why, d = cap("turn/MADE", two)
+        os.remove(leave)
+        os.chmod(prog, 0o755)
+        seen["no destination took it"] = ans.get("ok") is False and "no destination took it" in why and "previous_kept" in entry("turn/MADE") \
+            and entry("turn/MADE")["previous_kept"] is False and made() == was
+        told("wait")
+        th, box = background(cap, "turn/MADE", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        seen["cut off"] = up and entry("turn/MADE").get("pending") is True and made() == was
+        rc, out = rollback("turn/MADE")
+        seen["then rolled back"] = rc == 0 and made() == was
+        told("wait")
+        th, box = background(cap, "turn/MADE", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        ans, why, d = cap("turn/MADE", two)
+        seen["cut off, then finished"] = up and ans.get("ok") is True and made() == entry("turn/MADE").get("rotated") > was
+        check("a rotation: the record says when the earlier value was captured until the destinations have been tried, also when none took it or it "
+              "was cut off; one that's finished is the new value's record", list(seen.values()) == [True] * 4, (was, seen, entry("turn/MADE"), why))
+    safe("when a rotated value was captured", _same_record)
+
+    def _login():
+        # The vault as a destination, where a login has the key's name by now: the login's 2FA code goes with it to nobody.
+        pw = "Dummy-login-pw-1"
+        outputs.append(pw)
+
+        def owner(argv, *more):
+            return v.tty(argv, [("Vault passphrase", PASS + "\n"), *more])[0]
+
+        def login():
+            return [owner(["set", "held.KEY", "--kind", "password", "--origin", TOLD_SITE, "--username", "jane", "--replace"],
+                          ("Password for", pw + "\n"), ("same password again", pw + "\n")),
+                    owner(["test-legacy-totp-link", "jane-otp", "held.KEY"]),
+                    owner(["policy", "jane-otp", "--approval", "each"])]       # (which ties it by the login's id, as an import does)
+
+        def last():
+            return json.loads(open(os.path.join(VDIR, "audit.jsonl")).read().splitlines()[-1])
+        words = "No longer tied to a login (held.KEY now holds another account): jane-otp."
+        rcs = [owner(["rule", "add", "capture", "--site", TOLD_SITE, "--names", "held/*", "--to", "toldvault", "--rotate", "--passphrase"]),
+               owner(["set", "jane-otp", "--kind", "totp", "--origin", TOLD_SITE], ("TOTP seed", "JBSWY3DPEHPK3PXP\n"))]
+        cap("held/KEY", one)
+        rcs += login()
+        shown = len(v.unlock.text())
+        ans, why, d = cap("held/KEY", two)
+        rec, said = last(), " ".join(v.unlock.text()[shown:].split())
+        rcs += login()
+        rc, out = rollback("held/KEY")
+        rec2 = last()
+        check("a key captured under a login's name in the vault, and a rollback that takes it: the login's 2FA code belongs to no login now, which "
+              "is said and recorded", rcs == [0] * 8 and ans.get("ok") is True and rec.get("op") == "capture" and rec.get("totp_unlinked") == ["jane-otp"]
+              and words in said and rc == 0 and rec2.get("op") == "capture_rollback" and rec2.get("totp_unlinked") == ["jane-otp"] and words in out,
+              (rcs, ans, rec, said[-300:], rec2, out[-300:]))
+        for n in ("jane-otp", "held.KEY"):
+            owner(["delete", n])
+    safe("a captured key that takes a login's name", _login)
+
+    def _together():
+        # A rollback and a capture of one name at the same time: the one that began first finishes, and the other goes by what it left.
+        cap("turn/BUSY", one)
+        told("wait")
+        th, box = background(cap, "turn/BUSY", two)
+        up = until(lambda: os.path.exists(hold))
+        p = ts.Pty([v.bin, "capture-rollback", "turn/BUSY"], v.env)
+        try:
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            waits = until(lambda: "Waiting for the capture of turn/BUSY" in p.text() or p.eof)
+            os.remove(hold)
+            th.join(60)
+            rc = p.wait(60)
+        finally:
+            p.close()
+        ans, out = box.get("r", ({},))[0], " ".join(p.text().split())
+        check("your rollback while the name's rotation is being delivered: it waits, saying so, then puts the earlier value back everywhere",
+              up and waits and "Waiting for the capture of turn/BUSY" in out and ans.get("ok") is True and rc == 0
+              and [in_(x, "turn/BUSY") for x in ("told", "keys")] == ["value 1"] * 2, (ans, out[-500:]))
+        cap("turn/TURN", one)
+        cap("turn/TURN", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "turn/TURN"], v.env)
+        try:
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            up = until(lambda: os.path.exists(hold))
+            ans, why, d = cap("turn/TURN", three)
+            os.remove(hold)
+            rc = p.wait(60)
+        finally:
+            p.close()
+        ans2, why2, d2 = cap("turn/TURN", three)
+        rc2, out = rollback("turn/TURN")
+        check("a capture while the name's rollback is under way: refused with nothing sent, and once it's done the next one replaces what the "
+              "rollback put back", up and ans.get("status") == "denied" and "being changed right now" in why and not d and rc == 0
+              and ans2.get("ok") is True and rc2 == 0 and [in_(x, "turn/TURN") for x in ("told", "keys")] == ["value 1"] * 2,
+              (ans, ans2, out[-300:]))
+
+        # What you change while a capture's checks run.
+        def meanwhile(name, value, act):
+            open(late, "w").close()
+            th, box = background(cap, name, value)
+            up = until(lambda: os.path.exists(late + "-waits"))
+            rc, out = act()
+            os.remove(late)
+            th.join(60)
+            os.remove(late + "-waits")
+            return up and rc == 0, box.get("r", ({}, "", {}))[0], out
+        cap("turn/GONE", one)
+        n = v.tty(["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--stdin", "value", "--replace"],
+                  [("Vault passphrase", PASS + "\n")])[0]
+        full_args = ["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value",
+                     "--replace"]
+        up, ans, out = meanwhile("turn/GONE", two, lambda: v.tty(full_args, [("Vault passphrase", PASS + "\n")]))
+        check("a capture whose destination you changed while its checks ran: refused, nothing sent", n == 0 and up and ans.get("status") == "denied"
+              and "was changed while this was being checked" in ans.get("reason", "") and in_("told", "turn/GONE") == "value 1", (ans, out[-300:]))
+    safe("a rollback and a capture of one name at once", _together)
+    for f in (do, hold, full, late, late + "-waits"):
+        if os.path.exists(f):
+            os.remove(f)
+    end()
+
+
+def until(fn, secs=20):
+    """Whether fn becomes true within secs."""
+    stop = time.time() + secs
+    while not fn():
+        if time.time() > stop:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def rec_function(src, name):
@@ -8415,6 +9628,7 @@ def main():
         detector_checks()
         safe("what must be masked and what must not", false_positive_checks)
         safe("a key after a backslash or a code", after_code_checks)
+        safe("one value that starts inside another", overlap_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")
@@ -8433,14 +9647,30 @@ def main():
         sites = json.load(open(os.path.join(VDIR, "capture-sites.json")))["sites"]
         check("rule add capture while unlocked: confirmed in macOS's dialog (the test build's stand-in), the sites updated",
               rc == 0 and "https://more.example.com" in sites and "capture rule" in v.unlock.text(), out[-300:])
+        names = [f"long{i}/" + "N" * 60 + "_*" for i in range(16)]
+        rc, out = v.tty(["rule", "add", "capture", "--site", "https://more.example.com", *sum((["--names", n] for n in names), []), "--to", "keys",
+                         "--passphrase"], [("Vault passphrase", PASS + "\n")])
+        info = v.run("capture-info").stdout
+        check("a capture rule is shown whole, however many names it allows: when it's made and in capture-info", rc == 0
+              and all(", ".join(names) in " ".join(t.split()) for t in (out.split("Vault passphrase")[-1], info)), (out[-300:], info))
+        names = [f"s{i}/" + "N" * 49 + "_*" for i in range(4)]          # (about as many as macOS's dialog still shows whole)
+        rc, out = v.tty(["rule", "add", "capture", "--site", "https://more.example.com", *sum((["--names", n] for n in names), []), "--to", "keys"],
+                        [("Rule ", None)])
+        said = " ".join(out.split())
+        check("...and so is the rest of one confirmed in macOS's dialog", rc == 0 and ", ".join(names) + " into keys (new names only), for any" in said, said)
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
+        safe("a capture rule whose site the hub can't be told", lambda: sites_untold_checks(v))
+        safe("what a capture and its rollback write down", lambda: delivery_checks(v, store, deploy))
+        safe("a capture into the vault, and what's there under its name already", lambda: names_held_checks(TD))
+        safe("captures and the names of keys the vault made", lambda: minted_names_checks(TD))
         record_cli_fix_checks()
         safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)
         safe("a --from capture's value in every form", taken_form_checks)
         safe("two --from captures at once, one place left", last_place_checks)
         safe("what holds the computer, and the owner's commands", owner_hold_checks)
+        safe("more texts than the hub masks in one request", mask_portions_checks)
         safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
         safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",
              fix3_checks)

@@ -101,7 +101,7 @@
 #   desktop-restart                log the desktop out and in again (closes every app)
 #   rename GUEST_PATH NEW_NAME     rename a file in the VM (a download saved under its id)
 #   web compare|responsive|a11y|open-untrusted URL [...]   browser checks, no model needed
-#   net status | allow NAME... [--for 2h] | remove NAME... | clear   a network allowlist for the VM (the gateway)
+#   net status | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear   a network allowlist (the gateway)
 #   version [--json] | update [--check] [--restart|--no-restart]   what's installed; update to the latest release
 #   trace start NAME | stop | list | show NAME | export NAME [--out F]   record browser steps; export a Playwright test
 #   each VM,VM,... -- COMMAND [ARGS]    the same metacomputer command on several VMs at once ("main" = this VM)
@@ -123,14 +123,14 @@
 #                                  up one that can't be finished (your own terminal)
 #   recordings [--sync] [N]
 #   checkpoint NAME [--replace] [--with-volumes] | checkpoint --delete NAME [--yes] | checkpoints | restore NAME [--yes] [--discard-unsynced]
-#   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json] | delete NAME [--yes]
-#          | resize NAME --size 40G
+#   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json]
+#          | delete NAME [--yes] [--keep-image] | resize NAME --size 40G
 #                                  disk volumes (kept outside the VM) and Mac folders (shared, read-only unless
 #                                  :rw), attached with VOLUMES=name[:mountpoint][:rw]
 #   volume create NAME --s3 --bucket B --endpoint URL [--region R] [--prefix P] [--dir PATH]
 #          | keys NAME (your own terminal) | test NAME | sync NAME [--force] [--resync]
 #                                  S3 volumes: a folder kept in step with a bucket (rclone bisync, on the Mac)
-#   refdisk create NAME --from FOLDER [--dir PATH] | list [--json] | delete NAME [--yes]
+#   refdisk create NAME --from FOLDER [--dir PATH] | list [--json] | delete NAME [--yes] [--keep-image]
 #                                  read-only reference disks, attached with REFDISKS=name[:mountpoint]
 #   view [--open | --print | --tailnet | --forget] [--remember | --no-remember]
 #                                  watch / take over the desktop (VNC). --open (and plain view at a terminal on the
@@ -165,7 +165,7 @@
 #                                  finish or repair the setup (./install.sh; finished steps are skipped).
 #                                  From the Claude Code plugin with no checkout yet: download it and set
 #                                  everything up (get.sh; says what it will do and asks first)
-#   build [--replace [--yes] [--discard-unsynced]]
+#   build [--replace [--yes] [--discard-unsynced] [--override]]
 #                                  build the VM + baseline from scratch (--replace: over the ones there,
 #                                  everything in them lost; asks, and copies a running VM's recordings out first)
 #   baseline [--yes] [--discard-unsynced]  re-snapshot the current VM as the baseline
@@ -211,8 +211,8 @@
 #                                  the coding agents metacomputer is set up for (Claude Code, Codex, OpenClaw,
 #                                  Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and a check of what it relies on in this
 #                                  Mac's Codex and Cursor CLI (docs/codex.md, docs/cursor.md)
-# stop, reset, restore, baseline and test refuse while another session is
-# using the computer (metacomputer who); --override proceeds anyway (ask first).
+# stop, reset, restore, baseline, build --replace and test refuse while another session
+# is using the computer (metacomputer who); --override proceeds anyway (ask first).
 set -uo pipefail
 # Provider credentials (lib/remote.py PROVIDER_ENV: each provider's manifest names its own) in this command's
 # environment reach lib/remote.py only: taken off the environment here, before any other program runs (bash builtins
@@ -539,6 +539,19 @@ mc_take() { # USAGE MIN MAX "FLAGS" "VALUE-OPTIONS" ARGS...: each argument a fla
   [ "$n" -ge "$min" ] || mc_usage_error "usage: metacomputer $u"
   MC_TAKEN=1 SA_FLAGS="$flags" SA_VALS="$vals" SA_WORDS="$n" SA_MAX="$max"
 }
+# --task NAME is a folder in results/, never results/ itself or one anywhere else on the Mac (as `web`'s is:
+# lib/browser_tools.py task_name).
+mc_task_folder() { # USAGE ARGS...
+  local u="$1" a prev=""; shift
+  for a in "$@"; do
+    if [ "$prev" = --task ] && [ -n "$a" ]; then
+      case "/$a/" in //*|*/../*) prev="" ;; esac
+      case "$a" in *[!./]*) ;; *) prev="" ;; esac
+      [ -n "$prev" ] || mc_usage_error "--task names a folder in results/, like my-check: no leading / and no ..; usage: metacomputer $u"
+    fi
+    prev="$a"
+  done
+}
 mc_strict() { # CMD ARGS...
   local c="${1:-help}" sub; [ $# -gt 0 ] && shift
   local g="--yes --discard-unsynced --override"     # parse_flags's, wherever a command reads them
@@ -561,8 +574,10 @@ mc_strict() { # CMD ARGS...
     recordings)      mc_take "recordings [--sync] [N]" 0 1 "--sync" "" "$@"
                      for sub in "$@"; do [ "$sub" = --sync ] || [[ "$sub" =~ ^[0-9]{1,9}$ ]] \
                        || mc_usage_error "usage: metacomputer recordings [--sync] [N]   (N: how many, a number)"; done ;;
-    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@" ;;
-    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@" ;;
+    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@"
+                     mc_task_folder "get GUEST_PATH [HOST_DIR] [--task NAME]" "$@" ;;
+    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@"
+                     mc_task_folder "shot [HOST_PATH] [--task NAME]" "$@" ;;
     contact-sheet)   mc_take "contact-sheet MP4 [OUT.png]" 1 2 "" "" "$@" ;;
     inspect)         mc_take "inspect [system|windows|processes|ports|files|browser|all ...] [--minutes N] [--top N] [--json]" \
                        0 7 "--json" "--minutes --top" "$@" ;;
@@ -629,9 +644,11 @@ mc_strict() { # CMD ARGS...
         clear)  mc_take "net clear [--override]" 0 0 "--override" "" "$@" ;;
         allow)  mc_take "net allow NAME... [--for 2h] [--exact] [--override]" 1 99 "--exact --override" "--for=" "$@" ;;
         remove) mc_take "net remove NAME... [--exact] [--override]" 1 99 "--exact --override" "" "$@" ;;
-        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... | clear | egress internet|off]" ;;
+        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear | egress internet|off]" ;;
       esac ;;
     put)             mc_take "put HOST_PATH... [--to GUEST_DIR] [--overwrite]" 1 99999 "--overwrite" "--to" "$@" ;;
+    ssh)             # its two accounts only: the driver's key (mcp) goes through the hub, the live view's through view
+                     case "${1-ops}" in ops|admin) ;; *) mc_usage_error "usage: metacomputer ssh [ops|admin] [CMD...]" ;; esac ;;
     security)        mc_take "security [apply] [--json]" 0 1 "--json" "" "$@"
                      [ $# -eq 0 ] || [ "$*" = --json ] || case " $* " in *" apply "*) ;; *)
                        mc_usage_error "usage: metacomputer security [apply] [--json]" ;; esac ;;
@@ -840,8 +857,9 @@ confirm() { # PROMPT
   printf '%s [y/N] ' "$1"; read -r a; [ "$a" = y ] || [ "$a" = Y ] || die "cancelled"
 }
 
-# --override / --yes / --discard-unsynced anywhere in the arguments; the rest stays in REST.
+# --override / --yes / --discard-unsynced anywhere in the arguments (never from the environment); the rest stays in REST.
 OVERRIDE=0
+ASSUME_YES=0
 DISCARD_UNSYNCED=0
 parse_flags() {
   REST=()
@@ -1089,7 +1107,7 @@ remote_net_status() {
   local outside="not asked (no credentials in this command)" guest
   case "${PROVIDER:-}" in ubuntu-vm) outside="none: only its own firewall (your server's host may add its own)" ;; esac
   if mc_pv_has net_status; then mc_pv_run net_status; return $?; fi
-  if remote_can_ask; then outside="$(remote_py egress --vm "$VM_NAME" 2>/dev/null || echo unknown)"; fi
+  if remote_can_ask; then outside="$(remote_line egress --vm "$VM_NAME")" || outside="unknown: $outside"; fi
   guest="unknown (it doesn't answer)"; vm_running "$VM_NAME" && guest="$(remote_egress_guest)"
   printf '%s
 ' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}"     "  outside the computer ($(remote_where))  $outside" "  its own firewall, in force  $guest"
@@ -1115,7 +1133,7 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
     ok "outside the computer ($(remote_where)): nothing to set (its firewall filters only what comes in)"
   elif remote_made; then
     remote_can_ask || die "changing $VM_NAME's egress needs $(remote_where)'s credentials in this command's environment (its rules outside the computer change too); nothing was changed"
-    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "$(remote_where) didn't take the new rules (above); nothing else was changed"
+    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed at $(remote_where) (above). The computer's own firewall and EGRESS in $MC_SETTINGS_LABEL weren't changed; what's in force: metacomputer --vm $VM_NAME net status"
     [ "$got" = "$want" ] || die "$(remote_where)'s rules read back as '$got', not $want; the guest's firewall wasn't changed"
     ok "outside the computer ($(remote_where)): EGRESS=$want"
   fi
@@ -1123,7 +1141,8 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
   got="$(remote_egress_guest)"
   [ "$got" = "$want" ] || die "its firewall reads back as '$got', not $want (metacomputer --vm $VM_NAME net status)"
   ok "its own firewall: EGRESS=$want (in force now; connections it had open are cut where the new rule refuses them)"
-  browser_set EGRESS "$want"
+  browser_set EGRESS "$want" \
+    || die "EGRESS=$want is set (above), but it couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL), which still says EGRESS=${EGRESS:-internet}. Run this again once it can"
   ok "EGRESS=$want in $MC_SETTINGS_LABEL"
 }
 vault_disconnect() { # the vault's connections to this computer (its API proxy's tunnel), closed: in whatever vault it uses
@@ -1408,6 +1427,14 @@ EOF
 # Text the VM wrote, on its way to this terminal: escaped there (lib/termsafe.py), exact in a pipe or file.
 term_safe() { if [ -t 1 ]; then "$PY" "$LAB_ROOT/lib/termsafe.py"; else cat; fi; }
 esc_text() { printf '%s' "$1" | "$PY" "$LAB_ROOT/lib/termsafe.py"; }   # one value from the VM, for a message
+# Lines from the VM for a message, always escaped: inside $(...) nothing is a terminal, and term_safe passes them on as they are.
+esc_lines() { "$PY" "$LAB_ROOT/lib/termsafe.py"; }
+vm_said() { capture_gate mask | esc_lines; }       # ...and secrets masked (nothing where that can't be told)
+vm_file_name() { # NAME PATH: a file's name from the VM for a message: as it is where it's PATH's, else as vm_said gives it
+  [ "$1" != "$(basename "$2")" ] || { printf '%s' "$1" | esc_lines; return; }
+  local n; n="$(printf '%s' "$1" | vm_said)" || n=""
+  printf '%s' "${n:-(a name not shown)}"
+}
 mcp_probe() { ( export_options; "$PY" "$LAB_ROOT/lib/mcomp_sdk.py" probe ); }   # through the hub, like every client
 
 # --- the hub (lib/mcp_hub.py): one process per VM holds the connection to the driver -----
@@ -1418,6 +1445,11 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
   gw="$(netgw_pid)"; [ -n "$gw" ] && ! kill -0 "$gw" 2>/dev/null && gw=""
   watcher="$(events_watcher_pid)"
   local exists=1; vm_exists "$VM_NAME" || exists=0
+  # A computer elsewhere: the program that connects to it, which its vault's binding pins (none over plain SSH).
+  local tunnel=""
+  if [ "${MC_REMOTE:-0}" = 1 ] && [ "${TRANSPORT:-ssh}" != ssh ]; then
+    tunnel="$("$PY" "$LAB_ROOT/lib/remote.py" tunnel --program --vm "$VM_NAME" --run-dir "$RUN_DIR" "${MC_T_WHERE[@]}" 2>/dev/null)" || tunnel=""
+  fi
   # What this VM's guest would be built from (lib/update.py guest_digest), to tell whether a rebuild would add something.
   mc_gs_settings_env     # the guest's own settings (its manifest's), as MCOMP_G_NAME=VALUE in MC_GS_ENV
   env MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
@@ -1426,7 +1458,7 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
   MCOMP_G_VIRTUAL_AUDIO="${VIRTUAL_AUDIO:-off}" MCOMP_G_GUEST_USER="$GUEST_USER" \
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_EXISTS="$exists" \
   MCOMP_G_ADMIN_USER="${ADMIN_USER:-}" MCOMP_G_NET_GATEWAY_IP="${NET_GATEWAY_IP:-}" \
-  MCOMP_G_CONFIG_FILE="${LOCAL_CONFIG:-}" \
+  MCOMP_G_CONFIG_FILE="${LOCAL_CONFIG:-}" MCOMP_G_ELSEWHERE="${MC_REMOTE:-0}" MCOMP_G_TUNNEL="$tunnel" \
   "$PY" "$LAB_ROOT/lib/update.py" _runinfo-json "$VM_NAME" "$state" "$RUN_DIR" "$NETGW_BIN" "$gw" "$RUN_DIR/hub/hub.pid" "$watcher" \
     "${VAULT_DIR:-}" "${MC_SETTINGS_KIND:-}"
 }
@@ -1604,6 +1636,19 @@ if v and v["approvals"]:
 EOF
 }
 
+remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none; never a warning its Python printed
+  local e said rc=0; e="$(mktemp "${TMPDIR:-/tmp}/mcomp-said.XXXXXX")" || { remote_py "$@" 2>/dev/null; return; }
+  if ! said="$(remote_py "$@" 2>"$e")"; then
+    rc=1; said="$(grep '^metacomputer: ' "$e" || cat "$e")"; said="${said##*$'\n'}"; said="${said#metacomputer: }"
+  fi
+  rm -f "$e"; printf '%s' "$said"; return "$rc"
+}
+remote_status() { # what its provider says of a computer elsewhere (JSON), or where it is and why that can't be had
+  local off=--offline said; ! remote_can_ask || off=""
+  if said="$(remote_line status --vm "$VM_NAME" --json $off)"; then printf '%s\n' "$said"; return 0; fi
+  "$PY" -I -c 'import json, sys; print(json.dumps(dict(zip(("where", "host", "provider", "egress", "note"), (x or None for x in sys.argv[1:])))))' \
+    "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}" "${EGRESS:-internet}" "$said"
+}
 do_status() {
   local json=0; [ "${1:-}" = "--json" ] && json=1
   local vm_state lease ssh_ok=false gs="{}" mcp="{}" hs="" layout=current
@@ -1621,9 +1666,7 @@ do_status() {
     # A computer elsewhere: no gateway or forwards here; where it is and what its provider says instead.
     base_state=none; fwd=""
     local pv_base; ! pv_base="$(mc_pv "${PROVIDER:-}" status_baseline)" || base_state="$pv_base"   # its provider's own
-    local off=--offline; ! remote_can_ask || off=""
-    remote="$(remote_py status --vm "$VM_NAME" --json $off 2>/dev/null || echo '{}')"
-    [ "$remote" != "{}" ] || remote="$("$PY" -I -c 'import json, sys; print(json.dumps({"where": sys.argv[1], "host": sys.argv[2] or None, "provider": sys.argv[3]}))' "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}")"
+    remote="$(remote_status)"
   fi
   if [ "$vm_state" = running ] && $gw; then
     [ "${MC_REMOTE:-0}" = 1 ] || lease="$(netgw_control "lease $(vm_mac "$VM_NAME")")"
@@ -1901,19 +1944,21 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   save_and_stop "$evtype" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
   # Stopped before its volumes are rolled back and it's deleted, whichever way it got here (or not there at all).
   vm_absent "$VM_NAME" || vm_stopped_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
+  local rolled=""
   if [ -n "${RESTORE_VOLUMES:-}" ]; then
-    storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back; the VM wasn't replaced"
+    storage_py checkpoint restore "$RESTORE_VOLUMES" || die "$VM_NAME wasn't replaced: rolling back its volumes didn't go through (above)"
+    rolled=". The volumes are rolled back already: run this again, so that the VM is too"
   fi
   expect_guard   # again, right before the working VM is deleted and replaced
   # Its storage location (VM_STORAGE), checked again now, before anything is deleted: the copy stays there.
   mc_clone_args "$src" "$VM_NAME"
   if vm_exists "$VM_NAME"; then
-    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"
+    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced$rolled"
     recordings_gone
   fi
   say "cloning $src -> $VM_NAME"
   mc_clone_args "$src" "$VM_NAME"
-  "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
+  "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "$label couldn't be copied to $VM_NAME (above)$rolled"
   recordings_gone      # (there was no VM to delete, then: the copy got its name)
   ok "restored from $label"
   rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way
@@ -1952,12 +1997,26 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   set -- ${REST[@]+"${REST[@]}"}
   vm_change_lock "metacomputer checkpoint"
   if [ "${1:-}" = "--delete" ]; then
-    ckpt_name "${2:-}"; vm_exists "$CKPT_PREFIX$2" || die "no checkpoint '$2' (metacomputer checkpoints)"
-    local vols; vols="$(storage_py checkpoint list "$2" 2>/dev/null)"
+    ckpt_name "${2:-}"
+    local there vols left rc=0; there="$(vm_lookup "$CKPT_PREFIX$2")" \
+      || die "can't tell whether there's a checkpoint '$2': the VM runner's list of its VMs couldn't be had or read. Nothing was changed; try again in a moment"
+    vols="$(storage_py checkpoint list "$2")" || rc=$?      # (3: one that isn't whole, which goes all the same)
+    [ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint '$2' wasn't deleted: which volumes it holds can't be told (above)"
+    # With no VM, its list of volumes is enough, whatever is in it: a save that was killed leaves one, with the snapshots it had
+    # made. (An earlier version deleted the VM and left the snapshots when the computer was running.)
+    if [ "$there" = absent ]; then
+      left="$(storage_py checkpoints)" || die "can't tell whether there's a checkpoint '$2' (above). Nothing was changed"
+      [[ " $left " == *" $2 "* ]] || die "no checkpoint '$2' (metacomputer checkpoints)"
+    fi
+    [ "$there" = absent ] || vm_stopped_or_die "$CKPT_PREFIX$2" "deleting it"
     confirm "Delete checkpoint '$2'${vols:+ (and its snapshot of volumes: $vols)}?"
     handoff_hold_unless_override     # a checkpoint of the computer the user has: not meanwhile, held until it's gone
-    runner_delete "$CKPT_PREFIX$2" >/dev/null || die "checkpoint '$2' wasn't deleted (above)"
-    storage_py checkpoint delete "$2" || warn "could not delete the volume snapshots of checkpoint '$2'"
+    # The snapshots first: while they can't go, the checkpoint stays, in the list and whole, and this can be run again. Its list
+    # of volumes last: it says that they're gone while the VM is still there, which would pass for a checkpoint without any.
+    storage_py checkpoint clear "$2" || die "checkpoint '$2' wasn't deleted: its volumes' snapshots couldn't be (above)"
+    [ "$there" = absent ] || runner_delete "$CKPT_PREFIX$2" >/dev/null \
+      || die "checkpoint '$2' wasn't deleted (above)${vols:+; but the snapshots of its volumes are gone already. Run this again}"
+    storage_py checkpoint delete "$2" || die "the list of the volumes that checkpoint '$2' held couldn't be deleted (above). Run this again"
     emit_event lifecycle checkpoint info "Checkpoint '$2' of $VM_NAME deleted" "" "name=$2" "change=deleted"
     ok "checkpoint '$2' deleted"; return 0
   fi
@@ -1972,23 +2031,52 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run '$(mc_cmd) stop' first"
   vm_stopped_or_die "$VM_NAME" "taking a checkpoint of it"
   mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"   # its storage location (VM_STORAGE), checked before anything changes
-  if vm_exists "$CKPT_PREFIX$name"; then
+  # Whether there's one by this name, stopped, is certain before the snapshots of its volumes are replaced.
+  local there; there="$(vm_lookup "$CKPT_PREFIX$name")" \
+    || die "can't tell whether there's a checkpoint '$name': the VM runner's list of its VMs couldn't be had or read. Nothing was changed; try again in a moment"
+  if [ "$there" = present ]; then
     [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
-    runner_delete "$CKPT_PREFIX$name" >/dev/null || die "checkpoint '$name' wasn't deleted (above); it wasn't replaced"
-    storage_py checkpoint delete "$name" || true
+    vm_stopped_or_die "$CKPT_PREFIX$name" "replacing it"
+  fi
+  # The volumes first: they're what may not work (no room for the copies, one in use), and until their new snapshots are
+  # all there, the checkpoint there is stays as it was. Without volumes, the snapshots that one by this name had go, also
+  # when only they are left of it: a restore would roll the volumes back to them. From then on its list says that it isn't
+  # whole, until the VM's copy is the new one too: whatever ends this in between, the two aren't restored as one.
+  if [ $withvol = 1 ]; then
+    storage_py checkpoint save "$name" || {
+      [ "$there" = present ] || die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
+      die "checkpoint '$name' not replaced: its volumes couldn't be snapshotted (above). The one there is as it was; where there's no room for both, delete it first ($(mc_cmd) checkpoint --delete $name)"
+    }
+  else
+    storage_py checkpoint clear "$name" || {
+      [ "$there" = present ] || die "checkpoint '$name' not saved: an earlier one's snapshots of volumes are still there and couldn't be deleted (above)"
+      die "checkpoint '$name' not replaced: its volumes' snapshots couldn't be deleted (above). It's still there"
+    }
+  fi
+  if [ "$there" = present ]; then
+    local half="its volumes' snapshots, if it had any, are gone already, and then it can't be restored"
+    [ $withvol = 0 ] || half="its volumes' snapshots are the new ones already, so it can't be restored"
+    runner_delete "$CKPT_PREFIX$name" >/dev/null \
+      || die "checkpoint '$name' wasn't deleted (above), so it wasn't replaced; but $half. Run this again, or delete it ($(mc_cmd) checkpoint --delete $name)"
   fi
   mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"
-  "$LUME" clone "$VM_NAME" "$CKPT_PREFIX$name" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
-  if [ $withvol = 1 ] && ! storage_py checkpoint save "$name"; then
-    runner_delete "$CKPT_PREFIX$name" >/dev/null 2>&1
-    die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
+  if ! "$LUME" clone "$VM_NAME" "$CKPT_PREFIX$name" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null; then
+    storage_py checkpoint delete "$name"
+    die "the VM couldn't be copied (above), so there's no checkpoint '$name' now$([ "$there" = absent ] || echo ": the one it was to replace was deleted")"
   fi
+  # With its volumes, its list says from now on that it's whole. Without, there's none, whatever is in the one that's there: where the
+  # disk was too full to change it (clear), it names snapshots that are gone, and a restore would look for them.
+  if [ $withvol = 1 ]; then
+    storage_py checkpoint saved "$name"
+  else
+    storage_py checkpoint delete "$name"
+  fi || die "checkpoint '$name' is there, but its list of volumes isn't up to date (above), so it can't be restored. Run this again, with --replace"
   emit_event lifecycle checkpoint info "Checkpoint '$name' of $VM_NAME saved" "" "name=$name" "change=saved"
   ok "checkpoint '$name' saved$([ $withvol = 1 ] && echo ' with its volumes') (restore with: $(mc_cmd) restore $name)"
 }
 
 do_checkpoints() {
-  local names n vols out
+  local names n vols out left
   # Its storage location (VM_STORAGE): a drive that isn't there says so, never "no checkpoints"; and a list the runner
   # doesn't give is never an empty one.
   mc_storage_need "can't list $VM_NAME's checkpoints"
@@ -1999,11 +2087,22 @@ do_checkpoints() {
   names="$(printf '%s' "$out" | "$PY" -I -c 'import json, sys
 pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")" \
     || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
-  [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
+  left="$(storage_py checkpoints)" || die "$VM_NAME's checkpoints can't be listed: what there is of them on this Mac can't be told (above)"
+  [ -n "$names$left" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
   while IFS= read -r n; do
-    vols="$(storage_py checkpoint list "$n" 2>/dev/null)"
-    echo "$n${vols:+   (with volumes: $vols)}"
+    [ -n "$n" ] || continue
+    vols="$(storage_py checkpoint list "$n")"
+    case $? in
+      0) echo "$n${vols:+   (with volumes: $vols)}" ;;
+      3) echo "$n   (not whole: above)" ;;
+      *) echo "$n   (its volumes can't be told: above)" ;;
+    esac
   done <<< "$names"
+  # The ones with no VM, which a save that was killed leaves: nothing else shows them, or the snapshots they may hold.
+  for n in $left; do
+    case $'\n'"$names"$'\n' in *$'\n'"$n"$'\n'*) continue ;; esac
+    echo "$n   (no VM: only its list of volumes is left; save it again, or delete it: $(mc_cmd) checkpoint --delete $n)"
+  done
 }
 
 do_restore() { # NAME [--yes] [--override]
@@ -2013,7 +2112,8 @@ do_restore() { # NAME [--yes] [--override]
   vm_exists "$CKPT_PREFIX$name" || die "no checkpoint '$name' (metacomputer checkpoints)"
   if vm_exists "$VM_NAME"; then vm_known_or_die "$VM_NAME" "replacing it with checkpoint '$name'"; fi
   owners_check
-  local vols; vols="$(storage_py checkpoint list "$name" 2>/dev/null)"
+  # (Its list can't be read, or says that a save or delete of it hasn't finished: storage.py says which.)
+  local vols; vols="$(storage_py checkpoint list "$name")" || die "checkpoint '$name' wasn't restored, and nothing was changed (above)"
   confirm "Replace the working VM '$VM_NAME' with checkpoint '$name'? Its current state is discarded${vols:+, and volumes $vols go back to the checkpoint too} (host recordings and results are kept$(unsynced_note))"
   handoff_hold_unless_override
   RESTORE_VOLUMES="${vols:+$name}" restore_from "$CKPT_PREFIX$name" "checkpoint '$name'" restored
@@ -2318,7 +2418,7 @@ record_discard() { # record stop --discard: you give up a recording that can't b
   # (No record stop has reached the VM: one with no record of a recording stops its recorder, and copies what it made.)
   [ -z "$inside" ] || [ -n "$(record_state ended)" ] \
     || echo "  the VM may still be recording: it couldn't be asked to stop. Once it can be reached, $(mc_cmd) record stop ends that and copies the video"
-  # (Its own question, always: ASSUME_YES may come from the environment.)
+  # (Its own question, always: no --yes answers it.)
   printf "Give up the recording '%s'? [y/N] " "$name"; read -r a || a=""
   [ "$a" = y ] || [ "$a" = Y ] || die "cancelled: nothing was changed"
   if [ "$mode" = host ]; then
@@ -2375,6 +2475,14 @@ do_record() {
       dir="$(record_dir)" || exit 1
       local taken="$dir has a recording called $name already, finished or not, of this computer or another; pick another name"
       record_taken "$dir" "$name" && die "$taken"
+      # The VM's recorder writes over what has the name there: never the only whole video of an earlier recording.
+      if [ "$mode" = guest ]; then
+        declare -f vm_recordings_left >/dev/null || . "$LAB_ROOT/scripts/vm-commands.sh"
+        local only; only="$(vm_recordings_left)" || true      # (all it may have, when it can't be asked)
+        case $'\n'"$only"$'\n' in *$'\n'"$name"$'\n'*)
+          die "$VM_NAME has the only whole video of an earlier recording called $name, and this one would be written over it. Copy it first ($(mc_cmd) recordings --sync), or pick another name" ;;
+        esac
+      fi
       mc_number MCOMP_RECORD_WAIT "${MCOMP_RECORD_WAIT:-60}"      # (before anything is noted: a value it can't take ends it here)
       # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
       # minute, about all its recorder gets to start, until it's known how long that took.)
@@ -2661,8 +2769,12 @@ do_recordings() {
 import os, sys, time
 root, n, extra, run_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
-from termsafe import escape_for_terminal as esc
 import recording
+from capture_gate import quoted      # names and descriptions that came from the VM, secrets masked
+from secretmask import trim_ends
+def start(v):       # (4 MB can come. More than is shown, and no secret cut in two: what may be a piece of one is left out)
+    t = str(v or "")
+    return trim_ends(t[:4000], False, True) if len(t) > 4000 else t
 vids, roots = [], [root]
 if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.path.realpath(root) + os.sep):
     roots.append(extra)   # RECORD_DIR outside this checkout
@@ -2677,14 +2789,18 @@ for line in recording.unfinished(run_dir, extra or os.path.join(root, "manual"))
 if not vids:
     print("no recordings yet"); sys.exit(0)
 length = recording.lengths()
-for mt, p in vids[:n]:
+vids, words = vids[:n], []
+for _mt, p in vids:
     j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
-    task = str(j.get("task") or j.get("test") or j.get("kind") or "")[:200]
-    if j.get("result"): task += f" [{str(j['result'])[:80]}]"
+    words += [os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p,
+              start(j.get("task") or j.get("test") or j.get("kind")), start(j.get("result"))]
+words = quoted(words)
+for (mt, p), name, task, result in zip(vids, words[::3], words[1::3], words[2::3]):
+    task = task[:200] + (f" [{result[:80]}]" if result else "")
     dur = length(p)
     dur = "   ?  " if dur is None else f"{dur:6.1f}s"
     print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}  {dur}  {os.path.getsize(p)/2**20:6.1f} MB  "
-          f"{esc(os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p)}  {esc(task)}")
+          f"{name}  {task}")
 EOF
 }
 
@@ -2719,12 +2835,9 @@ mc_in_words() { # WORD WORD...: whether the first is one of the others
   for x in "$@"; do [ "$x" = "$w" ] && return 0; done
   return 1
 }
-browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
-  local tmp; tmp="$(mktemp)"
-  { if [ -f "$LOCAL_CONFIG" ]; then grep -v "^$1=" "$LOCAL_CONFIG"; else echo "# This Mac's settings for metacomputer (see config/local.env.example)"; fi
-    echo "$1=$2"; } > "$tmp"
-  mv "$tmp" "$LOCAL_CONFIG"
-}
+# KEY VALUE: written to this computer's settings file (scripts/lib.sh settings_set). Status 1 with the reason in
+# MC_REFUSAL: the file is as it was.
+browser_set() { settings_set "$LOCAL_CONFIG" "$1" "$2"; }
 browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
   # that `browser default` takes here (the first is its default), or that have page mode; space-separated
   "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
@@ -2767,11 +2880,14 @@ do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast |
       fi ;;
     default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
              mc_in_words "$2" $here || die "$2 isn't on $label computers, and $VM_NAME runs $label: its browsers are ${here// / and } (metacomputer browser default ${here%% *}); nothing was changed"
-             browser_set BROWSER "$2"; echo "default browser: $2" ;;
+             browser_set BROWSER "$2" || die "couldn't write BROWSER=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default browser: $2" ;;
     mode)    case "${2:-}" in human|page|hybrid) ;; *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac
              [ "$2" = human ] || [ -n "$page" ] || die "$2 mode needs a browser with page tools ($MC_BROWSER_PAGE), which $label computers don't have ($VM_NAME runs $label): human mode only there; nothing was changed"
-             browser_set MODE "$2"; echo "default mode: $2" ;;
-    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
+             browser_set MODE "$2" || die "couldn't write MODE=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default mode: $2" ;;
+    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2" \
+                                            || die "couldn't write BROWSER_PACING=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
                                           echo "pacing: $2 (the hub picks it up when no session is using it; metacomputer hub stop restarts it)" ;;
                               *) die "usage: metacomputer browser pacing human|fast" ;; esac ;;
     profiles)
@@ -2866,7 +2982,7 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   # The guest's own helper: its refusal or failure is said, never taken for a restart.
   local out=""
   out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
-    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | vm_said | tail -n 3)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"
@@ -2945,8 +3061,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
   local irc=0
-  gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
-    | guest_import "$stage" || irc=$?
+  vm_tar_copy "$stage" "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" || irc=$?
   # What arrived is checked before any of it reaches HOST_DIR (whole files of a copy cut short too, as before).
   if [ "$owner" = 0 ] && ! capture_gate media-sweep "$stage" >/dev/null; then
     "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
@@ -2955,7 +3070,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   local e got=0
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
-    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
+    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/$(vm_file_name "${e##*/}" "$src") already exists"; fi
   done
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
@@ -3147,8 +3262,8 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       [ -z "$said" ] || printf '%s\n' "$said" ;;
     verify)
       # The contract's checks run in the guest only (the ops SSH role), each in a fresh private folder there
-      # (lib/check.py). Every run writes a new verdict; with the computer off, a not-run one. It doesn't wait for the
-      # agent's claim: the agent that asks holds it.
+      # (lib/check.py). Every run writes a new verdict; with the computer off, a not-run one. While another session is
+      # using the computer it's refused, and it has it to itself while the checks run (lib/tasks.py holding_computer).
       local name="" json="" a
       for a in "$@"; do case "$a" in --json) json=--json ;; *) name="$a" ;; esac; done
       case "$(vm_state_word)" in
@@ -3528,7 +3643,8 @@ view_remember_decide() {
   read -r a || a=n
   case "$a" in
     ""|y|Y|yes|Yes) VIEW_SAVE=create ;;
-    *) browser_set VIEW_REMEMBER off
+    *) browser_set VIEW_REMEMBER off \
+         || { warn "Not saved. VIEW_REMEMBER=off couldn't be written in $LOCAL_CONFIG ($MC_REFUSAL), so the next view asks again"; return 0; }
        echo "Not saved, and not asked again (VIEW_REMEMBER=off in $LOCAL_CONFIG). To save it later, set VIEW_REMEMBER=ask"
        echo "there (or remove that line), then run metacomputer view --remember." ;;
   esac
@@ -3730,7 +3846,12 @@ do_vnc_install() { # make sure a live-view password exists in the configured sto
 }
 vnc_push() { # PASSWORD -> the VM, on ssh's stdin, within MCOMP_VNC_PUSH_WAIT seconds (a VM that holds it open can't stall a build)
   mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
-  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass; pkill -x x11vnc; /opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
+  # The server that runs has to be gone before session-init looks (one of a VM built before starts none beside it): this
+  # user's is ended, and killed when it hasn't ended after 3 s.
+  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass
+me="-u $(id -u) -x x11vnc"; pkill $me; n=0
+while pgrep $me >/dev/null && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL $me; sleep 0.1; done
+/opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
     || die "could not install the VNC password"
   ok "live view enabled on 127.0.0.1:$VNC_PORT (password: $(vnc_password_hint))"
 }

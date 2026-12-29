@@ -160,6 +160,20 @@ def offscreen_note_checks():
     check("…and the note with an invisible character in it isn't the driver's note either",
           hidden_text._driver_note(note_text) and hidden_text._driver_note(" " + note_text + "\n")
           and not hidden_text._driver_note("\u200b" + note_text) and not hidden_text._driver_note(note_text + " " * 9))
+    # A page writes its elements' descriptions: one that only starts like the driver's note is the page's own words.
+    res = fixture("firefox-full-both.json")
+    els = res["structuredContent"]["elements"]
+    seen = next(e for e in els if str(e.get("label") or "").startswith("VISIBLE-ONE"))
+    for i, desc in enumerate(("off-screen: " + LONG, note_text + " " + LONG, note_text)):
+        els.append(dict(seen, element_index=top + 1 + i, element_token=f"s00000002:{top + 1 + i}", role="push button",
+                        label="Subscribe", description=desc, value=None))
+    hidden_text.apply("get_window_state", res, {"added_elements": True})
+    items = (res["structuredContent"].get(hidden_text.FIELD) or {}).get("items") or []
+    got = {it["where"]: it["instruction_like"] for it in items if "push button" in it["where"]}
+    check("a description that only starts like the driver's note, or runs on after it, is page text: its wording is "
+          "checked like a label's; the note itself still isn't",
+          list(got) == [f"row {top + 1} (push button)", f"row {top + 2} (push button)"]
+          and all("addresses_ai" in v for v in got.values()), got or "neither row was reported")
 
 
 # --- real reads -------------------------------------------------------------------------------------------------
@@ -422,6 +436,14 @@ def limit_checks():
     s = hidden_text.apply("get_window_state", res, {"added_elements": True})
     check("a read that shows no address (a query) reports no host: it isn't taken from an earlier read",
           s and s["host"] is None, s)
+    want = {"news.example.com/r?u=https://other.example/x": "news.example.com", "news.example.com/http://other.example": "news.example.com",
+            "news.example.com:8080#https://other.example": "news.example.com", "https://news.example.com/?u=http://other.example":
+            "news.example.com", "news.example.com": "news.example.com", "view-source:https://news.example.com/": None,
+            "file:///home/u/x?u=https://news.example.com": None, "u=https://news.example.com": None}
+    got = {v: hidden_text.find_host("get_window_state", {}, {"elements": [
+        {"role": "entry", "label": "Search or enter address", "value": v}]}) for v in want}
+    check("the host reported is the page's own when its address holds another one (and none for what isn't a page's address)",
+          got == want, got)
 
 
 # --- audit round 1 (local/audits/hidden-text-2026-11-18): each check failed on 3b58d2a --------------------------

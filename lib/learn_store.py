@@ -11,7 +11,7 @@ $MCOMP_LESSONS_DIR (LESSONS_DIR in the config), else ~/.local/share/metacomputer
 
 The files are read only when they are private: a regular file (not a link) owned by this user and
 not writable by the group or others, in a folder of the user's that the group and others can't write
-either. Lessons are delivered only when lessons.json matches the last store_hash in approvals.jsonl and that
+either (when that folder is a link, the one it leads to). Lessons are delivered only when lessons.json matches the last store_hash in approvals.jsonl and that
 entry has its own lesson event (same change id and store hash), the latest for this store in the event log; so
 a lessons.json written some other way, an entry appended by hand or a record cut back isn't sent (`metacomputer
 learn reseal` accepts it, at the user's terminal). Best-effort detection, not prevention: any program running
@@ -34,6 +34,8 @@ import uuid
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hub_notes  # noqa: E402  (which characters a reader doesn't see)
+import wholeline  # noqa: E402  (a line is added whole, or not at all)
 import wirelimits  # noqa: E402  (JSON depth and size limits, shared with the hub and its clients)
 
 MAX_LESSONS = 12                    # at most this many reach the instructions
@@ -83,13 +85,20 @@ def proposals_path(env=None):
 
 
 # --- cleaning ------------------------------------------------------------------------------------
-def clean_text(s, n=MAX_LESSON_CHARS):
-    """One line of plain text: unsafe characters removed, whitespace collapsed, at most n characters."""
+def _hashed_text(s, n=MAX_LESSON_CHARS):
+    """What a store's hash covers of a text. The records of changes hold these hashes: were it to clean differently, a
+    lesson approved before would count as changed outside `learn`."""
     s = UNSAFE.sub(" ", str(s or ""))
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > n:
         s = s[:n - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
     return s
+
+
+def clean_text(s, n=MAX_LESSON_CHARS):
+    """One line of plain text: control characters and every character a reader doesn't see removed, whitespace collapsed,
+    at most n characters. Taken from the text the hash covers, so nothing past that is ever sent."""
+    return re.sub(r"\s+", " ", hub_notes.IGNORABLE_RE.sub("", _hashed_text(s, n))).strip()
 
 
 def clean_title(s, n=60):
@@ -107,7 +116,7 @@ def _check_dir(d):
     except FileNotFoundError:
         return False
     if not stat.S_ISDIR(st.st_mode):
-        raise NotPrivate(f"{d} is not a folder (or is a link)")
+        raise NotPrivate(f"{d} is not a folder")
     if st.st_uid != os.getuid():
         raise NotPrivate(f"{d} belongs to another user")
     if st.st_mode & 0o022:
@@ -115,11 +124,23 @@ def _check_dir(d):
     return True
 
 
+def _no_dead_link(d):
+    """Refuses a folder reached through a link whose target is missing (a drive that isn't connected, say): the lessons
+    in it are out of reach, which isn't the same as none."""
+    p = d
+    while p != os.path.dirname(p):
+        if os.path.islink(p) and not os.path.exists(p):
+            raise NotPrivate(f"{p} is a link, and what it leads to isn't there")
+        p = os.path.dirname(p)
+
+
 def read_private(path, max_bytes=MAX_FILE_BYTES):
     """A store file's bytes, or None when it (or its folder) doesn't exist. Raises NotPrivate when the
-    folder or the file isn't private, or the file is too large."""
+    folder or the file isn't private, or the file is too large. The folder may be a link the user made: it's the
+    folder it leads to that has to be private."""
     d = os.path.realpath(os.path.dirname(path))
     if not _check_dir(d):
+        _no_dead_link(os.path.dirname(path))
         return None
     p = os.path.join(d, os.path.basename(path))
     try:
@@ -191,8 +212,8 @@ def text_hash(text):
 
 
 def content_hash(lessons):
-    """The hash of what the store sends: each lesson's id and cleaned text, in order."""
-    return _h(json.dumps([[x.get("id"), clean_text(x.get("text"))] for x in lessons if clean_lesson(x)],
+    """The hash of what the store sends: each lesson's id and text (as stored: _hashed_text), in order."""
+    return _h(json.dumps([[x.get("id"), _hashed_text(x.get("text"))] for x in lessons if clean_lesson(x)],
                          separators=(",", ":"), ensure_ascii=True))
 
 
@@ -228,7 +249,7 @@ def state(env=None):
     match the record of changes made through `learn`, or the record's last change has no matching lesson event in
     the event log: nothing is sent until `learn reseal`); and a `warning` (older changes without an event, or a last
     change older than the event log reaches)."""
-    st = {"lessons": [], "store_hash": EMPTY_HASH, "recorded_hash": EMPTY_HASH, "entries": [], "private": None,
+    st = {"lessons": [], "stored": [], "store_hash": EMPTY_HASH, "recorded_hash": EMPTY_HASH, "entries": [], "private": None,
           "changed": None, "warning": None}
     data, problem = read_json(lessons_path(env), {"lessons": []})
     raw = data.get("lessons") if isinstance(data, dict) else None
@@ -239,7 +260,8 @@ def state(env=None):
         st["private"] = problem or lproblem
         return st
     st["lessons"] = [y for y in (clean_lesson(x) for x in raw) if y]
-    st["store_hash"] = content_hash(st["lessons"])
+    st["stored"] = [x for x in raw if clean_lesson(x)]         # the same ones as they're in the file, which is what's hashed
+    st["store_hash"] = content_hash(st["stored"])
     st["entries"] = entries
     st["recorded_hash"] = entries[-1]["store_hash"] if entries else EMPTY_HASH
     if st["store_hash"] != st["recorded_hash"]:
@@ -289,7 +311,7 @@ def append_entry(entry, env=None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
             raise NotPrivate(f"{os.path.join(d, LEDGER)} isn't a private file of this user's")
-        os.write(fd, (json.dumps(entry, ensure_ascii=True) + "\n").encode())
+        wholeline.append(fd, (json.dumps(entry, ensure_ascii=True) + "\n").encode())
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -336,7 +358,7 @@ def append_lesson_event(log_dir, rec):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             raise NotPrivate(f"{p} isn't a file of this user's")
-        os.write(fd, (json.dumps(rec, ensure_ascii=True) + "\n").encode())
+        wholeline.append(fd, (json.dumps(rec, ensure_ascii=True) + "\n").encode())
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -494,8 +516,10 @@ def status_line(s):
 
 # --- writing (lib/learn.py) ----------------------------------------------------------------------
 def ensure_dir(env=None):
-    """The store folder, made 0700 if missing; refuses one that isn't the user's or is a link."""
+    """The store folder, made 0700 if missing; refuses one that isn't the user's (a link's: the folder it leads to), or
+    a link that leads nowhere."""
     d = store_dir(env)
+    _no_dead_link(d)
     os.makedirs(d, mode=0o700, exist_ok=True)
     real = os.path.realpath(d)
     st = os.lstat(real)

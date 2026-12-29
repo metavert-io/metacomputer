@@ -15,6 +15,8 @@ import os
 import re
 import selectors
 import socket
+import stat
+import struct
 import sys
 
 USAGE = "usage: tunnel.py relay|check --sock PATH --sandbox NAME"
@@ -22,7 +24,30 @@ NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 SOCK = re.compile(r"/[A-Za-z0-9._/-]{1,200}\.sock")
 
 
+def peer_uid(c):
+    """The uid of the program at the other end of the socket, or None when it can't be told."""
+    try:
+        if sys.platform == "darwin":
+            version, uid = struct.unpack_from("II", c.getsockopt(0, 0x001, 76), 0)      # LOCAL_PEERCRED: struct xucred
+            return uid if version == 0 else None
+        return struct.unpack("iII", c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1]
+    except (OSError, struct.error):
+        return None
+
+
 def connect(sock_path):
+    """(a connection to the broker, "", "") or (None, why there's none, "" when nothing answers, and what to do about it).
+    Checked before anything is sent, as lib/brokersock.py does: the socket's folder is one that only this account can enter,
+    and the program that answers is this account's. Another account's could answer in the broker's place otherwise."""
+    d = os.path.dirname(sock_path)
+    try:
+        st = os.lstat(d)
+    except OSError:
+        return None, "", ""
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        own = stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()     # (other computers' brokers listen in it too)
+        return None, (f"{d}, the folder of the Vercel connection broker's socket, isn't one that only your account can "
+                      "enter"), f"Run `chmod 700 {d}`" if own else "Remove it"
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         c.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
@@ -34,8 +59,11 @@ def connect(sock_path):
         c.connect(sock_path)
     except OSError:
         c.close()
-        return None
-    return c
+        return None, "", ""
+    if peer_uid(c) != os.getuid():
+        c.close()
+        return None, f"the program that answers at {sock_path} isn't shown to be your account's", "Remove that socket"
+    return c, "", ""
 
 
 def request(c, req):
@@ -103,7 +131,10 @@ def main(argv):
         print("parse-only: tunnel.py: taken " + json.dumps({"flags": [], "values": ["--sock", "--sandbox"], "words": 1,
                                                             "max_words": 1}))
         sys.exit(99)        # parse only: nothing was done (never 0: a check run this way refuses)
-    c = connect(sock_path)
+    c, why, step = connect(sock_path)
+    if why:
+        print(f"metacomputer: {why}: no connection was made. {step}, then `metacomputer --vm NAME start`", file=sys.stderr)
+        return 1
     if c is None:
         print(f"metacomputer: the Vercel connection broker for the sandbox {sandbox} isn't running (it holds the token; "
               "`metacomputer --vm NAME start` starts it): no connection was made", file=sys.stderr)

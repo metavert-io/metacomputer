@@ -13,7 +13,12 @@
 // Format 1 (earlier builds): the passphrase key seals the payload directly. It still
 // opens; `rekey` converts it.
 // Saving keeps the header's key settings (a new nonce each time), so an unlocked vault's
-// key stays valid while `set`/`bind` change the file.
+// key stays valid while `set`/`bind` change the file. It also keeps what a later version
+// added to the payload (LaterFields): an unlock process goes on saving the vault after an
+// update, until it locks. So a new field needs no new format when a version that doesn't
+// know it may ignore it; one that it must heed does (such a version then refuses the file).
+// One about a secret's value says which, by its `gen`: the value may be replaced by a
+// version that leaves the field as it was.
 import CryptoKit
 import Darwin
 import Foundation
@@ -138,6 +143,7 @@ struct SessionMeta: Codable {
     var source: String? = nil       // cookies: where they came from ("chrome:Default")
     var sites: [String]? = nil      // cookies: the sites named at import
     var gen: String? = nil          // random, new when it's saved again or made to ask: standing answers are bound to it
+    var sha256: String? = nil       // of what was sealed: no other archive is this session's. nil: saved by an earlier version
 }
 
 extension SessionMeta {
@@ -157,6 +163,7 @@ struct AuditSink: Codable {
     var ca_pem: String?             // syslog: trust only this CA
     var created: String
     var start_seq: Int              // events after this one are sent
+    var state_kept: Bool? = nil     // its saved state is there, with a record's hash (loadSinkState); nil: added by an earlier version
 }
 
 struct Payload: Codable {
@@ -174,6 +181,9 @@ struct Payload: Codable {
     // or a log older than this vault): records up to it are legacy, unverified, not forgeries.
     var audit_key_since: Int? = nil
     var rules: [UnattendedRule]? = nil      // unattended rules (Approvals.swift): uses that don't ask, until they expire
+    // The rules were looked through for ones left from a secret or session that was deleted or replaced (unlockKey). The versions before
+    // this field write the vault without it: then they're looked through again.
+    var rules_checked: Bool? = nil
     var require_presence: String? = nil     // "on" | "off": the unlock's presence mode when no flag says; nil: on where Touch ID is
     var biometry_seen: String? = nil        // when an unlock first found Touch ID enrolled: presence mode then stays on by default
     var spend: [SpendEntry]? = nil          // purchases that filled a card, for the period caps (Payments.swift); pruned by age
@@ -195,7 +205,7 @@ struct Payload: Codable {
         defer { wipe(&k); wipe(&a) }
         return Payload(secrets: [:], vms: [:], session_key: Data(k).base64EncodedString(), session_key_prev: nil,
                        session_key_rotated: nil, sessions: [:], audit_sinks: nil, created: isoTime(),
-                       session_keys_old: nil, audit_key: Data(a).base64EncodedString(), audit_key_since: boundary)
+                       session_keys_old: nil, audit_key: Data(a).base64EncodedString(), audit_key_since: boundary, rules_checked: true)
     }
 
     /// Records up to this seq were written before the audit key: no MAC is expected on them.
@@ -459,7 +469,10 @@ func newVaultKey(passphrase: [UInt8], enclave: Bool) throws -> (VaultKey, String
     return (VaultKey(bytes: dk, template: h), recoveryText)
 }
 
-func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload {
+func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload { try decryptToSave(header, key, all: false).0 }
+
+/// The vault's contents and, for whoever saves them again (`all`), what a later version added to them.
+private func decryptToSave(_ header: VaultHeader, _ key: VaultKey, all: Bool) throws -> (Payload, LaterFields?) {
     guard header.sameKey(key.template) else {
         throw VaultError("the vault file changed its key settings (rekey or recover); unlock again", code: Exit.locked)
     }
@@ -475,17 +488,88 @@ func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload {
         throw VaultError("the vault's contents are damaged")
     }
     for r in p.rules ?? [] { _ = ruleEnds.end(r) }          // (what's left of a rule is counted from when it's first read)
-    return p
+    return (p, all ? try LaterFields(stored: plain, read: p) : nil)
 }
 
 func loadPayload(_ paths: Paths, _ key: VaultKey) throws -> Payload {
     try decryptPayload(try readHeader(paths), key)
 }
 
-func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
+func loadToSave(_ paths: Paths, _ key: VaultKey) throws -> (Payload, LaterFields?) {
+    try decryptToSave(try readHeader(paths), key, all: true)
+}
+
+private func encodePayload(_ p: Payload) throws -> [UInt8] {
     let enc = JSONEncoder()
     enc.outputFormatting = [.sortedKeys]
-    var plain = Array(try enc.encode(payload))
+    return Array(try enc.encode(p))
+}
+
+/// The fields in a vault that this version doesn't know, to be stored again with whatever it changes.
+struct LaterFields {
+    private let stored: Any, known: Any         // the vault's contents, whole and as this version reads them
+
+    /// nil when this version knows every field there is.
+    init?(stored plain: [UInt8], read p: Payload) throws {
+        var mine = try encodePayload(p)
+        defer { wipe(&mine) }
+        if mine == plain { return nil }
+        (stored, known) = (try JSONSerialization.jsonObject(with: Data(plain)), try JSONSerialization.jsonObject(with: Data(mine)))
+    }
+
+    /// The contents to store: these, with the later fields back in what they were in.
+    func added(to p: Payload) throws -> [UInt8] {
+        var mine = try encodePayload(p)
+        let new = try JSONSerialization.jsonObject(with: Data(mine)), whole = Self.merged(stored, known, new)
+        if Self.same(whole, new) { return mine }
+        defer { wipe(&mine) }
+        let out = Array(try JSONSerialization.data(withJSONObject: whole, options: [.sortedKeys]))
+        guard let read = try? JSONDecoder().decode(Payload.self, from: Data(out)), try encodePayload(read) == mine else {
+            throw VaultError("the vault holds something a later version added, which this one can't keep with this change: nothing was saved")
+        }
+        return out
+    }
+
+    private static func same(_ a: Any, _ b: Any) -> Bool { (a as AnyObject).isEqual(b) }
+
+    private static func secret(_ d: [String: Any]) -> Secret? {
+        (try? JSONSerialization.data(withJSONObject: d)).flatMap { try? JSONDecoder().decode(Secret.self, from: $0) }
+    }
+
+    /// A later field stays in the record it's in while that's the same one: a secret or a rule by its id, the others by when they were
+    /// made. (Both are texts: a secret that's named "id", say, isn't one.) The entries of a list are told by their id or, without one, by
+    /// what this version reads of them.
+    private static func merged(_ stored: Any, _ known: Any, _ new: Any) -> Any {
+        if let s = stored as? [String: Any], let k = known as? [String: Any], var n = new as? [String: Any] {
+            for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }
+            // One that has an id only now is the same secret when it's the same account (an early version stored no ids).
+            if k["id"] == nil, n["id"] is String {
+                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else { return new }
+            }
+            for (f, v) in s where !(v is NSNull) {
+                if let was = k[f] { n[f] = n[f].map { merged(v, was, $0) } } else { n[f] = v }
+            }
+            return n
+        }
+        if let s = stored as? [Any], let k = known as? [Any], let n = new as? [Any], s.count == k.count {
+            var left = Array(k.indices)
+            return n.map { e in
+                let id = (e as? [String: Any])?["id"]
+                guard let at = left.firstIndex(where: { i in id.map { same($0, (k[i] as? [String: Any])?["id"] ?? "") } ?? same(k[i], e) }) else { return e }
+                let i = left.remove(at: at)
+                return merged(s[i], k[i], e)
+            }
+        }
+        return new
+    }
+}
+
+func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload, keeping later: LaterFields?) throws {
+    #if MCOMP_VAULT_TESTING
+    var payload = payload
+    if testKeepsRules { payload.rules_checked = nil }       // (which that version doesn't know)
+    #endif
+    var plain = try later?.added(to: payload) ?? encodePayload(payload)
     defer { wipe(&plain) }
     var header = key.template
     header.sealed = Data(try sealGCM(key: key.bytes, plaintext: plain, aad: header.payloadAAD)).base64EncodedString()
@@ -494,14 +578,87 @@ func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
     try writeFileAtomic(paths.vault, Array(try henc.encode(header)) + [0x0A])
 }
 
-/// Read, change and write the vault under its lock.
-func updateVault(_ paths: Paths, _ key: VaultKey, _ change: (inout Payload) throws -> Void) throws {
+/// Read, change and write the vault under its lock. `then`: once it's written, still under the lock.
+func updateVault(_ paths: Paths, _ key: VaultKey, then: ((Payload) -> Void)? = nil, _ change: (inout Payload) throws -> Void) throws {
     try withFileLock(paths.lock) {
-        var p = try loadPayload(paths, key)
-        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
-        try change(&p)
-        try savePayload(paths, key, p)
+        var (p, later) = try loadToSave(paths, key)
+        settleSealed(paths, p)                                  // (what a command that was stopped left)
+        let waiting = waitingSealed(paths, p).filter(\.recorded).map(\.name)        // (what couldn't take its place)
+        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).seq)
+        do {
+            try change(&p)
+            // Its file's name is all that ties such an archive to its record: it would be lost with a record that's another one now.
+            for n in waiting where p.sessions[n] != nil && !waitingSealed(paths, p, n).contains(where: \.recorded) {
+                throw VaultError("the archive of the sealed session \(n) can't take its place yet (\(sealedPath(paths, n)) couldn't be replaced), "
+                                 + "so its record can't change: nothing was changed. See that this file and its folder can be written, then run it again")
+            }
+            testStopAfter("saving", 1)
+            try savePayload(paths, key, p, keeping: later)
+            testStopAfter("saving", 2)
+        } catch {
+            // The new vault may be in place all the same (its folder couldn't be flushed, say): what it holds now decides.
+            if let now = try? loadPayload(paths, key) { settleSealed(paths, now) }
+            throw error
+        }
+        settleSealed(paths, p)
+        then?(p)
         if made, let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
+    }
+}
+
+// MARK: - sealed sessions' files
+
+// A session's archive is a file of its own, sealed with the vault's session key, and its record is in the vault. A new archive waits
+// beside the one it replaces, under a name with its record's generation and the time it was saved (NAME.sealed.GEN-TIME), until the vault
+// is saved with that record: a full disk or a stop in between then never puts one session's contents under another's record. The record has
+// the contents' hash, too. (The seal itself doesn't name the record: an unlock of an earlier version couldn't open such an archive.) Every
+// reader and writer holds the vault's lock.
+
+func sealedPath(_ paths: Paths, _ name: String) -> String { paths.sessions + "/\(name).sealed" }
+
+func sessionAAD(_ name: String) -> [UInt8] { Array("mcomp-session|1|\(name)".utf8) }
+
+private func digits(_ time: String) -> String { time.filter { $0.isASCII && $0.isNumber } }
+
+/// The archives that wait for a session of this name (nil: any): each one's path, and whether the vault holds its record. An earlier
+/// version saves the vault without generations: the time says it then.
+private func waitingSealed(_ paths: Paths, _ p: Payload, _ name: String? = nil) -> [(name: String, path: String, recorded: Bool)] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: paths.sessions)) ?? []).compactMap { file in
+        guard let dot = file.range(of: ".sealed.", options: .backwards), matches(String(file[dot.upperBound...]), "^[0-9a-f]{16}-[0-9]+$") else { return nil }
+        let n = String(file[..<dot.lowerBound]), it = file[dot.upperBound...].split(separator: "-").map(String.init)
+        guard name == nil || n == name else { return nil }
+        let m = p.sessions[n]
+        return (n, paths.sessions + "/" + file, m.map { ($0.gen ?? it[0]) == it[0] && digits($0.saved_at) == it[1] } ?? false)
+    }
+}
+
+/// Deletes every archive of a session that the vault holds no more. Those that are still there.
+func removeSealed(_ paths: Paths, _ p: Payload, _ name: String) -> [String] {
+    ([sealedPath(paths, name)] + waitingSealed(paths, p, name).map(\.path)).filter { unlink($0) != 0 && errno != ENOENT }
+}
+
+/// The file that holds a session's archive.
+func sealedFile(_ paths: Paths, _ p: Payload, _ name: String) -> String {
+    waitingSealed(paths, p, name).first(where: \.recorded)?.path ?? sealedPath(paths, name)
+}
+
+/// An archive that waited takes its session's place when the vault holds its record, and goes when it doesn't.
+func settleSealed(_ paths: Paths, _ p: Payload) {
+    for w in waitingSealed(paths, p) {
+        let place = sealedPath(paths, w.name)
+        // (On the disk before the vault changes again: a record that's made to ask gets a new generation, and the file's name has the old one.)
+        if !w.recorded { unlink(w.path) } else if rename(w.path, place) == 0 { _ = syncFolder(of: place) }
+    }
+}
+
+extension Payload {
+    /// Inside updateVault: seals a session's archive and records it.
+    mutating func seal(_ paths: Paths, _ name: String, _ m: SessionMeta, _ archive: [UInt8]) throws {
+        guard let k = Data(base64Encoded: session_key), k.count == 32, let gen = m.gen else { throw VaultError("the vault's session key is damaged") }
+        try writeFileAtomic(sealedPath(paths, name) + ".\(gen)-\(digits(m.saved_at))",
+                            try sealGCM(key: Array(k), plaintext: archive, aad: sessionAAD(name)))
+        sessions[name] = m
+        sessions[name]?.sha256 = sha256Hex(archive)
     }
 }
 

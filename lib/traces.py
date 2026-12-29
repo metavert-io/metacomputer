@@ -531,7 +531,10 @@ def cmd(argv):
         code = Exporter(load(run_dir, a.name), url=a.url).run(a.name)
         if a.out:
             out = os.path.abspath(os.path.expanduser(a.out))
-            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            try:            # its owner's alone, like the trace: it holds what was typed
+                fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                raise Refused(f"{out} is already there; give --out another name, or delete that file first")
             with os.fdopen(fd, "w") as f:
                 f.write(code)
             print(out)

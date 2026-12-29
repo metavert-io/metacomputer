@@ -4,13 +4,16 @@ repository with three releases, a checkout of it with a stand-in install.sh and 
 says what's new and changes nothing; `update` moves main forward to the latest release (or a detached checkout to
 it) and runs install.sh; local changes, another branch and going back are refused. The after-install step: the hub
 and the watcher on older code are stopped (and the watcher started), a VM on an earlier gateway is restarted only
-when allowed, a vault is asked to be bound again when the gateway changed, a VM built from other guest files gets a
-rebuild note, and what's installed is recorded. status's update line comes from a daily check, which asks the same
-from any folder (its repositories are on this Mac's loopback)."""
+when allowed, a vault is asked to be bound again when what it pins changed (the gateway, or the program that connects to
+a computer elsewhere), a VM built from other guest files gets a rebuild note, and what's installed is recorded.
+status's update line comes from a daily check, which asks the same from any folder (its repositories are on this Mac's
+loopback)."""
 import concurrent.futures
 import json
 import os
+import pty
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -51,11 +54,18 @@ def write(path, text, mode=None):
 STUB_CLI = r'''#!/bin/bash
 echo "$*" >> "$STUB_LOG"
 vm=main; [ "$1" = --vm ] && { vm="$2"; shift 2; }
+# In an agent session that holds another computer (STUB_SESSION: what it's told), what acts and names none is refused.
+case "$1" in hub|stop|start|secrets) [ -z "${STUB_SESSION:-}" ] || [ "$vm" != main ] || [ -n "${MCOMP_EXPECT_VM:-}" ] \
+  || { printf '%s\n' "$STUB_SESSION" >&2; exit 1; } ;; esac
 case "$1" in
   _runinfo) cat "$STUB_RUNINFO/$vm.json" ;;
-  hub) [ "$2 $3" = "stop --if-idle" ] && [ -n "${STUB_HUB_CLIENTS:-}" ] && { echo "hub not stopped: 1 client(s) connected"; exit 3; } ;;
-  stop|start|events) [ -z "${STUB_FAIL_STOP:-}" ] || [ "$1" != stop ] || { echo "the VM is in use by another controller"; exit 1; }
-     [ "$1" = events ] || echo "expect=${MCOMP_EXPECT_VM:-}:${MCOMP_EXPECT_CONFIG_SHA:-}" >> "$STUB_LOG" ;;
+  hub) [ "$2 $3" = "stop --if-idle" ] && [ -n "${STUB_HUB_CLIENTS:-}" ] && { echo "hub not stopped: 1 client(s) connected"; exit 3; }
+     [ -z "${STUB_FAIL_HUB:-}" ] || { printf '%s\n' "$STUB_FAIL_HUB" >&2; exit 1; }
+     echo "expect=${MCOMP_EXPECT_VM:-}:${MCOMP_EXPECT_CONFIG_SHA:-}" >> "$STUB_LOG" ;;
+  events) [ -z "${STUB_FAIL_WATCHER:-}" ] || [ "$3" != stop ] || { printf '%s\n' "$STUB_FAIL_WATCHER" >&2; exit 1; }
+     [ "$3" != start ] || echo "  ✓ event watcher running" ;;
+  stop|start) [ -z "${STUB_FAIL_STOP:-}" ] || [ "$1" != stop ] || { printf '%s\n' "$STUB_FAIL_STOP" >&2; exit 1; }
+     echo "expect=${MCOMP_EXPECT_VM:-}:${MCOMP_EXPECT_CONFIG_SHA:-}" >> "$STUB_LOG" ;;
 esac
 exit 0
 '''
@@ -85,6 +95,9 @@ for i, v in enumerate(["0.1.0", "0.2.0", "0.3.0"]):
         write(os.path.join(origin, "bin", "metacomputer"), STUB_CLI, 0o755)
         write(os.path.join(origin, "install.sh"), STUB_INSTALL, 0o755)
         write(os.path.join(origin, "guests", "ubuntu", "provision", "provision.sh"), "echo guest\n")
+    # What connects to a computer elsewhere (a provider's tunnel): one that every release changes, one that none does.
+    write(os.path.join(origin, "providers", "one", "tunnel.py"), f"# connects, as {v} does\n", 0o755)
+    write(os.path.join(origin, "providers", "two", "tunnel.py"), "# connects\n", 0o755)
     write(os.path.join(origin, "CHANGELOG.md"), changelog(["0.1.0", "0.2.0", "0.3.0"][:i + 1]))
     git("add", "-A", cwd=origin)
     git("commit", "-qm", f"release {v}", cwd=origin)
@@ -254,11 +267,12 @@ print("RESULT " + json.dumps(res))
 '''
 
 
-def after(co, restart="no"):
+def after(co, restart="no", **env):
     if os.path.exists(LOG):
         os.remove(LOG)
     r = subprocess.run([sys.executable, "-c", DRIVER, co, restart], capture_output=True, text=True, timeout=120,
-                       env=dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO), stdin=subprocess.DEVNULL, start_new_session=True)
+                       env=dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO, **env), stdin=subprocess.DEVNULL,
+                       start_new_session=True)
     calls = open(LOG).read().splitlines() if os.path.exists(LOG) else []
     res = json.loads(r.stdout.split("RESULT ", 1)[1]) if "RESULT " in r.stdout else {}
     return r.stdout + r.stderr, calls, res
@@ -328,6 +342,39 @@ check("restarts allowed (update --restart): the VM is stopped and started", "sto
       and any("restarted on the new gateway" in t for t in res.get("done", [])), (calls, res))
 check("…pinned to the VM and settings file it inspected (stop and start refuse any other: expect_guard)",
       calls.count("expect=main:cfgmain") == 2, calls)
+
+
+def answered(typed, **env):
+    """The after-install step at a terminal of its own, each of its questions answered with what's typed. -> its calls, its output"""
+    if os.path.exists(LOG):
+        os.remove(LOG)
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve(sys.executable, [sys.executable, "-c", DRIVER.replace("update.tty = lambda: None\n", ""), co, "ask"],
+                  dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO, **env))
+    out, asked, end = b"", 0, time.time() + 120
+    while time.time() < end and select.select([fd], [], [], max(0, end - time.time()))[0]:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+        if out.count(b"[Y/n] ") > asked:
+            asked += 1
+            os.write(fd, typed)
+    os.close(fd)                    # (a step that's still there goes with its terminal)
+    os.waitpid(pid, 0)
+    return (open(LOG).read().splitlines() if os.path.exists(LOG) else []), out.decode(errors="replace")
+
+
+for typed, said, yes in ((b"\n", "Return alone is their yes", True), (b"\x04", "the end of the input (Ctrl-D) is a no: the VM isn't "
+                                                                                "restarted, the vault isn't bound", False)):
+    old_stamp()
+    calls, out = answered(typed)
+    check("its questions at a terminal: " + said, ("stop" in calls, "start" in calls, "secrets bind" in calls) == (yes,) * 3
+          and out.count("[Y/n]") == 2, (calls, out))
 os.environ["STUB_HUB_CLIENTS"] = '[{"kind": "session"}]'
 out, calls, res = (None, None, None)
 os.remove(LOG) if os.path.exists(LOG) else None
@@ -352,6 +399,44 @@ check("`hub stop --if-idle`: idle = no client, no call pending or left running, 
       and mcp_hub.idle_reason(dict(idle, idle_s=1)) == "it was used moments ago", idle)
 check("…and a report it can't read is never taken for idle", all(mcp_hub.idle_reason(x) for x in
       (None, {}, {"clients": None}, dict(idle, driver=None), dict(idle, idle_s="40"), dict(idle, recordings=None))))
+# Run by an agent whose session is on another computer: there a command that acts and names none is refused (in
+# lib/sessionvm.py's own words here), so what's done for the main VM names it.
+import sessionvm  # noqa: E402
+REFUSAL = sessionvm.refusal([{"kind": "mcp", "selected": False, "computer": {
+    "vm": "work", "ssh_port": "2402", "run_dir": "/r", "lab": LAB, "config": "", "kind": "vm"}}],
+    {"vm": "main"}, "hub", "main", "config/local.env", "Claude Code")
+runinfo("main", state="running", vault_exists=True, netgw_bin=NETGW, config_sha="cfgmain",
+        gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
+        gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": long_ago, "command": "x", "code": "older"},
+        watcher={"pid": 3, "started": long_ago, "command": "python3 events.py watch"})
+old_stamp()
+calls, out = answered(b"\n", STUB_SESSION=REFUSAL)
+check("from an agent session on another computer, the main VM's vault is bound again when its question is answered yes",
+      "secrets bind" in calls and "main: secrets bind done" in out, (calls, out))
+old_stamp()
+out, calls, res = after(co, "no", STUB_SESSION=REFUSAL)
+check("…and its idle hub on older code is stopped: both name the VM they're for",
+      any(t.startswith("main: hub stopped") for t in res.get("done", [])) and "expect=main:cfgmain" in calls
+      and "Nothing was done" not in out, (calls, res))
+# What a step that fails says, in one line of the report.
+LONG = "the hub can't be reached: " + "one more word of it, " * 40
+for how, said, shown in (
+        ("a refusal's first line, whole, without the list under it", REFUSAL,
+         REFUSAL.splitlines()[0][len("metacomputer: "):].rstrip(".")),
+        ("what the command said in its own name, not what it told of itself before", "metacomputer: VM main (config/local.env)\n"
+         "  ! a warning\nmetacomputer handoff: a handoff is being opened; not going ahead\n  ! another",
+         "a handoff is being opened; not going ahead"),
+        ("anything else's first line", "zsh: the first line\nand a second", "zsh: the first line")):
+    out, calls, res = after(co, "no", STUB_FAIL_HUB=said)
+    check(f"a hub that isn't stopped: {how}, and what to run later",
+          f"main: hub not stopped: {shown}; later: metacomputer hub stop" in res.get("todo", []), res)
+out, calls, res = after(co, "no", STUB_FAIL_HUB="metacomputer: " + LONG)
+told = "".join(t for t in res.get("todo", []) if "hub not stopped" in t)
+check("…one that's too long for a line is cut at its end, never at its start", len(told) < 400 and " …; later: " in told
+      and LONG.startswith(told[len("main: hub not stopped: "):].split(" …; later: ")[0]), told)
+out, calls, res = after(co, "no", STUB_FAIL_WATCHER="metacomputer: the watcher can't be stopped")
+check("an event watcher that isn't stopped: what its stop said, not what the start after it did",
+      "main: event watcher not restarted: the watcher can't be stopped" in res.get("todo", []), res)
 runinfo("main", state="running", vms=["b"], vault_exists=True, netgw_bin=NETGW,
         gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
         gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": time.time(), "command": "x", "code": CODE})
@@ -386,11 +471,66 @@ write(stamp, json.dumps({"version": "v0.1.0", "tag": "v0.1.0", "commit": tags["0
                          "gateway": {"program": NETGW, "sha": GW_SHA}}))
 out, calls, res = after(co, "no")
 check("another checkout's record says nothing about this one: no 'Updated from' it", "Updated:" not in out, out)
+
+# A computer elsewhere: its vault's binding pins the program that connects to it, and no gateway.
+ONE, TWO = (os.path.join(co, "providers", x, "tunnel.py") for x in ("one", "two"))
+THEIRS = os.path.join(TD, "bin", "connect")
+write(THEIRS, "# a provider's own command\n", 0o755)
+ELSEWHERE = {"far": ONE, "same": TWO, "theirs": THEIRS, "plain": None}
+runinfo("main", vms=sorted(ELSEWHERE), vault_exists=True)
+for name, program in ELSEWHERE.items():
+    runinfo(name, vault_exists=True, elsewhere=True, tunnel=program, build={"guest": "g1", "version": "v0.1.0"})
+CONNECTS = "the program that connects to it"
+
+
+def installed(commit, gateway=GW_SHA, **more):
+    """The record of an install at commit, whose gateway was the one with that digest."""
+    write(stamp, json.dumps(dict({"version": "v0.1.0", "tag": "v0.1.0", "commit": commit, "checkout": co,
+                                  "gateway": {"program": NETGW, "sha": gateway}}, **more)))
+
+
+def to_bind(res):
+    """{computer: what it says} for each one whose vault is to be bound again."""
+    return {t.split(":", 1)[0]: t for t in res.get("todo", []) if "secrets bind" in t}
+
+
+installed(tags["0.1.0"])
+out, calls, res = after(co, "no")
+told = to_bind(res)
+check("the program that connects to a computer elsewhere changed with an update: its vault is to be bound again, by a "
+      "command with its name", list(told) == ["far"] and "`metacomputer --vm far secrets bind`" in told["far"]
+      and f"the vault pins {CONNECTS}, which changed" in told["far"], res)
+check("…and nothing is said of one whose program is the same, isn't this checkout's, or that's reached with none",
+      not {"same", "theirs", "plain"} & (set(told) | set(res.get("bind_pending", ["same"]))), res)
+installed(tags["0.1.0"], gateway="old")
+out, calls, res = after(co, "no")
+told = to_bind(res)
+check("the gateway changed too: that's said of the VM on this Mac, and of no computer elsewhere", sorted(told) == ["far", "main"]
+      and "the vault pins the gateway program, which changed" in told["main"] and CONNECTS in told["far"], res)
+out, calls, res = after(co, "no")
+check("…both stay on the next run, each in its own words", sorted(to_bind(res)) == ["far", "main"]
+      and CONNECTS in to_bind(res)["far"] and "the gateway program" in to_bind(res)["main"], res)
+calls, out = answered(b"\n")
+check("…and at a terminal, answered yes, each is bound by its name and no longer waits", "secrets bind" in calls
+      and "--vm far secrets bind" in calls and f"far: the secrets vault pins {CONNECTS}, which changed. Run" in out
+      and "far: secrets bind done" in out and to_bind(after(co, "no")[2]) == {}, (calls, out))
+installed(tags["0.3.0"], bind_pending={"main": time.time(), "same": time.time(), "plain": time.time()})
+out, calls, res = after(co, "no")
+check("what an earlier version left to do for a computer elsewhere because the gateway changed isn't repeated",
+      list(to_bind(res)) == ["main"] and res.get("bind_pending") == ["main"], res)
+for commit, what in (("0" * 40, "a commit this checkout doesn't have"), (None, "no commit"), ("--output=x", "something else")):
+    installed(commit)
+    out, calls, res = after(co, "no")
+    check(f"a record of {what} doesn't say what the last install had: nothing is claimed of the program, and the rest goes on",
+          to_bind(res) == {} and json.load(open(stamp))["commit"] == tags["0.3.0"], (res, out))
 out, calls, res = (lambda: (None, None, None))()
 runinfo("main", state="running", vms=[], vault_exists=False, netgw_bin=NETGW,
         gateway={"pid": 1, "started": long_ago, "command": "/old/cua-netgw -config /x/gw.json"}, gateway_started={})
 r = subprocess.run([sys.executable, "-c", DRIVER, co, "yes"], capture_output=True, text=True, timeout=120,
-                   env=dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO, STUB_FAIL_STOP="1"), stdin=subprocess.DEVNULL)
+                   env=dict(GENV, STUB_LOG=LOG, STUB_RUNINFO=RUNINFO, STUB_FAIL_STOP=(
+                       "metacomputer: VM main (config/local.env)\nThe virtual computer is in use by:\n  Claude Code (pid 7)\n"
+                       "metacomputer: another session is using the virtual computer (metacomputer who)")),
+                   stdin=subprocess.DEVNULL)
 res = json.loads(r.stdout.split("RESULT ", 1)[1])
 import fcntl  # noqa: E402
 lk = os.open(os.path.join(fresh_lock_co := fresh("0.1.0"), ".git", "metacomputer-update.lock"), os.O_RDWR | os.O_CREAT)
@@ -399,8 +539,9 @@ rc2, out2, calls2 = upd(fresh_lock_co, "update")
 os.close(lk)
 check("two updates of one checkout at once: the second is refused (nothing moved)", rc2 == 3 and "another update" in out2
       and git("rev-parse", "HEAD", cwd=fresh_lock_co) == tags["0.1.0"], out2)
-check("a VM another session is using (stop refuses): not restarted, and that's reported, with what to run later",
-      any("not restarted" in t and "stop && metacomputer start" in t for t in res.get("todo", [])), res)
+check("a VM another session is using (stop refuses): not restarted, and that's reported, with why and what to run later",
+      "main: VM not restarted (another session is using the virtual computer (metacomputer who)); later: metacomputer stop && "
+      "metacomputer start" in res.get("todo", []), res)
 
 # When a running program started (to tell whether it runs older code), for people whose Mac writes dates another way.
 wco = fresh("0.3.0")

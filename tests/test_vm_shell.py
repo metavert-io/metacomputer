@@ -445,10 +445,25 @@ def run_checks(td):
           and j.get("stdout") == "data" and j.get("stdout_bytes") == 4
           and j.get("stdout_sha256") == hashlib.sha256(b"data").hexdigest() and j.get("stdout_truncated") is False
           and isinstance(j.get("duration_s"), float), j)
+    key = "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD"        # (made up)
+    r = sh(td, "--json", "-c", f'echo "the key: {key}"; echo fine >&2')
+    j = js(r)
+    raw = f"the key: {key}\n".encode()
+    check("--json: the SHA-256 of a stream with something hidden in it is left out, the other stream's stays",
+          j.get("secrets_hidden") == 1 and key not in r.stdout and "stdout_sha256" not in j
+          and hashlib.sha256(raw).hexdigest() not in r.stdout and j.get("stdout_bytes") == len(raw)
+          and j.get("stderr_sha256") == hashlib.sha256(b"fine\n").hexdigest(), j)
     r = sh(td, "--json", "--max-output", "1024", "-c", "head -c 5000 /dev/zero | tr '\\0' a")
     j = js(r)
     check("--max-output caps a stream and says so", j.get("stdout_truncated") and j.get("stdout_bytes") == 5000
           and "left out here" in j.get("stdout", "") and j.get("exit") == 0, {k: j.get(k) for k in ("stdout_bytes", "exit")})
+    fill = "head -c 3000 /dev/zero | tr '\\0' '\\n'"
+    for where, script in (("its left-out middle", f"{fill}; echo {key}; {fill}"),
+                          ("the piece at the cut", f"head -c 1000 /dev/zero | tr '\\0' '\\n'; echo {key}; {fill}")):
+        r = sh(td, "--json", "--max-output", "1024", "-c", script)
+        j = js(r)
+        check(f"--json: a truncated stream has no SHA-256 (a secret in {where} isn't told of)", j.get("stdout_truncated")
+              and j.get("exit") == 0 and key not in r.stdout and "stdout_sha256" not in j and "stderr_sha256" in j, j)
     r = sh(td, "-c", "head -c 5000 /dev/zero | tr '\\0' a", "--max-output", "1024")
     check("plain output notes the cap on stderr", "stdout was 5,000 bytes" in r.stderr, r.stderr)
 
@@ -487,8 +502,8 @@ def run_checks(td):
     t = time.monotonic()
     r = sh(td, "--json", "-c", "head -c 30000000 /dev/zero; echo done >&2")
     j, el = js(r), time.monotonic() - t
-    check("30 MB of output: counted and hashed in full, only 64 KB kept, nothing written to disk",
-          j.get("stdout_bytes") == 30000000 and j.get("stdout_sha256") == hashlib.sha256(b"\0" * 30000000).hexdigest()
+    check("30 MB of output: counted in full, only 64 KB kept, nothing written to disk",
+          j.get("stdout_bytes") == 30000000
           and j.get("stdout_truncated") and len(j.get("stdout", "")) < 70000 and j.get("stderr") == "done\n", el)
     r = sh(td, "-c", 'd=$(dirname "$0"); rm -f "$d/stdout" "$d/stderr"; ln -s /dev/zero "$d/stdout"; '
                      'mkfifo "$d/stderr"; echo swapped', timeout=30)
@@ -539,6 +554,9 @@ def run_checks(td):
     check("usage error: exit 2", r.returncode == 2 and "usage:" in r.stderr)
     r = sh(td, "--json", "--frob")
     check("usage error in JSON", js(r).get("status") == "usage" and js(r).get("exit") == 2)
+    r = sh(td, "--frob", "-c", "true", "--", "--json")
+    check("...in words when --json is only the script's own (after --)", r.returncode == 2 and "usage:" in r.stderr
+          and not r.stdout, (r.returncode, r.stdout[:200], r.stderr[:200]))
 
 
 def hostile_checks(td):
@@ -1161,11 +1179,8 @@ def full(self):
     log_close(self)
     raise OSError("disk full")
 vm_shell.Log.close = full
-try:
-    run()
-    out["a log that fails"] = "no error"
-except OSError:
-    out["a log that fails"] = back()
+res, code = run()
+out["a log that fails"] = [code, res.get("kind"), back()]
 print(json.dumps(out))
 '''
 
@@ -1222,7 +1237,7 @@ def handler_checks(td):
     check("...and one that comes later reaches the caller's handler", d.get("a later signal") == ["TERM"], d)
     check("one that comes while the result is logged doesn't cut that short; the caller is told", d.get(
         "while it was logged") == [0, "exited", [int(signal.SIGTERM)], [], True], d)
-    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") is True, d)
+    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") == [255, "log", True], d)
     ran = os.path.join(td, "ran-stopped")
     for name, sig in SIGNALS:
         for when, says, never in (("while the output is checked", "had already ended", "wasn't run"),
@@ -1268,6 +1283,47 @@ def handler_checks(td):
         got[name] = ended(p, 20)
         p.stdout.close()
     check("stopped while it prints into a pipe nobody reads: it ends, and waits for no reader", set(got.values()) == {130}, got)
+
+
+NO_ROOM = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell, wholeline
+real, full = wholeline.append, []
+def append(fd, data):               # the disk has no room for the run's record of this type, nor for any after it
+    if full or f'"type":"{sys.argv[2]}"'.encode() in data:
+        full.append(1)
+        raise OSError(28, "No space left on device")
+    real(fd, data)
+wholeline.append = append
+sys.exit(vm_shell.main(sys.argv[3:]))
+'''
+
+
+def full_disk_checks(td):
+    """A disk with no room for the log of a run: what the command says, whether the script ran, and what the log is."""
+    logs, key = os.path.join(td, "full-actions"), os.path.join(td, "keys", "action-log")
+
+    def run(kind, **env):
+        ran, had = os.path.join(td, f"ran-without-{kind}"), actionlog.files(logs)
+        r = subprocess.run([sys.executable, "-c", NO_ROOM, os.path.join(LAB, "lib"), kind,
+                            *cmd(td, ["--json", "-c", f"touch {ran}; echo out"])[2:]], capture_output=True, text=True,
+                           timeout=60, env=env_for(td, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, **env))
+        path = [x for x in actionlog.files(logs) if x not in had][0]
+        d, v = js(r), actionlog.verify_file(path, logs, key + ".pub") if kind != "start" else {"ok": True, "final": False}
+        return (r.returncode, d.get("status"), d.get("kind"), d.get("stdout"), os.path.exists(ran), v["ok"], v["final"]), (
+            d.get("message") or "") + r.stderr[-300:]
+    got = {k: run(k) for k in ("start", "call", "checkpoint")}
+    check("no room for the log's start, for the run's call or for its signature: refused (125), saying so, and nothing runs",
+          all(x[:2] == (125, "refused") and not x[4] and "not running unlogged" in said for x, said in got.values()), got)
+    check("...and the log that's left reads as one that was cut short, not as changed", all(
+        x[5:] == (True, False) for x, _ in got.values()), got)
+    got = {k: run(k) for k in ("result", "end")}
+    check("no room for the run's result or for the log's end: exit 255 and says the run is unlogged; the output is still "
+          "shown", all(x == (255, "error", "log", "out\n", True, True, False) and "unlogged" in said for x, said in got.values()), got)
+    got = run("refused", MCOMP_VM_SHELL="off")
+    check("a refusal with no room for its record is still the refusal", got[0][:2] == (125, "refused") and "VM_SHELL=off" in got[1]
+          and not got[0][4], got)
 
 
 def signer_checks(td):
@@ -1425,6 +1481,7 @@ def main():
         lifecycle_checks(td)
         signal_checks(td)
         handler_checks(td)
+        full_disk_checks(td)
         signer_checks(td)
         refresh_checks(td)
         relay_owner_checks(td)

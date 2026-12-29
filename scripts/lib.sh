@@ -17,7 +17,9 @@ for mc_k in OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM OCI_
 # environment, where it would skip the script's handoff check.
 unset MC_SCRIPT_HELD
 
-LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The checkout's real folder (-P), as bin/metacomputer has it: a VM's gateway and its sockets are found by this path, so a
+# script run through a link to the checkout must have the same one.
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # The providers, as their manifests describe them (generated: scripts/gen-providers.py): data and lookups only.
 . "$LAB_ROOT/lib/cloud/providers.sh" || { echo "metacomputer: couldn't read lib/cloud/providers.sh: this checkout is incomplete" >&2; exit 1; }
 # The guest operating systems, as their manifests describe them (generated: scripts/gen-guests.py): data and a lookup.
@@ -27,7 +29,8 @@ LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # config/defaults.env, then ONE settings file, never two layered:
 #   --vm NAME (bin/metacomputer) or MCOMP_VM=NAME   config/vms/NAME.env; config/local.env when that names NAME;
 #                                                   the defaults alone for the default name with no local.env
-#   MCOMP_CONFIG=FILE                               that file (as before); with a name too, both must be the same file
+#   MCOMP_CONFIG=FILE                               that file (as before); with a name too, both must be the same file.
+#                                                   One in config/ is this checkout's own, however it's spelled
 #   neither, and config/default-vm                  the VM it names, exactly as --vm NAME (the default computer:
 #                                                   `metacomputer default`); MCOMP_NO_DEFAULT_VM=1 leaves it out
 #   neither                                         config/local.env (this checkout's main VM), else the defaults
@@ -104,6 +107,83 @@ mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file i
   local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
 }
+# FILE KEY VALUE: KEY=VALUE as a settings file's last line, in place of any KEY it sets, every other line and its mode kept
+# (a file that isn't there yet is made). Written whole beside it, read back, then renamed over it: a disk that fills up or
+# a stop halfway leaves the file as it was. Two of these at once take turns (a lock on its folder). Status 1 with the
+# reason in MC_REFUSAL: not written.
+settings_set() {
+  MC_REFUSAL="$("$PY" -I -c '
+import errno, fcntl, os, re, signal, stat, sys, tempfile, time
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, signal.SIG_IGN)          # from here to the end: about a hundredth of a second
+path, key, value = os.path.realpath(sys.argv[1]), os.fsencode(sys.argv[2]), os.fsencode(sys.argv[3])
+tmp = None
+try:
+    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    end = time.monotonic() + 10
+    while True:
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EACCES):
+                break                         # a disk without locks
+            if time.monotonic() > end:
+                sys.exit("another command is writing it")
+            time.sleep(0.05)
+    try:
+        with open(path, "rb") as f:
+            old, mode = f.read(), stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+    except FileNotFoundError:
+        old, mode = b"# This Mac\x27s settings for metacomputer (see config/local.env.example)\n", 0o600
+    new = re.sub(rb"(?m)^[ \t]*(?:export[ \t]+)?" + re.escape(key) + rb"=[^\n]*(?:\n|\Z)", b"", old)
+    new += (b"\n" if new and not new.endswith(b"\n") else b"") + key + b"=" + value + b"\n"
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "wb") as f:
+        f.write(new)
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
+    with open(tmp, "rb") as f:
+        if f.read() != new:
+            sys.exit("what was written did not read back the same")
+    os.replace(tmp, path)
+    tmp = None
+except OSError as e:
+    sys.exit(e.strerror or "the disk gave an error")
+finally:
+    if tmp:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+' "$1" "$2" "$3" 2>&1)" && return 0
+  MC_REFUSAL="${MC_REFUSAL:-it stopped halfway}"
+  return 1
+}
+# FILE (what MCOMP_CONFIG names) -> MC_GIVEN: this checkout's own name for it when it's in its config/, however the way
+# there is spelled (a folder in another case, which most Mac disks take for the same one, or through a link), and a
+# settings file's by the name it has there (config/vms/demo.ENV is demo.env on such a disk), so that a VM's settings file
+# is never taken for a second one beside it. Any other file, as it was given. (lib/labconfig.py _given_config does the
+# same, step for step.)
+mc_given_config() {
+  local p="$1" rest="" d e
+  MC_GIVEN="$1"
+  case "$p" in ''|*/*) ;; *) p="./$p" ;; esac
+  while [ "${p%/*}" != "$p" ]; do
+    rest="/${p##*/}$rest"; p="${p%/*}"
+    for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do
+      [ "${p:-/}" -ef "$d" ] || continue
+      MC_GIVEN="$d$rest"
+      case "$rest" in /*/*) return 0 ;; esac         # in a folder under it
+      for e in "$d"/* "$d"/.*; do [ "$e" != "$MC_GIVEN" ] || return 0; done
+      # Nothing there has exactly that name (a link would, one of its own): the settings file it is, when it's one.
+      set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env
+      for e in "$@"; do [ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }; done
+      return 0
+    done
+  done
+}
 mc_tilde() { case "$1" in "$MC_SYS_HOME"/*) printf '~/%s' "${1#"$MC_SYS_HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
 mc_file_vm_name() { # FILE -> the VM_NAME it ends with, after the defaults (sourced in a subshell)
   ( . "$LAB_ROOT/config/defaults.env"; . "$1" >/dev/null 2>&1; printf '%s' "$VM_NAME" ) 2>/dev/null
@@ -124,6 +204,16 @@ mc_main_identity() { # the main VM's VM_NAME BASELINE_NAME SSH_DIR SSH_PORT VNC_
 }
 mc_vm_files() { # the VM names config/vms/ has settings for, one per line
   local f; for f in "$MC_VMS_DIR"/*.env; do [ -f "$f" ] && basename "$f" .env; done; return 0
+}
+# Whether config/vms/ has, or may have, settings that mc_vm_files passes over: it's there and can't be both listed and
+# searched, or a settings file in it is a link that leads nowhere (a drive that isn't connected). What goes by every VM's
+# folders says so (UNREADABLE) and refuses.
+mc_vm_files_hidden() {
+  local f
+  [ -e "$MC_VMS_DIR" ] || [ -L "$MC_VMS_DIR" ] || return 1
+  if [ ! -d "$MC_VMS_DIR" ] || [ ! -r "$MC_VMS_DIR" ] || [ ! -x "$MC_VMS_DIR" ]; then return 0; fi
+  for f in "$MC_VMS_DIR"/*.env; do if [ -L "$f" ] && [ ! -e "$f" ]; then return 0; fi; done
+  return 1
 }
 # FILE: source a settings file here, strictly: the one way every settings file is read (the settings loaded for a
 # command, `vm list`'s rows, the identities of the other VMs). It must be a readable file that parses (bash -n), and
@@ -238,14 +328,16 @@ mc_place_records() {
 }
 # Every VM this checkout knows, as identity records (mc_identity_records), for lib/safedelete.py: what no recursive
 # delete may be or hold. The main VM's (config/local.env or the defaults, with the account's shared vault and spools),
-# every config/vms/ VM's (their fixed folders; an unreadable file is UNREADABLE, and nothing is deleted), the
+# every config/vms/ VM's (their fixed folders; an unreadable file, or folder, is UNREADABLE, and nothing is deleted), the
 # MCOMP_CONFIG file's when it's another one, and the vault folder and spool the environment names.
 mc_all_identity_records() {
   local n f vms_real
   mc_identity_records "the main VM ($([ -f "$MC_MAIN_CONFIG" ] && echo config/local.env || echo the defaults))" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for n in $(mc_vm_files); do mc_identity_records "config/vms/$n.env" vm "$n"; done
   if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then
-    f="$(mc_realpath "$MCOMP_CONFIG")"; vms_real="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)"
+    mc_given_config "$MCOMP_CONFIG"
+    f="$(mc_realpath "$MC_GIVEN")"; vms_real="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)"
     case "$f" in
       "$(mc_realpath "$MC_MAIN_CONFIG")") ;;
       "${vms_real:-/nonexistent/none}"/*.env) ;;
@@ -301,6 +393,7 @@ mc_identity_input() {
     mc_shared_records self "${VAULT_DIR:-}" "${EVENTS_SPOOL:-}"
   fi
   [ "$1" = "$VM_NAME" ] || mc_identity_records "$2" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for k in $(mc_vm_files); do [ "$k" = "$VM_NAME" ] || mc_identity_records "config/vms/$k.env" vm "$k"; done
   mc_place_records
 }
@@ -350,6 +443,7 @@ mc_load_settings() {
     MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
     return 1
   fi
+  [ -z "$cfg" ] || { mc_given_config "$cfg"; cfg="$MC_GIVEN"; }
   if [ -n "$name" ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="'$name' isn't a VM name (letters, digits, '.', '-' and '_')"; return 1; }
     [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
@@ -599,7 +693,8 @@ if [ "$MC_FROM_OS" = 1 ] && [ "$MC_OS_HOW" = only ] && [ "${MC_SETTINGS_KIND:-}"
 # Everything this command starts (scripts, the hub, the Python helpers, metacomputer itself) gets the same settings:
 # a VM chosen by name (or as the default computer) is passed on as its settings file; the main VM, chosen because
 # no VM was named and there's no default computer, as MCOMP_NO_DEFAULT_VM, so a config/default-vm written meanwhile
-# can't send what it starts to another VM.
+# can't send what it starts to another VM. A file MCOMP_CONFIG names goes on by the name it was loaded by.
+[ -z "${MCOMP_CONFIG:-}" ] || { mc_given_config "$MCOMP_CONFIG"; export MCOMP_CONFIG="$MC_GIVEN"; }
 if [ -n "$mc_sel_name" ]; then
   if [ "$LOCAL_CONFIG" = "$MC_MAIN_CONFIG" ] && [ ! -f "$MC_MAIN_CONFIG" ]; then
     export MCOMP_VM="$VM_NAME"; unset MCOMP_CONFIG
@@ -933,7 +1028,8 @@ vm_wait_stopped() {
 # NAME STATE WHAT [DONE]: die because NAME, in STATE (vm_settled_status's word), isn't known to be stopped. WHAT says what
 # was about to happen ("replacing it with the baseline"), DONE what had been done (by default: nothing).
 vm_state_die() {
-  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how="$LUME stop $1" pid
+  local n="$1" st="$2" so_far="${4:-Nothing was changed}" how pid
+  mc_sa "$n"; how="$LUME stop $n${MC_SA[*]:+ ${MC_SA[*]}}"
   case "$st" in
     running)
       # What stops it: this VM's own command, and its run process when the runner can't; a copy of it runs only by hand.

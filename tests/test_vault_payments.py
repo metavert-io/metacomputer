@@ -263,7 +263,9 @@ if (a[0] === "spend-request" && a[1] === "get") {
     credential: { type: "pan", number: __NUMBER__, expiry_month: "11", expiry_year: "2030", cvv: "731", name: __HOLDER__ },
     billing_address: { postal_code: __ZIP__ } } }));
   fs.closeSync(fd);
-  const data = { status: "consumed", credential_output_file: out, business_name: "Stand-in Store", currency: "USD", approval_limit: 2500 };
+  // (the file by the folder's physical path, or whatever file "names-file" says)
+  const named = has("names-physical") ? path.join(process.cwd(), "card.json") : has("names-file") ? val("names-file") : out;
+  const data = { status: "consumed", credential_output_file: named, business_name: "Stand-in Store", currency: "USD", approval_limit: 2500 };
   if (!has("no-business-url")) data.business_url = val("business-url");
   say({ ok: true, v: 1, data });
 }
@@ -500,9 +502,157 @@ def offline_checks(td):
         except Exception as e:      # noqa: BLE001 - an older lib/: the checks after it in that part fail, the run goes on
             check(f"[{part}] ran to its end", False, repr(e)[:300])
     try:
+        offline_rows(td, cardmask, M)
+    except Exception as e:          # noqa: BLE001 - an older lib/
+        check("[the masks' rows and numbers] ran to its end", False, repr(e)[:300])
+    try:
         offline_human()
     except Exception as e:          # noqa: BLE001 - an older helper: its checks fail, the run goes on
         check("[human mode's helper] ran to its end", False, repr(e)[:300])
+
+
+def offline_rows(td, cardmask, M):
+    """What the masks read as a row, a label, a number's parts and JSON, and what they keep in memory meanwhile."""
+    def mask(v, active):
+        return cardmask.mask_value(json.loads(json.dumps(v)), active)
+    act = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
+    where = tempfile.mkdtemp(prefix="open-", dir=td)
+    for until in (True, False):
+        with open(os.path.join(where, "purchases-active.json"), "w") as f:
+            json.dump({"purchases": [{"exp": True, "cvc_len": 3, "until": until}]}, f)
+        check(f"an open purchase whose time is {json.dumps(until)} counts as one that can't be read", len(cardmask.active_purchases(where)) == 2)
+    # A message can be 64 MB: what's kept while a text is looked through doesn't grow with its digits.
+    import tracemalloc
+    rnd, held = random.Random(8), {}
+    singles = " ".join(rnd.choice("0123456789") for _ in range(400_000))
+    for what, text, a in (("one long number", "9" * 250_000 + " 123", ()), ("single digits", singles, ()), ("single digits, a purchase open", singles, act)):
+        tracemalloc.start()
+        cardmask.mask(text, a)
+        held[what] = round(tracemalloc.get_traced_memory()[1] / len(text), 1)
+        tracemalloc.stop()
+    check("a long text of digits takes no more than 40 bytes of memory for each of its characters while it's looked through", max(held.values()) < 40, held)
+    texts = [" ".join("%0*d" % (n, rnd.randrange(10 ** n)) + rnd.choice(("", "", " x", ",")) for n in rnd.choices((1, 2, 3, 4, 4, 4, 16, 25), k=900)) for _ in range(12)]
+    whole = [cardmask.mask(t, a) for t in texts for a in ((), act)]
+    old = cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN
+    try:
+        cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN = 400, 300
+        parted = [cardmask.mask(t, a) for t in texts for a in ((), act)]
+    finally:
+        cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN = old
+    check("...and finds the same in it, a part of the text at a time", parted == whole and all(n for _t, n in whole))
+    # One label can name several parts, in the rows after it: a mask in one of them is no label for the next.
+    E, C = cardmask.EXP_MASK, cardmask.CVC_MASK
+
+    def rows(*said):
+        return "\n".join(f'- [{i}] {row}' for i, row in enumerate(said, 1))
+
+    def listed(*said):
+        return [{"element_index": i, "role": role, "label": name, "value": value} for i, (role, name, value) in enumerate(said, 1)]
+    left = []
+    for label in ("Expiry and security code", "Card number, expiry and CVC"):
+        for given, hidden in ((("11", "123"), (E, C)), (("123", "11"), (C, E)), (("11", "30", "123"), (E, E, C)), (("4242424242424242", "11", "123"), (M, E, C)),
+                              (("4242424242424242", "11/30", "123"), (M, E, C))):
+            for seen, want in ((rows(f'label "{label}"', *(f'entry "" value="{v}"' for v in given)), rows(f'label "{label}"', *(f'entry "" value="{v}"' for v in hidden))),
+                               ("\n".join((label, *given)), "\n".join((label, *hidden))), ([label, *given], [label, *hidden]),
+                               (listed(("label", label, ""), *(("entry", "", v) for v in given)), listed(("label", label, ""), *(("entry", "", v) for v in hidden)))):
+                got = mask(seen, act)[0]
+                left += [got] if got != want else []
+                left += [got] if mask(got, act) != (got, 0) else []
+    check("while a purchase is open, a label that names several parts counts for each of the rows after it", not left, left[:4])
+    # A row in each form the driver writes one: its value after " = " or " value=", no name, a role of several words or AX...
+    labels = ('- [1] label "CVC"', '- [1] AXStaticText "CVC"', '- [1] AXStaticText = "CVC"', '- [1] label value="CVC"', "- static = \"CVC\"", "CVC")
+    fields = ('- [8] entry value="%s"', '- [8] AXTextArea = "%s"', '- [8] AXTextField "" value="%s"', '- static = "%s"', '- heading 2 "%s"', '- [8] entry = "%s" [id=cvc]',
+              '- [8] password text value="%s" [actions=[]]', "%s")
+    between = ((), ("- [3] AXGroup",), ("- table cell",), ('- static = "*"',), ("- [3] table cell [actions=[]]", '- [4] AXImage ""'), ("- [3] AXGroup (2 items)", "", "- paragraph"))
+    left = [(got, n) for a in labels for b in between for c in fields for t in ["\n".join(("  " + a, *("    " + x for x in b), "      " + c % "123"))]
+            for got, n in [mask(t, act)] if (got, n) != (t.replace("123", C), 1)]
+    named = ['- [8] AXTextField = "123" (description "Security code")', '- [8] entry "123" [id=x] (description "CVC")', '- [8] AXTextField "Security code" = "123"',
+             '- [8] AXPopUpButton "Expiry month" = "7"', '- [8] entry "On the back" = "123" [actions=[]] (description "Security code")']
+    left += [t for t in named if mask(t, act) != (t.replace('"123"', f'"{C}"').replace('"7"', f'"{E}"'), 1)]
+    check("while a purchase is open, a row is read in every form the driver writes one: its value after = or value=, with no name, and one that says "
+          "nothing is no label", not left, (len(left), left[:3]))
+    kept = ["\n".join(t) for t in (('- [1] label "CVC"', '- [2] AXStaticText = "Quantity"', '- [3] AXTextArea = "123"'), ('- [1] label "CVC"', '- [2] entry "Quantity" = "123"'),
+                                   ('- [1] AXStaticText "CVC"', '- [2] link value="Next"', '- [3] entry value="123"'), ("CVC", "- Quantity", "- [3] entry value=\"123\""),
+                                   ('- [1] AXGroup "CVC"', '- [123] AXGroup (123 items)', '- [2] AXTextArea = "$123"', '- [3] heading 123'))]
+    kept += ['- [8] AXTextField = "123" (description "Quantity")', '- [8] entry "Total" = "123"']
+    changed = [t for t in kept if mask(t, act) != (t, 0)]
+    check("...but not after a row with another name, in whichever form, nor a row's index or its role's number", not changed, changed)
+    # A month of one digit is an expiry where the row, or the node around it, is called Month.
+    month, year = ("combo box", "Month", "2"), ("combo box", "Year (YYYY)", "2030")
+    texts = [rows('label "Expiration date"', 'combo box "Month" value="2"', 'combo box "Year" value="2030"'), rows('label "Expiry"', 'AXPopUpButton "MM" = "2"'),
+             rows('label "Expiry"', 'combo box "Month"', 'text "2"'), rows('label "Expiry"', 'combo box "Month"', 'panel ""', 'text value="2"')]
+    trees = [listed(("label", "Expiration date", ""), month, year), listed(("label", "Expiry", ""), ("combo box", "Month", ""), ("text", "", "2")),
+             {"name": "Expiry", "children": [{"name": "Month", "value": "2"}]}, {"name": "Expiry", "children": [{"name": "Month", "children": [{"value": "2"}]}]},
+             {"name": "Expiry", "children": [{"name": "Month", "children": [{"role": "list", "children": [{"name": "2"}]}]}]},
+             [{"text": "Expiry"}, {"name": "Month", "children": [{"value": "2"}]}]]
+    left = [got for v in texts + trees for got in [json.dumps(mask(v, act)[0])] if re.search(r'"(2|2030)\W*"', got)]
+    check("while a purchase is open, a month of one digit is masked under its label where the row or the node is called Month, in a text, a list and a tree",
+          not left, left)
+    kept = [rows('label "Expiry"', 'text "2"'), rows('label "Arrival"', 'combo box "Month" value="2"'), rows('label "Expiry"', 'combo box "Nights"', 'text "2"'),
+            listed(("label", "Expiry", ""), ("text", "", "2")), {"name": "Stay", "children": [{"name": "Month", "children": [{"value": "2"}]}]},
+            {"name": "Expiry", "children": [{"name": "Month", "children": [{"name": "Nights", "value": "2"}]}]}]
+    changed = [v for v in kept if mask(v, act) != (v, 0)]
+    check("...but not where neither is, or with no expiry named before it", not changed, changed)
+    # Parts right beside each other are one number however it's divided; each can show twice (a value and its text, a field and its row).
+    beside = [[4242, "4242", 4242, "4242"], ["4242", "42 42", "4242", "4242"], {"card": ["424242", "424242", "4242"]}, {"a": "42424", "b": 242424, "c": "24242"},
+              [1, ["4000", "05665", "566", "5556"], "x"], [True, 55555, 55555, 554444], "424242 and 424242 and 4242", "Card:   424242      424242      4242", "42424 to 242424 - 24242"]
+    left = [got for v in beside for x in (v, {"t": json.dumps(v)} if isinstance(v, list) else v) for got in [json.dumps(mask(x, act)[0])] if re.search(r"\d{3}", got)]
+    check("while a purchase is open, the parts of a card number right beside each other are masked however it's divided, as numbers and strings, "
+          "with a space in a part or a short word between them", not left, left)
+    kept = [{"frame": {"h": 424, "w": 242, "x": 424, "y": 242, "n": 1}}, {"h": 4242, "w": 424, "x": 4242, "y": 4242}, ["42424", None, "242424", "24242"],
+            [{"id": 424242}, {"id": 424242}, {"id": 4242}], "$4242, Order 424242, 424 left, 242 sold, 424 seen", ["42424", "242424", "24243"]]
+    changed = [v for v in kept if mask(v, act) != (v, 0)]
+    twice, five = ("4000", "0566", "5566", "5556"), ("5555", "5555", "5555", "4444")
+    shown = [f(parts) for parts in (twice, five) for f in (
+        lambda ps: {"e": [{"value": p, "text": p} for p in ps]}, lambda ps: {"e": [{"name": p, "value": p, "text": p} for p in ps]},
+        lambda ps: {"e": [{"value": p, "children": [{"role": "text", "name": p}]} for p in ps]}, lambda ps: {"e": [{"value": p} for p in ps]},
+        lambda ps: rows(*(row for p in ps for row in (f'entry "" value="{p}"', f'static = "{p}"'))), lambda ps: "\n".join(f"- [{i}] entry value=\"{p}\"\n  - text \"{p}\"\n  - text \"{p}\"" for i, p in enumerate(ps)))]
+    shown += [{"e": [{"value": "4000", "text": "4000"}, {"value": "0566"}, {"value": "5566", "text": "5566"}, {"value": "5556"}]}]
+    left = [got for v in shown for got in [json.dumps(mask(v, act)[0])] if re.search(r"4000|0566|5566|5556|5555|4444", got)]
+    check("...and parts that each show twice or three times, every copy of them, also where two parts are the same", not left, left[:4])
+    # JSON text that can't be looked into: with a purchase open it isn't passed on, with none it's a text like any other.
+    deep, old, got = "[" * 200_000 + NUMBER + "]" * 200_000, cardmask.MAX_NODES, []
+    many = '{"card": %s, "inner": "[%s1]"}' % (NUMBER, "1, " * 200)
+    try:
+        cardmask.MAX_NODES = 10 ** 7
+        for text, a, nodes in ((deep, (), 10 ** 7), (deep, act, 10 ** 7), (many, (), 100), (many, act, 100)):
+            cardmask.MAX_NODES = nodes
+            try:
+                got.append(NUMBER not in mask(text, a)[0])
+            except Exception as e:                                      # noqa: BLE001
+                got.append(type(e).__name__)
+    finally:
+        cardmask.MAX_NODES = old
+    check("JSON text nested too deeply, or with JSON text of too many values in it, is masked as text with no purchase open, and not passed on with one",
+          got == [True, "Unfinished", True, "Unfinished"], got)
+    # What's hidden in JSON text is changed in it, and nothing else.
+    odd = '{"note":"first",  "note":"\\u00e9 \\/ \u00e9","x":1.10,"a":1e999, "b":[1.0E+2,-0],"cvc":%s,"c":"a\\/b %s",\n "n":%s, "in":"{\\"x\\": 1.50, \\"y\\":[%s, 7]}"}'
+    q = json.dumps(M)
+    left = [got for a, code, kept_ in (((), "321", "321"), (act, "321", json.dumps(C))) for n in ("17.4242424242424242", "4242424242424242e2", "4.242424242424242e15", NUMBER)
+            for got in [mask(odd % (code, "4242 4242 4242 4242", n, n), a)]
+            if (got[0].replace("a\\/b", "a/b"), got[1]) != ((odd % (kept_, M, q, q.replace('"', '\\"'))).replace("a\\/b", "a/b"), 3 + bool(a))]
+    check("what's hidden in JSON text is changed in place, with a purchase open or not: fields written twice, other numbers and the layout stay", not left, left[:2])
+    left = [(v, got) for a in ((), act) for v in ('{"n": 4.242424242424242e15}', '{"n": 4242424242424.242e3}', '[-4.242424242424242E+15]', '{"n": 4242424242424242e0}')
+            for got in [mask(v, a)] if got != (re.sub(r"-?[0-9][0-9.]*[eE][+]?[0-9]+", q, v), 1)]
+    check("...a number written with a power among what's hidden, with none open too", not left, left)
+    over = '{"n": [4242,"4242",4242,"4242 ok"], "m": ["4242","4242","4242","4242"], "o": [5, 500080, 63608377, "2"]}'
+    left = [got for a in ((), act) for got in [mask(over, a)[0]] if re.search("4242|500080", got) or len(json.loads(got)["m"]) != 4 or len(json.loads(got)["n"]) != 4]
+    check("...and one over several numbers and strings of a list, each of them on its own, so it's still JSON with as many values", not left, left)
+    quiet_ = [odd % ("321", "4242", "17.41", "7"), '{"a": 1.10, "a": 2e400}', "[1, 2", '{"at": 1735401234567, "x": 0.1234567890123456, "p": 1.7354e12}']
+    left = [(t, mask(t, act)) for part in ("41", "4242") for t in ['{"n": 1, "m": ["%s"], "after": "Total 12"}' % '","'.join((part,) * 12)] if mask(t, act) != (t.replace(part, M), 12)]
+    check("...each of a long run of strings too, and what's after it stays", not left, left)
+    left = [got for t in ('{"n": [424242,"424242","4242"]}', '{"n": [4242,"4242",4242,"4242 ok"]}') for got in [mask(t, act)[0]] if re.search("42", got)]
+    check("...and all of a number of which the first parts make one too", not left, left)
+    check("...while text with nothing to hide stays as it came", all(mask(v, ()) == (v, 0) for v in quiet_), [mask(v, ()) for v in quiet_])
+    same = '{"cvc": "321", "cvc": "654", "4242 4242 4242 4242": 1, "4000 0566 5566 5556": 2}'
+    check("...and of fields written twice, or hidden alike, each keeps its place", mask(same, act) == (f'{{"cvc": "{C}", "cvc": "{C}", "{M}": 1, "{M}": 2}}', 4), mask(same, act))
+    between = rows('entry "Digits 1 to 4" value="4000"', 'entry = "0566" (description "Order 48213")', 'link "Item 5512"', 'entry value="5566"', 'entry "" value="5556"')
+    want = re.sub('"(4000|0566|5566|5556)"', f'"{M}"', between)
+    check("...and parts in rows with other numbers in their words", mask(between, act) == (want, 4), mask(between, act))
+    line = "ZIP and expiry: %s is what the card has, %s"
+    got = mask(line % ("11/2030", "94107"), act)
+    check("a mask on a line doesn't put a name out of reach of the part after it", got == (line % (E, cardmask.ZIP_MASK), 2), got)
+    check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 
 def offline_masks(td, cardmask, M):
@@ -577,6 +727,20 @@ def offline_masks(td, cardmask, M):
             ({"label": "Expiry or ZIP", "value": 11}, "11"), ({"cvc_or_zip": "94107"}, "94107")]
     left = [v for v, part in both if part in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
     check("...and in an object, or a field, that names two of them", not left, left)
+    # An expiry in its other forms: the year first (a month picker's value), its digits run together, a dot or a space.
+    wrote = ("11/30", "11 / 2030", "11-30", "1130", "2030-11", "2030/11", "2030.11", "2030 11", "203011", "112030", "11.30", "11 30", "11.2030", "11 2030")
+    held = [v for x in wrote for v in ({"exp": x}, {"cardExpiry": f" {x} "}, {"name": "Expiry date", "value": x}, {"t": f'[12] entry "Expiry (MM/YY)" value="{x}" [actions=[]]'})]
+    held += [{"expiry": 112030}, {"expiration_date": 203011}, {"t": '- combobox "Expiration month" value="11"'}, {"t": 'spin button "Exp. year" value="2030"'}]
+    held += [{"t": f"{name}{x}"} for name in ("Expires ", "card_expiry=", "Expiry date:\t") for x in ("11/30", "2030-11", "2030/11", "203011", "112030")]
+    left = [v for v in held if re.search("11|30", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]).replace("[12]", ""))]
+    check("while a purchase is open, an expiry is masked in the forms a field holds one in (2030-11, 112030, 11 30), in a field or after a "
+          "name that says so", not left, left)
+    dates = [{"expiry": "2030-11-30"}, {"expiration": "2030-11-30T10:00:00Z"}, {"expiry": 1798524838}, {"expiry": "in 30 days"}, {"expiry": "Nov 30, 2030"},
+             {"expiry": 1130.5}, {"expiry_seconds": 122000}, {"order": "112030"}, {"month": "2030-11"}, {"name": "Order", "value": "203011"},
+             {"t": "Offer expires 2030-11-30"}, {"t": "The coupon expires 30.11.2030, not 2030-11-30."}, {"t": "Expires in 112030 s"}, {"t": "expires 1798524838"},
+             {"t": "Order 112030 placed 2030-11"}, {"t": 'entry "Quantity" value="11"'}, {"t": "Your cart expires in 30 minutes"}, {"t": "exp-112030-a"}]
+    changed = [v for v in dates if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...while a whole date, a time in seconds, and such digits with another name or none stay", not changed, changed)
     under = [{"cvc": {"value": "123"}}, {"security_code": [{"text": 123}]}, {"name": "Security code", "value": {"text": "123"}}]
     left = [v for v in under if "123" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
     check("...and one level below the field that names it", not left, left)
@@ -607,6 +771,76 @@ def offline_masks(td, cardmask, M):
               {"name": "Security code", "value": {"raw": "none"}, "bounds": {"x": 123}, "children": [{"element_index": 123}]}]
     check("...and the other fields of such an object, or an object that names none, keep their numbers",
           cardmask.mask_value(json.loads(json.dumps(others)), act) == (others, 0), cardmask.mask_value(json.loads(json.dumps(others)), act))
+    # An accessibility tree can hold what a field shows in the nodes below it.
+    held = [{"name": "CVC", "children": [{"role": "text", "value": "123"}]}, {"name": "CVC", "value": "", "children": [{"role": "text", "name": "123"}]},
+            {"label": "Security code", "nodes": [{"role": "group", "children": [{"role": "text", "label": "123", "value": 123}]}]},
+            {"placeholder": "CVC", "input": {"value": "123"}}, {"id": "card_cvc", "children": ["123"]}, {"name": "ZIP code", "children": [{"value": "94107"}]},
+            {"name": "Expiry", "children": [{"value": "11"}, {"value": "30"}]},
+            {"name": "Expiration date", "children": [{"name": "Month", "value": "2"}, {"name": "Year (YYYY)", "children": [{"value": 2030}]}]},
+            {"name": "Card details: expiry, CVC", "children": [{"name": "Security code", "children": [{"value": "123"}]}]}]
+    left = [v for v in held for t in (v, {"t": json.dumps(v)}) for got in [cardmask.mask_value(json.loads(json.dumps(t)), act)[0]]
+            if re.search(r"123|94107|11|30|\b2\b", json.dumps(got))]
+    check("while a purchase is open, what's below an object that names a part is masked as its value is: a node's value or its text, "
+          "\"Month\" and \"Year\" under an expiry", not left, left)
+    kept = [{"name": "CVC", "element_index": 123, "bounds": [123, 123, 123, 123], "children": [{"element_index": 123, "x": 123, "bounds": {"x": 123}, "ref": "p1:123"}]},
+            {"name": "Card number, expiry and CVC", "children": [{"name": "Quantity", "value": "123"}, {"label": "Order", "children": [{"value": "123"}]}]},
+            {"name": "CVC", "children": [{"value": "$123"}, {"value": "123 left"}, {"name": "12345"}]},
+            {"title": "Your security code and ZIP", "elements": [{"role": "text", "value": "123"}, {"role": "text", "label": "94107"}]},
+            {"name": "Expiry", "children": [{"value": "2"}, {"value": "100"}, {"value": "1.30"}, {"name": "Nights", "value": "11"}, {"name": "Month 11 of 12"}]},
+            {"name": "Your cart expires in 30 minutes", "children": [{"value": "11"}, {"name": "30"}]}]
+    changed = [v for v in kept if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but not an object with another name there, a position, an index or an amount, nor the rows of a window titled so",
+          not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
+    # A field with no name of its own shows under its label, a row before it: in the driver's text and in its flat list.
+
+    def read(rows, box=None, first=20):
+        rows = [(i, *row, "")[:5] for i, row in enumerate(rows, first)]
+        lines = [f'{" " * 8}- [{i}] {role} "{name}"' + (f' value="{value}"' if value else "") + (f' (description "{more}")' if more else "") + " [actions=[]]"
+                 for i, role, name, value, more in rows]
+        listed = [dict({"actions": [], "element_index": i, "element_token": f"s0000000b:{i}", "frame": box or {"h": 24, "w": 60, "x": 45, "y": 51}, "role": role},
+                       **{k: x for k, x in (("label", name), ("value", value), ("description", more)) if x}) for i, role, name, value, more in rows]
+        return {"content": [{"type": "text", "text": "window_id=7 elements=%d\n%s\n" % (len(rows), "\n".join(lines))}], "structuredContent": {"elements": listed}}
+    code, wrap = ("label", "Security code", "Security code"), ("panel", "", "")
+    under = [[code, ("entry", "", "123")], [("text", "CVC \ufffc", ""), wrap, ("password text", "\ufffc", "123")], [code, ("text", "123", "123")],
+             [("label", "Expiration date", ""), ("combo box", "Month", "11"), ("combo box", "Year", "2030")],
+             [("label", "Card expires", ""), ("entry", "", "11"), ("text", "/", "/"), ("entry", "", "30")],
+             [("label", "ZIP code", ""), wrap, wrap, wrap, ("entry", "", "94107")], [("entry", "On the back", "123", "Security code")],
+             [code, ("entry", "", "123", "off-screen: scroll it into view before a pixel action; element actions still reach it")]]
+    under = [read(rows) for rows in under] + [{"t": t} for t in ("Security code\n123", "ZIP code\r\n\n  94107\nCountry", "CVC\n- paragraph\n  - textbox \"\" value=\"123\"",
+                                                               "+ [7] label \"CVC\" [actions=[]]\n+ [8] entry \"\" value=\"123\" [actions=[]]")]
+    under += [{"rows": ["Security code", "123"]}, {"rows": [{"text": "Security code"}, {"name": "", "children": [{"value": "123"}]}]}]
+    left = [v for v in under if re.search(r"\D(123|94107|11|30|2030)\D", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]))]
+    check("while a purchase is open, a part in a row with no name of its own is masked by the label in a row before it, in a window's "
+          "text and in its list", not left, left)
+    spot = {"h": 123, "w": 123, "x": 123, "y": 123}
+    apart_ = [[code, ("spin button", "Quantity", "123")], [code, ("push button", "Pay", ""), ("text", "", "123")], [code, wrap, wrap, wrap, wrap, ("text", "", "123")],
+              [("label", "Expiry", ""), ("text", "", "2"), ("text", "", "1.30"), ("text", "", "100")], [("text", "Your cart expires in 30 minutes", ""), ("text", "", "11")],
+              [("text", "Your ZIP code tells us which shops near you have it today, so please check that it is right.", ""), ("text", "", "94107")]]
+    apart_ = [read(rows, spot) for rows in apart_] + [{"t": t} for t in ("Security code\n123 Main Street", "ZIP code\nOrder 94107", "Quantity\n123", "Expiry\n$11\n2 of 30")]
+    apart_ += [{"rows": ["Security code", 123, "123 left"]}, {"rows": ["Security code", "Quantity", "123"]}]
+    changed = [v for v in apart_ if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but not one with another name, one further down, a place on the screen, an amount, or a row that says more",
+          not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
+    # A card number typed into fields of their own: its parts are in as many rows, and the rows' indexes are none of them.
+    four, three = ("4000", "0566", "5566", "5556"), ("3782", "822463", "10005")
+    typed = [read([("entry", name, part) for name, part in zip(names, parts)], first=first) for first in (20, 97, 998)
+             for names, parts in ((("Card number, digits 1 to 4", "", "", ""), four), (("Card number", "", ""), three), (four, four))]
+    typed += [{"a": "4000", "meta": {"id": 1}, "b": "0566", "c": ["5566", {"d": "5556"}]}, {"exp": "12/30", "a": "4242", "meta": {}, "b": "4242", "c": "4242", "d": "4242"},
+              {"fields": [{"id": f"n{i}", "value": part} for i, part in enumerate(four)], "ok": True}, [{"type": "text", "text": part} for part in four]]
+    left = [v for v in typed for x in (v, {"t": json.dumps(v)}) if re.search("4000|0566|5566|5556|4242|3782|822463|10005", json.dumps(cardmask.mask_value(json.loads(json.dumps(x)), act)[0]))]
+    check("while a purchase is open, a card number whose parts are in fields of their own is masked, whatever stands between them: in a "
+          "window's text (rows from [97] up too), in its list and in nested values", not left, left)
+    far = "The order comes in one box, and the shop sends a mail once it left. " * 3
+    other = [{"tree": "\n".join(f'- [{i}] link "Next" [actions=[jump]]' for i in range(1, 1200))},
+             {"elements": [{"element_index": i, "frame": {"h": 424, "w": 242, "x": 424, "y": 242}, "role": "link"} for i in range(4242, 4246)]},
+             {"rows": [{"id": 4242, "name": "One"}, {"id": 4242}, {"id": 4242}, {"id": 4242}]}, {"h": 4242, "w": 424, "x": 4242, "y": 4242},
+             {"t": "3 for $412.50, Order 48213, Item 5512, 351 reviews, Ref 4021, Item 990, $4242, Order 424242, 424 left, 242 sold, 424 seen"},
+             {"rows": [{"text": p} for p in ("4000", "0566", "5566", "5557")]}, {"years": [{"name": str(y)} for y in range(2024, 2036)]},
+             {"rows": [{"name": far, "value": p} for p in four]}, {"rows": [{"text": p} for p in ("4242", "42", "4242", "424242")]},
+             {"lines": [{"item": "Order", "value": "4000-0566"}, {"item": "Total", "value": "$55.66"}, {"item": "Phone", "value": "555-0100"}]}]
+    changed = [v for v in other if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but no row's index, no place or size on the screen, no years, prices or order numbers, and no parts far from each other",
+          not changed, [json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act))[:300] for v in changed])
     import base64 as b64
     # Whether a field holds an image is told by its bytes: never by its name, or by a type beside it (the VM writes both).
     CARD = "4242 4242 4242 4242"
@@ -730,11 +964,11 @@ def offline_masks(td, cardmask, M):
         out, n = cardmask.mask_value(t, act)
         left += [power[:24]] if "123" in out or '"11"' in out or '"17.41"' not in out or n != 3 else []
     out, n = cardmask.mask_value('{"cvc":\n123, "x": %s, "expiry": {"month": "11"}, "s": "17.41"}' % ("9" * 5000), act)
-    left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out)["x"] != "9" * 5000 or n != 2 else []
+    left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out, parse_int=str)["x"] != "9" * 5000 or n != 2 else []
     for inner in ('{"a": {"name": "CVC", "element_index": 123, "value": ""}, "at": 1735401234567, "x": %s}',
-                  '{"rows": ["Security code", "123"], "at": 1735401234567, "x": %s}'):          # (JSON in JSON)
+                  '{"said": "Security code", "then": "123", "at": 1735401234567, "x": %s}'):    # (JSON in JSON)
         got = json.loads(cardmask.mask_value(json.dumps({"page": inner % ("9" * 5000)}), act)[0])["page"].replace("9" * 5000, "0")
-        want = dict(json.loads(inner % 0), **({"rows": ["Security code", cardmask.CVC_MASK]} if "rows" in inner else {}))
+        want = dict(json.loads(inner % 0), **({"then": cardmask.CVC_MASK} if "then" in inner else {}))
         try:
             left += [got] if json.loads(got) != want else []
         except ValueError:
@@ -751,11 +985,74 @@ def offline_masks(td, cardmask, M):
                 left.append(a + b)
     check("...and one written in JSON's numbers is hidden with a purchase open as with none: across a point, with a power, over a list's numbers",
           len(whole) > 200 and len(listed) > 40 and not left, left[:8])
-    whole = '{"cvc": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
-    whole %= "a" * ((4 << 20) - len(whole) + 2)
-    out, n = cardmask.mask_value(whole, act)
-    check("...and in the longest text that's read as JSON, all of it is still masked", len(whole) == 4 << 20 and n == 3
-          and json.loads(out)["cvc"] == cardmask.CVC_MASK and "4242" not in out, (len(whole), n, out[:200]))
+    whole = '{"security_code": 123, "in": "{\\"card\\": \\"4242 4242 4242 4242\\"}", "n": 17.4242424242424242, "pad": "%s"}'
+    left = []
+    for size in (4 << 20, (4 << 20) + 1, 6 << 20):          # (its pad is full of what JSON is made of)
+        text = whole % ("a, [b]: {c} " * (size // 12)).ljust(size - len(whole) + 2, "a")[:size - len(whole) + 2]
+        out, n = cardmask.mask_value(text, act)
+        left += [(len(text), n, out[:200])] if len(text) != size or n != 3 or not out.startswith('{"security_code": "%s", ' % cardmask.CVC_MASK) or "4242" in out else []
+    check("...and in a text of any length all of it is still masked, by its fields' names too", not left, left)
+    old, got, pad = cardmask.MAX_NODES, [], '"pad": "%s"' % ("a" * (4 << 20))
+    try:
+        cardmask.MAX_NODES = 1000
+        for text in ('{%s, "n": [%s1]}' % (pad, "1, " * 1000), '{"in": %s}' % json.dumps("{%s, %s}" % (pad, ", ".join(f'"{i}": 1' for i in range(1000)))),
+                     '{"security_code": 123, "n": "%s", %s}' % ("so, " * 1000, pad), "[1, 2] and %s 4242424242424242" % ("so on, " * 100)):
+            try:
+                got.append(cardmask.mask_value(text, act)[1])
+            except cardmask.Unfinished:
+                got.append("not passed on")
+    finally:
+        cardmask.MAX_NODES = old
+    check("...and JSON text with more values than the check takes raises Unfinished, whatever holds it", got == ["not passed on", "not passed on", 1, 1], got)
+    left, cvc = [], '"cvc": 123, "s": "17.41"'
+    for n in ("4242424242424242", "17.4242424242424242", "0.4242424242424242", "-0.4242424242424242"):
+        out, k = cardmask.mask_value('{"n": %s, "in": "[%s]", %s}' % (n, n, cvc), ())
+        try:
+            left += [(n, out)] if json.loads(out) != {"n": M, "in": json.dumps([M]), "cvc": 123, "s": "17.41"} or k != 2 else []
+        except ValueError:
+            left.append((n, out))
+    quiet = '{"n":  17.41, "at": 1735401234567, %s}' % cvc
+    try:
+        cardmask.MAX_NODES = 100
+        many = cardmask.mask_value('{"n": [%s4242424242424242]}' % ("1, " * 200), ())
+    finally:
+        cardmask.MAX_NODES = old
+    check("with no purchase open, JSON text with a card number in one of its numbers is still JSON once that's hidden, and text with none stays as it came",
+          not left and cardmask.mask_value(quiet, ()) == (quiet, 0), left)
+    plainly, looks = cardmask.mask, []
+    cardmask.mask = lambda *a, **k: looks.append(1) or plainly(*a, **k)
+    try:
+        cardmask.mask_value(quiet, ())
+    finally:
+        cardmask.mask = plainly
+    check("...having been looked through once", len(looks) == 1, len(looks))
+    check("...and one with more values than the check takes is masked as plain text, and passed on", "4242" not in many[0] and many[1] == 1, many)
+    # The hub holds a lock while it masks a message, with the masks of every purchase it has seen.
+    rnd = random.Random(25)
+    spaced = " ".join(rnd.choice("0123456789") for _ in range(400_000))
+    seen_ = [dict(act[0], name={"salt": f"s{i}", "sha256": hashlib.sha256(f"s{i}name number {i}".encode()).hexdigest(), "words": 3}) for i in range(40)]
+    window = {"elements": [{"element_index": i, "role": "link", "label": f"Row {i} of them", "value": f"{i % 97}.{i % 89}", "frame": {"h": 24, "w": 60, "x": i, "y": 51}} for i in range(3000)]}
+
+    def took(active):
+        value, began = json.loads(json.dumps(window)), time.process_time()
+        n = cardmask.mask_value(value, active)[1]
+        return time.process_time() - began, n
+    one, forty = (min(took(active) for _ in range(3)) for active in (seen_[:1], seen_))
+    check("a message takes no longer once forty purchases have been open than after one", one[1] == forty[1] == 0 and forty[0] < 4 * one[0] + 0.1, (one, forty))
+    luhn, asked = cardmask.luhn, []
+    cardmask.luhn = lambda digits: asked.append(1) or luhn(digits)
+    try:
+        n = cardmask.mask(spaced, act)[1]
+    finally:
+        cardmask.luhn = luhn
+    check("...and a long text of single digits doesn't take the card check at each of them", n > 100 and len(asked) < 1000, (n, len(asked)))
+
+    def checked(text):                                       # (what the card check itself says of every run of whole groups)
+        g = [(*m.span(), m.group()) for m in re.finditer("[0-9]+", text)]
+        return [(g[a][0], g[b][1]) for a in range(len(g)) for b in range(a, min(a + 19, len(g))) if cardmask.is_card("".join(x[2] for x in g[a:b + 1]))]
+    texts = [" ".join("".join(rnd.choice("0123456789") for _ in range(rnd.choice((1, 2, 4, 5)))) for _ in range(40)) for _ in range(300)]
+    other = [t for t in texts if cardmask._card_spans(t, list(cardmask._groups(t))) != checked(t)]
+    check("...and it finds what the card check finds", sum(len(checked(t)) for t in texts) > 1000 and not other, other[:2])
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
     check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)
@@ -825,6 +1122,34 @@ def offline_masks(td, cardmask, M):
         hubs[vm_] = mcp_hub.Hub(env=e_).card_hints()
     check("N3: a purchase open on another VM sharing the vault doesn't change this VM's results (the hub's masks are its VM's)",
           hubs["mine"] == [] and len(hubs["other"]) == 1, hubs)
+    # A file that's JSON, but not what the vault writes, doesn't say which purchases are open.
+    active_f, soon = os.path.join(dir_v, "purchases-active.json"), time.time() + 600
+    good = {"vm": "mine", "until": soon, "cvc_len": 4, "exp": True, "zip_shape": "99999"}
+    odd = [None, "x", 5, [], {}, dict(good, until=None), dict(good, until="soon"), dict(good, vm=["mine"])]          # (in place of a purchase)
+    said, left = "CVC: 123, CVC: 1234, expires 11/30", []
+    for text in ["", "{", "[" * 100000, *(json.dumps(v) for v in (
+            None, [], {}, 5, "x", {"v": 1}, {"purchases": None}, {"purchases": "bad"}, {"purchases": 1}, {"purchases": True}, {"purchases": {}},
+            [good], *({"purchases": [e]} for e in odd)))]:
+        with open(active_f, "w") as f:
+            f.write(text)
+        try:
+            got = cardmask.mask_text(said, cardmask.active_purchases(dir_v, "mine"))
+        except Exception as e:      # noqa: BLE001 - said below
+            got = type(e).__name__
+        if re.search("123|11/30", got) or got.count("hidden by metacomputer") != 3:
+            left.append((text[:80], got))
+    check("a file of open purchases that isn't one the vault writes (null, a list, no list of purchases, an entry with no time) counts "
+          "as one that can't be read: every shape-based mask is on", not left, left)
+    with open(active_f, "w") as f:
+        json.dump({"v": 1, "purchases": [None, good, dict(good, vm="other"), dict(good, until=1)]}, f)
+    one, all_ = cardmask.active_purchases(dir_v, "mine"), cardmask.active_purchases(dir_v)
+    with open(active_f, "w") as f:
+        json.dump({"v": 1, "purchases": [good, dict(good, vm="other"), dict(good, until=1)]}, f)
+    plain_, none = cardmask.active_purchases(dir_v, "mine"), cardmask.active_purchases(dir_v, "third")
+    os.remove(active_f)
+    check("...with the masks of the purchases in it that can be read; without such an entry only those of this VM's still in their "
+          "window, and with no file none", one[0] == good and [h.get("unreadable") for h in one] == [None, True, True] and len(all_) == 4
+          and plain_ == [good] and none == [] and cardmask.active_purchases(dir_v) == [], (one, all_, plain_, none))
     # R2: while a purchase is open in that VM, ordinary text is masked aggressively; outside one, precisely.
     act2 = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
     plain = {"CVC:123": "123", "Security code=123": "123", "Card number4242424242424242": "4242424242424242",
@@ -1275,6 +1600,9 @@ def run(td, procs):
           st.stdout[-600:])
     check("R19 (selftest): the proxy checks an IPv4 address written as IPv6 (mapped, NAT64, compatible) as IPv4, and refuses this "
           "Mac's own addresses in any form", "PASS  proxy addresses: an IPv4 address written as IPv6" in st.stdout, st.stdout[-300:])
+    check("(selftest) of IPv6 the proxy reaches public ranges only: not 6to4, Teredo, site-local, or a translated form that isn't the "
+          "well-known NAT64's", "PASS  proxy addresses: of IPv6, public ranges only" in st.stdout, st.stdout[-300:])
+    check("(selftest) the VM's own loopback, however a site names it", "PASS  the VM's own loopback, by a site's host" in st.stdout, st.stdout[-300:])
     check("R26 (selftest): the proxy's shutdown never shuts a descriptor it no longer owns: a socket its worker closed while stop() "
           "ran, whose number another socket then took, is left working", "PASS  proxy shutdown: a socket a worker closed while stop() ran" in st.stdout,
           st.stdout[-300:])
@@ -1529,6 +1857,24 @@ def run(td, procs):
         r = client("merchant-rules", "--file", os.path.join(td, "buyer.md"), "--json")
         check("F16: rules that only ask agents to have the buyer complete checkout mean no card fill (a handoff)",
               js(r.stdout).get("card_fill") == "forbidden", r.stdout[-300:])
+        # A page on the VM's own loopback isn't on this Mac's: nothing here is asked, whatever its scheme, port or spelling.
+        near = socket.socket()
+        near.bind(("127.0.0.1", 0))
+        near.listen(8)
+        near.setblocking(False)
+        asked = {}
+        for host in ("localhost", "127.1"):
+            r = client("merchant-rules", f"https://{host}:{near.getsockname()[1]}", "--json", extra={"MCOMP_VAULT_TEST_FETCH_LOOPBACK": "0"})
+            try:
+                near.accept()[0].close()
+                came = True
+            except BlockingIOError:
+                came = False
+            asked[host] = (came, js(r.stdout).get("card_fill"), js(r.stdout).get("summary"))
+        near.close()
+        check("merchant-rules: a site on the VM's own loopback over https, by name or a short address, is \"not checked\" (can't tell), "
+              "and nothing on this Mac's is asked", all(not came and fill == "unclear" and "own loopback" in (why_ or "")
+                                                       for came, fill, why_ in asked.values()), asked)
 
         u = start_unlock()
         n0 = len(calls())
@@ -1672,6 +2018,38 @@ def run(td, procs):
               rc == 0 and r.returncode == 2 and "changed after the purchase was approved" in js(r.stdout).get("reason", "")
               and not any(c["has_value"] for c in calls()[n3:]), (out[-200:], r.stdout[-300:]))
         rc, out = tty([BIN, "policy", "visa", "--no-caps"], [("Vault passphrase", PASS + "\n")])
+
+    # --- 3a. a required audit sink that goes down after a purchase has started: no part goes without its own record there ----
+    with section('3a. a required audit sink that goes down during a purchase'):
+        srv.agents, srv.ucp = OPEN_AGENTS, {"payment": {"handlers": [{"id": "com.google.pay"}]}}
+        sflag("read-text", "Total $1.00")
+        rx3 = tvo.http_server(tvo.Receiver)
+        procs.append(rx3)
+        rc0, out0 = card_tty("sinkcard", ["--label", "Sink Card", "--pay", "agent", "--currency", "USD", "--max-purchase", "50"], number=NUMBER2)
+        rc1, out1 = tty([BIN, "audit-sink", "add", "req3", "--kind", "webhook", "--url", f"http://127.0.0.1:{rx3.server_address[1]}/req3",
+                         "--required"], [("Vault passphrase", PASS + "\n")])
+        rx3.refuse["/req3"] = '"field":"exp"'                # it stops taking events at the second part's
+        n3a = len(calls())
+        r = client("pay", "sinkcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc", "--fill", "exp=#exp")
+        res = js(r.stdout)
+        k3a = res.get("purchase_id") or "0" * 32
+        check("a required audit sink that can't be reached any more once a purchase has started: the next part isn't typed, and the "
+              "answer says what was typed before it", rc0 == 0 and rc1 == 0 and r.returncode == 2 and res.get("filled") == ["number"]
+              and res.get("failed", {}).get("field") == "exp" and "nothing was typed this time (filled before: number)" in res.get("reason", "")
+              and "the required audit sink req3 can't be reached" in res.get("reason", "")
+              and [c["value"] for c in calls()[n3a:] if c["has_value"]] == [NUMBER2], (out0[-200:], out1[-200:], r.stdout[-600:]))
+        again3a = [client("pay", "--purchase", k3a, "--vm", "pvm", "--field", "exp", "--selector", "#exp") for _ in range(4)]
+        held3a = len([c for c in calls()[n3a:] if c["has_value"]])
+        rx3.refuse.clear()
+        r = client("pay", "--purchase", k3a, "--vm", "pvm", "--field", "exp", "--selector", "#exp")
+        begun = [e.get("field") for e in (json.loads(g["body"])["data"] for g in rx3.got) if e.get("op") == "begin" and e.get("use") == "pay_fill"]
+        check("...nor when the part is asked for again, which isn't counted as a try of it; once the sink is back the part goes, after "
+              "its record", all(x.returncode == 2 and "filled before: number" in js(x.stdout).get("reason", "") for x in again3a) and held3a == 1
+              and r.returncode == 0 and js(r.stdout).get("filled") == ["number", "exp"] and begun and begun[0] == "number" and begun[-1] == "exp",
+              ([x.stdout[-300:] for x in again3a], held3a, r.stdout[-300:], begun))
+        client("pay", "--purchase", k3a, "--done")
+        tty([BIN, "audit-sink", "remove", "req3"], [("Vault passphrase", PASS + "\n")])
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
 
     # --- 4. the merchant's rules: a ban, buyer-only checkout, or rules that can't be read whole ------------------------------
     with section("4. the merchant's rules: a ban, buyer-only checkout, or rule"):
@@ -2346,6 +2724,21 @@ def run(td, procs):
         sunflag("human-befores")
         check("F12: human mode: a \"total\" the browser shows right after \"Sub-\" isn't the payable total: refused",
               r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", ""), r.stdout[-300:])
+        # The provider of a computer elsewhere is asked before every connection: this one names another computer from its second answer on.
+        far, asked = os.path.join(td, "far-standin"), os.path.join(td, "far-asked")
+        open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                             f"if [ $(wc -l < {asked}) = 1 ]; then echo '{{\"id\": \"far-0001\"}}'; else echo '{{\"id\": \"far-9999\"}}'; fi\n")
+        os.chmod(far, 0o755)
+        open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+        rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                       "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                       sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                      [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+        n8 = len(calls())
+        r = client("pay", "visa", "--vm", "farvm", "--origin", SITE, "--human")
+        check("human mode: the provider of a computer elsewhere names another one by the time the total is read: refused, and it says why",
+              rc == 0 and r.returncode == 2 and "isn't the one bound" in js(r.stdout).get("reason", "") and len(calls()) == n8,
+              (rc, r.returncode, r.stdout[-300:]))
         sflag("human-totals", json.dumps(["Total: \n $9.99 \n Pay now", "Total savings: \n $2.00"]))     # (nodes joined as page_text does)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         u.expect("Type visa to allow this one purchase", timeout=60)
@@ -2480,12 +2873,27 @@ def run(td, procs):
         shopflag("wrong-id", on=False)
         check("F13: a card file for another spend request isn't imported", r.returncode != 0 and "isn't for this spend request" in js(r.stdout).get("reason", ""),
               r.stdout[-300:])
+        got = {}
+        for named in ("/nonexistent/other.json", "", "card.json", "names-physical"):
+            shopflag(*(["names-physical"] if named == "names-physical" else ["names-file", True, named]))
+            r = client("shop-card", "named" + str(len(got)), "--spend-request", "0198e63b-1234-7abc", "--wait", "1")
+            shopflag("names-physical", on=False)
+            shopflag("names-file", on=False)
+            got[named] = (r.returncode, js(r.stdout).get("reason", ""))
+        kept = [s_["name"] for s_ in json.loads(client("list", "--json").stdout or "{}").get("secrets", []) if s_["name"].startswith("named")]
+        check("shop-card: an answer that names another file than the run's own (one that isn't there, too) gives no card; the same file "
+              "by its folder's physical path does", got.pop("names-physical", [1])[0] == 0 and kept == ["named3"]
+              and all(rc_ != 0 and "gave no card" in why_ for rc_, why_ in got.values()), (got, kept))
+        for name_ in kept:
+            tty([BIN, "delete", name_], [("Vault passphrase", PASS + "\n")])
         r = client("shop-card", "shopcard", "--spend-request", "0198e63b-1234-7abc", "--wait", "1")
         j = js(r.stdout)
         check("shop-card: the unlock process runs the pinned CLI with --output-file into the CLI's own folder, stores the single-use card "
               "(its store's site, its approved limit as the cap) and removes the file; nothing of the card in the output",
               r.returncode == 0 and j.get("single_use") is True and j.get("origin") == SITE and j.get("caps") == "at most USD 25.00 a purchase"
               and not glob.glob(os.path.join(vdir, "shop-run-*")) and SHOP_NUMBER not in r.stdout + r.stderr, r.stdout[-400:])
+        saved = [x.get("event") for x in audit_recs() if x.get("op") == "shop_card" and x.get("result") == "ok"]
+        check("...its record has an event of its own (payment.card)", saved == ["payment.card"], saved)
         rc, out = tty([BIN, "policy", "shopcard", "--pay", "agent"], [("Vault passphrase", PASS + "\n")])
         check("a single-use Shop card can't become an agent card", rc != 0 and "always asks" in out, out[-200:])
         sflag("read-text", "Total $30.00")
@@ -2803,6 +3211,14 @@ def run(td, procs):
               "(settlement names the reservation's own id): the entry stays blocked", saved16.strip() != ""
               and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", ""), (saved16[:120], r2.stdout[-300:]))
         tty([BIN, "spend-resolve", "r16shop", "--extra", "3.21"], [("Vault passphrase", PASS + "\n")])
+        ends = {}
+        for x in audit_recs():
+            if x.get("op") == "pay" and x.get("route") == "shop" and x.get("outcome"):
+                ends.setdefault(x["outcome"], set()).add(x.get("event"))
+        check("a Shop checkout ends with a payment.end record that has its outcome and its total, whatever came of it: completed, for more than "
+              "was approved, in another currency, unverified, not confirmed, failed", set(ends) == {
+                  "completed", "completed_with_a_higher_total", "completed_in_another_currency", "completed_unverified", "not_confirmed", "failed"}
+              and all(v == {"payment.end"} for v in ends.values()) and all(x.get("total") for x in audit_recs() if x.get("event") == "payment.end"), ends)
         with open(shop_cli, "a") as f:
             f.write("\n// changed after it was pinned\n")
         r = client("shop-card", "shopcard2", "--spend-request", "0198e63b-1234-7abd", "--wait", "1")
@@ -2926,6 +3342,25 @@ def run(td, procs):
         rc, res, text = finish(p)
         check("R5: a checkout that expired while the approval waited isn't signed: its time is checked again right before signing",
               rc == 2 and "no longer valid" in res.get("reason", "") and not res.get("payment_mandate"), text[-300:])
+        # The key replaced from another terminal while the question waits (the old one may be known to someone else).
+        kfile = os.path.join(td, "newkey.jwt")
+        open(kfile, "w").write(jwt_with(dict(checkout_payload, order_id="o-15")))
+        ask = ("ap2", "sign", "visa", "--vm", "pvm", "--origin", SITE, "--checkout-jwt", kfile)
+        p = bg(*ask)
+        u.expect("Type visa to allow this one purchase", timeout=60)
+        rk, _ = tty([BIN, "ap2", "init", "--replace"], [("Vault passphrase", PASS + "\n")])
+        u.send("visa\n")
+        rc, res, text = rc2, res2, text2 = finish(p)
+        if rc == 2:                             # (nothing was signed, so the same checkout can be asked about again)
+            p = bg(*ask)
+            u.expect("Type visa to allow this one purchase", timeout=60)
+            u.send("visa\n")
+            rc2, res2, text2 = finish(p)
+        kid = js(client("ap2", "key", "--json").stdout).get("kid")
+        check("ap2 sign: a key replaced while the approval waited signs nothing, and says to ask again; asked again, the same checkout "
+              "is signed with the new one", rk == 0 and kid and kid != jwk["kid"] and rc == 2 and "key changed while it asked" in res.get("reason", "")
+              and not res.get("payment_mandate") and rc2 == 0 and sd_parts(res2["payment_mandate"])[0]["kid"] == kid,
+              (rk, kid, text[-300:], text2[-200:]))
         t13 = len(u.text())
         mixed = dict(checkout_payload, order_id="o-14", currency="USD", totals=[{"type": "total", "amount": 1000, "currency": "EUR"}])
         r = client("ap2", "sign", "visa", "--vm", "pvm", "--origin", SITE, "--checkout-jwt", "-", stdin=jwt_with(mixed))

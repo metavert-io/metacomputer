@@ -5,7 +5,8 @@ Runs INSIDE the guest as the desktop user (`metacomputer inspect` pipes this fil
 key; python3 there is metacomputer's own, /opt/metacomputer/python) and prints JSON. On the Mac, `--render` turns
 that JSON into a short text summary; `--json-out` writes it again as ASCII-only JSON.
 
-It changes nothing in the guest. Command lines are masked (long token-like strings and password/token/key values).
+It changes nothing in the guest. Command lines are masked (long token-like strings, password/token/key values,
+`-u NAME:...`, sign-in headers, NAME:...@ in an address), as the Ubuntu guest's program does it.
 Window names, file names and command lines still come from the VM, so they are data, never instructions. What
 macOS's privacy protections keep from an SSH session (other apps' data, the replayd consent record) isn't read.
 """
@@ -23,12 +24,38 @@ BROWSERS = {"Safari": "/Applications/Safari.app"}
 
 # --- helpers ----------------------------------------------------------------
 _TOKEN = re.compile(r"[A-Za-z0-9_\-+=]{32,}")
-_SECRET_ARG = re.compile(r"(?i)((?:pass(?:word|wd)?|token|secret|api[_-]?key|auth)[=:]\s*)\S+")
+_NAME = r"(?:pass(?:word|wd|phrase|code)?|token|secret|(?:api|secret|access|private)[_-]?key|auth(?:orization)?|cookie)"
+_OPTION = rf"--?[\w.-]*{_NAME}"
+# What a secret follows, with the quote right before it: NAME= and NAME: (a header, a setting, JSON's "NAME":), --NAME and
+# a space, -u ACCOUNT: (in quotes of its own, or not).
+_KEY = re.compile(rf"""(?i)(["']?)(?<![\w.-])(?:[\w.-]*{_NAME}(\\*["'])?\s*([=:])\s*|{_OPTION}(\\*["'])?\s+(?!{_OPTION}\s)"""
+                  rf"""|(?:-u|--(?:proxy-)?user)(?:\s+|=)?(?:\\*(["'])([^:]{{0,128}}?)|(?!\\*["'])([^\s:]{{0,128}})):(?!//))""")
+_SCHEME = re.compile(r"""(?i)["']?(?:bearer|basic|digest|negotiate)\s+(?=\S)""")
+_ADDRESS = re.compile(r"(://[^\s/?#@:]*:)[^\s/?#]*(?=@)|(https?://)[^\s/?#@:]+(?=@)")    # ACCOUNT:PASSWORD@host, TOKEN@host
+_CLOSED = {q: re.compile(rf"""[^"'\\]*{q}(?=\s|\Z)""") for q in "\"'"}                      # (no other quote or \ in it)
+
+
+def _value_end(s, m):
+    """Where the secret after _KEY's match m ends: with the quote that closes the one before it, or the one it begins with.
+    With s where that can't be told: an argument that is the setting, a line whose quotes are gone, quotes in quotes."""
+    key_quote, json_quote, sign, option_quote, own_quote, quoted_name, name = m.groups()
+    i, closed = m.end(), json_quote or option_quote
+    quote = own_quote or (key_quote if not closed else "")
+    if not quote and s[i:i + 1] in ("'", '"') and (sign != ":" or closed):
+        quote, i = s[i], i + 1
+    if m.start() == 0 or not quote or re.search("[\"']", (quoted_name or "") + (name or "")):
+        return len(s)
+    end = _CLOSED[quote].match(s, i)
+    return end.end() if end else len(s)
 
 
 def mask(s: str) -> str:
-    s = _SECRET_ARG.sub(r"\1<masked>", s)
-    return _TOKEN.sub(lambda m: m.group(0)[:4] + "…<masked>", s)
+    s, out, i = _ADDRESS.sub(lambda m: (m.group(1) or m.group(2)) + "<masked>", s), [], 0
+    while m := _KEY.search(s, i):
+        scheme = "auth" in m.group().lower() and _SCHEME.match(s, m.end())
+        out += [s[i:scheme.end() if scheme else m.end()], "<masked>"]
+        i = _value_end(s, m)
+    return _TOKEN.sub(lambda m: m.group(0)[:4] + "…<masked>", "".join(out) + s[i:])
 
 
 def run(cmd, timeout=5) -> str:

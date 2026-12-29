@@ -300,7 +300,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
   agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
   under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
-  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
+  fixed words only; an interrupted run ends its SSH command's process group. Apart from that the desktop's session looks after the server
+  itself (`WATCH`: started again when the screen's size changes, and every 5 minutes when it's gone, stands still or holds many ended
+  connections). Keep session-init's x11vnc flags and `WATCH` and the program's the same (test_guests; no apostrophe in `WATCH`, which
+  session-init has in single quotes). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The driver gives such a browser a
   second owner, its connection's own session (what a call that names no session runs in, the hub's own questions among
@@ -549,7 +552,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   profile. `after_first_boot` (`lib/remote.py after-first-boot`, run by scripts/remote-build.sh right after the first
   boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
   (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
-  and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
+  and the operations' tags (`delete_groups`; what's tagged for the computer listed once), each step safe to repeat; an
   unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look;
   `cloud status` and `cloud teardown` cover every region something recorded here was made in (`other_regions`, the hook
   `regions_here`), and a command printed for a region names it (`cloud_command`, `AWSAPI.cloud`). A security
@@ -658,7 +661,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `openclaw`, `hermes`, `gemini`, `antigravity`, `cursor`; install.sh's `agent_cmd` maps a name to its command, `agy`, `cursor-agent`), and `--uninstall` removes only metacomputer's own (`agent_uninstall`, before the
   command links). Every Cursor CLI run metacomputer makes has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`
   (its default store writes into the login keychain). Its output is lines of kinds (`ok`, `warn`, `say`, `keep`), never a configured value. `--no-plugin` keeps the server and swaps the
-  plugin for a skill link; `--uninstall` reads and removes metacomputer's servers before the command links, and keeps
+  plugin for a skill link (the plugin stays while that link isn't this checkout's); `--uninstall` reads and removes metacomputer's servers before the command links, and keeps
   the links while any entry that stays (Claude Code's or Codex's, owned or not) runs them. The plugin's launcher tells a checkout whose
   install.sh lacks the `CLAUDE_MCP=user` line (it left the server to the plugin) to run `metacomputer update`. Keep
   `mcpServers` and `hooks` out of plugin.json (test_plugin fails on them). Its contents: copies of `skills/metacomputer`,
@@ -748,7 +751,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main); the same
   commit pins the MCP Bundle (`scripts/build-mcpb.py`, reproducible: stored, sorted, 1980-01-01, fixed modes) in
   server.json: its version and `packages[0]` (mcpb, the release asset's URL, its SHA-256, stdio). After
-  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` builds the bundle again from the merge
+  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` runs `check-public.sh -a` on the merge commit's
+  own files and history (a clone of its own: the checkout may not have them), builds the bundle again from the merge
   commit's files (`git archive`) and refuses unless it's the pinned one, then tags the merge commit (annotated),
   pushes the tag and checks that get.sh's dry run installs it; `--draft-release` makes a draft GitHub Release only,
   with the bundle attached, never a published one (publishing is the owner's call). Last, `--tag` (and its dry run)

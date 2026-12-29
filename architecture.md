@@ -148,10 +148,10 @@ guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
 ```
 tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
              sitting, normalise,   bounded launch, replay       screens,  dispatch lock,
-             bounded, status,      guard, coordinate, keys,     layout,   one controller,
-             connect, ids, claim,  bot check, Chrome guard,     hidden    input reset,
-             session               foreground-only, pacing,     text      in-flight marker)
-                                   trace                                  SEND_READ (reads)
+             bounded, status,      guard, coordinate, keys,     layout,   sitting, one
+             connect, ids, claim,  bot check, Chrome guard,     hidden    controller, input
+             session               foreground-only, pacing,     text      reset, in-flight marker)
+                                   trace                                  SEND_READ (reads: sitting)
 driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
           what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
@@ -167,7 +167,9 @@ windows read; and the replay guard (`replay.py`; SECURITY.md, "Uncertain outcome
 at acting calls first of the guards a read of the window satisfies (before the
 coordinate guard, the key guard and the bot check, so its refusal is the one given
 when one of them would refuse too), last at the send (a covered call's in-flight
-marker), and at a call's result after the bot check's marks.
+marker), and at a call's result after the bot check's marks. The owner's sitting,
+looked at first of all, is looked at again first of what runs right before the send,
+for reads too: one can begin while the guards run.
 
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes
@@ -360,7 +362,11 @@ against 20.2 turns, no refusals; per-task records in
   hadn't been), it restarts the live
   view's server when
   that has fallen behind on its viewers'
-  input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
+  input (over 64 KiB in its socket's receive queue), stands still, runs without
+  session-init's settings (each viewer has threads of its own) or still holds 100 ended
+  connections, and sees to it that the server is watched over, as session-init does (started
+  again when the screen's size changes, and every 5 minutes when it's gone, stands still or
+  holds many ended connections):
   `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
   VMs built before it get it too; `view --open` (at the user's own terminal always; from
   an agent under the dispatch lock held shared to the answer, never during a handoff, only
@@ -383,7 +389,8 @@ against 20.2 turns, no refusals; per-task records in
     resolved: any that's Chrome makes the call Chrome's; a token from a read the
     hub doesn't have is refused whatever else the call names
     (`element_token_unknown`: read the window again), a window id the driver
-    doesn't list is refused (`window_unknown`), and a pid, window id and token
+    doesn't list is refused (`window_unknown`), so is a pid whose app the driver
+    doesn't say (`app_unknown`), and a pid, window id and token
     that don't all belong to one app are refused (`target_conflict`). A
     `run_steps` step is judged on its own target when it names one; one that
     names none runs, in the driver, in the window the last step that named one
@@ -391,7 +398,8 @@ against 20.2 turns, no refusals; per-task records in
     verdict counting where both could apply;
   - rewrites input tools and `run_steps` aimed at Chrome to
     `delivery_mode: "foreground"`;
-  - refuses `set_value` and `run_script` aimed at Chrome;
+  - refuses `set_value` aimed at Chrome, and a `run_script` whose script names it (its
+    name, or a pid, window id or element token the hub knows is Chrome's);
   - notices virtual-device routes in results (`path=mpx_*`), and before the
     next Chrome keyboard input removes the pairs (the guest's `input-reset`,
     `xinput remove-master`) as every reset is made, noting it in that result.
@@ -842,8 +850,9 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   end of a pipe the watcher writes a byte to as it makes progress: the supervisor ends the
   VM's process when the pipe closes without the watcher's "finished" byte, when no byte comes
   for 60 s, or when a read-write folder's disk drops below the reserve (it checks twice a
-  second). The watcher does a last pass and exits when `stop` signals it or the VM's
-  process is gone.
+  second). The watcher does a last pass and exits once the VM's process is certainly gone; a
+  SIGTERM before that changes nothing. Its stats (`RUN_DIR/storage-watch.json`) say `finished`
+  after that pass; without it, `stop` or the next `start` makes the pass (`end_watch`).
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
   watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for
@@ -875,7 +884,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   folders except that folder, its config and itself (rclone's HOME and TMPDIR are in there
   too), capped with `--max-transfer` to its claim and killed if the disk falls below the
   reserve while it runs. Backups are pruned to `S3_BACKUP_MAX_GB` before and after. A resync
-  runs only on `volume sync NAME --resync` (or for the first sync of an empty copy). rclone
+  runs only on `volume sync NAME --resync` (or for a first sync, unless both sides hold files;
+  one after a sync that found no file on either side is a first one too). rclone
   itself is `.cache/rclone-vVERSION/rclone`, from `scripts/fetch-artifacts.sh rclone` (signed
   `SHA256SUMS`, pinned key and zip digest), checked before each use against the program's own
   pinned digest (`RCLONE_BIN_SHA256`; `rclone_bin`), and unpacked again from the verified zip
@@ -1284,8 +1294,8 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   `events-state/` beside it: the sequence counter and a global lock; per sink
   and generation an append-only backlog file, a count of what was queued and
   its delivery status; one lock per sink name; debounce marks; the family and
-  phone windows; pending sink-change announcements; the last configuration
-  `events sink` wrote; and the watcher's place in the gateway log. Events are
+  phone windows; pending sink-change announcements; the last known
+  configuration; and the watcher's place in the gateway log. Events are
   appended to backlogs under the global lock (which also re-reads the
   configuration), in sequence order; one process at a time sends a sink's
   backlog, under that sink's lock, after checking its generation is still the
@@ -1296,7 +1306,8 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   `bin/metacomputer` and `scripts/lib.sh` use too); `events emit` and the spool
   can't use the types only metacomputer's own code makes. Origins tell code
   paths apart; they don't authenticate producers. A strict sliding window per
-  family lets at most 10 events in any 10 minutes reach the sinks; the rest are
+  family lets at most 10 events in any 10 minutes reach the sinks (what each VM
+  can set off by itself has one of its own: `SET_OFF_BY_VM`); the rest are
   logged locally and summed up in one `suppressed` event (only code paths can
   exempt an event: sink tests, the action log's). Each phone (ntfy) sink
   also has its own cap, 10 in any 10 minutes and 30 in any hour, taken right
@@ -1309,18 +1320,20 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   announcement (`security.sink_added`/`sink_removed`) to a journal in
   `events-state/admin/` as *prepared* with the hash of the configuration it's
   about to write, writes the configuration, and marks the record *committed*.
-  On the next run, a prepared record whose hash matches the file is committed
-  and one that doesn't is dropped. Replacing or removing a sink makes a new
-  generation (the retired one's files go). Announcements are retried from the
-  journal until delivered (or given up after 20 attempts), outside the backlogs;
-  several waiting for one phone go as one `sink_changes` message. A change to
-  `events.json` made any other way is noticed against the hash of the last
-  configuration `events sink` wrote, journaled before it's accepted, and
+  After an interruption, and before anything else is done with the
+  configuration, a prepared record whose hash is the file's, or the last known
+  configuration's, is committed; any other is dropped. Replacing or removing a
+  sink makes a new generation (the retired one's files go). Announcements are
+  retried from the journal until delivered (or given up after 20 attempts),
+  outside the backlogs; several waiting for one phone go as one `sink_changes`
+  message. A change to `events.json` made any other way is noticed against the
+  hash of the last known configuration (what `events sink` wrote, or what such a
+  change left once it was announced), journaled before it's accepted, and
   announced the same way (`security.sink_config_changed`) to that
-  configuration's sinks. An unreadable `events.json` is used as no sinks
-  (events still reach the local log), reported by `events status` and the
-  error log, and announced once. Best effort: a program running as the user
-  can also edit `events-state/`.
+  configuration's sinks. An `events.json` that can't be read, or is a link, is
+  used as no sinks (events still reach the local log), reported by `events
+  status` and the error log, and announced once. Best effort: a program running
+  as the user can also edit `events-state/`.
 - **The watcher.** `events.py watch`, started by `start` when a sink exists
   or an announcement is still pending (`events.py needs-watcher`; it exits when
   neither holds), pid in `$RUN_DIR/events-watcher.pid`. Every 30 s: the
@@ -1386,12 +1399,14 @@ such as the secrets vault ("approval waiting", "vault locked"):
   cleaned like any event (so a producer can't leak a URL query or a
   secret-looking key through it), numbered, logged, queued for each matching
   sink, then deleted; delivery then follows the sinks' backlogs. An invalid
-  (any parse failure, too deep included), oversized or reserved file, or one
-  that can't be recorded, is moved to `spool/.quarantine/` (the newest 50 kept)
+  (any parse failure, too deep included), oversized or reserved file is moved to
+  `spool/.quarantine/` (the newest 50 kept)
   and counted (`events status --json`, `spool_rejected`) without stopping the
   others. One that can't be moved there (`.quarantine` isn't a folder of yours)
   is left in the spool, counted (`left`) and reported once: nothing is deleted
-  that couldn't be quarantined. Before a pass takes any file, and when the
+  that couldn't be quarantined. When a valid file's event can't be recorded (the
+  disk is full, say), it and the files after it wait for the next pass.
+  Before a pass takes any file, and when the
   watcher starts, the spool is checked with `lib/safedelete.py` (`check_spool`):
   one that is, holds or reaches another protected folder isn't consumed.
 - **Guarantees:** at least once to each sink, in order with everything else.

@@ -77,7 +77,7 @@ def records(lab=LAB):
 
 
 def links_on_the_way(path, home, what, limit=64):
-    """[(identity of the folder a link is in, its name casefolded, the link's path)] for every symbolic link met while
+    """[(identity of the folder a link is in, its name (vms.fold), the link's path)] for every symbolic link met while
     path is resolved, one part at a time (where each sits, physically): deleting one of them, or a folder holding one,
     would take path away even though what path names lives elsewhere."""
     if path == "~" or path.startswith("~/"):
@@ -101,7 +101,7 @@ def links_on_the_way(path, home, what, limit=64):
             hops += 1
             if hops > limit:
                 raise Refused(f"can't read {what} ({path}): too many links")
-            out.append((vms.physical(cur, home, what)[0], c.casefold(), nxt))
+            out.append((vms.physical(cur, home, what)[0], vms.fold(c), nxt))
             tgt = os.readlink(nxt)
             todo = [x for x in tgt.split("/") if x] + todo
             if tgt.startswith("/"):
@@ -200,7 +200,7 @@ def check_target(t, prot, home):
     if t.is_link:
         where = vms.physical(t.parent, home, f"the folder of {t.spelled}")[0]
         for what, v, _pid, _pchain, links, _key in prot:
-            if any(lid == where and name == t.name.casefold() for lid, name, _l in links):
+            if any(lid == where and name == vms.fold(t.name) for lid, name, _l in links):
                 raise Refused(f"{t.spelled} is a link on the way to {what} ({v}); it wasn't deleted")
         return
     ident, _chain = vms.physical(t.path, home, f"the folder to delete ({t.spelled})")

@@ -250,6 +250,109 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def checkpoint_lists_strict():
+    """lib/storage.py reads a checkpoint's manifest in one place, strictly (ckpt_read: none is {}, one that can't be read raises),
+    and bin/metacomputer ends a restore, or a checkpoint's delete, that can't have the list, before it asks."""
+    read = py_top_fn("lib/storage.py", "ckpt_read")
+    return ("read_json_strictly(path" in read and "if man is ABSENT:\n        return {}" in read and "raise ckpt_unknown(path" in read
+            and all("ckpt_read(" in f and "read_json(" not in f for f in (
+                py_top_fn("lib/storage.py", n) for n in ("cmd_checkpoint", "snapshots_of", "delete_disk")))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$name")" || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_restore"))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$2")" || rc=$?')
+                 < f.find('[ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_checkpoint")))
+
+
+def checkpoint_saved_first():
+    """A checkpoint saved again keeps the old one until the new snapshots are listed: lib/storage.py's save_checkpoint names what
+    it makes in the manifest that's there, copies, writes the new manifest and only then removes the old snapshots; and
+    bin/metacomputer deletes the old VM copy after that."""
+    save, cmd = py_top_fn("lib/storage.py", "save_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    return (0 < save.find("atomic_json(man_path, dict(old or ") < save.find("clone_or_copy(rec[") < save.find(
+                "atomic_json(man_path, dict(man, unfinished=gone))") < save.find("except BaseException") < save.find("settle(man_path, man, gone)")
+            and "unlink" not in save
+            and 0 < cmd.find("storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_deleted_whole():
+    """A checkpoint's delete: lib/storage.py looks at every snapshot, and at the manifest, before any goes, holding the checkpoint and
+    none of its volumes; bin/metacomputer has it do that before the runner deletes the VM's copy, and ends where it can't. A
+    checkpoint saved without volumes does the same with what's there by its name."""
+    st = py_top_fn("lib/storage.py", "cmd_checkpoint")
+    st = st[st.find('if a.op in ("clear", "delete"):'):st.find('if a.op == "saved":')]
+    cmd = fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
+            and 0 < st.find('unlink_walked(v["snapshot"], of=volume_of(v), look=True)')
+            < st.find("unlink_walked(os.path.realpath(man_path), look=True)") < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            < st.find("os.unlink(man_path)")
+            and st.find("look=True)") < st.find('if a.op == "clear":') < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            and "said = settle(man_path, man, snaps)" in py_top_fn("lib/storage.py", "clear_checkpoint")
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            and 0 < rest.find('storage_py checkpoint clear "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
+            < rest.find('"$LUME" clone'))
+
+
+def checkpoint_not_whole():
+    """From the write that has a checkpoint's list name other snapshots, or none, until bin/metacomputer has copied (or deleted) the
+    VM, the list says that it isn't whole: lib/storage.py's `list` ends with a code of its own, which `checkpoints` tells, and a
+    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume. Saved without volumes, the
+    list goes then, whatever is in it."""
+    ops, cmd = py_top_fn("lib/storage.py", "cmd_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('"volumes": new, "half": True}' in py_top_fn("lib/storage.py", "save_checkpoint")
+            and '"volumes": [], "half": True}, snaps)\n                return 0' in ops
+            and 'if not man.get("half"):\n        return None' in py_top_fn("lib/storage.py", "ckpt_half")
+            and "NOT_WHOLE = 3 " in raw("lib/storage.py") and "return NOT_WHOLE if why else 0" in ops
+            and 0 < ops.find('if a.op == "restore":') < ops.find("why = ckpt_half(man, a.name)\n            if why:\n                "
+                                                                "raise StorageError(why)") < ops.find('"restore-volumes"')
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            < first.find('storage_py checkpoint delete "$2" || die ')
+            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find(
+                'if [ $withvol = 1 ]; then\n    storage_py checkpoint saved "$name"\n  else\n    storage_py checkpoint delete "$name"\n'
+                "  fi || die ")
+            and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
+
+
+def checkpoint_left_shown():
+    """What there is of a checkpoint without a VM is found by its list of volumes alone (lib/storage.py checkpoints: the names of the
+    lists, whatever they hold): bin/metacomputer's `checkpoint --delete` goes ahead on it, and `checkpoints` has a line for it."""
+    names, delete, shown = (py_top_fn("lib/storage.py", "cmd_checkpoints"), fn_src("bin/metacomputer", "do_checkpoint"),
+                            fn_src("bin/metacomputer", "do_checkpoints"))
+    return ("for f in os.listdir(d) if f.endswith(" in names and "ckpt_read(" not in names and "raise ckpt_unknown(d" in names
+            and 0 < delete.find('left="$(storage_py checkpoints)" || die ') < delete.find('[[ " $left " == *" $2 "* ]] || die "no checkpoint')
+            < delete.find("confirm ") and delete.count('die "no checkpoint') == 1
+            and 0 < shown.find('left="$(storage_py checkpoints)" || die ') < shown.find('[ -n "$names$left" ] || { echo "no checkpoints')
+            < shown.find("for n in $left; do") < shown.find('echo "$n   (no VM: '))
+
+
+def checkpoint_restored_whole():
+    """A restore makes the copy of every snapshot (lib/storage.py restore_checkpoint) before the first goes in an image's place
+    (swap_image, which alone renames one), and bin/metacomputer rolls the volumes back before it deletes the VM."""
+    st, swap = py_top_fn("lib/storage.py", "restore_checkpoint"), py_top_fn("lib/storage.py", "swap_image")
+    cmd = fn_src("bin/metacomputer", "restore_from")
+    return (0 < st.find("raise StorageError(f\"volume '{v['name']}' is now another volume") < st.find('unlink_walked(v["path"], look=True)')
+            < st.find("for v, copy in zip(vols, copies):") < st.find('clone_or_copy(v["snapshot"], copy)')
+            < st.rfind("for v, copy in zip(vols, copies):") < st.find("swap_image(v, copy)")
+            and "rename(" not in st and swap.count("os.rename(") == 1
+            and 0 < cmd.find("storage_py checkpoint restore ") < cmd.find('runner_delete "$VM_NAME"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_restore_recorded():
+    """A restore's last step before an image is replaced is the registry's: each volume's record names the copy that's to be its
+    image (lib/storage.py expect_image), and what a file is known by (by_numbers) takes that one or the one there was. One that's
+    stopped goes by the files that are there for which of the two it is, not by a note it may not have come to."""
+    st, numbers = (py_top_fn("lib/storage.py", n) for n in ("restore_checkpoint", "by_numbers"))
+    return (0 < st.find('clone_or_copy(v["snapshot"], copy)') < st.find("expect_image(v, rec, copy)") < st.find("swap_image(v, copy)")
+            and 'reg_save("volume", {**new, "next": made}' in py_top_fn("lib/storage.py", "expect_image")
+            and st.find("expect_image(v, rec, copy)") < st.find("placing = True ") < st.find("swap_image(v, copy)")
+            and st.count("done = ") == 1 and "done.append(" not in st
+            and st.find("except BaseException as e:") < st.find('done = [v["name"] for v, copy in zip(vols, copies) if placing and '
+                                                                "not os.path.lexists(copy)]") < st.find('reg_save("volume", rec)')
+            and 'for r in (dict(rec, next=None), rec["next"])]' in numbers and "return True if True in either" in numbers)
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -519,8 +622,11 @@ def card_digits_by_chance():
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
     name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
-    whole, and one over a list's numbers is hidden too."""
+    whole, and one over a list's numbers is hidden too; however long the text is."""
     import cardmask
+    kept = '{"cvc": "none", "x":1.10, "x": 1e999, "c": "%s"}'
+    if any(cardmask.mask_value(kept % "4242 4242 4242 4242", a) != (kept % cardmask.CARD_MASK, 1) for a in ((), CARD_HINTS)):
+        return False
     quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
     if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
@@ -529,10 +635,15 @@ def card_json_text():
     numbers = cardmask.mask_value('{"n": [42424242.42424242, 17.4242424242424242, 4.2424242424242425e15], "expiry": "11/30"}', CARD_HINTS)
     if (json.loads(numbers[0]), numbers[1]) != ({"n": [M, M, M], "expiry": cardmask.EXP_MASK}, 4):
         return False
-    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
+    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": ["%s", "%s"]}' % (M, M), 2) for a in ((), CARD_HINTS)):
+        return False
+    if json.loads(cardmask.mask_value('{"n": [17.4242424242424242, 4242424242424242]}', ())[0]) != {"n": [M, M]}:
         return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
+    long = json.dumps({"pad": "a" * (4 << 20), "security_code": "123"})
+    if cardmask.mask_value(long, CARD_HINTS)[1] != 1:
+        return False
     got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
     return got == dict(said, expiry={"month": cardmask.EXP_MASK}, rows=["Security code", cardmask.CVC_MASK])
 
@@ -541,9 +652,9 @@ def card_after_code():
     """A card detail right after a line break in JSON text or a terminal's colour is masked, and no mask cuts the line break."""
     import cardmask
     uk = [dict(CARD_HINTS[0], zip_shape="A9 9AA")]
-    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "rows": ["Security code", "\n123"]}
+    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "said": "Security code", "then": "\n123"}
     got = json.loads(cardmask.mask_value(json.dumps(said), uk)[0])
-    return (got == dict(said, expiry=cardmask.EXP_MASK, rows=["Security code", "\n" + cardmask.CVC_MASK])
+    return (got == dict(said, expiry=cardmask.EXP_MASK, then="\n" + cardmask.CVC_MASK)
             and cardmask.mask("\x1b[32m4242424242424242\x1b[0m") == (f"\x1b[32m{cardmask.CARD_MASK}\x1b[0m", 1))
 
 
@@ -555,14 +666,60 @@ def card_both_ways():
 
 def card_part_names():
     """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
-    an object's own words count for its value alone."""
+    an object's own words count for its value, and for the values and the texts of the nodes below it that have no other name."""
     import cardmask
     node = {"name": "Security code", "element_index": 123, "value": {"now": {"text": "123"}}}
     got = cardmask.mask_value(json.loads(json.dumps(node)), CARD_HINTS)[0]
+    nodes = {"name": "Security code", "children": [{"x": 123, "value": "123"}, {"name": "123"}, {"name": "Quantity", "value": "123"}]}
+    code = cardmask.CVC_MASK
+    if cardmask.mask_value(nodes, CARD_HINTS)[0]["children"] != [{"x": 123, "value": code}, {"name": code}, {"name": "Quantity", "value": "123"}]:
+        return False
     return got["element_index"] == 123 and "123" not in json.dumps(got["value"]) and all(
         "123" not in json.dumps(cardmask.mask_value(d, CARD_HINTS)[0]) for d in (
             {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
             {"name": "Security code, expiry", "value": "123"}, {"securityCode": {"raw": [{"now": "123"}]}}))
+
+
+def card_expiry_forms():
+    """An expiry's other forms are masked where a field or a row's name says that it's one, and there only."""
+    import cardmask
+    forms = ("2030-11", "112030", "11", "2030")
+    named = [v for x in forms for v in ({"expiry": x}, {"name": "Expiry", "value": x}, {"text": f'[7] entry "Expiry" value="{x}"'})]
+    stay = [{"expiry": "2030-11-30"}, {"order": "112030"}, {"text": 'entry "Order" value="112030"'}, {"text": "2030-11"}]
+    hidden = lambda v: cardmask.mask_value(dict(v), CARD_HINTS)[1]     # noqa: E731
+    return all(hidden(v) == 1 for v in named + [{"text": "11/30"}]) and not any(hidden(v) for v in stay)
+
+
+def card_parts_apart():
+    """A card number divided over a form's fields is masked in each way a form does it, in a text's rows and in a list's; the rows'
+    references stay, and so do numbers divided another way, unless they're right beside each other."""
+    import cardmask
+
+    def seen(parts, first=97):
+        text = "\n".join(f'- [{i}] entry "" value="{p}"' for i, p in enumerate(parts, first))
+        listed = [{"element_index": i, "role": "entry", "value": p} for i, p in enumerate(parts, first)]
+        got = [json.dumps(cardmask.mask_value(v, CARD_HINTS)[0]) for v in (text, listed)]
+        return [sum(p in g for p in parts) for g in got], all(f"[{i}]" in got[0] and f'"element_index": {i},' in got[1] for i in range(first, first + len(parts)))
+    return (all(seen(p) == ([0, 0], True) for p in (("4000", "0566", "5566", "5556"), ("3782", "822463", "10005"), ("3056", "930902", "5904")))
+            and seen(("4000", "05665", "566", "5556")) == ([4, 4], True)
+            and all(cardmask.mask_value(v, CARD_HINTS)[1] for v in (["4000", "05665", 566, "5556"], "4000 and 05665 and 566 and 5556"))
+            and not cardmask.mask_value({"x": 4000, "y": 566, "w": 5566, "h": 5556}, CARD_HINTS)[1])
+
+
+def card_rows_after_label(rows):
+    """A number in a row without a name takes that of a label before it, up to so many rows back, in text and in a list; a
+    row with a name of its own, or one further down, keeps its number, unless its description names the part."""
+    import cardmask
+    label, bare = "Security code", ("", "123")
+    if "123" in cardmask.mask(f'[7] entry "Digits" value="123" (description "{label}")', CARD_HINTS)[0]:
+        return False
+
+    def left(names):
+        text = "\n".join(f'- [{i}] entry "{n}" value="{v}"' for i, (n, v) in enumerate(names))
+        listed = [{"label": n, "value": v} for n, v in names]
+        return ["123" in json.dumps(cardmask.mask_value(x, CARD_HINTS)[0]) for x in (text, listed)]
+    return (left([(label, "")] + [("", "")] * (rows - 1) + [bare]) == [False] * 2 and left([(label, "")] + [("", "")] * rows + [bare]) == [True] * 2
+            and left([(label, ""), ("Quantity", "123")]) == [True] * 2 and cardmask.ROWS_AFTER == rows)
 
 
 def python_311():
@@ -936,6 +1093,22 @@ def replace_asks():
             < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
 
 
+def replace_asks_who():
+    """build --replace looks for another session in the VM before its question, and again after the downloads, before anything is
+    saved, stopped or deleted; only --override, or nobody there, goes on (tests/test_build_refusals.py runs it)."""
+    build, look = raw("scripts/build-vm.sh"), fn_src("scripts/build-vm.sh", "build_owners_check")
+    calls = [m.start() for m in re.finditer(r"^build_owners_check$", build, re.M)]
+    return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
+            and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
+            and 0 < look.find('was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0\n')
+            < look.find('"$PY" "$LAB_ROOT/lib/owners.py" check --besides-handoff || rc=$?\n')
+            < look.find("[ $rc != 0 ] || return 0\n") < look.find('die "another session is using $VM_NAME')
+            and look.count("return 0") == 2
+            and (lambda f: 0 < f.find('if "--besides-handoff" in argv:\n            found = [o for o in found if o["kind"] != "handoff"]\n')
+                 < f.find('found.append({**h, "kind": "session", "active": True,') < f.find('busy = [o for o in found if o["active"]]'))(
+                     py_top_fn("lib/owners.py", "main")))
+
+
 def unfinished_goes_on():
     """The VM of a build that didn't finish is one that's marked, never called built, and there without a baseline. Only from it
     does build --replace give up what can't be copied, trying the copy all the same, and its question says so; `reset`
@@ -1152,6 +1325,123 @@ def hidden_event_has_no_text():
     blob = json.dumps([msg, data]).lower()
     return (set(data) == {"tool", "hidden", "instruction_like", "signals", "patterns", "host", "complete"}
             and not any(w in blob for w in ("secretword", "assistants reading", "ignore previous", "do not tell")), data)
+
+
+def unlogged_run_said():
+    """A run whose log can't be written or signed is refused before anything is sent, and said to be unlogged once the script
+    ran, with its output (tests/test_vm_shell.py full_disk_checks and signer_checks)."""
+    return (said_in_turn(function_src("lib/vm_shell.py", "run_guarded"), "        log.call(args)\n", "if not log.sign_now():",
+                         "msg = msg or f\"the action log couldn't be written (", "res, code = execute(o, transport", "log.result(int(",
+                         'why = "signed (ACTION_LOG_KEY)"', 'why = f"written (', "treat this run as unlogged")
+            and all(x in raw("tests/test_vm_shell.py") for x in (
+                "no room for the log's start, for the run's call or for its signature: refused (125)",
+                "no room for the run's result or for the log's end: exit 255")))
+
+
+def vm_events_apart():
+    """What a VM sets off by itself counts in a window of that VM's own, and the rest of its family in the family's. Only
+    metacomputer's own code may emit the former, so nothing else gets the use of a second window."""
+    def key(t, vm):
+        return events.limit_key({"family": "security", "type": t, "vm": vm})
+    return (events.SET_OFF_BY_VM <= events.RESERVED and key("actions_verify_failed", "a") == "security"
+            and all(len({key(t, "a"), key(t, "b"), "security"}) == 3 for _, t in events.SET_OFF_BY_VM)
+            and "limit_key(ev)" in function_src("lib/events.py", "record"))
+
+
+def said_in_turn(text, *parts):
+    """Each of the parts is in the text, the first one of each after the one before it."""
+    at = [text.find(p) for p in parts]
+    return -1 not in at and at == sorted(at)
+
+
+def sinks_file_known():
+    """An events.json that isn't a file of the user's isn't read (nor does a command's action log look for a sink in it),
+    which counts as a change of it; what a change that can be read left is remembered whole, for the next one to be compared
+    with."""
+    return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
+            and said_in_turn(function_src("lib/actionlog.py", "_actions_sink"), "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                             "if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():", "json.load(")
+            and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
+            and "parse_config(read_config())" in function_src("lib/events.py", "load_config")
+            and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
+
+
+def untold_is_kept():
+    """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
+    where it is, and a count of held-back events that can't be told is put back. An event counts against its limit once it's
+    recorded, however often it was tried."""
+    from types import SimpleNamespace
+    real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
+    events.emit_dict = lambda *a, **kw: None
+    try:
+        lost = events.blocked_step(st, SimpleNamespace(poll=lambda: seen.pop() if seen else []), "vm")
+    finally:
+        events.emit_dict = real
+    ill, health = {"vm": "stopped"}, {}
+    evs = [events.health_events(health, ill, "vm"), events.health_untold(health, {}, "vm_off"),
+           events.health_events(health, ill, "vm"), events.health_events(health, ill, "vm")]
+    return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
+            and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
+            and said_in_turn(function_src("lib/events.py", "_tell_held"), "_set_held(family_window(), key, 0)", "append_log(ev)",
+                             "except (EventsError, OSError):", "_set_held(family_window(), key, held)")
+            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "_count(key, now)")
+            and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
+                             "break", "if quarantine(dfd, qfd, f):"))
+
+
+def recorded_is_final():
+    """Once an event is in the local log, a sink's backlog and a limit's count that can't be written are noted: whoever
+    recorded it isn't told that it wasn't, and the other sinks get it. The same for the mark of a repeat and the sending."""
+    from unittest import mock
+    log, got, noted, sink = [], [], [], {"kind": "webhook", "url": "https://h.example/x"}
+
+    def full():
+        raise OSError(28, "No space left on device")
+    with mock.patch.multiple(events, append_log=log.append, note_error=noted.append, next_seq=lambda cfg: 7,
+                             _window=lambda path, key, limits, now, take: full() if take else (True, 0),
+                             _put=lambda ev, cfg, name, sink: full() if name == "shut" else got.append(name)):
+        ev = events.record(events.build_event("task", "finished", "x"), {"sinks": {"shut": sink, "well": sink}})
+    return ((log, got, len(noted)) == ([ev], ["well"], 2) and "sink shut: task.finished 7 couldn't be queued" in noted[1]
+            and said_in_turn(function_src("lib/events.py", "emit_built"), "record(ev, cfg, ", 'noting("the mark of a repeat")',
+                             "mark_debounce(key)", 'noting("delivery")', "flush_all(", "flush_admin("))
+
+
+def odd_entry_named():
+    """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
+    shown or announced; a file whose sinks aren't an object can't be read."""
+    web = {"kind": "webhook", "url": "https://h.example/x"}
+    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"},
+                                                         "../x": web, "": web}}).encode())
+    said = events.not_sinks(["z", "y"])
+    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["", "../x", "y", "z"] and ": y, z (" in said
+            and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
+                                                "failing": []}) for n in (0, 1))
+            and events.entry_names(["y", "https://h.example/x", "%2Fx", ""]) == ["one with a / in its name", "one without a name", "y"]
+            and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
+            and 'out["unusable"] = entry_names(odd)' in function_src("lib/events.py", "status_info")
+            and "**odd, **cfg[\"sinks\"]" in function_src("lib/events.py", "change_sink")
+            and said_in_turn(function_src("lib/events.py", "_config_drift"), 'diff["unusable"] = entry_names(',
+                             "', '.join(diff['unusable'])"))
+
+
+def odd_entry_hidden():
+    """What such an entry holds counts as a sink's secrets do, and while the file can't be read, the last known one's."""
+    src = function_src("lib/events.py", "known_secrets")
+    return ({"in-its-path", "in-its-header"} <= set(events.entry_secrets(["https://h.example/in-its-path"], usable=False)
+                                                    + events.entry_secrets({"headers": {"X": "in-its-header"}}, usable=False))
+            and "for s in odd.values() for v in entry_secrets(s, usable=False)" in src and "cfg, odd = known_config()" in src)
+
+
+def failure_words_fixed():
+    """Why a delivery failed, from exceptions whose text quotes a URL, a header or a server's bytes: none of it comes out."""
+    import http.client
+    import socket
+    import ssl
+    said = "quoted-in-its-text"
+    made = [http.client.InvalidURL(said), http.client.BadStatusLine(said), http.client.UnknownProtocol(said),
+            ValueError(said), UnicodeError(said), ssl.SSLError(1, said), socket.gaierror(8, said), OSError(54, said),
+            OSError(said), RuntimeError(said)]
+    return all(events.short_error(e) and said not in events.short_error(e) for e in made)
 
 
 def hidden_note_in_field():
@@ -1489,37 +1779,65 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (O_EXCL, no
-    link followed, the target's mode), the target read again right before the rename (_still: its content through a
-    descriptor that follows no link, and the same file before, after and at the path now), which comes last."""
-    f = function_src("lib/agent_setup.py", "replace_if_unchanged")
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole: a
+    name of its own, O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
+    last."""
+    f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
-    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in f
+    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
+            and 'tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False' in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
-            and f.index('return "link"') < f.index("os.open(tmp,")
-            and "if not _still(path, data):" in f and f.index("if not _still(path, data):") < f.index("os.replace(tmp, path)")
-            and f[f.index("if not _still(path, data):"):f.index("os.replace(tmp, path)")].count("\n") <= 3
+            and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
+            and "f.write(new)" in put and "os.write(fd" not in put
+            and put.index("f.write(new)") < put.index("        if still():\n            os.replace(tmp, path)")
             and 'with open(path, "rb", opener=_nofollow) as f:' in still
             and "return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)" in still
             and "return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns" in function_src("lib/agent_setup.py", "_identity")
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
 
 
+def codex_config_kept():
+    """coding-agents/codex/setup.sh: config.toml is replaced only by replace_if_unchanged, over exactly what was read, and
+    its answers for a link and a changed file each say what to do."""
+    edit = raw("coding-agents/codex/setup.sh").split("\ncodex_config_edit() {", 1)[1].split("\nPY\n", 1)[0]
+    says = sh_function("coding-agents/codex/setup.sh", "codex_server_settings")
+    return ('got = replace_if_unchanged(path, data, new.encode("utf-8"))\n    if got != "ok":\n        fail(got)' in edit
+            and "os.replace(" not in edit and "write(" not in edit
+            and '    link)\n      warn "$CODEX_DIR/config.toml is a link' in says
+            and '    changed)\n      warn "$CODEX_DIR/config.toml changed while the install ran' in says)
+
+
 def shop_waits_for_required_sinks():
     """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
     reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
-    and an AP2 signature as before."""
+    before its approval and again for each part, before that's counted as a try, checked or reserved; an AP2 signature."""
     s = raw("payments/shop/vault/ShopServer.swift")
     first = 'if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }'
     again = 'if let why = requiredSinkProblem("shop_complete", fields, who) {\n            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)'
     card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
+    core = raw("vault/PaymentServer.swift")
+    fill = core[core.index("func payPartFill("):core.index("func hubAckProblem(")]
     return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
             and s.index(first) < s.index("let auth = authorizePurchase(")
             and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
             < s.index('runShop(["checkout", "complete", checkout')
             and s.index(card) < s.index('runShop(["spend-request", "get", sr')
             and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
-            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
+            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift")
+            and 0 < fill.find('if let why = requiredSinkProblem("pay_fill", fields, who) {') < fill.index("pu.tries[part, default: 0] += 1")
+            < fill.index("if let why = reserveSpend(pu) {") and " (filled before: " in fill)
+
+
+def payment_events_listed():
+    """docs/payments.md's table names every audit event of a purchase the vault's code can record, and no other; a Shop checkout that was
+    completed, or may have been, ends with payment.end and its outcome."""
+    code = {e for d in ("vault", *(os.path.relpath(x, LAB) for x in glob.glob(os.path.join(LAB, "payments", "*", "vault"))))
+            for f in glob.glob(os.path.join(LAB, d, "*.swift")) for e in re.findall(r'"(payment\.[a-z_]+)"', raw(os.path.relpath(f, LAB)))}
+    s = raw("payments/shop/vault/ShopServer.swift")
+    done = 'return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID, event: "payment.end")'
+    return (code == set(re.findall(r"^\| `(payment\.[a-z_]+)` \|", raw("docs/payments.md"), re.M)) and s.count('"payment.end"') == 1
+            and 0 < s.find('fields["outcome"] = outcome') < s.find(done))
 
 
 def shop_ends_with_the_unlock():
@@ -1579,7 +1897,7 @@ def nothing_after_lock():
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
             and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
-            and "guard !stopping else {" in cd
+            and 'if stopping || remaining() < 1 { return lockedResult("the vault locked before the value was sent") }' in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
 
 
@@ -1818,19 +2136,54 @@ def single_use_per_number():
 
 
 def audit_numbers():
-    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the number before it in the log, or
-    under a right creation MAC. --verify and the sinks go through the log in order; lastAuditEvent goes back to the last number that
-    counts by itself and on from there, and audit() asks it with the key it writes with."""
+    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the highest before it in the log, or
+    under a right creation MAC. --verify, the sinks and lastAuditEvent go through the log (its end) in order, and audit() asks that
+    with the key it writes with."""
     u = raw("vault/Util.swift")
     f, g = u[u.index("func auditSeq("):u.index("/// Whether a log line's bytes are exactly")], u[u.index("func lastAuditEvent("):u.index("/// The audit log is read whole")]
     return ("n.doubleValue >= 1," in f and "let seq = n.intValue" in f and "if seq <= 1 << 52 { return seq }" in f
             and f.index("guard seq <= 1 << 53 else { return nil }") < f.index("if seq == following + 1 { return seq }")
             and 'guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }' in f
-            and "var seq = auditSeq(e, macKey: macKey) else { continue }" in g and "n = auditSeq(e, macKey: macKey, following: seq)" in g
+            and "n = auditSeq(e, macKey: macKey, following: top)\n            if let n { (top, last) = (max(top, n), n) }" in g
             and "size *= 4" in g
-            and "let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)" in u
-            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = seq\n" in raw("vault/Sinks.swift")
-            and "auditSeq($0, macKey: auditKey, following: lastSeq)" in raw("vault/Server.swift"))
+            and "let end = lastAuditEvent(paths.audit, macKey: macKey)" in u
+            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = max(before, seq)\n" in raw("vault/Sinks.swift")
+            and "auditSeq($0, macKey: auditKey, following: top) }\n            defer { top = max(top, number ?? 0) }" in raw("vault/Server.swift"))
+
+
+def numbered_above_all():
+    """audit() numbers a record above the highest near the log's end, above every sink's saved place (highestSent) and above what its
+    caller gives; the unlock process gives the highest it wrote or a sink of its got to (every place goes through setCursor), read
+    before its first record."""
+    u, s = raw("vault/Util.swift"), raw("vault/Server.swift")
+    return ('r["seq"] = max(end.seq, above, highestSent(paths, macKey: macKey)) + 1' in u and s.count("audit(paths, rec, macKey: auditKey, above: topUsed)") == 1
+            and s.count("cursors[k] = ") == 1 and "        cursors[k] = place\n        knownLock.withLock { topUsed = max(topUsed, place.seq) }" in s
+            and "        known[s] = h\n        topUsed = s\n" in s
+            and 0 < s.find("for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) }") < s.find("        record(unlockRec)\n"))
+
+
+def sink_places_held():
+    """A sink's place is its last record's number and hash, saved with a MAC over both; the first record sent after it is preceded by a
+    notice unless the log still has that one, and only a record, never a notice before one, moves the place. audit-sink list, locked
+    or not, takes a log that ends before the place for a problem."""
+    s = raw(SINKS)
+    return ("m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s), s.record != nil || sink.state_kept != true { return (s, true) }" in s
+            and "place: SinkPlace(seq: seq, record: h)))" in s and "seq == after, from.record == nil || from.record == h {" in s
+            and "        if !there && last == after {\n            out.append(tamperEvent(after, " in s
+            and "d.place = ev.place ?? d.place" in s and s.count("d.place = ") == 1 and "last < from ? " in s
+            and "problem ?? sinkShown[sinkKey(n, s)] ?? st.error" in raw(SERVER) and "problem ?? s.error" in raw("vault/SinkCommands.swift"))
+
+
+def lost_places_noticed():
+    """The vault notes that a sink's state is there with a hash: when the sink is added and its first place was saved, else once a delivery
+    saved one. With that note, a state that's gone or names no hash is a lost one, which starts again at the sink's first event with
+    a notice; a place without a hash says so under the MAC."""
+    s, c, v = raw(SINKS), raw("vault/SinkCommands.swift"), raw(SERVER)
+    return ("return key == nil || sink.state_kept != true ? (fresh, true) : (lostSinkState(sink), false)" in s
+            and "f.place = SinkPlace(seq: sink.start_seq, lost: auditTime())" in s and "    st.record = s.record ?? noHash\n" in s
+            and "if let found = from.lost {" in s and "if saveSinkState(paths, name, start, key: k) { sink.state_kept = true }" in c
+            and "if d.stateSaved && s.state_kept != true { try? noteSinkStates(" in c
+            and "if d.stateSaved && sink.state_kept != true { sinksToNote[name] = sinkStamp(sink) }" in v and v.count("        noteSinks()\n") == 2)
 
 
 def audit_lines_exact():
@@ -1871,7 +2224,7 @@ def presence_history_chained():
             and "if seq <= top || broken { continue }" in f and f.count("continue") == 4
             and "(last, top, latest) = (mode, max(top, seq), max(latest, at))" in f
             and "var before = 0, link = zeroHash" in g
-            and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
+            and "guard seq > before, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
 
 
 def answers_for_the_secret_as_it_was():
@@ -1886,6 +2239,82 @@ def answers_for_the_secret_as_it_was():
             and "let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)\n"
                 "        if outcome.allows, let g = gen, g != generation(kind, name) {" in f
             and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
+
+
+def every_session_save_asks():
+    """A session save is a single use: approve() looks for no standing answer and no rule for one, and keeps none after it."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    save = s[s.index("    func opSessionSave("):s.index("    func opSessionLoad(")]
+    return (save.count('let o = approve("session_save", ') == 1 and 'proposedID: req["request_id"] as? String, singleUse: true)' in save
+            and save.index("if !o.yes {") < save.index("runner.opsSSH(")
+            and "        if !identityProvider && !singleUse {\n            if let g = gen, let how = granted(" in f
+            and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
+
+
+def sealed_with_its_record():
+    """A session's new archive waits under a name of its own until the vault is saved with its record: then it takes the old one's place, and
+    when the vault wasn't saved it goes. Nothing else writes one, and whatever reads one looks where it may still wait."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(glob.glob(os.path.join(LAB, "vault/*.swift"))))
+    f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
+    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p, ") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
+            < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
+            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 6 and every.count("try p.seal(paths, name, ") == 2
+            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2
+            and f.index("let waiting = waitingSealed(paths, p).filter(") < f.index("try change(&p)") < f.index("for n in waiting where ")
+            < f.index("try savePayload(paths, key, p, ") and "sessions[name]?.sha256 = sha256Hex(archive)" in st
+            and "if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }" in raw("vault/Server.swift"))
+
+
+def saved_with_later_fields():
+    """Whatever writes the vault reads it for that, and stores what this version doesn't know again with its change; only a new vault has
+    none. The secrets, sessions and rules that a later version adds to are told by what never changes in them."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(
+        glob.glob(os.path.join(LAB, "vault/*.swift")) + glob.glob(os.path.join(LAB, "payments/*/vault/*.swift"))))
+    f = st[st.index("func savePayload("):st.index("func updateVault(")]
+    return ("_ payload: Payload, keeping later: LaterFields?) throws {" in f and "try later?.added(to: payload) ?? encodePayload(payload)" in f
+            and re.findall(r"try savePayload\(paths, key, \w+, keeping: (\w+)\)", every).count("later") == every.count("try savePayload(") - 1 == 4
+            and every.count("try savePayload(paths, key, fresh, keeping: nil)") == every.count("writeFileAtomic(paths.vault") == 1
+            and len(re.findall(r"var \(\w+, later\) = try loadToSave\(", every)) == 3
+            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st
+            and 'if k["id"] == nil, n["id"] is String {\n                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else' in st)
+
+
+def shown_whole_or_not_asked(limit):
+    """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
+    before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
+    cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
+    a, s, c = (raw(f"vault/{x}.swift") for x in ("Approvals", "Server", "Codes"))
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    d = c[c.index("    func codeDecide("):c.index("    func codeAct(")]
+    return (swift_num("vault/Approvals.swift", r"let maxConfirmText = ([^\n]+)") == limit
+            and "(oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {\n        confirmRequestText(" in a
+            and 0 < f.find("allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })") < f.find("pendingRequests[id] = p")
+            and "question.prefix(while: { $0 != \"\\n\" }).unicodeScalars.count <= 500 else {" in f and ".map { clean($0, max: 500) }" in f
+            and len(re.findall(r"            say\(q \+ [^\n]*,\n {16}max: 500\)", f)) == len(re.findall(r"say\(q\b", f)) == 1
+            and "oprint(clean(String(line), max: max))" in s
+            and 'let tail = at + (note.map { ", for: \\($0)" } ?? "") + ", asked by \\(who.describe)"' in f
+            and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
+            and 0 < d.find("            park(cr)") < d.find('approve("code", ')
+            and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
+            and '"continue_url", "requests", "rules", "rule_text"]' in s)
+
+
+def every_question_says_where_and_who():
+    """Each question given to approve() has a line for who asks and names the computer it's for (a mint makes its key at a vendor: it has
+    none). The dialog and `requests` get both from approve() itself."""
+    asked = 0
+    for f in sorted(glob.glob(os.path.join(LAB, "vault", "*.swift")) + glob.glob(os.path.join(LAB, "payments", "*", "vault", "*.swift"))):
+        s = open(f).read()
+        calls = [x.start() for x in re.finditer(r"= approve\(", s)]
+        for before, at in zip([0, *calls], calls):
+            near = s[max(before, at - 2500):at + 700]
+            if not (re.search(r'VM \\\((?:t\.|cr\.)?vm\)|first = "Capture\\\(at\): ', near) or 'approve("mint", name, q, who, vm: "-"' in near):
+                return False
+        if s.count("Asked by \\(") != len(calls):
+            return False
+        asked += len(calls)
+    return asked >= 10
 
 
 def asking_ends_what_was_allowed():
@@ -1903,6 +2332,18 @@ def asking_ends_what_was_allowed():
             and "return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))" in k
             and k.count("q.storeCaptured(") == k.count("recordRulesOfAnother(vname, rules") == 2
             and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
+
+
+def rules_left_go_once():
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which the versions before it don't write
+    back (they read the vault into a struct and write what that holds), and names each one it removes; a new vault has it."""
+    a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
+    u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
+    return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
+            and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
+            and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
+            and "\n    var rules_checked: Bool? = nil\n" in s
+            and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
 def replace_keeps_settings():
@@ -2030,31 +2471,41 @@ def list_events_elsewhere():
 
 
 def list_changes_told_late():
-    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    """A change of such a list whose answer is lost, then one made at the provider and the end of the list, whose events can't
+    be recorded at first: what each of seven commands sends."""
     import tempfile
     import netpolicy
     told, real, there = [], netpolicy.emit, {"outside": "internet"}
-    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+
+    def emit(type_, _message, data, severity=None, vm=None):
+        told[-1].append((type_, severity, data))
+        return len(told) not in (2, 5)
+    netpolicy.emit = emit
     adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
 
     def taken():
         there.update(outside="allowlist", allow=["a.example.com"])
         raise TimeoutError("no answer")
+
+    def ends():
+        there.update(outside="off")             # (EGRESS=off: a list without names lets out as much)
+        return dict(there)
     try:
         with tempfile.TemporaryDirectory() as td:
-            for make in (taken, None, None):
+            for make in (taken, None, None, None, ends, None, None):
                 told.append([])
                 net = netpolicy.Elsewhere(td, "box", "id", adapter)
                 net.read()
                 if make:
                     try:
-                        net.change(make)
+                        net.change(make, ended=make is ends)
                     except TimeoutError:
                         there["allow"].append("b.example.com")
     finally:
         netpolicy.emit = real
-    return told == [[("net_allowlist_started", "info", {"names": 1})],
-                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+    changed = [("net_allowlist_changed", "warn", {"names": 2, "added": 1})]
+    lifted = [("net_allowlist_lifted", "info", {"why": "cleared"})]
+    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, [], lifted, lifted, []]
 
 
 def one_public_key():
@@ -2422,6 +2873,26 @@ CLAIMS = [
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
      and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
                    hub_src(), re.S) is not None),
+    ("SECURITY.md", r"a pid whose app it doesn't say \(`(app_unknown)`: its window isn't there yet, or no list came; only a "
+                    r"name the driver gave is remembered, so the next call asks again\)",
+     lambda m: '"app": (APP_UNKNOWN, "%s")' % m[1] in hub_src() and "if None in apps.values():" in hub_fn("app_verdict")
+     and 'return None, "app"' in hub_fn("app_verdict")
+     and 0 < hub_fn("app_name").find('return "" if apps else None') < hub_fn("app_name").find("self._remember(")),
+    ("SECURITY.md", r"A `run_script` is refused when its script names Chrome: by name, or by a pid, a window id or an element "
+                    r"token the hub knows is Chrome's",
+     lambda m: "SCRIPT_REFUSED if self.script_guarded(script) else None" in hub_fn("chrome_guard")
+     and all(t in hub_fn("script_guarded") for t in ("GUARDED_RE.search(script)", "self.app_of.items()",
+                                                     "self.window_pid.items()", "w in wids and w >= least", "self.snapshots.get(s)"))),
+    ("SECURITY.md", r"A number counts as a window's id beside `window_id` or `windowId`, and elsewhere from ([\d,]+) up: a smaller one "
+                    r"can be a pause or a size\. The id of a window that a whole list no longer has doesn't count, until an answer shows a "
+                    r"window with that id again \(one opened later can get it\)",
+     lambda m: "LOOSE_WINDOW_ID = 1 << 16\n" in raw("lib/hubguards/chrome_guard.py") and int(m[1].replace(",", "")) == 1 << 16
+     and "[(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "[(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "if p in pids and not self.window_closed(w)}" in hub_fn("script_guarded")
+     and ".get(wid, float(\"inf\")) < self.closed_windows.get(wid, 0)" in hub_fn("window_closed")
+     and "if whole and not n:\n                self.closed_windows = {w: seq for w, " in hub_fn("remember_listed")
+     and "self.saw_window(wid)" in hub_fn("learn_apps") and "self.saw_window(wid)" in hub_fn("saw_windows")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -2571,6 +3042,9 @@ CLAIMS = [
      lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
     ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
      lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`logins` must be an ordinary table \(a view or a virtual table, which would run a query of the file's choosing, is refused\)",
+     lambda m: raw(IMPORT).count("sqlite3_prepare") == 1 and "sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil)" in raw(IMPORT)
+     and [raw(IMPORT).count(f"try requireTables(db, [{t}])") for t in ('"logins"', '"meta", "cookies"')] == [1, 1]),
     ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
      lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
      and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
@@ -2719,6 +3193,9 @@ CLAIMS = [
      lambda m: copied_only_here() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
+    *[(doc, r"`baseline`,\s+`build --replace`(?:,| and) `test`.{0,140}refuse (?:while another session is using the VM; "
+            r"`--override` proceeds anyway|unless given `--override`)", lambda m: replace_asks_who())
+      for doc in ("docs/commands.md", "docs/guide.md")],
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
      lambda m: replace_asks()),
     ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "
@@ -2962,6 +3439,13 @@ CLAIMS = [
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
      lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
      and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A record goes into the file whole or not at all, so a disk\s+that fills up doesn't make a log read as changed\. A "
+                    r"call whose record has no\s+room isn't sent, and its connection ends there\.",
+     lambda m: "self.f = _File(fd, \"a\")" in raw("lib/actionlog.py")
+     and "wholeline.append(self.fileno(), " in function_src("lib/actionlog.py", "_File.write")
+     and 0 < raw("lib/mcp_relay.py").index("                log.call(msg[\"id\"], name, ") < raw("lib/mcp_relay.py").index(
+         "sent = to_vm(line, answers=True)") < raw("lib/mcp_relay.py").index("        if not to_vm(line):\n")
+     and "a connection whose log has no more room ends, and its log verifies" in raw("tests/test_actionlog.py")),
     # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
     ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
      r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
@@ -2979,7 +3463,7 @@ CLAIMS = [
     ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
      r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
      r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
-     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     lambda m: "heads, said, at, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
      and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
      in raw("lib/actionlog.py")
      and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")
@@ -3001,12 +3485,21 @@ CLAIMS = [
      and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
      and raw("lib/mcp_relay.py").count("pending[") == 1
      and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"\(`protocol_error`\)\. So is a message\s+from the VM in metacomputer's own name \(`(notifications/metacomputer/)\.\.\.`\), "
+     r"such as the relay's own notice of why it\s+closes the connection; with no action log there's no relay, and the hub takes no such notice",
+     lambda m: f'OURS = "{m[1]}"' in raw("lib/mcp_relay.py") and f'CLOSING = "{m[1]}closing"' in raw("lib/mcp_relay.py")
+     and '                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):\n'
+     "                    if not posed:                    # (said once for a connection)\n                        posed = True\n"
+     '                        log.event("protocol_error", reason=POSED)\n                    continue' in raw("lib/mcp_relay.py")
+     and f'if self.action_log and isinstance(msg, dict) and msg.get("method") == "{m[1]}closing":' in raw("lib/mcp_hub.py")
+     and raw("lib/mcp_hub.py").count(f'"{m[1]}closing"') == 1),
     ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
      r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
      lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
      and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
-                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
-                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
+                                       "\"id\" in msg:\n") == 1
+     and raw("lib/mcp_relay.py").count("                going(msg[\"id\"])\n        else:\n            unread(line)\n"
+                                       "            continue\n        if not to_vm(line):\n") == 1),
     ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
@@ -3217,6 +3710,35 @@ CLAIMS = [
                        r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
+    ("docs/events.md", r"these are replaced by `\[redacted\]` wherever they appear, as they were given or with their `%XX` escapes "
+                       r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
+     lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
+     and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
+    ("docs/events.md", r"It's recorded once it's in the local log\. One that couldn't be is noted in `events-state/errors\.log`, when "
+                       r"there's room for that line; what the watcher found \(blocked connections, the VM's health\), the files in the "
+                       r"spool and the counts of what a limit held back are kept then, and told at a later look\.",
+     lambda m: untold_is_kept()),
+    ("docs/events.md", r"One that was recorded isn't recorded again: a sink whose backlog couldn't be written doesn't get that event, "
+                       r"later either, which is noted there \(`events status` shows it\) and holds up neither the other sinks nor what "
+                       r"comes after\. An event whose place in its limit couldn't be written is sent all the same\.",
+     lambda m: recorded_is_final()),
+    ("docs/events.md", r"isn't consumed at all \(said once; checked again after a minute\)\. Nor is one that can't be written, or "
+                       r"is open to others and can't be closed to them, until it can: other events are recorded meanwhile\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "drain_spool"), "why = spool_guard(dfd)",
+                            'if not why and not os.access(".", os.W_OK, dir_fd=dfd):', "return 0, 0\n        qfd = _open_dir(")
+     and said_in_turn(function_src("lib/events.py", "_open_dir"), "        except OSError:\n            pass ",
+                      "            os.fchmod(fd, st.st_mode & 0o700)\n        except OSError:\n            os.close(fd)\n"
+                      "            return None\n")),
+    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all\. .{0,900}? If a backlog holds an "
+                       r"event that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
+                       r"there too\.",
+     lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
+     and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
+     and "couldn't be read back" in function_src("lib/events.py", "compact")),
+    ("docs/events.md", r"`service\.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_\*` "
+                       r"variables name\.",
+     lambda m: 'if not k.startswith("GIT_")' in function_src("lib/events.py", "service_version")
+     and '_attr("service.version", E.service_version())' in raw("sinks/otlp/sink.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -3225,8 +3747,37 @@ CLAIMS = [
     ("SECURITY.md", r"The health report's numbers don't either", lambda m: health_categories_only()),
     ("docs/events.md", r"At most (\d+) events of a family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
-    ("docs/guide.md", r"\(10 per family in 10 minutes; a phone also (\d+) an hour\)",
-     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS),
+    ("docs/guide.md", r"\(10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also (\d+) an hour\)",
+     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS and vm_events_apart()),
+    # Sink changes: one that was cut short, an edit by hand, and a file that isn't read
+    ("docs/events.md", r"an interruption either announces what was written \(before anything else is done with the sinks\) or drops "
+                       r"what wasn't\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "_config_drift"), "finish_change(raw, cur)", "known = known_hash()")
+     and said_in_turn(function_src("lib/events.py", "change_sink"), "_config_drift()", "save_config(cfg, text)")),
+    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\.",
+     lambda m: sinks_file_known()),
+    ("docs/events.md", r"If the file can't be read, or is a link, nothing is sent until it's fixed: events still reach the local log, "
+                       r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, its families aren't a list, or its name has "
+                       r"a `/` in it\) is named in that announcement, by `events status` and by `events sink list`, and left alone: "
+                       r"the sinks go on getting their events\. A name with a `/` may be a sink's address, so it's said to be there, "
+                       r"not shown\.", lambda m: odd_entry_named()),
+    ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
+     lambda m: odd_entry_named()),
+    ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "
+                       r"known configuration held", lambda m: odd_entry_hidden()),
+    ("SECURITY.md", r"A file that can't be read, or that is a link, stops sending until it's fixed; that's announced too, and `events "
+                    r"status` and the local log say why\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"show each sink's backlog and last error, in metacomputer's own words or the system's: it never quotes the "
+                       r"sink's URL, a header or what the server sent \(but for a collector's message about records it refused, "
+                       r"below, which is cleaned like an event\)",
+     lambda m: failure_words_fixed() and "E.clean_str(msg, 160)" in raw("sinks/otlp/sink.py")),
+    ("docs/events.md", r"What a VM can set off by itself \(([^)]*)\) counts apart, with the same limit for each VM, so a flood of it "
+                       r"holds back no other event\.",
+     lambda m: {("security", t) for t in re.findall(r"`(\w+)`", m[1])} == events.SET_OFF_BY_VM and vm_events_apart()),
+    ("SECURITY.md", r"what a VM can set off by itself \(blocked connections, marked page text, what the folder watcher undoes\) "
+                    r"counts apart, with the same limit for each VM, so a flood of it holds back no other alert\.",
+     lambda m: vm_events_apart()),
     # Blocked connections: the first after a quiet spell at once, the rest batched (lib/events.py)
     ("SECURITY.md", r"The first blocked connection after (\d+) quiet minutes is reported at once \(within a few seconds; at "
                     r"most (\d+) such reports in any hour\); what follows it is batched, at most once a minute, and "
@@ -3334,6 +3885,13 @@ CLAIMS = [
      lambda m: claude_env_allowlist()),
     ("docs/shell.md", r"The VM's half reads the header with a 1 MB cap before it parses it", lambda m: claude_env_allowlist()),
     ("SECURITY.md", r"the request header isn't logged, even with `ACTION_LOG_TEXT=keep`", lambda m: claude_header_unlogged()),
+    ("SECURITY.md", r"a run whose log can't be opened, written or signed is refused; if its result can't be logged or the final "
+                    r"signature fails, the command exits (\d+) and says the run is unlogged\.",
+     lambda m: int(m[1]) == vm_shell.EXIT_FAILED and unlogged_run_said()),
+    ("docs/shell.md", r"otherwise the run is refused \((\d+)\) rather than run unlogged\. If its result can't be logged \(the disk is "
+                      r"full, say\) or the final signature fails, the command exits (\d+) and says the run is unlogged, though the "
+                      r"script did run and its output is shown\.",
+     lambda m: (int(m[1]), int(m[2])) == (vm_shell.EXIT_REFUSED, vm_shell.EXIT_FAILED) and unlogged_run_said()),
     ("SECURITY.md", r"never in the session record on the Mac \(`RUN_DIR/claude/NAME\.json`: the id, the secret's name, the "
                     r"expiry, the folder asked for\)\. What the VM's half reports back is checked field by field against "
                     r"fixed shapes", lambda m: claude_record_without_token()),
@@ -3751,7 +4309,7 @@ CLAIMS = [
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
      lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
-     in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
+     in raw("lib/mcp_relay.py") and "text = held or STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
      lambda m: re.search(r'case "\$rc" in\n\s+0\|1\|2\|3\|4\|6\|7\|64\) rm -f "\$inflight" ;;\n\s+\*\) "\$VAULT_BIN" settle ',
@@ -3763,8 +4321,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
-     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: re.search(r"with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n"
+                         r" +going\(msg\[\"id\"\], \(name,\)\)\n +sent = to_vm\(line, answers=True\)", raw("lib/mcp_relay.py"))
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -3887,10 +4445,11 @@ CLAIMS = [
      and "        delete_inventory(td)\n" in raw("tests/test_multi_vm.py")
      and all(f in raw(p) for p, f in (("scripts/fetch-artifacts.sh", 'safe-rmtree.sh" "$R/x"'),
                                       ("guests/ubuntu/build.sh", 'safe-rmtree.sh" "$SEED"'),
-                                      ("lib/storage.py", "safedelete.rmtree(d)"), ("install.sh", "safe-rmtree.sh")))),
+                                      ("lib/storage.py", 'safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),'),
+                                      ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
-     and "tuple(c.casefold() for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
+     and "tuple(fold(c) for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
     ("SECURITY.md", r"When the runner's storage can't be known \(no runner, `config get` failing or listing none, a settings file of Lume's that can't be read, a location that can't be read\), the check refuses rather than skip it",
      lambda m: "@runner ERROR" in raw("scripts/lib.sh") and "listed no VM storage location" in raw("scripts/lib.sh")
      and "isn't installed" in fn_src("scripts/lib.sh", "mc_place_records") and "can't read $f" in fn_src("scripts/lib.sh", "mc_place_records")
@@ -3930,6 +4489,16 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however it's spelled: it or its folder in another case, or its folder through a link",
+     lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
+     and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
+     and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
+     and all(s in fn_src("scripts/lib.sh", "mc_given_config") for s in (
+         '"${p:-/}" -ef "$d"', 'set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env',
+         '[ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }'))
+     and all(s in py_top_fn("lib/labconfig.py", "_given_config") for s in ('_same_file(p or "/", d)', '_same_file(f"{d}/{n}", given)'))
+     and "os.path.samefile(a, b)" in py_top_fn("lib/labconfig.py", "_same_file")
+     and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",
      lambda m: '[ -z "$MC_DEFAULT_PTR" ] || { mc_sel_name="$MC_DEFAULT_PTR"; MC_FROM_DEFAULT=1; }' in raw("scripts/lib.sh")
@@ -4289,6 +4858,22 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the "
+                    r"driver \(its lists come from what it has\) and lets none claim the computer; the relay refuses the same",
+     lambda m: "not self.live_init and not held_by_owner():\n                self.connect()" in hub_fn("handle")
+     and "if self.connected() and not held_by_owner():\n                self.forward(client, msg)" in hub_fn("handle")
+     and "why = BOUNDED_END if client.expired else held_by_owner()\n"
+         "            busy = self.check_and_claim(client, tool) if not why else None" in hub_fn("handle")
+     and "err = held_by_owner() or self.connect() or held_by_owner()" in hub_fn("handle")
+     and hub_fn("handle").count("self.connect()") == 2 and hub_fn("handle").count("self.forward(") == 2
+     and pipeline("CALL")[0] == "controller.sitting" and "held = held_by_owner()" in step_src("controller.sitting")
+     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 4),
+    ("SECURITY.md", r"The hub and the relay look first of all at a call, and again right before it's sent, so one that\s+waited on a "
+                    r"guard or on its signed record while the sitting began isn't sent",
+     lambda m: all(pipeline(p)[0] == "controller.sitting" for p in ("CALL", "SEND", "SEND_READ"))
+     and re.search(r"log\.call\(msg.*with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n.*"
+                   r"sent = to_vm\(line, answers=True\).*held = mcp_hub\.held_by_owner\(\)\n +if held:\n +log\.result\(.*"
+                   r"going\(msg\[\"id\"\], \(name,\)\)\n", raw("lib/mcp_relay.py"), re.S)),
     ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
                     r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
                     r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
@@ -4524,16 +5109,40 @@ CLAIMS = [
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
     # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
-    ("SECURITY.md", r"New builds start it with\s+`-allinput` \(session-init\)",
-     lambda m: "-forever -shared -repeat -noxdamage -quiet -allinput" in raw(
+    ("SECURITY.md", r"New builds start it with\s+`-threads -sb 0 -rfbwait 20000`\s+\(session-init\): each viewer's input goes in "
+                    r"as it comes, whoever connects after a quiet minute has a picture at once,\s+and a viewer that takes nothing "
+                    r"for (\d+) seconds is dropped",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -threads -sb 0 -rfbwait 20000" in raw(
          "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
-     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput"' in raw("guests/ubuntu/live_view_reset.py")),
-    ("SECURITY.md", r"when it's over 64 KiB or x11vnc runs without\s+`-allinput`, stops x11vnc and starts it again as "
-                    r"session-init does",
-     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024
-     and 'needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))'
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-sb", "0", "-rfbwait", "20000"'
+     in raw("guests/ubuntu/live_view_reset.py") and int(m[1]) * 1000 == 20000),
+    ("SECURITY.md", r"session-init\s+watches over it, and starts it again when the screen's size changes, and every (\d+) minutes when "
+                    r"none runs, when it stands\s+still or when it holds (\d+) ended connections \((\d+) while someone is connected\): its "
+                    r"viewers are dropped and can connect\s+again.{0,280}? It starts that\s+watch where none runs",
+     lambda m: all(f"while timeout {int(m[1]) * 60} xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now"
+                   in raw(f) and f'[ -z "$s" ] || [ "$s" = "$last" ] || [ $((t-2-2*v)) -ge $((v ? {m[3]} : {m[2]})) ]' in raw(f)
+                   for f in ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'sh -c "$WATCH" live-view-size "$@" >/dev/null' in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and "unwatched = upgrade and not check and can_start() and not watched()\n" in raw("guests/ubuntu/live_view_reset.py")
+     and "    if unwatched:\n        watch(was)\n" in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"Both see only x11vnc processes of the desktop's own user, and\s+take each of those for the live view's",
+     lambda m: all('me="-u $(id -u) -x x11vnc"' in raw(f) and "pgrep $me" in raw(f) and "pkill $me" in raw(f) for f in (
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'st_uid != uid' in raw("guests/ubuntu/live_view_reset.py") and 'in own("x11vnc")]' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"When the queue is over 64\s+KiB, or x11vnc has\s+stood still for (\d+) seconds, runs without these settings or "
+                    r"holds (\d+) ended connections or more, it\s+stops x11vnc and\s+starts it again as session-init does",
+     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024 and f"\nSTILL_S = {m[1]}.0 " in raw("guests/ubuntu/live_view_reset.py")
+     and f"\nHELD_LIMIT = {m[2]} " in raw("guests/ubuntu/live_view_reset.py")
+     and "needed = bool(procs) and ((queued is not None and queued > limit) or still\n" in raw("guests/ubuntu/live_view_reset.py")
+     and 'or (upgrade and (settings == "old" or (kept is not None and kept >= HELD_LIMIT))))'
      in raw("guests/ubuntu/live_view_reset.py") and "stop(procs)\n" in raw("guests/ubuntu/live_view_reset.py")
      and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
+    ("docs/guide.md", r"The size of the virtual computer's screen changed \(in its display settings\), or your viewer took nothing for "
+                      r"(\d+) seconds",
+     lambda m: f"-threads -sb 0 -rfbwait {int(m[1]) * 1000} " in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")),
+    ("docs/commands.md", r"runs without the settings that pass their clicks and keys on as they come, or still holds (\d+) "
+                         r"connections that have ended, which drops its viewers",
+     lambda m: f"\nHELD_LIMIT = {m[1]} " in raw("guests/ubuntu/live_view_reset.py")),
     ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
                          r"(\d+) KiB waiting\)",
      lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
@@ -4600,8 +5209,15 @@ CLAIMS = [
      and 'found.update(owned_all(a, rows, name, op, "listed for"))' in py_top_fn("lib/remote.py", "reconcile")
      and "found, unresolved = reconcile(s, st, a, op)" in py_top_fn("lib/remote.py", "cmd_abort")
      and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")
-     and "return a.api.delete_nsg_by_id(gid, name)" in py_top_fn("lib/remote.py", "delete_group")
+     and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
+    ("SECURITY.md", r"That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and\s+when the computer can't be reached; the build's log says how it went",
+     lambda m: 'rc=$?; trap "" HUP INT USR1; trap : TERM; trap - ERR; set +e; exec >&6 2>&6 6>&-; deadline_stop; cleanup_failed $rc'
+     in raw("scripts/remote-build.sh")
+     and """exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1""" in raw("scripts/remote-build.sh")
+     and "gssh " not in fn_src("scripts/remote-build.sh", "close_guest_setup_egress") + fn_src("scripts/remote-build.sh", "stop_again")
+     and "( ssh_base admin" in fn_src("scripts/remote-build.sh", "gssh_after")
+     and "timeout=120" in fn_src("scripts/remote-build.sh", "gssh_after")),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
      and "reboot: Power down" in raw("providers/oci/adapter.py") and "opc-bytes-remaining" in raw("providers/oci/adapter.py")
@@ -4642,9 +5258,18 @@ CLAIMS = [
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
-    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, then stops it",
-     lambda m: py_top_fn("lib/remote.py", "cmd_abort").index("st.update(instance=next(iter(found)), op=op, kept=now()")
-     < py_top_fn("lib/remote.py", "cmd_abort").index('a.api.action(iid, "STOP")')),
+    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it",
+     lambda m: in_order(py_top_fn("lib/remote.py", "cmd_abort"), "st.update(instance=next(iter(found)), op=op, kept=now()",
+                        "st = own_parts(st)", "write_state(rd, st)", "put_firewall_on(s, st, a)", 'a.api.action(iid, "STOP")')
+     and '(("nsg", "made_nsg"), ("key", "made_key"))' in py_top_fn("lib/remote.py", "own_parts")
+     and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
+     and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
+    ("docs/remote.md", r"a Droplet whose create\s+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the\s+launch",
+     lambda m: in_order(py_top_fn("lib/remote.py", "put_firewall_on"), 'if marked_for(a.api.nsg_owner(fw), name, st["op"]):',
+                        'a.api.attach_firewall(fw, st["instance"], name, st["op"])')
+     and "if not marked_for(who, name, op):" in py_top_fn("lib/remote.py", "check_firewall")
+     and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
+     and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",
      lambda m: 'made("made_network", net["vcn"])' in raw("providers/oci/adapter.py")
      and 'on_made=lambda gid: made("made_nsg", gid)' in raw("providers/oci/adapter.py")
@@ -4657,13 +5282,17 @@ CLAIMS = [
      and "nothing was launched" in py_top_fn("lib/remote.py", "cmd_create")
      and "had_network" not in raw("lib/remote.py") and "durable(f.fileno())" in py_top_fn("lib/remote.py", "write_state")
      and "durable(dfd)" in py_top_fn("lib/remote.py", "write_state") and "F_FULLFSYNC" in py_top_fn("lib/remote.py", "durable")),
-    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says",
+    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while\s+a download or a connection hangs \(a build killed outright can't",
      lambda m: "SETUP_MAX_S=10800" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "meta time < %s" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '--on-active="${left}s"' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
      and 'SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"' in raw("scripts/remote-build.sh")
      and raw("scripts/remote-build.sh").count("setup_deadline_check") >= 4
+     and "deadline_start" in fn_src("scripts/remote-build.sh", "open_setup")
+     and "os.kill(build, signal.SIGUSR1)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "for sig in (signal.SIGTERM, signal.SIGKILL)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "trap 'exec 2>&6; setup_too_long' USR1" in raw("scripts/remote-build.sh")
      and "end_setup_egress' ERR" in raw("guests/ubuntu/provision/provision.sh")
      and "close_guest_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")
      and "close_provider_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")),
@@ -4778,19 +5407,40 @@ CLAIMS = [
              < raw(f"providers/{p}/adapter.py").split("def make_nsg(", 1)[1].index(after)
              for p, after in (("hetzner", "self._wait_actions("), ("vultr", '/rules", {'), ("digitalocean", "return fw")))),
     ("SECURITY.md", r"the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,\s+never taking an empty listing for proof",
-     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid)")
+     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid, name, op)")
      and 'made("made_instance", iid)' in raw("providers/oci/adapter.py")
-     and 'found = owned_all(a, recorded, name, op, "journaled")' in py_top_fn("lib/remote.py", "reconcile")
+     and 'found.update(owned_all(a, recorded, name, op, "journaled"))' in py_top_fn("lib/remote.py", "reconcile")
      and "cur = a.api.instance(iid)" in py_top_fn("lib/remote.py", "owned")
-     and 'lost = mine and st.get("launch_state") == "sent" and not recorded' in py_top_fn("lib/remote.py", "reconcile")
+     and 'lost = (st.get("launching") == op and st.get("launch_state") == "sent"' in py_top_fn("lib/remote.py", "reconcile")
      and "return 3" in py_top_fn("lib/remote.py", "cmd_abort")
-     and "raise Refused(unresolved_words(s, a, prev)" in py_top_fn("lib/remote.py", "cmd_create")
+     and "raise Refused(unresolved_words(s, a, prev, " in py_top_fn("lib/remote.py", "cmd_create")
      and 'raise LaunchUnknown(' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"or whose answer named a server that the provider hasn't shown yet, leaves its\s+journal unresolved",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"\*\*What the provider hasn't shown since its launch isn't gone\*\*",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"When a build was cut off after its launch \(your Mac lost its power, say\),\s+`status` says `unknown`",
+     lambda m: in_order(py_top_fn("lib/remote.py", "told"), 'made not in (st.get("ended") or [])',
+                        'st.get("launch_state") in ("sent", "made")', "its build hasn't finished")
+     and all("told(s, st, a, a.status(" in py_top_fn("lib/remote.py", f) for f in ("cmd_status", "cmd_state"))),
+    ("docs/aws.md", r"An instance that EC2 answered the launch with but doesn't show yet is looked for in the same\s+way, never "
+                    r"taken for gone",
+     lambda m: unseen_unresolved()),
     ("SECURITY.md", r"What a provider says in an error \(Hetzner Cloud, DigitalOcean,\s+Vultr\) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped",
      lambda m: "raise self._scrubbed(self.refused(status, answer, what))" in raw("lib/cloud/vps.py")
      and 'out = out.replace(self.__token, "[redacted]")' in raw("lib/cloud/vps.py")
      and "TOKEN_SHAPED = re.compile(" in raw("lib/cloud/vps.py") and "self.scrub(e)" in raw("lib/cloud/vps.py")
      and "never its raw body" in raw("providers/vultr/adapter.py")),
+    ("SECURITY.md", r"What Oracle's SDK raises is put into words the same\s+way, and one of its credentials that it doesn't "
+                    r"take is named by its setting, never quoted",
+     lambda m: "setattr(SDK, _name, words_out(_fn))" in raw("providers/oci/adapter.py")
+     and "scrub_errors(SDK, SDK.scrubber)" in raw("providers/oci/adapter.py")
+     and "scrub_errors(OCI, OCI.scrubber)" in raw("providers/oci/adapter.py")
+     and "raise not_taken(e) from None" in raw("providers/oci/adapter.py")),
+    ("SECURITY.md", r"also when it stops at an error it doesn't know, which is one line saying where it was and not what "
+                    r"the error\s+said",
+     lambda m: (lambda f: f.index("except Exception as e:") < f.index("unexpected(e)") < f.index("finally:"))(
+         py_top_fn("lib/remote.py", "main")) and "{type(e).__name__} at {" in py_top_fn("lib/remote.py", "unexpected")),
     ("SECURITY.md", r"A stopped server there is billed in full, which `vm create`, `stop` and\s+`status` say: only deleting it stops the charges",
      lambda m: all(cloud_provider(p).MANIFEST["billing"]["stopped"] == "full" for p in ("hetzner", "digitalocean", "vultr"))
      and "bills a stopped server in full, the same as a running one: only deleting it" in raw("scripts/vm-commands.sh")
@@ -4862,8 +5512,19 @@ CLAIMS = [
      and "PROVIDER_ENV = manifests.credentials()" in raw("lib/remote.py")
      and all(k in __import__("remote").PROVIDER_ENV for k in ("OCI_API_KEY_PEM", "HCLOUD_TOKEN", "DIGITALOCEAN_TOKEN", "VULTR_API_KEY"))),
     ("docs/remote.md", r"a Droplet it can't be applied to is deleted at once",
-     lambda m: "api.attach_firewall(fw, iid)\n        except Exception:" in vps_class()
-     and "api.terminate(iid)" in vps_class().split("api.attach_firewall(fw, iid)", 1)[1][:400]),
+     lambda m: "api.attach_firewall(fw, iid, name, op)\n        except Exception:" in vps_class()
+     and "self.end_launched(iid, name, op, made)" in vps_class().split("api.attach_firewall(fw, iid, name, op)", 1)[1][:400]
+     and launched_checked()),
+    ("docs/remote.md", r"An instance whose record can't be written on the Mac is deleted at once, when\s+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing",
+     lambda m: 'left = a.end_launched(made["instance"], s["VM_NAME"], op, made_here)' in py_top_fn("lib/remote.py", "cmd_create")
+     and "It may be running, and billing. Look for it: " in py_top_fn("lib/remote.py", "cmd_create")
+     and launched_checked()),
+    ("SECURITY.md", r"`net egress` writes the setting only once each layer has taken the change and reads back\s+so: when one hasn't, it fails",
+     lambda m: in_order(fn_src("bin/metacomputer", "remote_net_egress"), 'got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die',
+                        "rules read back as '$got', not $want", 'metacomputer-admin egress $want" >/dev/null || die',
+                        'got="$(remote_egress_guest)"', "its firewall reads back as '$got', not $want", 'browser_set EGRESS "$want"')),
+    ("docs/remote.md", r"A provider's answer can be lost after it took the new rules: the\s+command fails then, and `net status` says what's in force",
+     lambda m: "weren't changed; what's in force: metacomputer --vm $VM_NAME net status" in fn_src("bin/metacomputer", "remote_net_egress")),
     ("docs/remote.md", r"So on Vultr `stop`\s+asks the guest itself over SSH \(it must answer: one that doesn't is refused\) and then waits up to 2 minutes for Vultr's\s+own state to say stopped. SSH going quiet proves nothing",
      lambda m: 'SOFT_STOP = "guest"' in raw("providers/vultr/adapter.py") and "SEES_GUEST_POWEROFF = False" in raw("providers/vultr/adapter.py")
      and "STOP_WAIT_S = 120" in raw("providers/vultr/adapter.py")
@@ -4879,13 +5540,14 @@ CLAIMS = [
      lambda m: 'if cur["state"] == "RUNNING" and guest_up is False:' in vps_class()
      and "stopped or started. Check it" in vps_class() and 'self.api.action(st["instance"], "START")' in vps_class()
      and vps_class().index("stopped or started. Check it") < vps_class().index('self.api.action(st["instance"], "START")')),
-    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\)",
-     lambda m: 'self.api.delete_nsg_by_id(st["nsg"], name)' in vps_class()
-     and 'self.api.delete_key_by_id(st["key"], name)' in vps_class()),
+    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\), then any other firewall or key marked for an operation this\s+Mac started for it: never one that only has its name",
+     lambda m: deletes_by_record()),
+    ("SECURITY.md", r"the\s+clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,\s+never one that only has its name",
+     lambda m: deletes_by_record() and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")),
     ("SECURITY.md", r"`vm delete` refuses such a computer until you say you've\s+looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a\s+teardown finds what it made",
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
+     and "remember_unresolved(s, a, unresolved_op, iid)" in py_top_fn("lib/remote.py", "cmd_delete")
+     and 'if unresolved_op is None and not st.get("instance"):' in py_top_fn("lib/remote.py", "cmd_delete")
      and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
@@ -4917,7 +5579,7 @@ CLAIMS = [
      and "return bool(names) and all(k in was and was[k] == here.get(k) for k in names)" in py_top_fn("lib/remote.py", "same_account")
      and all(c in py_top_fn("lib/remote.py", f) for f, c in (
          ("cmd_delete", 'if recorded is None and not gone_here(s, st, a, st["instance"]):'),
-         ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
+         ("reconcile", "if missing and not found and not lost and not gone_here(s, st, a, missing[0]):"),
          ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
      and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
     ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
@@ -4930,6 +5592,11 @@ CLAIMS = [
          ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
          ("sprites", 'self.destroy(name, st["instance"], ended)')))
      and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
+    ("docs/remote.md", r"A `cloud teardown` that's cut off while a listed launch's server ends is too,\s+as long as the launch's firewall or key is still found with the same credentials",
+     lambda m: 'ids = [*shown] or [e["instance"]]' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "dict(x, ended=ids)" in py_top_fn("lib/remote.py", "cmd_cloud")
+     and 'ended = not shown and (e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and '("nsgs_of_op", "keys_of_op")' in py_top_fn("lib/remote.py", "parts_show")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
          py_top_fn("lib/remote.py", "let_go"))),
@@ -4937,29 +5604,52 @@ CLAIMS = [
      lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
                 < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
          fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
-    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
-     lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
+    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation \(a listing's row is only a\s+candidate, and so is the id a launch was just answered with\)",
+     lambda m: launched_checked() and all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
-    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
-     lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
-     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")),
-    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer",
+    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place \(its token, anything "
+                    r"credential-shaped\) before it's printed \(at Hetzner\s+Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle "
+                    r"Cloud also before it's cut to length\)",
+     lambda m: 'CONTROL.sub(" ", str(message or ""))\n' in raw("lib/cloud/vps.py")       # (whole until it's scrubbed)
+     and "{clean(e.message)}" in py_top_fn("providers/oci/adapter.py", "refusal")
+     and "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
+     and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")
+     and "r.read(" not in py_top_fn("lib/provider_http.py", "stream")),
+    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer,\s+read by its id, marked for its operation and on the computer now",
      lambda m: "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_egress")
      and "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
+     and 'if fw not in (a.api.instance_nsgs(st["instance"], [fw]) or ()):' in py_top_fn("lib/remote.py", "check_firewall")
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"`net status` and `cloud doctor` read every firewall\s+the provider applies to the computer, added up, never one found by its name",
+     lambda m: "on, rules = self.api.instance_nsgs(iid, known), []" in raw("lib/cloud/vps.py")
+     and "if not its and self.api.nsg_owner(fw) is None:" in raw("lib/cloud/vps.py")
+     and 'on, rules = self.on_server(i["id"])' in raw("lib/cloud/vps.py") and "api.nsg(" not in raw("lib/cloud/vps.py")
+     and all("def instance_nsgs(self, iid, known=()):" in raw(f"providers/{p}/adapter.py")
+             for p in ("oci", "hetzner", "digitalocean", "vultr", "aws"))),
     ("SECURITY.md", r"everything `lib/remote.py` prints passes a last filter for the credentials it was given",
-     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1])" in py_top_fn("lib/remote.py", "main")
+     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)" in py_top_fn("lib/remote.py", "main")
      and "no_creds(e)" in py_top_fn("lib/remote.py", "delete_op_parts") and "no_creds(e)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "why = said(stderr, 200)" in raw("providers/sprites/cli.py")),
+    ("SECURITY.md", r"What a provider calls its things \(an image's name, say\) reaches your terminal with control characters "
+                    r"written out,\s+and the address it gives for a computer is recorded, shown and connected to only if it is one",
+     lambda m: "escape_for_terminal(data) if self._words else data" in raw("lib/remote.py")
+     and "transport.check_host(host)" in py_top_fn("lib/remote.py", "given_address")
+     and all('given_address(a, s["VM_NAME"], ' in py_top_fn("lib/remote.py", f)
+             for f in ("cmd_create", "cmd_wake", "cmd_status"))),
     ("SECURITY.md", r"nor an instance that doesn't carry its operation's mark",
      lambda m: 'if cur.get("name") != name or cur.get("op") != op:' in py_top_fn("lib/remote.py", "owned")
      and '"op": (i.freeform_tags or {}).get(OP_TAG)' in raw("providers/oci/adapter.py")),
-    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again",
+    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again;\s+a Droplet that names none yet gets the documented one",
      lambda m: 'if str(ip) not in resolvers:' in raw("providers/digitalocean/adapter.py")
+     and "named if args.first_boot and named else None" in py_top_fn("lib/remote.py", "cmd_resolvers")
+     and 'st.get("resolvers") or self.api.documented_resolvers(' in raw("providers/digitalocean/adapter.py")
+     and '--first-boot --set="$res"' in raw("scripts/remote-build.sh")
      and 'str(v.get("resolver_ip") or net[-2])' in raw("providers/digitalocean/adapter.py")
      and "if args.first_boot and st.get(\"resolvers\") is not None:" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and 'remote_py resolvers --vm "$VM_NAME" --pinned' in raw("scripts/remote-build.sh")
@@ -5085,6 +5775,10 @@ CLAIMS = [
     ("SECURITY.md", r"\*\*The value is typed as real foreground keystrokes through Cua Driver\*\*",
      lambda m: 'target = {"pid": pid, "window_id": window_id, "delivery_mode": "foreground"}' in human_script()
      and '"name": "type_text"' in human_script()),
+    ("SECURITY.md", r"It gives up after (\d+) seconds too, whichever step it has come to: no typing begins after that",
+     lambda m: f"\nDEADLINE = {m[1]} " in human_script() and "class OutOfTime(BaseException):" in human_script()
+     and "    raise OutOfTime\n" in human_script() and "signal.setitimer(signal.ITIMER_REAL, DEADLINE, 5)" in human_script()
+     and human_script().count("OutOfTime") == 3 and "except BaseException" not in human_script() and "except:" not in human_script()),
     ("SECURITY.md", r"a VM whose driver policy accepts only bounded sessions refuses human-mode fills",
      lambda m: 'if any(line.strip() == "bounded" for line in f):' in human_script()),
     ("SECURITY.md", r"not in a frame, whose site the bar doesn't\s+show",
@@ -5160,10 +5854,47 @@ CLAIMS = [
      and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
+    ("SECURITY.md", r"Anything written to ssh counts as sent; a step that ends before that \(the computer's provider refuses,\s+or can't be asked\) leaves "
+                    r"the request as a refused check does",
+     lambda m: "            runner.sent = false\n            do {\n                let rel = value == nil ? nil : release\n" in raw(CODES)
+     and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
+     and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
+     and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"the step that ended before the value was sent, `check` or `value`",
+     lambda m: set(re.findall(r'return unsent\(.*step: "(\w+)"\)', raw(CODES))) == {"check", "value"} and '"reason": reason, "step": step])' in raw(CODES)),
+    ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
+     lambda m: raw(CODES).count("requesterGone() {\n                // Withdrawn: it ends, and its value goes, whatever it was waiting for.\n"
+                                '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
+     and raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 1
+     and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
+     and 'return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")' in raw(CODES)
+     and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
-     lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
-    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)),
+     lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
+     and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
+     and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"A look that doesn't finish within 45 seconds, or is\s+cut short, counts for nothing: the request fails, and you can try again",
+     lambda m: 'let r = runProcess(lsof, ["-nP", "-iTCP:\\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,' in raw("vault/Guest.swift")
+     and "    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {\n        return (r.refused ?? "
+     in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
+                    r"the\s+request expires\)",
+     lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
+     and 'if !cr.final, cr.expires.timeIntervalSinceNow < 1 { codeFinish(cr, state: "expired"' in raw(CODES)
+     and "let end = min(deadline ?? .distantFuture, " in raw("vault/Guest.swift")
+     and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
+     and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
+     and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 45,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) {" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
+     and raw(CODES).count("        if let out = over() { return out }          // it ended while the page was read") == 1),
+    ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
+     lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
+     and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(t, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
     ("SECURITY.md", r"and stopping it \(Ctrl-C, a signal, its wrapper killed\) withdraws it",
@@ -5176,9 +5907,15 @@ CLAIMS = [
                                                       "        // Approving it fills it: only for the VM whose handoff the wrapper checked (asked before any dialog shows).\n        if let no = vmMismatch(cr, req) { return no }"))
      and 'let named = req["vm"] as? String\n        if named == cr.vm { return nil }' in raw(CODES)
      and '      [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"\n      secrets_run_acting "$kind" "$inflight" "$sub" "$@"' in raw("bin/metacomputer")),
-    ("SECURITY.md", r"every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
-     lambda m: 0 < raw(FILL).find('dt.on_event = fail_all') < raw(FILL).find('dt.send("Page.stopLoading")')
-     < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"If watching breaks \(a protocol error, the frame tree unreadable, the fill's (\d+)\s+seconds\s+over\), every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and 0 < raw(FILL).find("except (Failed, OutOfTime, OSError") < raw(FILL).find('dt.on_event = fail_all')
+     < raw(FILL).find('dt.send("Page.stopLoading")') < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"It gives up after (\d+) seconds, whichever step it has come to, and sends the value\s+nowhere after that",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and "class OutOfTime(BaseException):" in raw(FILL) and "    raise OutOfTime\n" in raw(FILL)
+     and 'signal.setitimer(signal.ITIMER_REAL, opts["deadline"], CLOSING)' in raw(FILL)
+     and raw(FILL).count("OutOfTime") == 4 and "except BaseException" not in raw(FILL) and "except:" not in raw(FILL)),
     ("SECURITY.md", r"each request must arrive whole within (\d+)\s+seconds of its connection, however slowly the bytes come, "
                     r"and expiries are serviced while it's read, every ([\d.]+)\s+seconds whether or not bytes arrive meanwhile",
      lambda m: int(m[1]) == int(swift_num(SERVER, r"let clientMessageSeconds: TimeInterval = (\d+)"))
@@ -5203,6 +5940,13 @@ CLAIMS = [
      lambda m: raw("lib/netpolicy.py").count("if not at_terminal():") == 1
      and "if st is not None and not at_terminal():" in raw("lib/netpolicy.py")
      and "return owners.at_user_terminal((0, 2))" in raw("lib/netpolicy.py")),
+    ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
+                         r"still covers",
+     lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
+    ("docs/storage.md", r"what was there is deleted only once the new one is in\s+its place, so a copy that fails leaves it as it was",
+     lambda m: "shutil.rmtree(target)" not in raw("lib/guest_put.py") and "os.unlink(target)" not in raw("lib/guest_put.py")
+     and raw("lib/guest_put.py").index("os.rename(src, target)\n    except OSError as e:\n        try:\n            "
+                                       "os.rename(held, target)") < raw("lib/guest_put.py").index("shutil.rmtree(held")),
     ("SECURITY.md", r"\(1 minute to 24 hours,\s+2 hours by default\)",
      lambda m: (__import__("netpolicy").MIN_FOR_S, __import__("netpolicy").MAX_FOR_S, __import__("netpolicy").DEFAULT_FOR_S)
      == (60, 86400, 7200)),
@@ -5218,11 +5962,13 @@ CLAIMS = [
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
     ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
-                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+                    r"whose answer was lost, whose event couldn't be recorded, or that was\s+made at the provider, at the latest with "
+                    r"the next `net` command that reads the list",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
-                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
-                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+                       r"each; a change whose answer was lost, whose event couldn't be recorded, or that was made at the provider, at "
+                       r"the latest with the next `net` command that reads the list\. A command that leaves the list as it was "
+                       r"sends none of its own",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
@@ -5545,23 +6291,28 @@ CLAIMS = [
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
      lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
      and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
-     and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any "
+     and "self.resolve_named(spec, every=True, rec=rec)" in hub_fn("bot_target") and '"code": "bot_check"' in hub_src()),
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`, nothing cut short\) no longer shows the check, or any "
                     r"`get_window_state` of it does after a handoff opened \(one a call met while it was open, or a "
                     r"`--why captcha` handoff you handed back\)",
      lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
-     and "res, whole_read(args, res), not res.get(\"isError\"))]" in hc_fn("window_reads")
+     and "res, whole_read(args, res), not res.get(\"isError\"),\n" in hc_fn("window_reads")
      and "whole = read.whole and not r.withheld" in hub_fn("mark_bot_check")
+     and "gone = whole and (read.full or self.moved_on(read, clear))" in hub_fn("mark_bot_check")
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
      and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
      and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
      < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
+    ("SECURITY.md", r"That goes for every tool that isn't a read, a menu \(`invoke_menu`\) and a tool the hub doesn't know "
+                    r"included, except the ones that press, type and pick nothing in a window: `([^.]+)`\. An element token",
+     lambda m: tuple(re.split(r"`, `|` and `", m[1])) == human_checks_mod().NOT_LOOKED_AT
+     and "if name in READ_ONLY or name in NOT_LOOKED_AT:" in hub_fn("bot_snapshot")),
     ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
-                    r"any window is marked, `run_script`, a page tool whose target the hub didn't see bound and an "
-                    r"element token whose read it can't place \(one out of its memory, or a read that named no window\) "
-                    r"are refused too",
+                    r"any window is marked, `run_script`, `replay_trajectory`, a page tool whose target the hub didn't see "
+                    r"bound, an element token whose read it can't place \(one out of its memory, or a read that named no "
+                    r"window\) and an app or title it can't look up in the driver's whole window list are refused too",
      lambda m: bot_routes_placed()),
     ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
                     r"and y, directly or in a batch\): it lands on whatever window is there",
@@ -5571,6 +6322,23 @@ CLAIMS = [
      and all(human_checks_mod().desktop_pixels(t, {"scope": "desktop"}) for t in human_checks_mod().CLICK_TOOLS)
      and human_checks_mod().desktop_pixels("type_text", {"scope": "desktop", "x": 1, "y": 1})
      and human_checks_mod().desktop_pixels("click", {"x": 1, "y": 1}, {"scope": "desktop"})),
+    ("SECURITY.md", r"So is input that names\s+no window \(keys and typing on the desktop, a held button moved or let go at a "
+                    r"point, a batch's step with no window\): it lands wherever the focus or the pointer is\. For both, the "
+                    r"refusal says to name the window to work in another one",
+     lambda m: all(human_checks_mod().placed(t, a, s) == [human_checks_mod().UNPLACED] for t, a, s in (
+         ("press_key", {"scope": "desktop"}, [{"scope": "desktop"}]), ("type_text", {"target": {"kind": "desktop"}}, [{"pid": 5}]),
+         ("mouse_drag", {"x": 1, "y": 1}, [{"x": 1, "y": 1}]), ("mouse_button_up", {"x": 1, "y": 1}, [{}]), ("hotkey", {}, [])))
+     and human_checks_mod().placed("press_key", {}, [{"window_id": 8}]) == [{"window_id": 8}]
+     and "return placed(name, args, [window_keys(args)])" in hub_fn("call_specs")
+     and "placed(t, a, wins)" in hub_fn("call_parts")
+     and "unaimed=unaimed(hub, name, args)" in step_src("human_checks.gate")
+     and "to work in another one, name it" in botcheck_mod().refusal("recaptcha", 7, unaimed=True)),
+    ("SECURITY.md", r"Letting go of a held button where it is \(`(\w+)` with no point\) goes on in every window",
+     lambda m: human_checks_mod().lets_go(m[1], {"window_id": 7}) and not human_checks_mod().lets_go(m[1], {"x": 1, "y": 1})
+     and human_checks_mod().placed(m[1], {"window_id": 7}, [{"window_id": 7}]) == []
+     and not human_checks_mod().desktop_pixels(m[1], {"coordinate_frame": "desktop"})),
+    ("docs/commands.md", r"pixel input on the desktop, and input that names no window, anywhere",
+     lambda m: "placed(t, a, wins)" in hub_fn("call_parts")),
     ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
                     r"goes with it\. While a `--why captcha` handoff that opened within (\d+) minutes of a mark is "
                     r"open, the mark's age counts only until the handoff opened \(a read during it ends nothing\), and "
@@ -5587,6 +6355,10 @@ CLAIMS = [
      and 'reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),' in step_src("human_checks.look")
      and "kind, checked, matches = read.scan if read.scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read asked for as an element list \(`tree_format: \"elements\"`\) is looked at row by row, but it "
+                    r"lacks the rows that can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a "
+                    r"mark only after a handoff",
+     lambda m: element_list_reads()),
     ("SECURITY.md", r"What a `run_steps` batch observes is a read of that window too \(its `observe`, and the read\s+the "
                     r"driver makes by itself after a step that failed\), and so is a window's state that a\s+`run_script` "
                     r"returns \(the first (\d+), as what it returned or right inside that; one more counts as\s+a read the "
@@ -5618,6 +6390,19 @@ CLAIMS = [
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
                     r"\(it doesn't look past those\), no text at all, or the check failing",
      lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"A read that stops short of the window \(the driver's limit of elements or of time, or a cap the call "
+                    r"set\) can show a check, but not that one is gone: it ends a mark, or what you cleared, only when the "
+                    r"window's title shows another page than the check's\. A title that differs only in digits or case, or of "
+                    r"which one holds the other \(\"(.+?)\" and \"(.+?)\"\), can be the same page's\. Else the hub's note says that "
+                    r"the window stays marked, and to read it with a larger `max_elements`",
+     lambda m: "secretmask.read_problem(args, res) is None" in hc_fn("full_read")
+     and "full=full_read(args, res))]" in hc_fn("window_reads")
+     and all(x in hub_fn("mark_bot_check") for x in ("if gone or (self.handoff_seen", "elif clear is not None and gone:",
+                                                     "elif gone and checked:"))
+     and "return was not in now and now not in was" in hub_fn("moved_on")
+     and human_checks_mod().title_words(m[1]) in human_checks_mod().title_words(m[2])
+     and human_checks_mod().title_words("Step 1 of 3") == human_checks_mod().title_words("STEP 2 of 3")
+     and "larger max_elements" in botcheck_mod().cut_note(7, "recaptcha")),
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
@@ -5678,8 +6463,9 @@ CLAIMS = [
     ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
      lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
      and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
-    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
-     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed, and so do the program's menus",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")
+     and 'return None if tool == "invoke_menu" else "unclear"' in hub_fn("cleared_why")),
     ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
      lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
      and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
@@ -5687,12 +6473,12 @@ CLAIMS = [
      and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
     ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
      lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
-    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+    ("SECURITY.md", r'a description, label or value that is that note word for word \("([^"]+)"',
      lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note(" " + m[1] + "\n")
      and not hidden_text._driver_note("off-screen: " + "x" * 50)
-     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
-    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a label or\s+value that only "
-                    r"starts like it, carries an invisible character, or runs on past padding of\s+any length still counts",
+     and all(f"not _driver_note(e.get(\"{k}\"))" in raw("lib/hidden_text.py") for k in ("label", "value", "description"))),
+    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a description, label or value "
+                    r"that only starts like it, carries an invisible character, or runs on past padding of any length still counts",
      lambda m: int(m[1]) == hidden_text.DRIVER_NOTE_SLACK
      and not hidden_text._driver_note("\u200b" + hidden_text.DRIVER_OFFSCREEN_NOTE)
      and not any(hidden_text._driver_note(hidden_text.DRIVER_OFFSCREEN_NOTE + pad * hidden_text.MAX_UNIT_CHARS + "x")
@@ -5718,12 +6504,23 @@ CLAIMS = [
     ("SECURITY.md", r"only as PNG files, within 60 seconds",
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
-     lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
+     lambda m: raw("lib/page_guest.py").count("if (kind !== 'click' && secret(el))") == 3
+     and "return a || field(el) ? a : inner(el);" in raw("lib/page_guest.py")),
+    ("SECURITY.md", r"What's\s+typed in such a field isn't in a read's list either, and what's typed in an editable element\s+"
+     r"for a code \(one that's no input\), or in anything inside it, isn't in the list, in the page's\s+text or in its headings: the same "
+     r"check decides\. The words around it stay\.",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "value: entered(el) || typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
+         "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
+         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (entered(el)) return;",
+         "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",
+         ".filter(h => !entered(h)).slice(0, 60).map(h => inner(h)."))
+     and raw("lib/page_guest.py").count("'innerText'") == 5),        # (the other four only measure it or look for a word in it)
     ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
      r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
-         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
+         "const words = !field(el) ? edited ? '' : inner(el) :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
@@ -5744,6 +6541,17 @@ CLAIMS = [
      lambda m: 'go = restart == "yes" or (t is not None and ask(t,' in raw("lib/update.py")
      and 'mc(vm, "stop", timeout=300, expect=pin)' in raw("lib/update.py") and "--override" not in raw("lib/update.py")
      and raw("bin/metacomputer").count("expect_guard   # a caller that confirmed which VM (metacomputer update) named it") == 2),
+    ("docs/install.md", r"when a program that your secrets vault pins changed, it offers to run `secrets bind` for\s+each computer concerned: the "
+                        r"gateway program for a VM on this Mac, and for a computer\s+elsewhere metacomputer's own program that connects to it",
+     # (what's compared is what a binding pins: --program prints what each provider's tunnel hook, or a Mac host's, hands on)
+     lambda m: re.search(r'if info\.get\("elsewhere"\):\n\s+waits, changed = pending_elsewhere, tunnel_changed\(prev, info\.get\("tunnel"\)\)\n[^\n]+\n'
+                         r'\s+else:\n\s+waits, changed = pending, gateway_changed\n', function_src("lib/update.py", "after_install")) is not None
+     and 'git("diff", "--name-only", commit, "--", ' in function_src("lib/update.py", "tunnel_changed")
+     and 'print(computer.VAULT_TUNNEL if ep["transport"] == "host" else ep["proxy"][0])' in py_top_fn("lib/remote.py", "cmd_tunnel")
+     and "prog = VAULT_TUNNEL" in py_top_fn("lib/hostkit/computer.py", "tunnel")
+     and (lambda hooks: len(hooks) > 1 and all('return ep["proxy"], ' in py_top_fn(p, "tunnel") for p in hooks))(
+         [f"providers/{p}/remote.py" for p in placement.PROVIDERS
+          if os.path.exists(os.path.join(LAB, "providers", p, "remote.py")) and "\ndef tunnel(" in raw(f"providers/{p}/remote.py")])),
     ("docs/commands.md", r"it asks the project's public GitHub repository for its release tags, without credentials or any git settings "
                          r"\(yours, or those of the folder you're in\), and only for a checkout of the project",
      lambda m: '"git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO' in raw("lib/update.py")
@@ -5759,6 +6567,11 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"which computer is your default and the records of Mac hosts and their computers "
+                        r"\(`config/default-vm`, `config/hosts/`, `\.hosted/`, `\.run-hosts/`\)",      # (accepted: nothing runs or sources them)
+     lambda m: "config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;" in sh_function("get.sh", "data_problems")
+     and not any(re.search(r"(?:^|[;&|{(])\s*(?:\.|source|mc_source_strict)\s[^\n]*(?:hosts/|default-vm|DEFAULT_FILE|\.hosted)", raw(p), re.M)
+                 for p in ("install.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "bin/metacomputer"))),
     ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
                         r"before anything in the checkout runs",
      lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
@@ -5773,6 +6586,24 @@ CLAIMS = [
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
      and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
      and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
+    # What isn't pinned (the makers' own installers and repositories)
+    ("PRIVACY.md", r"The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature\. These aren't "
+                   r"pinned: they're the ones current when they're installed\. - Homebrew's own installer, which get\.sh downloads whole from Homebrew's "
+                   r"repository on GitHub and runs only if you agree, and the packages Homebrew installs",
+     lambda m: 'HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"' in raw("get.sh")
+     and (lambda f: 0 < f.find('elif ask "Run Homebrew\'s installer now?" Y; then') < f.find('-o "$brew_inst" "$HOMEBREW_INSTALL_URL" || [ ! -s "$brew_inst" ]; then')
+          < f.find('/bin/bash "$brew_inst" </dev/tty'))(sh_function("get.sh", "prereqs"))),
+    ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
+     lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
+                         r"current ones, and so are Claude Code in the VM and browser extensions, if you ask for them",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs") and D["BROWSER_EXTENSIONS"] == ""
+     and raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("README.md", r"what the build downloads is pinned or signed, and checked",      # (signed: the VM's packages, by the repositories' pinned keys)
+     lambda m: 'image_ok "$U/$UBUNTU_IMAGE" || {' in raw("guests/ubuntu/build.sh") and re.fullmatch(r"[0-9a-f]{64}", D["UBUNTU_IMAGE_SHA256"])
+     and '"$MOZILLA_KEY_FPR" "$M/pinned-key.asc"' in raw("guests/ubuntu/build.sh") and '"$GOOGLE_KEY_FPR" "$G/pinned-key.asc"' in raw("guests/ubuntu/build.sh")
+     and "\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" in raw("guests/ubuntu/provision/rootfs/etc/apt/sources.list.d/mozilla.sources")
+     and "\nSigned-By: /etc/apt/keyrings/google-chrome.asc\n" in raw("guests/ubuntu/provision/provision.sh")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
@@ -5789,7 +6620,8 @@ CLAIMS = [
      and 'CMD_LINK="$HOME/.local/bin/metacomputer"' in install_steps()),
     ("docs/commands.md", r"anything else: never removed or changed, at a terminal or not, with `--yes` or without",
      lambda m: re.search(r"\n    foreign\)\n(\s+warn [^\n]*\n)+\s+REG_LEFT=other; return 1 ;;\n", sh_function("coding-agents/claude-code/setup.sh", "register_server")) is not None
-     and len(re.findall(r'\|\| ask "Claude Code.*" N; then :$', install_steps(), re.M)) == 1
+     and [q.split(" another checkout")[0] for q in re.findall(r'\|\| ask "Claude Code(.*)" N; then :$', install_steps(), re.M)]
+     == ["'s skill link is", "'s MCP server metacomputer runs"]
      and re.search(r"\n    checkout\)\n      if \[ \"\$SWITCH\" = 1 \] \\\n\s+\|\| ask ", install_steps()) is not None
      and "add-json" not in install_steps()),
     ("docs/commands.md", r"Only metacomputer's own registration is ever removed, and it's read again right before that and left as it is when it changed since \(variables included",
@@ -5808,7 +6640,7 @@ CLAIMS = [
      lambda m: install_steps().count("if register_server; then") == 4
      and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n\s+plugin_server_check", install_steps()) is not None
      and re.search(r"if register_server; then\n\s+plugin_switch \|\| sw=\$\?", install_steps()) is not None
-     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\) remove_plugin \|\| CLAUDE_FAILED=1", install_steps()) is not None
+     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\)\n\s+if \[ \"\$linked\" = 1 \]; then remove_plugin \|\| CLAUDE_FAILED=1\n", install_steps()) is not None
      and re.search(r'directory"\$TAB"\*\)\n(\s+#[^\n]*\n)+\s+case "\$\(plugin_state\)" in\n\s+on\|absent\) return 4 ;;\n\s+off\)[^\n]*\n[^\n]*return 2 ;;\n\s+\*\)[^\n]*\n[^\n]*return 5 ;;', install_steps()) is not None
      and re.search(r"\n      5\) #[^\n]*\n\s+#[^\n]*\n\s+CLAUDE_FAILED=1 ;;", install_steps()) is not None
      and 'isinstance(p.get("enabled"), bool)' in install_steps()
@@ -5871,6 +6703,9 @@ CLAIMS = [
      and "metacomputer's tools are missing in new Claude Code sessions until this is fixed" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and "(metacomputer update tries this step again)" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and '[ "$plug" != present ] || return 0' in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")),
+    ("docs/codex.md", r"The install never replaces a `config\.toml` that is a link \(a\s+file you keep elsewhere\) or that changed while it "
+                      r"ran: it leaves the file as it is and says what to do",
+     lambda m: replaces_only_unchanged() and codex_config_kept()),
     ("docs/codex.md", r"The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude Code's",
      lambda m: (lambda f: 'if kind == "stdio" and args == mcp_entry.MCP_ARGS:' in f
                 and 'if cmd in (os.path.join(root, "bin", "metacomputer"), link):' in f
@@ -5914,7 +6749,7 @@ CLAIMS = [
     ("SECURITY.md", r"Every operation \(the network policy, checkpoints,\s+restore, `sprite exec`, each SSH connection, the vault's binding\) checks against Fly's API that the Sprite of that\s+name has that id",
      lambda m: raw("providers/sprites/adapter.py").count("self._live(name)") >= 6
      and "check_sprite(R, args, ep)" in raw("providers/sprites/remote.py")
-     and "if let problem = providerProblem(t.binding) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and 'body["labels"] = list(labels)' in raw("providers/sprites/cli.py") and "if OP_LABEL + op in labels" in raw("providers/sprites/adapter.py")),
     ("SECURITY.md", r"it's read with a byte cap on each stream \(4 MB of\s+output, 1 MB for `exec`, 64 KB of errors\)",
      lambda m: "MAX_STDOUT = 4 << 20" in raw("providers/sprites/cli.py") and "MAX_STDERR = 64 << 10" in raw("providers/sprites/cli.py")
@@ -5935,6 +6770,19 @@ CLAIMS = [
      lambda m: "    leave_group()\n    return run(argv[1:], parent=parent, check=check, want=want)" in raw("lib/proxywrap.py") and "os.setsid()" in raw("lib/proxywrap.py")
      and "if parent <= 1 or os.getppid() != parent or stop:" in raw("lib/proxywrap.py")
      and "_ = setsid()" in raw("vault/Guest.swift") and "WRAPPER = (sys.executable, os.path.join(LIB, \"proxywrap.py\"))" in raw("lib/remote.py")),
+    ("SECURITY.md", r"The socket is 0600, in a 0700 folder in the account's\s+own temporary folder, never the shared `/tmp`.*?"
+                    r"the programs that ask send nothing unless the folder is the account's alone and the program that answers is the\s+account's",
+     lambda m: 'os.path.join(runtime_dir(), f"mcomp-{kind}")' in raw("lib/brokersock.py")
+     and "own = os.confstr(_CS_DARWIN_USER_TEMP_DIR)" in raw("lib/brokersock.py")
+     and "return uid if version == 0 else None" in raw("lib/brokersock.py")
+     and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
+                  "if peer_uid(c) != os.getuid():", "c.sendall(")
+     and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
+                      "c, why, step = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+    ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
+                           r"there only for computers made from then on", lambda m: worker_uploaded_once()),
+    ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
+                    r"for a computer made by this version", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")
@@ -5946,8 +6794,13 @@ CLAIMS = [
      and '< <("$PY" "$LAB_ROOT/lib/remote.py" tunnel' not in raw("bin/metacomputer")
      and 'raise Refused(f"the {ep[\'transport\']} transport gives the vault no provider id to check: nothing to bind")' in raw("lib/remote.py")),
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
-     lambda m: "if let problem = providerProblem(b) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
-     and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+     lambda m: "if let problem = providerProblem(t, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
+     and "if let problem = providerProblem(t) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+    ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
+     lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
+     and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
+     and raw(SERVER).count("stepFailed(e)") == 8 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
+     and "return e.code == Exit.denied ? denied(e.message) : failed(e.message) }" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(
          g in raw("providers/sprites/cli.sh").split("pv_sprites_snapshot() {", 1)[1].split(call, 1)[0].rsplit(start, 1)[1]
@@ -5956,7 +6809,7 @@ CLAIMS = [
          for g in ("owners_check", "handoff_hold_unless_override"))),
     ("SECURITY.md", r"The vault pins\s+Fly's `sprite` command \(path and contents\) and the tunnel's arguments at `secrets bind`, runs its own copy of it",
      lambda m: "guard let have = fileSHA256(prog), have == want else" in raw("vault/Guest.swift")
-     and "if let why = tunnelProblem(t.binding) { return (why, true) }" in raw("vault/Guest.swift")
+     and "if let why = tunnelProblem(t) { return (why, true) }" in raw("vault/Guest.swift")
      and '([me, "_tunnel", "--sha256", pin, "--", staged] + (b.tunnel_args ?? []))' in raw("vault/Guest.swift")
      and "guard let have = fileSHA256(prog), have == want else {" in raw("vault/Guest.swift").split("func runTunnel", 1)[1]
      and 'tunnel_program: tunnelProgram, tunnel_sha256: tunnelSHA, tunnel_args: tunnelArgs' in raw("vault/Commands.swift")),
@@ -5973,10 +6826,11 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
-    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+    ("docs/sprites.md", r"The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and makes nothing\. "
                         r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
                         r"the vault goes by the path a link leads to",
-     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     lambda m: in_order(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"), 'p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]})',
+                        'sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)})', "rlines=")
      and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
      and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
      and m[1][1:] in doc("CHANGELOG.md")
@@ -6109,7 +6963,8 @@ CLAIMS = [
     ("SECURITY.md", r"Always: a run of 12-19 digits that starts like a card number \(2-6\) and passes the card\s+check, whole or in groups with up to three separators of any kind between them, standing on its own",
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
-     and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
+     and "for j in range(i + 12, min(i + 19, len(digits)) + 1) if digits[i] in CARD_START else ():" in raw("lib/cardmask.py")
+     and "(sums[j % 2][j] - sums[j % 2][i]) % 10 == 0 and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
      and "if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
@@ -6162,8 +7017,8 @@ CLAIMS = [
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
-     and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
-     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
+     and raw("vault/Guest.swift").index("if let problem = providerProblem(t, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
+     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",
      lambda m: 'if secrets_pay_is_end "$@"; then exec "$VAULT_BIN" pay "$@"; fi' in raw("bin/metacomputer")
@@ -6206,8 +7061,9 @@ CLAIMS = [
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
                     r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
-                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole\.\s+"
-                    r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
+                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole, with no purchase open too\.\s+"
+                    r"Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something\s+"
+                    r"hidden in it may be written with other codes for the same characters\.",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
                     r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "
@@ -6227,10 +7083,22 @@ CLAIMS = [
      and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
      lambda m: card_digits_by_chance()),
-    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
-                    r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
-                    r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
-                    r"names one \(its other numbers, a position or an index, stay\)",
+    ("SECURITY.md", r"a card number whose parts are apart, divided as a\s+form's fields have it \(in fours, or 4-6-5 and 4-6-4 "
+                    r"digits\), near each other in a text or each all of a value in nearby\s+fields and rows, "
+                    r"or divided in any way into parts of 3 to 6 digits right beside each other \(in a text with separators and\s+at most one short word "
+                    r"between them, or as neighbours in one object or list, but not its position and size\)",
+     lambda m: card_parts_apart()),
+    ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`, `112030`, a month or a year\s+"
+                    r"alone; not a whole date\) as the value of a field or a row named like one",
+     lambda m: card_expiry_forms()),
+    ("SECURITY.md", r"each of these as all that a row shows when its\s+description names it, or when it has no name of its own and "
+                    r"one of the (four) rows before it is a label that names it",
+     lambda m: card_rows_after_label(4)),
+    ("SECURITY.md", r"A name counts\s+however it's written \(`securityCode`, `security_code`, `Security code`\), and a field or an "
+                    r"object that names two parts is\s+tried as each\. What's inside a field named like one counts at any depth, "
+                    r"whatever the fields on the way are called, and so\s+does what's inside the value of an object that names one, "
+                    r"and the value and the text of each node below it, down to one\s+with another name \(other numbers, a position "
+                    r"or an index, stay\)",
      lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
@@ -6282,6 +7150,12 @@ CLAIMS = [
      and "let c = canonicalAddress(bytes)" in raw("payments/shop/vault/ShopProxy.swift")
      and "case (172, let x, _) where x & 0xF0 == 16: return false" in raw("payments/shop/vault/ShopProxy.swift")
      and 'env += ["HTTPS_PROXY=\\(proxy.url)", "HTTP_PROXY=\\(proxy.url)"]' in raw("payments/shop/vault/ShopServer.swift")),
+    ("SECURITY.md", r"an IPv4 address in IPv6's mapped or NAT64 form\s+is checked as IPv4, and of IPv6 itself only its public range "
+                    r"goes, without the other forms that carry an IPv4 address,\s+6to4 and Teredo",
+     lambda m: "guard c.count == 4 ? publicV4(c) : publicV6(c) else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "guard b.count == 16, b[0] & 0xE0 == 0x20 else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x01) where b[2] < 2: return false" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x02): return false" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"without it the proxy\s+answers 407",
      lambda m: 'guard constantTimeEqual(given, want) else { refuse("407 Proxy Authentication Required"' in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"It serves at most (\d+) connections at once, (\d+) MiB each way per\s+connection",
@@ -6322,7 +7196,7 @@ CLAIMS = [
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
-     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            _ = restoreOld()'
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            let left = putBack()'
      in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
@@ -6354,21 +7228,27 @@ CLAIMS = [
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
     # Payments that fail closed: the required audit sinks for Shop's purchases too
-    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's, an AP2 signature, a Shop checkout before it's "
-                    r"approved and again before it's counted and completed, a Shop spend request's card before Shop's CLI runs\), "
-                    r"tokens and session saves and loads are refused \(exit 2\)",
+    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's before it's approved and again before each part is typed, an "
+                    r"AP2 signature, a Shop checkout before it's approved and again before it's counted and completed, a Shop spend "
+                    r"request's card before Shop's CLI runs\), tokens and session saves and loads are refused \(exit 2\)",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"With a required audit sink, every one must have acknowledged the checkout's record before it's approved, and "
                     r"again right before it's counted and completed \(a spend request's card: before Shop's CLI runs\)",
      lambda m: shop_waits_for_required_sinks()),
     ("docs/payments.md", r"nothing goes ahead until every required sink has acknowledged that step's record: a card purchase before "
-                         r"it asks you, an AP2 signature before it asks, a Shop checkout before it's approved and again right before "
-                         r"it's counted and completed, a Shop spend request's card before Shop's CLI runs",
+                         r"it asks you and again before each part is typed, an AP2 signature before it asks, a Shop checkout before it's "
+                         r"approved and again right before it's counted and completed, a Shop spend request's card before Shop's CLI runs",
      lambda m: shop_waits_for_required_sinks()
      and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
      and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
-    ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
-                      r"it's completed\), tokens and session saves and loads are refused",
+    ("docs/payments.md", r"Each record's `event` field names it:\s+\| Event \| When \|.{0,800}?\| `payment\.end` \| the purchase ended \(`outcome`: `done`, `expired`, "
+                         r"`locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`\) \|",
+     lambda m: payment_events_listed()),
+    ("docs/payments.md", r"When that happens between two parts of a card, the answer says which were filled already, and the purchase "
+                         r"stays open until it expires: `pay --purchase KEY --field PART` goes on once the sink is back",
+     lambda m: shop_waits_for_required_sinks()),
+    ("docs/guide.md", r"While one can't be reached, fills, purchases \(each part of a card too, and a Shop checkout before it's approved "
+                      r"and again before it's completed\), tokens and session saves and loads are refused",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest \(an "
                     r"end fixed before it starts, and work that has expired by then is never started\), and as soon as the vault "
@@ -6499,6 +7379,12 @@ CLAIMS = [
      and "[A-Za-z]+)*[.:!?]?" in raw("vault/Payments.swift")
      and "return amountNextLines.contains(words.joined(separator: \" \"))" in raw("vault/Payments.swift")
      and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
+    ("docs/payments.md", r"A page served on the VM's own loopback\s+\(`http://localhost:8000`, or over https on `localhost` or an "
+                         r"address that starts with 127\) isn't checked, since this Mac\s+can't reach it",
+     lambda m: 'if host == "localhost" || host.hasSuffix(".localhost") { return true }' in raw("vault/Payments.swift")
+     and "return inet_aton(host, &a) == 1 && [0, 127].contains(UInt32(bigEndian: a.s_addr) >> 24)" in raw("vault/Payments.swift")
+     and raw("payments/merchant-rules/vault/MerchantRules.swift").index("if isLoopbackOrigin(origin) {")
+     < raw("payments/merchant-rules/vault/MerchantRules.swift").index('fetchFromSite(origin, path: "/agents.md"')),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
                          r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too, "
@@ -6532,6 +7418,11 @@ CLAIMS = [
                     r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
                     r"and what changed, and names apart whatever allows more than before\.",
      lambda m: replace_keeps_settings()),
+    ("docs/guide.md", r"Type again what the secret is: its `--kind`, and all its\s+sites \(`--origin`\) or an API key's `--api-host`; a card needs only its "
+                      r"`--kind`\. Everything else stays",
+     lambda m: 'let kind = a.last("kind") ?? ""\n    guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw' in raw("vault/Commands.swift")
+     and 'guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || ' in raw("vault/Commands.swift")
+     and "guard isPay || !origins.isEmpty else { throw usageError(" in raw("vault/Commands.swift") and replace_keeps_settings()),
     ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
                     r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
      lambda m: same_account_keeps_id()),
@@ -6541,19 +7432,63 @@ CLAIMS = [
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",
      lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
+                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and a\s+"
+                    r"change of its record that would lose it is refused \(`session policy --approval each`\)\. A load sends only what the record's hash is of",
+     lambda m: sealed_with_its_record()),
+    ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
+                    r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",
+     lambda m: saved_with_later_fields()),
+    ("docs/install.md", r"It leaves an unlocked vault alone, which goes on as the version it was unlocked with",
+     lambda m: not any(re.search(r"secrets\W+lock", raw(f)) for f in ("install.sh", "scripts/build-vault.sh", "lib/update.py"))
+     and 'mv -f "$INSTALLED.new" "$INSTALLED"' in raw("scripts/build-vault.sh")),
+    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
+                    r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
+                    r"say it's for, may be\s+cut short\.",
+     lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token`,\s+`rule add` or `mint` request, it watches the requester's connection",
+     lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add", "mint"))
+     and "var res = try request(paths, req, timeout: 200, cancellable: true)\n" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
+    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
+     lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
+     < raw(SERVER).find("updateVault(paths, key) { p in added = p.addRule(rule, was: was) }")
+     and "updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }" in raw("vault/Approvals.swift")
+     and "        guard named(by: rule) == was else { return false }\n" in raw("vault/Approvals.swift")
+     and 'r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }' in raw("vault/Approvals.swift")),
+    ("SECURITY.md", r"and a yes that comes just then makes no rule\.",
+     lambda m: 0 < raw(SERVER).find("var stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.addRule(rule, was: was)")),
+    ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
+                    r"that itself",
+     lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")
+     and "insideAny(home, [project])" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
                     r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
                     r"rule allowed",
      lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"So the first `unlock` after an earlier version has written the vault removes\s+every rule older than the value its secret or "
+                    r"session has now, and says which",
+     lambda m: rules_left_go_once() and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
     ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
                     r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
                     r"provider keeps that mark",
      lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
     ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
                     r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
-                    r"which is said and recorded",
-     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
+                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture, its rollback and a "
+                    r"mint say and record that too\)",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()
+     and "let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()\n            for c in codes { secrets[c]?.totp_for = nil }\n"
+     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2
+     and raw("vault/Mint.swift").count('rec["totp_unlinked"] = codes') == 1),
+    ("SECURITY.md", r"on `delete`, and when another account takes the name \(`set --replace`, a capture or its rollback, or a mint\)",
+     lambda m: [raw(f"vault/{x}.swift").count('rec["totp_unlinked"] = ') for x in ("Commands", "Capture", "Mint")] == [2, 2, 1]
+     and all("untiedWords(" in raw(f"vault/{x}.swift") for x in ("Capture", "Mint"))),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),
@@ -6561,9 +7496,27 @@ CLAIMS = [
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),
     ("SECURITY.md", r"The vault\s+takes numbers \(`seq`\) from 1 to 2\^53, and past 2\^52 only in a record with its creation MAC\s+or one "
-                    r"numbered right after the record before it: after a line some program made up, the\s+vault always has numbers left, "
+                    r"numbered right after the highest before it: after a line some program made up, the\s+vault always has numbers left, "
                     r"while it's locked too",
      lambda m: audit_numbers()),
+    ("SECURITY.md", r"A new record is numbered above every\s+one near the log's end, every one an audit sink has had by its saved place, and every one\s+this unlock used\.",
+     lambda m: numbered_above_all()),
+    ("SECURITY.md", r"a log\s+cut back or added to so that a new record doesn't follow the one it wrote before is\s+noticed: the terminal says "
+                    r"`AUDIT LOG CHANGED`, and a use that a required sink was to have\s+that record of is refused",
+     lambda m: "let unlinked = known[s - 1].map { ($0) != (stored[\"prev\"] as? String) } ?? false" in raw(SERVER)
+     and re.search(r"if unlinked \{\n\s+say\(\"\\\(clockTime\(\)\)  AUDIT LOG CHANGED: [^\n]*\n[^\n]*\n\s+return nil", raw(SERVER)) is not None),
+    ("SECURITY.md", r"Lines whose number was used before get one such\s+notice, before the next record",
+     lambda m: "if there || last > after { again.append((seq, h)) }" in raw(SINKS) and "if let a = again.first {" in raw(SINKS)),
+    ("SECURITY.md", r"One that fails it is ignored, and so is one that's gone or was made to look like\s+an earlier version's: the terminal says so, "
+                    r"the sink gets an `audit_tamper` notice, and\s+delivery starts again from the sink's first event \(receivers drop what they "
+                    r"have by\s+`id`\)\. The vault itself notes, once for each sink, that its saved place is there; a sink\s+an earlier version "
+                    r"added is noted at its first delivery",
+     lambda m: lost_places_noticed()),
+    ("SECURITY.md", r"The place is the number and the hash of the last event the sink had\. When the log doesn't have\s+that event any more \(it was cut "
+                    r"back, replaced or deleted, while the vault was locked\s+too\), the sink gets an `audit_tamper` notice before the next one and "
+                    r"the terminal says\s+`AUDIT LOG CHANGED`; what's left of the log isn't sent again\. Until there is a next\s+event, "
+                    r"`audit-sink list` says when the log ends before the last one a sink had",
+     lambda m: sink_places_held()),
     ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
                     r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
      lambda m: audit_start_and_end()),
@@ -6597,10 +7550,14 @@ CLAIMS = [
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
      lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
-     and "    if active:\n        hide(found(_in_groups, _active_card_spans), CARD_MASK)" in raw("lib/cardmask.py")),
+     and "    if active and digits >= 12:\n        hide([s for look in looks for s in cards(_active_card_spans, look)], CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
+    ("SECURITY.md", r"A key\s+replaced while the approval waited \(`ap2 init --replace`\) signs nothing",
+     lambda m: raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("guard p2.ap2_key == p.ap2_key else {")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
      lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("payments/web-bot-auth/vault/WebBotAuth.swift")
      and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")
@@ -6730,7 +7687,8 @@ CLAIMS = [
                             r"is added next to it.*?Only a run that adds the server adds the rule.*?`--uninstall` takes out exactly "
                             r"that rule once metacomputer's server is gone.*?and only when this install added it: the install notes that "
                             r"it did in\s+`~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you \(before the "
-                            r"install, or after you\s+took it out\) stays",
+                            r"install, or after you\s+took it out\) stays.*?When it can't take the rule out \(a file with "
+                            r"comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone",
      lambda m: 'allow = f"mcp({NAME}/*)"' in raw("coding-agents/antigravity/setup.py")
      and "d = json.loads(data.decode(\"utf-8\"))" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and 'x == "mcp(*)" or x.startswith(f"mcp({NAME}/") or x == f"mcp({NAME})"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
@@ -6742,7 +7700,11 @@ CLAIMS = [
      and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
      < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
-     and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
+     and function_src("lib/agent_setup.py", "_unregister").count("return agent.removed(env, out)") == 2
+     and 'tell = self.settings(env), self.allow, "say" if add else "warn"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and 'if not add and self._without_rule(data):\n                    return "there"'
+     in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and "if got is None:\n            return False" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
      and "if not self._recorded(env):" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and function_src("coding-agents/antigravity/setup.py", "Antigravity.removed").split("if not self._recorded(env):", 1)[1]
@@ -6752,9 +7714,11 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+    ("docs/install.md", r"Codex's `config\.toml` \(its timeout and approval mode\), Antigravity CLI's and Cursor's\s+files read again "
+                        r"and compared right before they're replaced\. One that is a link \(a file you keep elsewhere\) is never\s+"
+                        r"replaced: the install says what to change yourself\. Reading again\s+narrows "
                         r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
-     lambda m: replaces_only_unchanged()
+     lambda m: replaces_only_unchanged() and codex_config_kept()
      and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),
@@ -6802,7 +7766,7 @@ CLAIMS = [
      < raw("providers/oci/adapter.py").split("def make_nsg(", 1)[1].index("self.oci.wait_until(")),
     ("SECURITY.md", r"`net egress` and `vm delete` act only on the OCIDs the computer's record\s+names, each read by its id and still tagged for this computer and one of its recorded operations",
      lambda m: "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
-     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups") and __import__("cloud").ADAPTERS["oci"].groups_by_record
+     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups")
      and hasattr(cloud_provider("oci").SDK, "nsg_owner") and hasattr(cloud_provider("oci").SDK, "nsgs_of_op")
      and "self.api.nsg_egress(self.recorded_group(name), egress)" in raw("providers/oci/adapter.py")
      and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
@@ -6921,7 +7885,7 @@ CLAIMS = [
      lambda m: 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" "$(vm_move_recorded "$n")" --partial' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
      and 'out="$(MC_LOC="$in" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'safe-rmtree.sh" "$p" 2>&1)"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
-     and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and 'mv -f "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
      and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 8),
     # Round 1 of the review (PR #159): the location never another one under a second name; every copy's state, in its
     # own location; a hosted VM; the default location checked; deletes only of folders apart; an interrupted or killed
@@ -6970,7 +7934,14 @@ CLAIMS = [
                 < f.index("vm_move_set_storage ||") < f.index("trap - INT TERM HUP"))(fn_src("scripts/vm-commands.sh", "vm_move"))
      and (lambda f: f.index('if [ "${MV_SET:-0}" = 1 ]') < f.index("MV_UNDO_RC=$((128 + $2)) vm_move_undo"))(
          fn_src("scripts/vm-commands.sh", "vm_move_interrupted"))
-     and (lambda f: f.index('! mv "$tmp" "$f"') < f.index("MV_SET=1"))(fn_src("scripts/vm-commands.sh", "vm_move_set_storage"))),
+     and (lambda f: f.index("trap 'MV_PENDING=\"INT 2\"' INT", f.index("vm_move_guard_copies ||")) < f.index("vm_move_set_storage ||")
+          < f.index('[ -z "$MV_PENDING" ] || vm_move_interrupted $MV_PENDING', f.index("vm_move_set_storage ||")))(
+         fn_src("scripts/vm-commands.sh", "vm_move"))
+     and '[ "$got" = "$VM_NAME:$loc" ]; then MV_SET=1' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")),
+    ("docs/storage.md", r"While\s+the\s+setting\s+is\s+being\s+written,\s+the\s+signal\s+waits\s+until\s+it's\s+known\s+which",
+     lambda m: "trap - INT TERM HUP" not in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "MV_SET=1" in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "signal.signal(s, signal.SIG_IGN)" in fn_src("scripts/lib.sh", "settings_set")),
     ("docs/storage.md", r"asks\s+which,\s+changing\s+nothing\s+until\s+told",
      lambda m: '"left" if setting == dest else "match"' in py_top_fn("lib/vms.py", "move_plan")
      and "if not same_copy(here, there):" in py_top_fn("lib/vms.py", "move_plan")
@@ -6989,6 +7960,25 @@ CLAIMS = [
                         r"volume\s+too,\s+and\s+one\s+not\s+made\s+yet\s+is\s+judged\s+where\s+it\s+would\s+be,\s+its\s+parents'\s+links\s+"
                         r"followed",
      lambda m: runner_storage_protected()),
+    ("SECURITY.md", r"the\s+folders\s+each\s+of\s+its\s+computers\s+keeps\s+its\s+SSH\s+keys,\s+vault,\s+event\s+spool,\s+logs\s+and\s+"
+                    r"running\s+state\s+in,\s+wherever\s+its\s+settings\s+put\s+them\s+\(when\s+one's\s+settings\s+can't\s+be\s+read,\s+no\s+"
+                    r"folder\s+goes\s+in;\s+a\s+computer\s+whose\s+settings\s+file\s+lies\s+outside\s+`config/`\s+counts\s+only\s+while\s+"
+                    r"`MCOMP_CONFIG`\s+names\s+it\)",
+     lambda m: computers_folders_protected()),
+    ("docs/storage.md", r"When\s+a\s+volume's\s+or\s+reference\s+disk's\s+record\s+can't\s+be\s+read,\s+no\s+folder\s+is\s+shared\s+and\s+no\s+"
+                        r"disk\s+volume\s+or\s+reference\s+disk\s+is\s+made\s+until\s+it's\s+fixed\s+or\s+moved\s+away",
+     lambda m: "for rec in reg_all(kind, strict=True):" in py_top_fn("lib/storage.py", "image_dirs")
+     and 'for r in reg_all("volume", strict=True) if r.get("kind") == "s3"' in py_top_fn("lib/storage.py", "protected_paths")
+     and 'for rec in reg_all("volume", strict=True):' in py_top_fn("lib/storage.py", "destination")
+     and "rec = read_json_strictly(path, follow=True)" in py_top_fn("lib/storage.py", "reg_load")),
+    ("docs/storage.md", r"until\s+then\s+it's\s+only\s+in\s+a\s+file\s+without\s+a\s+name,\s+one\s+for\s+each\s+run,\s+that's\s+gone\s+when\s+the\s+"
+                        r"run\s+ends",
+     lambda m: "with tempfile.TemporaryFile(dir=state) as out:" in py_top_fn("lib/storage.py", "run_rclone")
+     and "subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT" in py_top_fn("lib/storage.py", "run_rclone")
+     and "return rc, scrub(text" in py_top_fn("lib/storage.py", "run_rclone")),
+    ("docs/storage.md", r"the\s+folders\s+each\s+computer\s+of\s+this\s+checkout\s+keeps\s+its\s+SSH\s+keys,\s+its\s+vault,\s+its\s+event\s+"
+                        r"spool,\s+its\s+logs\s+and\s+its\s+running\s+state\s+in",
+     lambda m: computers_folders_protected()),
     ("SECURITY.md", r"VMs\s+\(`~/\.lume`\s+and\s+every\s+storage\s+location\s+the\s+runner\s+lists,\s+so\s+a\s+VM's\s+own\s+"
                     r"`VM_STORAGE`\s+too:\s+at\s+one,\s+inside\s+one\s+or\s+holding\s+one;\s+when\s+the\s+runner's\s+list\s+can't\s+be\s+"
                     r"read,\s+or\s+a\s+location\s+in\s+it\s+isn't\s+absolute,\s+has\s+`\.\.`\s+in\s+it\s+or\s+can't\s+be\s+read,\s+no\s+"
@@ -7075,11 +8065,126 @@ CLAIMS = [
      lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
      and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
-          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:\n'
+                   "        try:\n            unlink_walked(path, of=here, look=True)")
           < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
-          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+          < f.find('unlink_walked(v["snapshot"], of=here)') < f.find('for path in (restoring_path(rec["path"]), sidecar_path(rec)):'))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"Nor is anything while their drive isn't connected: a file that isn't there counts as gone only when its drive is "
+                        r"there \(its folder, for an item that doesn't name its drive yet\)",
+     lambda m: py_top_fn("lib/storage.py", "unlink_walked").count("except FileNotFoundError:\n        return look_away(path, item, kind)") == 2
+     and "if not drive or drive_of(fd)[0] == drive:\n                return\n" in py_top_fn("lib/storage.py", "look_away")
+     and "except Away:\n            if not keep:\n                raise\n" in py_top_fn("lib/storage.py", "delete_disk")),
+    ("docs/storage.md", r"While the drive its image is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the "
+                        r"reference disk and leaves the image file",
+     lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
+    ("docs/storage.md", r"It asks first, and says how many older versions of files are in the backups: they may be nowhere else",
+     lambda m: (lambda f: 0 < f.find("kept = kept_versions(a.name)") < f.find("confirm(f\"Remove volume '{a.name}'? \"")
+                < f.find("remove_stage(rec)") < f.find('"delete-generic-password"') < f.find("safedelete.rmtree("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and 'os.path.join(s3_dir(name), "backup")' in py_top_fn("lib/storage.py", "kept_versions")),
+    ("docs/storage.md", r"a deletion goes across unless the other side changed the file, and only once the file has been looked for again",
+     lambda m: (lambda f: 0 < f.find("if any(b[k] and s[k] is None and not self.gone(k, rel) for k in (1, 2)):\n"
+                                     "                self.skipped.append(rel)")
+                < f.find("src = 2 if s[1] is None else 1") < f.find("if self.delete(dst, rel, s[dst]):"))(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
+    ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
+                        r"With both copies on disks that keep two such names apart, each is a file of its own\. "
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it, and the rest is synced\. "
+                        r"A new locked file goes across like any other; its copy isn't locked\. A sync says how many files "
+                        r"that is, `volume sync` names them \(up to twenty\), and the next sync tries again",
+     lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
+                and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
+                and "for k in (1, 2)}\n            if not any(is_one.values()):\n                continue\n" in f
+                and "return os.path.samestat(*found)" in f
+                and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
+                    "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
+                and "self.skipped += sorted(rel for rel in left " in f
+                and f.count("\n            except PermissionError:\n") == 1 == f.count("\n                except PermissionError:\n")
+                and "errno.ENOTDIR, errno.EPERM, errno.EACCES):\n                    return None" in f and "or self.held(ddir, name):" in f
+                and f.count("self.copy(") == 1 and f.count("self.carry(") == 2
+                and "        elif not self.gone(src, rel):\n            self.skipped.append(rel)\n" in f
+                and "                else:\n                    self.skipped.append(rel)\n            else:\n                self.carry(" in f)(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
+     and (lambda f: '"--fix-case"' in f and "skipped = list(dict.fromkeys(ex.skipped + back.skipped))" in f
+          and 'out["skipped"] = skipped[:20]' in f and "{len(skipped)} file(s) not synced" in f)(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if clone and not getattr(st, "st_flags", 0) & LOCKED and _fclone' in py_top_fn("lib/storage.py", "copy_from_fd")
+     and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
+    ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
+                        r"64 MB/s takes\. `start` says when it's still at it",
+     lambda m: (lambda f: f.count("timeout=None)") == 4 == sum(f.count(f'run(["{p}"') for p in ("mkfs.ext4", "e2fsck", "resize2fs"))
+                == f.count("run(["))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "attach_disk"))
+     and 'return 900 + sum(d["size"] for d in disks) // ATTACH_RATE' in py_top_fn("lib/storage.py", "attach_seconds")
+     and re.search(r"^ATTACH_RATE = 64 << 20\b", raw("lib/storage.py"), re.M) is not None
+     and (lambda f: "timeout=attach_seconds(disks))" in f and "slow.start()" in f)(py_top_fn("lib/storage.py", "cmd_attach"))),
+    ("docs/storage.md", r"a sync lists the bucket's names first and, when two of them are one here, stops before rclone changes anything "
+                        r"and says which two",
+     lambda m: (lambda f: 0 < f.find('run_rclone(["lsf", "-R", "--files-only"') < f.find('twice = one_name_twice(text.split("\\n"), sync)')
+                < f.find("raise StorageError(f\"the bucket has two names that this Mac's disk takes for one")
+                < f.find("rc, text = run(base_args + extra") and "whole=True" in f and f.count("run(base_args") == 2)(
+         py_top_fn("lib/storage.py", "s3_sync"))
+     and "name = os.path.dirname(name)" in py_top_fn("lib/storage.py", "one_name_twice")),
+    ("docs/storage.md", r"the first sync of a local copy that already holds files waits for the same command, unless the bucket is "
+                        r"empty \([^)]*\)\. A sync that finds no file on either side leaves nothing to go by, so the one after it is a "
+                        r"first sync again",
+     lambda m: (lambda f: 0 < f.find('first = nothing_recorded(os.path.join(d, "bisync"))') < f.find('run_rclone(["lsf", "-R"')
+                < f.find('if first and not resync and text.strip("\\n") and not folder_empty(sync):\n'
+                         '                            raise StorageError(')
+                < f.find("rc, text = run(base_args + extra"))(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if not lines or not all(ln.startswith("#") for ln in lines):\n                return False\n'
+         in py_top_fn("lib/storage.py", "nothing_recorded")),
+    ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
+                        r"whether it is\): the message that asks for a resync says which of the two it is",
+     lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")
+     and py_top_fn("lib/storage.py", "s3_sync").count("({resync_keeps(rec)})") == 2 == raw("lib/storage.py").count("({resync_keeps(rec)})")
+     and (lambda f: 0 < f.find('.get("prefix"):\n        return "the older one goes to the backup folders"')
+          < f.find("an older one in the bucket is lost, unless versioning is on there"))(
+         py_top_fn("lib/storage.py", "resync_keeps"))),
+    ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
+                        r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
+                        r"volume isn't made while the private folder of an earlier one by that name is still there",
+     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),')
+                < f.find('with GlobalLock():\n                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)\n'
+                         '                        reg_delete("volume", a.name)\n')
+                < f.find("except OSError as e:\n                    raise StorageError("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and (lambda f: 0 < f.find("kept = s3_dir(a.name)\n    if os.path.lexists(kept):\n        raise StorageError(") < f.find("with reserved("))(
+         py_top_fn("lib/storage.py", "create_s3"))),
+    ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
+                        r"be read, nothing is saved",
+     lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
+                and 0 < f.find("if not rec:\n                raise StorageError(") < f.find("return save_checkpoint("))(
+         py_top_fn("lib/storage.py", "cmd_checkpoint"))),
+    ("docs/storage.md", r"Saved again \(`--replace`\), the new snapshots are made before the old ones go: when one can't be, the "
+                        r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
+     lambda m: checkpoint_saved_first()),
+    ("docs/storage.md", r"`checkpoint --delete` removes their snapshots first, then the VM's copy, also while the computer runs\. When "
+                        r"one of them can't go \(its drive isn't connected, say\), the checkpoint stays\. A checkpoint saved without "
+                        r"volumes removes the snapshots that are "
+                        r"still there under its name",
+     lambda m: checkpoint_deleted_whole()),
+    ("docs/storage.md", r"The snapshots change before the VM's copy does, so a delete, or a save over a checkpoint that's there, leaves "
+                        r"one that isn't whole when it's stopped in between or the old copy can't be deleted: `checkpoints` says so, and "
+                        r"`restore` refuses it until it's saved again or deleted\. \(To go back to its VM alone,[^)]* then move the "
+                        r"checkpoint's list, `~/\.local/share/metacomputer/storage/checkpoints/VM/NAME\.json`, away",
+     lambda m: checkpoint_not_whole()
+     and 'os.path.join(state_home(), "checkpoints", vm, name + ".json")' in py_top_fn("lib/storage.py", "ckpt_manifest")),
+    ("docs/storage.md", r"What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in "
+                        r"`checkpoints` too, and goes with `checkpoint --delete NAME` or the next save by that name",
+     lambda m: checkpoint_left_shown()),
+    ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
+                        r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
+     lambda m: checkpoint_restored_whole()),
+    ("docs/storage.md", r"A restore that's stopped or killed part way leaves every volume usable, with the files it had or with the "
+                        r"checkpoint's",
+     lambda m: checkpoint_restore_recorded()),
+    ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
+                        r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
+     lambda m: checkpoint_lists_strict()),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
                         r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
@@ -7093,7 +8198,7 @@ CLAIMS = [
                         r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
                         r"start` again",
      lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
-                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and "        elif folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
                 and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
      and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
      and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
@@ -7119,7 +8224,39 @@ CLAIMS = [
      and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
          py_top_fn("lib/storage.py", "_on_entry"))),
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
-     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
+     lambda m: "or vm_gone(vm_pid, vm_start)" in py_top_fn("lib/storage.py", "watch_loop")
+     and "return procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "vm_gone")),
+    ("docs/storage.md", r"tries to create a file in each read-only folder, and refuses to mount the folder if the Mac lets it, or if that "
+                        r"fails for a reason that doesn't tell \(a full disk, an error\), naming it",
+     lambda m: (lambda f: 0 < f.find("if e.errno == errno.EROFS:\n            return True") < f.find("(errno.EACCES, errno.EPERM):\n"
+                "            raise Refused(") < f.find("os.fchmod(sfd, ") < f.rfind("return False"))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "host_holds_read_only"))),
+    ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` checks that folder late, "
+                        r"or the next `start` that attaches it read-write\. By then nothing tells what the VM made there from what you "
+                        r"did, so what's new or changed since the VM booted gets the quarantine attribute, yours too, and nothing is "
+                        r"deleted, moved or rewritten: links that lead out, sockets, FIFOs and what's locked are named, for you to look "
+                        r"at\. If what was there before isn't known any more, all of it counts as new",
+     lambda m: (lambda f: all(x not in f for x in ("_remove_at", "_note_at", "unlink", "rename", "os.write", "rmdir", "protect_fd"))
+                and "prev.get(r) != _sig(st)" in f and f.count("left.append(") == 4)(py_top_fn("lib/storage.py", "mark_new"))
+     and (lambda f: "if isinstance(snap, dict) else {})" in f and f.count("os.unlink(") == 1 and "os.unlink(note)" in f)(
+         py_top_fn("lib/storage.py", "check_late"))),
+    ("docs/storage.md", r"`stop` leaves a folder alone that the watcher got stuck in or that another VM has by now; that's said, and the "
+                        r"check waits, through starts without the folder too, for one that attaches it read-write\. `start` refuses that "
+                        r"while the check can't be made\. If another folder is in its place by then, that's named",
+     lambda m: (lambda p_, r_: 0 < p_.find("note_unchecked(late_folders(st, watcher_stop()))") < p_.find("clear_state()")
+                < p_.find("acquire(items, vm, lab, a.pid)") < p_.find("check_late(it)") < p_.find("snapshot(") < p_.find("not starting: volume")
+                and 0 < r_.find("release_locks(") < r_.find('get("stuck")') < r_.find('with reserved([], "check", [it]):') < r_.find("check_late(it)"))(
+         *(py_top_fn("lib/storage.py", f) for f in ("cmd_prepare", "cmd_release")))
+     and "another folder is at" in py_top_fn("lib/storage.py", "check_late")),
+    ("docs/storage.md", r"After a crash, `start` waits for its last pass before it looks at what's in the folder, and the new run gets "
+                        r"a watcher of its own",
+     lambda m: (lambda p_: 0 < p_.find("watcher_stop()") < p_.find("clear_state()") < p_.find("snapshot("))(
+         py_top_fn("lib/storage.py", "cmd_prepare"))
+     and "if pid and began(pid) >= began(lume_pid()):" in py_top_fn("lib/storage.py", "watcher_start")),
+    ("docs/storage.md", r"Told to end before that \(`kill`, `pkill`\), it goes on too",
+     lambda m: (lambda w: "for sig in (signal.SIGTERM, signal.SIGINT):\n        signal.signal(sig, lambda *_: None)" in w
+                and "stop.update(" not in w and w.index("signal.signal(sig") < w.index("open(watcher_pid_path()"))(
+         py_top_fn("lib/storage.py", "cmd_watch"))),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "
@@ -7244,6 +8381,14 @@ CLAIMS = [
      lambda m: "if need_scope and not in_scope(task, me):" in function_src("lib/tasks.py", "load_task")
      and "task is None or not in_scope(task, me)" in function_src("lib/tasks.py", "cmd_list")
      and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
+    ("SECURITY.md", r"an agent's or a program's `task verify` is refused while another session is using\s+the computer, and has it "
+                    r"to itself while the checks run\. At your own terminal it's\s+your decision: yours goes ahead",
+     lambda m: "    with holding_computer(me) as renew:\n        results, intact, problems = run_checks("
+     in function_src("lib/tasks.py", "cmd_verify")
+     and "        with owners.lock():\n            busy = [o for o in owners.others() if o[\"active\"]]\n            if not busy:\n"
+         "                claim()\n" in function_src("lib/tasks.py", "holding_computer")
+     and 'if me.get("kind") == "person":\n        yield lambda: None\n        return' in function_src("lib/tasks.py", "holding_computer")
+     and "        before()" in function_src("lib/tasks.py", "run_checks").split("check.run(")[0]),
     ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
      lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
      and 'items["action_log"] = tasks.action_log_refs(' in fn_src("bin/metacomputer", "do_task")),
@@ -7254,11 +8399,23 @@ CLAIMS = [
     ("docs/commands.md", r"\(exit 0 passed, 1 failed, 3 inconclusive, 5 not-run\); (\d) is an error that recorded nothing",
      lambda m: int(m[1]) == 7 and "EXIT_ERROR = 7" in raw("lib/tasks.py") and "return EXIT_ERROR" in raw("lib/tasks.py")
      and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
+    ("SECURITY.md", r"one that isn't an RFC 3339 time isn't passed on as one: a\s+CloudEvent has no `time` then, an OTLP record's is 0 "
+                    r"\(unknown\), and a syslog header has\s+`-`",
+     lambda m: 'if let t = eventTime(e) { s += ",\\"time\\":" + canonicalString(t) }' in raw(SINKS)
+     and '"timeUnixNano": epochNanos(eventTime(e) ?? "")' in raw(SINKS) and '>1 \\(eventTime(e) ?? "-") \\(hostLabel())' in raw(SINKS)
+     and raw(SINKS).count('e["ts"]') == 1),
+    ("SECURITY.md", r"Of a receiver's answer it keeps at most (\d+) KB and ends the request past that: a webhook's\s+or ntfy's 2xx counts "
+                    r"all the same",
+     lambda m: swift_num(SINKS, r"let sinkAnswerMax = ([^\n]+)") == int(m.group(1)) << 10
+     and "over = over || body.count + data.count > sinkAnswerMax\n            if !over { body.append(data) }" in raw(SINKS)
+     and "if stop { dataTask.cancel() }" in raw(SINKS) and re.findall(r"dataTask\(with.*", raw(SINKS)) == ["dataTask(with: req).resume()"]
+     and "(nil, answer.over ? nil : answer.body)" in raw(SINKS)
+     and 'guard let body else { return "the collector\'s answer can\'t be read (over ' in raw(SINKS)),
     ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
-     and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
+     and "if let last, cursor(name, sink).seq >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
      and "let last = lastAuditSeq(paths.audit, macKey: auditKey)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
      and "start_seq: try sinkStart(paths, p))" in raw("vault/SinkCommands.swift")),
@@ -7349,7 +8506,7 @@ def volume_users_strict():
             py_top_fn("lib/storage.py", "_related")
             and "users_check=same_users" in sy and 'handoff_gate.refuse(f"volume' in sy
             and s3.index("if users_check:\n                    users_check()") < s3.index("root1 = open_copy_root(rec)")
-            and s3.index("if users_check:\n                        users_check()") < s3.index("after = Exchange("))
+            and s3.index("if users_check:\n                        users_check()") < s3.index("after = back.run()"))
 
 
 def config_computer():
@@ -7613,6 +8770,46 @@ def pipeline(point):
     return [hubguards.name_of(st) for st in getattr(registry, point)]
 
 
+def deletes_by_record():
+    """The hourly providers' firewalls and keys are deleted by what a computer's record names (its ids, its operations'
+    marks), and no facade there can look one up, or delete one, by the computer's name alone."""
+    c = vps_class()
+    api = raw("lib/cloud/vps.py")
+    return ('recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)' in c
+            and 'recorded("key", "made_key") + api.keys_of_op(name, *ops)' in c
+            and "self.delete_groups(name, st)" in c and "ops = self.api, self.recorded_ops(st)" in c
+            and "if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):" in api
+            and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
+            and not any(f"def {f}(self, name)" in raw(f"providers/{p}/adapter.py") for f in ("nsg", "delete_nsg", "delete_keys")
+                        for p in ("hetzner", "digitalocean", "vultr", "aws", "oci"))
+            and not any(x in raw("lib/remote.py") for x in ("delete_nsg(", "delete_keys(")))
+
+
+def unseen_unresolved():
+    """The journal calls a launch "made" only once a read has shown its server (never on the launch's answer), and a
+    clean-up takes no server for gone while it says "sent"."""
+    reconcile, create = py_top_fn("lib/remote.py", "reconcile"), py_top_fn("lib/remote.py", "cmd_create")
+    return (not any('made("launch_state", "made")' in raw(f) for f in (
+                "lib/cloud/vps.py", *(f"providers/{p}/adapter.py" for p in ("aws", "digitalocean", "hetzner", "oci", "vultr"))))
+            and in_order(raw("lib/cloud/ubuntu_vm.py"), "cur = self.api.instance(iid)", 'made("launch_state", "made")')
+            and in_order(create, 'wait_shown(a, made["instance"], s["VM_NAME"], op)', '"launch_state": "made"')
+            and in_order(reconcile, 'st.get("launch_state") == "sent"', "and not lost and not gone_here(", "return found, lost"))
+
+
+def launched_checked():
+    """The server a launch was just answered with is deleted only after it was read by that id and its marks compared
+    (end_launched), and a firewall applied after the launch goes only on one that was read and compared the same way."""
+    def method(f, name):
+        return raw(f).split(f"    def {name}(", 1)[1].split("\n    def ", 1)[0]
+    marks = '(cur.get("name"), cur.get("op")) != (name, op)'
+    creates = [method(f, "create") for f in ("lib/cloud/vps.py", "providers/aws/adapter.py", "providers/oci/adapter.py")]
+    return (in_order(method("lib/cloud/ubuntu_vm.py", "end_launched"), "cur = self.api.instance(iid)", marks,
+                     "self.api.terminate(iid)")
+            and in_order(method("providers/digitalocean/adapter.py", "attach_firewall"), "d = self.instance(iid) or {}",
+                         '(d.get("name"), d.get("op")) != (name, op)', "raise AdapterError(", 'self.call("POST"')
+            and not any(".terminate(" in c for c in creates + [py_top_fn("lib/remote.py", "cmd_create")]))
+
+
 def in_order(names, *want):
     """Each of want is among names, in that order."""
     return all(w in names for w in want) and [names.index(w) for w in want] == sorted(names.index(w) for w in want)
@@ -7656,19 +8853,19 @@ def hc_fn(name):
 def bot_routes_placed():
     """The bot check places every route to a window: an element token by its own read's window beside window_id
     (spec_windows, read by bot_target and cleared_reach), parallel_mouse_drag by its drags, a page tool by the window its
-    target was bound to (learn_target from get_browser_state), and run_script or a page target it can't place reach
-    every marked or cleared window."""
+    target was bound to (learn_target from get_browser_state), and a script, a replay or a page target it can't place
+    reach every marked or cleared window."""
     hc = human_checks_mod()
-    return (all(t in hc.ACTING for t in ("run_script", "parallel_mouse_drag", "browser_click", "browser_type",
-                                         "browser_navigate", "browser_pointer", "browser_select"))
+    return (hc.SCRIPT_TOOLS == ("run_script", "replay_trajectory")
             and "out.append(snap[1])" in hub_fn("spec_windows") and "self.spec_windows(spec)" in hub_fn("bot_target")
             and "self.spec_windows(spec)" in hub_fn("cleared_reach")
             and "return drag_specs(args)" in hub_fn("call_specs")
             and 'return [{"window_id": w} if _int(w) else UNPLACED]' in hub_fn("call_specs")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
+            and all("if found is None or not rec.complete:" in hub_fn(f) for f in ("bot_target", "cleared_reach"))
             and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
-            and 'if name == "run_script":' in hub_fn("bot_target") and 'if name == "run_script":' in hub_fn("bot_cleared_target")
+            and "if name in SCRIPT_TOOLS:" in hub_fn("bot_target") and "if name in SCRIPT_TOOLS:" in hub_fn("bot_cleared_target")
             and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")
             and hc.drag_specs({"drags": [{"window_id": 7}, {}]}) == [{"window_id": 7}, hc.UNPLACED]
             and all(hc.desktop_pixels(t, {"scope": "desktop"}) for t in hc.CLICK_TOOLS))
@@ -7776,11 +8973,11 @@ def handed_back_only_by_the_person():
 
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
-    ended), the hidden-text check after apply() and after its failure note."""
+    check in each of its six branches (unchecked, a check the person handled, a check, a mark lifted, a mark that stays
+    after a read cut short, a clearance ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 6 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
@@ -7933,6 +9130,17 @@ def other_window_reads():
             and "reads = window_reads(r)" in step_src("human_checks.look")
             and "for read in window_reads(r) if r.bot_reads is None else r.bot_reads:" in step_src("human_checks.mark")
             and "read.lifts and not r.withheld" in hub_fn("mark_bot_check"))
+
+
+def element_list_reads():
+    """A get_window_state answer whose rows are an element list: the bot check finds a check in it, and it's a read that
+    isn't of the whole window (it lacks the tree) but lifts a mark after a handoff."""
+    import hubguards
+    rows = [{"role": "check box", "label": "I'm not a robot"}]
+    res = {"content": [{"type": "text", "text": "window_id=7"}], "structuredContent": {"window_id": 7, "elements": rows}}
+    r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {}, res, None)
+    return ([(x.whole, x.lifts) for x in human_checks_mod().window_reads(r)] == [(False, True)]
+            and botcheck_mod().scan(res)[:2] == ("recaptcha", True))
 
 
 def each_read_on_its_own():
@@ -8757,7 +9965,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline("SEND") == ["controller.sitting", STEP["claim_again"], STEP["before_send"],
+                                     "replay.inflight"]                    # (the owner's sitting first, its marker last)
             and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
@@ -9057,6 +10266,12 @@ def owner_looked_first():
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
 
 
+def worker_uploaded_once():
+    """Cloudflare's control Worker is uploaded in one place, where a computer is made."""
+    calls = "".join(raw(f"providers/cloudflare/{f}") for f in sorted(os.listdir(os.path.join(LAB, "providers", "cloudflare"))) if f.endswith(".py"))
+    return calls.count(".upload(") == 1 and "rest.upload(worker, modules, " in function_src("providers/cloudflare/adapter.py", "Cloudflare.create")
+
+
 def stop_cleared():
     """What a stop left behind, at a sandbox's next start (the guest's desktop-prepare): the display's lock, the runtime
     folder, LibreOffice's lock and those of every browser profile (the browsers' own folders and the ones their manifests
@@ -9081,7 +10296,7 @@ def runner_storage_protected():
     read strictly (runner_dir: lib/vms.py's absolute() and physical(), then the nearest existing folder's kernel
     spelling plus the rest), and the runner the settings name (runner_bin)."""
     rs, pp, rd = (py_top_fn("lib/storage.py", "runner_storage"), py_top_fn("lib/storage.py", "protected_paths"),
-                  py_top_fn("lib/storage.py", "runner_dir"))
+                  py_top_fn("lib/storage.py", "strict_dir"))
     return ("mc_place_records" in rs and "if p.returncode != 0 or errors or not paths:" in rs and "raise StorageError(" in rs
             and "lume = runner_bin()" in rs and 'env_.pop("LUME", None)' in rs
             and 'v = labconfig.strict_setting("LUME")' in py_top_fn("lib/storage.py", "runner_bin")
@@ -9092,11 +10307,26 @@ def runner_storage_protected():
             and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_choice")
             and "def settings_choice_checks(" in raw("tests/test_vm_storage.py")
             and "trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]" in pp
+            and "return strict_dir(path, " in py_top_fn("lib/storage.py", "runner_dir")
             and "p = vms.absolute(path, acct, what)" in rd and "vms.physical(p, acct, what)" in rd
             and "except vms.Refused as e:\n        raise StorageError(" in rd and "os.path.abspath" not in rd
             and "if not path.startswith(\"/\"):" in py_top_fn("lib/vms.py", "absolute")
             and "can't have .. in it" in py_top_fn("lib/vms.py", "absolute")
             and "mc_lume_locations" in fn_src("scripts/lib.sh", "mc_place_records"))
+
+
+def computers_folders_protected():
+    """lib/storage.py: the folders every computer of this checkout keeps something private in (every key of lib/vms.py
+    FOLDER_KEYS, from the records every delete is checked against) are among those nothing is shared from, each read
+    strictly, and none is shared when they can't be known. A settings file elsewhere is in the records while MCOMP_CONFIG
+    names it."""
+    cf, pp = py_top_fn("lib/storage.py", "computers_folders"), py_top_fn("lib/storage.py", "protected_paths")
+    return ("owners = safedelete.records(lab_root())" in cf and "except safedelete.Refused:\n        raise StorageError(" in cf
+            and 'if ids.get("UNREADABLE"):\n            raise StorageError(' in cf
+            and "for k in vms.FOLDER_KEYS for v in ids.get(k, [])]" in cf and "for what, p in computers_folders()]" in pp
+            and all(f'"{k}"' in raw("lib/vms.py") for k in ("SSH_DIR", "VAULT_DIR", "EVENTS_SPOOL", "LOG_DIR", "RUN_DIR"))
+            and 'if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then' in fn_src("scripts/lib.sh", "mc_all_identity_records")
+            and "if mc_vm_files_hidden; then printf '%s\\0' \"config/vms/\" UNREADABLE 1; fi" in raw("scripts/lib.sh"))
 
 
 def vm_move_delete_resolves():
@@ -9374,6 +10604,20 @@ def codes_left_out():
     return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
 
 
+def run_together():
+    """(how many of its characters are left, its length) as the handle of a value that starts inside another says them, when
+    what the hub puts back for a capture is the text to the character; else None."""
+    import secretmask
+    text = "S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi" + "_extra12345678"
+    st, box = secretmask.CaptureState("t", None, None), {"value": text}
+    st.begin(7, None, 600)
+    with st.lending():
+        st.mask_message(box, 7, 1, None, capture=True)
+        back = st.unmask(box["value"], strict=True)
+    last = re.search(r"\u27e7\u27e6secret \w+: the last (\d+) of (\d+) chars, ", box["value"])
+    return (int(last[1]), int(last[2])) if last and back == text else None
+
+
 def own_labels_kept():
     """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
     import secretmask
@@ -9405,6 +10649,7 @@ def capture_claims():
     import secretmask
     sm, hub, cap, rec = raw("lib/secretmask.py"), hub_src(), raw("vault/Capture.swift"), raw("lib/recording.py")
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
+    capcli = raw("lib/capture.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/hubguards/site_secrets.py`, run in `on_upstream`\), right after the card masks and before anything else sees it",
          lambda m: masks_first() and "sec_n, sec_new, shots = hub.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
@@ -9524,7 +10769,7 @@ def capture_claims():
         ("SECURITY.md", r"The fingerprint is an HMAC under a key derived from the vault's data\s+key \((\d+) hex digits\), of the name and the value, and only a stored value has one",
          lambda m: f'String(hmacSHA256Hex(key: k, data: Array("mcomp-capture|2|".utf8) + Array(name.utf8) + [0] + value).prefix({m[1]}))' in cap
          and 'hkdf32(key.bytes, salt: Array("mcomp-vault".utf8), info: "mcomp-vault|capture-fingerprint|1")' in cap
-         and 'let cid = newCaptureID()' in cap and 'if !stored.isEmpty || !reached.isEmpty { out["fingerprint"] = fp }' in cap),
+         and 'let cid = newCaptureID()' in cap and 'if kept { out["fingerprint"] = fp }' in cap),
         ("SECURITY.md", r"refuses without a terminal or under an agent session \(the vault's `requireTTY`, as `set` uses\)",
          lambda m: 'try requireTTY("rule add capture")' in cap and 'try requireTTY("dest add")' in cap
          and 'try requireTTY("capture-policy")' in cap and 'try requireTTY("capture rollback")' in cap),
@@ -9537,7 +10782,7 @@ def capture_claims():
          lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
         ("SECURITY.md", r"Every destination is named in what's\s+asked, whole, or nothing is asked",
          lambda m: "if (summary + suffix).unicodeScalars.count > captureSummaryMax" in cap and "let captureSummaryMax = 400" in cap
-         and "clean(summary + \" on VM \\(vm), asked by \\(who.describe)\", max: 400)" in raw("vault/Server.swift")),
+         and "guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })" in raw("vault/Server.swift")),
         ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process\s+group, from `/`: never in the VM, never through the agent's shell, never through a shell at all",
          lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
          and "timeout: timeout, maxStdout: 1 << 16, cwd: \"/\")" in cap
@@ -9552,12 +10797,56 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("c[name] = entry; q.captured = c } } catch {\n            return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch {\n            if unchanged { _ = saveCaptured(paths, key, name, old) }")
+         < cap.index("return refuse(\"the vault's record of captures couldn't be written, so nothing was sent\")") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"That record names every\s+destination that is about to get the value as one that may have it, and what each came to is written down before the next\s+"
+                        r"one gets anything, in a rollback too: a vault stopped halfway leaves none unnamed",
+         lambda m: cap.index("entry.given = sent + targets.filter { !sent.contains($0) }") < cap.index("if unchanged { c[name] = entry; q.captured = c }")
+         and "if i + 1 < targets.count { _ = saveCaptured(paths, key, name, entry) }" in cap
+         and cap.index("e.given = holders.filter { sent.contains($0) || targets.contains($0) }") < cap.index("guard targets.isEmpty || saveCaptured(paths, key, name, e) else {")
+         < cap.index("for t in targets where receivedSignal == 0 {") < cap.index("if t != targets.last { _ = saveCaptured(paths, key, name, e) }")),
+        ("SECURITY.md", r"One capture or rollback of a name runs at a time: a rollback waits for a capture of it\s+in progress and goes by what that one left, and a "
+                        r"capture is refused while either runs",
+         lambda m: cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n        do { p = try load() } catch {")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        let old = p.captured?[name]\n")
+         and cap.index('let lock = try ownerMintLock(paths, name, "capture")') < cap.index("    let p = try loadPayload(paths, key)\n    guard var e = p.captured?[name]")),
+        ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
+         lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
+         < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
+         < cap.index("        let old = p.captured?[name]\n") < cap.index("captureExists(p, name: name, targets: targets, deadline: deadline)")
+         < cap.index("        let dests = p.capture_dests ?? [:]\n        var unchanged = false\n") < cap.index("let d = dests[t]!")),
+        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, or store a secret under a name that "
+                        r"was new to the vault\. One you store\s+after that, while the destinations get the value, stays \(a mint's\s+delivery into the "
+                        r"vault leaves it too\)",
+         lambda m: "unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }\n"
+                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })\n"
+                   "                    && (rotate || !q.hasSecret(for: name, in: targets))\n" in cap
+         and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
+         and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
+         and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
+        ("SECURITY.md", r"The name of a\s+key the vault made \(`secrets mint`\), or of its id, is never a capture's while the vendor may still have such a key, "
+                        r"with\s+`--rotate` or without: it's refused before anything is asked\. A capture and a mint of one name never overlap\.",
+         lambda m: "p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key" in cap
+         and cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        if let of = mintedHolder(p, name) {\n            return refuse(")
+         < cap.index("        let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)\n") < cap.index('approve("capture", ')),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
         ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
+        ("SECURITY.md", r"A destination that a rotation didn't reach stays listed as one that may still\s+have an earlier value \(`earlier_in`\), and a rollback "
+                        r"sends to it too",
+         lambda m: "entry.earlier = replacing ? old?.holders : old?.earlier" in cap and "entry.earlier?.removeAll { $0 == t }" in cap and 'd["earlier_in"] = before' in cap
+         and "[given, rolled, earlier].reduce(into: dests)" in cap and "holders = e.holders.filter { !removed.contains($0) }" in cap),
+        ("SECURITY.md", r"One whose program was given the value\s+and then failed, was stopped \(its 60 seconds, the vault locking, too much output\) or was killed may have it all the\s+same: "
+                        r"the answer, the audit log and `secrets capture --rules` name it \(`may_hold` with `--json`\)\. The vault then keeps\s+the new value, with the one a "
+                        r"rotation replaced, so a rollback can put that one back; only a new name whose first\s+destination said it failed keeps no record",
+         lambda m: "let ok = got.ok, may = !ok && (got.may || sent.contains(t))" in cap and 'if may { one["may_hold"] = true }' in cap
+         and cap.count('if let m = r["may_hold"] { one["may_hold"] = m }') == 1 and 'd["may_hold"] = g' in cap
+         and "let kept = !stored.isEmpty || !reached.isEmpty || unsure || (old != nil && !may.isEmpty)" in cap
+         and "saveCaptured(paths, key, name, kept ? entry : old)" in cap
+         and "previous: replacing ? (rotate ? old?.lastKnown : nil) : old?.previous," in cap),
         ("SECURITY.md", r"A key read from no one window \(a script's result, the clipboard, a batch\) puts\s+every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
         ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
@@ -9605,6 +10894,10 @@ def capture_claims():
          lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
          and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
          and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
+        ("SECURITY.md", r"When the hub can't learn its folder \(it was\s+started past the hub, say\), it can be anywhere in `~/metacomputer-runs`: nothing from there is copied except at your own\s+terminal, in later tasks too, until you delete that record",
+         lambda m: 'dirs + (["~/metacomputer-runs"] if unknown else [])' in gate and gate.count("quarantine_places(home, env)") == 2
+         and 'elif not placed and (known or sc.get("was_recording") is True):\n                self.capture.quarantine([None])' in hub
+         and "  user_tty && return 0\n  local ex e; ex=\"$(capture_gate excludes" in cli and 'if [ "$owner" = 0 ] && ! capture_gate in-quarantine' in cli),
         ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
@@ -9645,8 +10938,19 @@ def capture_claims():
          lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60
          and hub.index("why = self.capture_owner_problem(client)") < hub.index('if action == "end":')),
         ("skills/metacomputer/SECRETS.md", r"--for (\d+)m` at most", lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
-        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards",
-         lambda m: "cleared = self.clear_clipboard(window, pid)" in hub),
+        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards \(when the answer says it couldn't be, put something else on it with `clipboard_write`\)",
+         lambda m: 'text = self.read_clipboard(window)\n        said["clipboard_cleared"] = self.clear_clipboard(window, pid)\n' in hub
+         and 'if act in ("clipboard", "selection") and res.get("clipboard_cleared") is False else "")' in capcli),
+        ("SECURITY.md", r"`capture-sites\.json` \(the capture rules' sites, for\s+the hub's stronger masking there: sites only; when it can't be written, what made the rule and the unlock terminal\s+say so, and locking and unlocking the vault writes it again\)",
+         lambda m: "try writeFileAtomic(paths.dir + \"/capture-sites.json\"" in cap
+         and cap.count("if let untold { eprint(clean(untold, max: 1200)) }") == 1
+         and "if let untold = res[\"sites_untold\"] as? String { eprint(clean(untold, max: 1200)) }" in cap
+         and raw("vault/Server.swift").count("tellHubSites(paths, load)") == 3
+         and raw("vault/Server.swift").count('if let untold { say("  " + untold) }') == 2),
+        ("SECURITY.md", r"A clipboard that couldn't be overwritten may still hold what was copied: the answer says so, whether the\s+capture was stored or refused \(`clipboard_cleared` with `--json`\)",
+         lambda m: 'answer({"ok": False, "status": status, "reason": why, **said, **extra})' in hub
+         and 'out.update({"source": action, "window_id": window, **said})' in hub
+         and "{res.get('reason') or res.get('status') or 'no answer'}{left}" in capcli and '            + left + ".")' in capcli),
         ("skills/metacomputer/SECRETS.md", r"only inside a `--begin` shield on that window \(which cleared the clipboard as it started\)",
          lambda m: 'if action == "clipboard" and not (b and b.get("clipboard_cleared")):' in hub),
         ("SECURITY.md", r"`zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,\s+`metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`",
@@ -9661,10 +10965,26 @@ def capture_claims():
         ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
          lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
-        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints",
+        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the\s+commands that copy files",
          lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
+        ("SECURITY.md", r"with what their messages quote from the VM:\s+its errors, and the names of files left out or put under another name "
+                         r"\(`recordings`' list too\)",
+         lambda m: "masked, _n = mask_text([t for t, ok in zip(texts, fits) if ok], env)" in function_src("lib/capture_gate.py", "quoted")
+         and "return [NOT_SHOWN] * len(texts)" in function_src("lib/capture_gate.py", "quoted")
+         and "zip(quoted(" in function_src("lib/capture_gate.py", "left_out")
+         and "escape_for_terminal" not in raw("lib/guest_import.py") and "from capture_gate import quoted" in raw("lib/recording.py")
+         and "quoted([err.strip()])" in raw("lib/guest_put.py") and 'print(it["shown"])' in raw("lib/guest_put.py")
+         and 'vm_tar_copy "$stage"' in function_text("do_get")
+         and '$(vm_file_name "${e##*/}" "$src") already exists' in function_text("do_get") and "words = quoted(words)" in function_text("do_recordings")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
+        ("docs/guide.md", r"the value of a password, token or key option \(`--password X`, `api_key=X`\),\s+`-u NAME:X`, "
+                          r"`Authorization` and `Cookie` headers, and `NAME:X@` in an address",
+         lambda m: "while m := _KEY.search(s, i):" in raw("guests/ubuntu/guest_inspect.py")
+         and all(raw(f"guests/{g}/guest_inspect.py").count(raw("guests/ubuntu/guest_inspect.py").split("\n_TOKEN = ")[1]
+                                                          .split("\n\n\n_SECRET_OPTION = ")[0]) == 1 for g in ("ubuntu", "macos"))),
+        ("docs/guide.md", r"The rest of the\s+line is masked too where `inspect` can't tell where such a value ends",
+         lambda m: all("return end.end() if end else len(s)" in raw(f"guests/{g}/guest_inspect.py") for g in ("ubuntu", "macos"))),
         ("SECURITY.md", r"a\s+command line that `inspect` cuts in the VM ends before the word it's cut in",
          lambda m: '"command": command_line(cmd),' in raw("guests/ubuntu/guest_inspect.py")
          and 're.sub(r"\\S+\\Z", "", cmd[:200])' in raw("guests/ubuntu/guest_inspect.py")
@@ -9703,7 +11023,14 @@ def capture_claims():
          and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm and "mine = ({home} | named) - {None}" in sm
          and "if of and own is None and h is None and v not in found:" in sm
          and "self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held(), words_ok=False)" in hub),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
+        ("SECURITY.md", r"One longer than (\d+) KiB characters that is a single run of letters, digits and\s+`\+/=_-`, as every guess is, "
+                        r"is looked for by its first ([\d,]+) characters and masked to its end",
+         lambda m: secretmask.MAX_DIGEST_VALUE == int(m[1]) * 1024 and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
+         and secretmask._TOKEN.pattern == "[A-Za-z0-9+/=_-]{16,}"
+         and "if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):\n            return [(hash(value[:DIGEST_Q]), FIRST_PART, _digest(self._salt, value[:MAX_VALUE] + " in sm
+         and secretmask.FIRST_PART == -secretmask.MAX_VALUE
+         and "end = i + n\n                    if first:\n                        end = past = _TOKEN_REST.match(s, end).end()\n                    found.add(s[i:end])" in sm),
+        ("SECURITY.md", r"A value shorter than (\d+) or\s+any other longer than (\d+) KiB characters, one holding a control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.FORMS_BUDGET == int(m[4]) << 20
          and secretmask.SCAN_MAX == int(m[5]) << 20
@@ -9791,6 +11118,26 @@ def capture_claims():
          and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(own)" in sm and "self._make_room(True)" in sm
          and "if bool(x.sticky) == bool(sticky) and hid != keep]" in sm
          and "self.handles.popitem" not in sm),
+        ("SECURITY.md", r"One\s+counts at any length: past ([\d,]+) characters it's judged by its first ([\d,]+) and hidden whole, without a handle "
+                        r"\(the\s+vault stores none that long\), unless it's a picture's or a sound's own bytes in base64",
+         lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
+         and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
+         and "for n in heads[s[i:i + q]]:" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
+        ("SECURITY.md", r"What's found is hidden\s+everywhere in its message, and one where looking for it all takes more than about a "
+                        r"second \(past (\d+) Mi characters,\s+each counted once for every different start of a value, (\d+) at "
+                        r"most, with the places checked\) isn't passed on",
+         lambda m: secretmask.LOOK_MAX == int(m[1]) << 20 and secretmask.FEW_VALUES == int(m[2])
+         and "spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))" in sm
+         and "if left[0] < 0:\n            raise Unfinished(" in sm and "spend(256) " in sm and "spend(n)\n" in sm),
+        ("SECURITY.md", r"A label\s+counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
+                        r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
+                        r"name, or a plain string\)\. In such a row's label or\s+name, or in a string that is one, what reads as a name "
+                        r"is left: parts that are words or numbers, as in\s+`([^`]+)` or a file's name",
+         lambda m: f"w = text[max(0, s - {m[1]}):s]" in sm and 'return "\\n".join(text.rsplit("\\n", 3)[-3:])' in sm
+         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == {"label", "name"}
+         and {"value", "text"} <= secretmask.VALUE_KEYS and secretmask.reads_as_name(m[2])
+         and "cue = ROW if field is None or field_name(field) in ROW_KEYS else False" in sm
+         and "if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
@@ -9810,10 +11157,15 @@ def capture_claims():
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",
          lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
-         and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate
+         and "_v, n = secretmask.mask_value(rest, strong=shown, words_ok=True)" in gate
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"Where one value starts inside another, the second one's handle says\s+how much of its end is left there "
+                        r"\(`the last (\d+) of (\d+) chars`\), so a `--from` capture of such a text stores each\s+character once",
+         lambda m: run_together() == (int(m[1]), int(m[2]))
+         and "out += s[at:i], text if i >= at else last_of(text, end - at)" in sm
+         and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
          lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub
          and "OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,\n             cardmask.NAME_MASK, CLIPBOARD_CLEARED)" in hub
@@ -10027,6 +11379,14 @@ def mint_claims():
         ends = [x for x in (j, k) if x > 0]
         return mt[i:min(ends) if ends else len(mt)]
     vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
+
+    def mint_stops_until_asked():
+        """The last look at whether the program that asked is there comes before the record is reserved and the vendor asked, and no
+        step after it ends because that program went."""
+        body = fn("func opMint(")
+        last = body.index('if requesterGone() { return refuse("stopped") }\n        requesterProbe = nil\n        requesterFD = -1\n')
+        return last < body.index("guard ctx.save(name, &entry, expect: old?.rev, when: {") < body.index('runMintAdapter(kind, k, op: "create"') \
+            and "requesterGone()" not in body[last + 20:]
     return [
         ("SECURITY.md", r"It runs in isolated mode \(no `PYTHON\*` variable, no user or site packages\), from `/`,\s+with the vault's fixed environment",
          lambda m: 'runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
@@ -10077,17 +11437,42 @@ def mint_claims():
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
-         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
+         lambda m: fn("func mintFinish").index("(results, unsure, codes) = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
+        ("SECURITY.md", r"The same command gives up a rotation that a destination\s+hasn't taken: once you've said yes, the new key is deleted at the vendor and "
+                        r"the earlier one is the name's again\. The\s+vault keeps no copy of that key, so every destination that has the new one, or may, is "
+                        r"named, and the record no longer\s+says that it has the earlier one",
+         lambda m: 'if unknowns.isEmpty, e.stateKnown == "delivering", e.old_key_id != nil, let old = e.earlier {' in fn("func cmdMintResolve(")
+         and fn("func mintGiveUp(").index("may have the new one") < fn("func mintGiveUp(").index('Type yes: ") == "yes" else {')
+         < fn("func mintGiveUp(").index("mintUndo(ctx, name, &e, old: back)")
+         and "back.dests = old.dests.filter { !has.contains($0) && !may.contains($0) }" in fn("func mintGiveUp(")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
-         lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
+         lambda m: re.search(r"\} else if !retry && unsent == nil && !reachedAny && !unsure && \(may\.isEmpty \|\| entry\.old_key_id == nil\) \{"
+                             r"[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),
+        ("SECURITY.md", r"The record stops being one to deliver before the vendor is asked, so nothing that goes wrong from there on \(a stop, a full "
+                        r"disk, no answer from the vendor\) leaves a deleted key for a retry to send",
+         lambda m: fn("func mintUndo(").index("guard ctx.save(name, &aside, expect: e.rev) else {") < fn("func mintUndo(").index("mintDeleteKey(")
+         < fn("func mintUndo(").index("if gone == .no, ctx.save(name, &e, expect: aside.rev)")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.value = nil" in fn("func mintSetAside(")
+         and mt.count("mintUndo(ctx, name, &entry, old: old)") == 2),
+        ("SECURITY.md", r"A destination may have the key when its program was given it and was then stopped \(its 60 seconds, the vault locking, too "
+                        r"much output\) or killed; on a rotation also when the program said it failed",
+         lambda m: "func stopped(_ why: String) -> Handed { Handed(why: why, may: got, unsure: got) }" in cap and "let got = r.written > 0" in cap
+         and all(f"if r.{x} {{ return stopped(" in cap for x in ("cancelled", "timedOut", "interrupted", "tooLarge"))
+         and "return r.status >= 128 ? stopped(" in cap and "(may.isEmpty || entry.old_key_id == nil)" in fn("func mintFinish")),
+        ("SECURITY.md", r"Before anything is sent, the record names every destination that is about to get the key as one that may have it, and what "
+                        r"each came to is written down before the next one gets anything",
+         lambda m: fn("func opMint(").index("entry.given = plan.targets") < fn("func opMint(").index("guard ctx.save(name, &entry, expect: reservedRev) else {")
+         and fn("func mintFinish").index("now.given = missing") < fn("func mintFinish").index("mintDeliver(")
+         and "now.given = e.targets.filter { may.contains($0) || next.contains($0) }" in fn("func mintDeliver")),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
-        ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
+        ("SECURITY.md", r"`mint revoke` names every destination still\s+holding a deleted key, or that may",
          lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
-         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),
+         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke
+         and revoke.index("let may = e.mayHold") < revoke.index("ctx.save(") and "if !maybe.isEmpty {" in revoke),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
          lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
         ("SECURITY.md", r"replaces only the key this vault minted under that\s+name: the same kind, target, id name and destinations \(a narrower `--to` or another `--id-as` is refused\), never a\s+name another key or a capture holds",
@@ -10099,7 +11484,8 @@ def mint_claims():
          < fn("func opMintRetry").index("return mintRetryCore(")),
         ("SECURITY.md", r"a create that got no usable answer is kept as unknown until you resolve it, whatever else is done with its name before "
                         r"that \(your own revoke included\)",
-         lambda m: 'e2.state = "unknown"' in mt and "o.unknowns = (o.unknowns ?? []) + [u]" in mt
+         lambda m: "mintSetAside(entry, old: old, MintUnknown(" in fn("func opMint(")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.unknowns = (x.unknowns ?? []) + [u]" in fn("func mintSetAside(")
          and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt
          # (a revoke lists it before the state that said so goes; nothing but resolve clears the list)
          and revoke.index("e.unknowns = possible.isEmpty ? nil : possible") < revoke.index("ctx.save(")
@@ -10161,8 +11547,19 @@ def mint_claims():
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
         ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
-                        r"read",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+                        r"read and a vault destination still\s+has no secret under a new name",
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
+         < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
+         < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+        ("SECURITY.md", r"A mint is stopped only until its vendor is asked\. There may be a key from then on,\s+so it goes on to its end, whoever waits "
+                        r"for it\.", lambda m: mint_stops_until_asked()),
+        ("SECURITY.md", r"A command that's stopped takes its\s+question with it: until the vendor is asked, that makes no key",
+         lambda m: mint_stops_until_asked() and "request(paths, req, timeout: 900, cancellable: true)" in fn("func cmdMint(")),
+        ("docs/mint.md", r"the command waits up to (\d+) seconds for what became of it",
+         lambda m: f"let withdrawAckSeconds: TimeInterval = {m[1]}\n" in raw("vault/Commands.swift")),
+        ("skills/metacomputer/SECRETS.md", r"a mint whose vendor was asked goes on to its end\. Run `metacomputer secrets settle`",
+         lambda m: mint_stops_until_asked() and "return Exit.unconfirmed" in fn("func cmdMint(")
+         and "static let unconfirmed: Int32 = 5 " in raw("vault/Util.swift")),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

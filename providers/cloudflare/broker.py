@@ -8,9 +8,9 @@ connections and answers whether the Worker still answers for the computer, and n
                             come as one JSON object on its standard input, which is then closed)
 
 What it does, for one computer:
-- Listens on a Unix socket (0600, in a 0700 folder of this account's, /tmp/mcomp-UID-cloudflare/HASH.sock; a peer of
-  another account is refused). A request is one JSON line: {"op": "ping" | "check" | "relay" | "quit", "worker": its
-  Worker's name}; the answer is one JSON line.
+- Listens on a Unix socket (0600, in a private folder of this account's: lib/brokersock.py; a peer of another account
+  is refused). A request is one JSON line: {"op": "ping" | "check" | "relay" | "quit", "worker": its Worker's name}; the
+  answer is one JSON line.
 - `check`: the computer's identity as its Worker says it now ({"id": "<worker>-<its Durable Object's id, 16 hex>"} when
   the Worker answers for this computer and the operation that made it; "another" otherwise): lib/proxywrap.py asks it
   (through tunnel.py check) right before each SSH connection, and refuses unless it's the one recorded.
@@ -20,63 +20,24 @@ What it does, for one computer:
 - An open connection keeps the computer from its idle stop (the Worker counts them); nothing to renew here.
 - It ends when the computer is stopped and no connection is open (looked at every minute), on `quit` (vm delete, a new
   broker for the computer), and on SIGTERM. Its log (the computer's RUN_DIR/cloudflare-broker.log) never holds the key.
-Standard library only, besides providers/cloudflare/wire.py."""
+Standard library only, besides lib/brokersock.py and providers/cloudflare/wire.py."""
 import json
 import os
 import signal
 import socket
 import stat
-import struct
 import sys
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+from brokersock import ask, peer_uid, private, received  # noqa: E402
+
 MAX_REQUEST = 4096
 TICK_S = 60
 CHECK_CACHE_S = 3.0
-
-
-def peer_uid(conn):
-    """The uid of the process at the other end of a Unix socket, or None when it can't be told."""
-    try:
-        if sys.platform == "darwin":
-            raw = conn.getsockopt(0, 0x001, 76)          # SOL_LOCAL, LOCAL_PEERCRED: struct xucred
-            return struct.unpack_from("Ii", raw, 0)[1]
-        raw = conn.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_PEERCRED", 17), 12)
-        return struct.unpack("iii", raw)[1]
-    except (OSError, struct.error):
-        return None
-
-
-def private_dir(d):
-    """The socket's folder: made 0700 if it isn't there; refused unless it's a real folder of this account's, 0700."""
-    try:
-        os.mkdir(d, 0o700)
-    except FileExistsError:
-        pass
-    st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        raise SystemExit(f"broker: {d} isn't a private folder of this account's (0700): refused")
-
-
-def ask(sock_path, req, timeout=5.0):
-    """One request to a broker: its answer (a dict), or None when nothing answers."""
-    try:
-        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        c.settimeout(timeout)
-        c.connect(sock_path)
-        c.sendall((json.dumps(req) + "\n").encode())
-        buf = b""
-        while not buf.endswith(b"\n") and len(buf) < 65536:
-            d = c.recv(4096)
-            if not d:
-                break
-            buf += d
-        c.close()
-        return json.loads(buf.decode()) if buf.strip() else None
-    except (OSError, ValueError):
-        return None
 
 
 class Broker:
@@ -129,8 +90,9 @@ class Broker:
         try:
             conn.settimeout(10)
             uid = peer_uid(conn)
-            if uid is not None and uid != os.getuid():
-                self._reply(conn, ok=False, why="another account's process: refused")
+            if uid != os.getuid():
+                self._reply(conn, ok=False, why="another account's process: refused" if uid is not None else
+                            "the account of the process that asks can't be told: refused")
                 return
             buf = b""
             while not buf.endswith(b"\n"):
@@ -217,7 +179,7 @@ class Broker:
         def up():
             try:
                 while True:
-                    d = conn.recv(65536)
+                    d = received(conn, 65536)
                     if not d:
                         break
                     ws.send(d)
@@ -262,7 +224,8 @@ class Broker:
 
     def serve(self):
         d = os.path.dirname(self.sock_path)
-        private_dir(d)
+        if not private(d, make=True):
+            raise SystemExit(f"broker: {d} isn't a private folder of this account's (0700): refused")
         if ask(self.sock_path, {"op": "ping"}, timeout=2) is not None:
             raise SystemExit("broker: another broker answers on this computer's socket: this one ends")
         try:
@@ -315,7 +278,6 @@ class Broker:
 def make_worker(url, key):
     """The Worker's client, from this checkout's own providers/cloudflare/wire.py (loaded by the provider registry,
     never by putting the repository on sys.path)."""
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(HERE)), "lib"))
     import cloud
     return cloud.registry.module("cloudflare", "wire").Worker(url, key)
 

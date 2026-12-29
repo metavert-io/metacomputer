@@ -94,6 +94,10 @@ def run_dir(name):
     return d
 
 
+# The settings of a computer that isn't the one a bare `metacomputer` reaches (its file needn't exist)
+BOX = {"MCOMP_VM_NAME": "box", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "box.env")}
+
+
 def state(run):
     return json.load(open(os.path.join(run, "net-allow.json")))
 
@@ -161,9 +165,16 @@ def allow_checks():
           rc == 3 and "your own terminal" in out and state(run) == st, (rc, out))
     rc, out = net(run, "allow", "example.com", "--for", "20h")
     check("more time without a terminal is refused too", rc == 3 and state(run) == st, (rc, out))
-    rc, out = net(run, "clear")
-    check("lifting it early without a terminal is refused", rc == 3 and os.path.exists(os.path.join(run, "net-allow.json")),
-          (rc, out))
+    said = {}
+    for how in ((), ("--for", "3h"), ("--exact",), ("--exact", "--for", "3h")):
+        said[" ".join(how)] = net(run, "allow", *how, "Github.com", "*.x.org", **BOX)
+    check("...with the command for the user's own terminal: what was asked for, --exact too, on the same computer", all(
+        rc == 3 and "at your own terminal: metacomputer --vm box net allow Github.com *.x.org" + end + ". Nothing changed" in out
+        for (rc, out), end in zip(said.values(), ("", " --for 3h", " --exact", " --for 3h --exact"))) and state(run) == st, said)
+    rc, out = net(run, "clear", **BOX)
+    check("lifting it early without a terminal is refused, with the command too", rc == 3
+          and "at your own terminal: metacomputer --vm box net clear. Nothing changed" in out
+          and os.path.exists(os.path.join(run, "net-allow.json")), (rc, out))
     rc, out = net(run, "remove", "wikipedia.org")
     st2 = state(run)
     check("removing a name works without a terminal (it narrows the list)", rc == 0
@@ -193,6 +204,35 @@ def allow_checks():
         rc, out = net(run, "allow", local)
         check(f"{local}: refused with why (the VM's own pages never go through the gateway)", rc == 3
               and "the virtual computer itself" in out and not os.path.exists(os.path.join(run, "net-allow.json")), out)
+
+
+def remove_checks():
+    print("taking names off")
+    run, logs = run_dir("r"), os.path.join(TD, "r-logs")
+
+    def remove(*args):
+        rc, out = net(run, "remove", *args, MCOMP_LOG_DIR=logs, **BOX)
+        return rc, out, state(run)["allow"]
+    net(run, "allow", "github.com", "shop.org")
+    had, there, vm = state(run)["allow"], rules(run), "metacomputer --vm box"
+    for how in ((), ("--exact",)):
+        rc, out, left = remove("api.github.com", *how)
+        check(f"a name that a wildcard on the list still lets out{' (--exact)' if how else ''}: refused, saying which one and "
+              "what closes it, and nothing changes", rc == 3 and "api.github.com can still be reached: *.github.com is on the "
+              f"list and covers it. To close it, take that off: {vm} net remove github.com (github.com with its subdomains). "
+              "Nothing changed" in out and left == had and rules(run) == there, (rc, out, left))
+    rc, out, left = remove("nope.org")
+    check("a name that isn't on the list: refused, saying so, and nothing changes", rc == 3
+          and f"nope.org isn't on the list ({vm} net status). Nothing changed" in out and left == had, (rc, out, left))
+    rc, out, left = remove("shop.org", "nope.org")
+    check("...together with one that is: the same", rc == 3 and "nope.org isn't on the list" in out
+          and left == had and rules(run) == there and not sent(logs), (rc, out, left, sent(logs)))
+    rc, out, left = remove("shop.org", "--exact")
+    check("--exact takes off the name alone, not its subdomains", rc == 0 and left == ["*.github.com", "*.shop.org", "github.com"],
+          (rc, out, left))
+    rc, out, left = remove("github.com", "*.shop.org")
+    check("...and without it a name goes with them, as the refusal said; the last ones too", rc == 0 and left == []
+          and rules(run)["domains"]["allow"] == [] and len(sent(logs)) == 2, (rc, out, left, sent(logs)))
 
 
 def failure_checks():
@@ -250,9 +290,9 @@ def failure_checks():
     finally:
         netpolicy.BASE_RULES = old
     check("a base file that opens an address range of its own isn't combined with a list (the list wouldn't hold)", ok)
-    rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1")
-    check("a running gateway that doesn't read RUN_DIR's rules (started by an earlier version): told to restart, "
-          "exit 4", rc == 4 and "earlier version" in out, (rc, out))
+    rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1", **BOX)
+    check("a running gateway that doesn't read RUN_DIR's rules (started by an earlier version): told to restart that "
+          "computer, exit 4", rc == 4 and "earlier version" in out and "`metacomputer --vm box stop`" in out, (rc, out))
     rc, out = net(run2, "allow", "example.com", MCOMP_NETGW_ALIVE="1")
     check("…and asking again for the same names says so again (not \"already allowed\" with exit 0)",
           rc == 4 and "earlier version" in out, (rc, out))
@@ -386,6 +426,83 @@ def told_checks():
         os.chmod(run, 0o700)
     check("...and so does one that can't be written: the change is made and told", out["allow"] == [a, b] and not os.listdir(run)
           and [x[3] for x in sent(logs)] == [wide], sent(logs))
+
+    import events
+    run, there, logs, real = run_dir("t-full"), There(), os.path.join(TD, "t-full-logs"), events.append_log
+
+    def full(_ev):
+        raise OSError(28, "No space left on device")
+    with events_in(logs):
+        tell(run, there, [a])
+        events.append_log = full
+        try:
+            tell(run, there, [a, b])
+        finally:
+            events.append_log = real
+        for _ in range(2):
+            netpolicy.Elsewhere(run, "box", "id-1", there).read()
+    check("a change whose event can't be recorded (a full disk) is told by the next command that reads the list, once",
+          [(x[0], x[4]) for x in sent(logs)] == [("net_allowlist_started", {"names": 1}),
+                                                 ("net_allowlist_changed", {"names": 2, "added": 1})], sent(logs))
+
+    # With EGRESS=off the end of a list looks from outside like its last name taken off.
+    run, there, logs = run_dir("t-ends"), There(), os.path.join(TD, "t-ends-logs")
+    told = os.path.join(run, "net-told.json")
+
+    def untold(new, ended=False):
+        events.append_log = full
+        try:
+            tell(run, there, new, ended=ended)
+        finally:
+            events.append_log = real
+
+    def cut_off():
+        raise KeyboardInterrupt
+
+    def later(n=2):
+        """The events since the first n, once two more commands have read the list; and what's kept of it."""
+        for _ in range(2):
+            netpolicy.Elsewhere(run, "box", "id-1", there).read()
+        return [(x[0], x[4]) for x in sent(logs)[n:]], json.load(open(told))
+    lifted = [("net_allowlist_lifted", {"why": "cleared"})]
+    with events_in(logs):
+        tell(run, there, [a, b])
+        untold("off", ended=True)
+        ends = later(1)
+        tell(run, there, [a])
+        net = netpolicy.Elsewhere(run, "box", "id-1", there)
+        net.read()
+        with contextlib.suppress(KeyboardInterrupt):
+            net.change(cut_off, ended=True)                 # (before its provider took it)
+        cut = later(3)
+        tell(run, there, "off")
+        last = later(3)
+        tell(run, there, "off", ended=True)
+        tell(run, there, [a])
+        untold("off", ended=True)
+        untold([b])
+        untold("off")
+        after = later(6)
+    run, there, logs = run_dir("t-stays"), There(), os.path.join(TD, "t-stays-logs")
+    with events_in(logs):
+        tell(run, there, [a])
+        net = netpolicy.Elsewhere(run, "box", "id-1", there)
+        net.read()
+        with contextlib.suppress(KeyboardInterrupt):
+            net.change(cut_off, ended=True)
+        os.chmod(run, 0o500)
+        try:
+            tell(run, there, "off")
+        finally:
+            os.chmod(run, 0o700)
+    own = [(x[0], x[4]) for x in sent(logs)[1:]]
+    empty = {"instance": "id-1", "outside": "off", "names": []}
+    check("the end of a list whose event can't be recorded is told as that, once, by the next command that reads the list, also "
+          "when a list without names lets out as much", ends == (lifted, dict(empty, names=None)), (ends, sent(logs)))
+    check("...but not an end that didn't come to it, or that another change followed (also when the record of it can't be "
+          "written): the last name taken off is told as that", cut == ([], dict(empty, outside="allowlist", names=[a]))
+          and last == after == (own, empty) and own == [("net_allowlist_changed", {"names": 0, "removed": 1})],
+          (cut, last, after, own))
 
     run, there, logs = run_dir("t-two"), There(), os.path.join(TD, "t-two-logs")
 
@@ -609,6 +726,7 @@ if __name__ == "__main__":
     print(f"(rules checked with {'the real mcomp-netgw' if GW == REAL_GW else 'a stand-in for the gateway'})")
     names_checks()
     allow_checks()
+    remove_checks()
     event_checks()
     told_checks()
     failure_checks()

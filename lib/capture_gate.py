@@ -213,26 +213,59 @@ def check(what, record=True, since=None):
     return rc
 
 
+# What one mask request takes: the hub refuses more than 64 texts (lib/hubguards/capture_requests.py), and a message over
+# mcp_hub.MAX_CLIENT_MSG (8 MB, as JSON).
+ASK_TEXTS, ASK_BYTES = 64, 6 << 20
+
+
+def _wire(text):
+    return len(json.dumps(text)) + 1
+
+
+def _portions(texts):
+    """texts in lists that one request takes each (a text too long for any is alone: the hub refuses that one)."""
+    out, size = [[]], 0
+    for t in texts:
+        n = _wire(t)
+        if out[-1] and (len(out[-1]) == ASK_TEXTS or size + n > ASK_BYTES):
+            out.append([])
+            size = 0
+        out[-1].append(t)
+        size += n
+    return out
+
+
 def mask_text(texts, env=None, info=None):
     """texts (a list of str) masked: the hub's own (every value it holds, every key found, every long random string
     while one is held or shown); with no hub, the detectors alone (every long random string while the record shows a
     shield). (texts, how many). info (a dict): gets "strong" (whether every long random string was masked) and "why"
     (what holds the computer, in words). Unknown when the hub runs and can't do it."""
-    res = ask({"action": "mask", "texts": list(texts)}, env, timeout=60)
-    if res is not None:
+    parts = _portions(texts)
+    # (a secret that one text gives away is masked in all of them, whichever request each is in)
+    found = secretmask.find_values(list(texts), words_ok=True) if len(parts) > 1 else {}
+    done, hidden, strong, why = [], 0, False, ""
+    for part in parts:
+        res = ask({"action": "mask", "texts": part}, env, timeout=60)
+        if res is None:      # (no hub, or it ended meanwhile)
+            break
         out = res.get("texts")
-        if not (isinstance(out, list) and len(out) == len(texts) and all(isinstance(t, str) for t in out)):
+        if not (isinstance(out, list) and len(out) == len(part) and all(isinstance(t, str) for t in out)):
             raise Unknown("the metacomputer hub's answer wasn't the texts it was given")
-        if isinstance(info, dict):
-            info["strong"] = bool(res.get("strong"))
-            info["why"] = res["why"][:2000] if isinstance(res.get("why"), str) else ""
-        return out, int(res.get("hidden") or 0)
-    box = list(texts)
-    strong = secretmask.open_shields(run_dir(env))
-    _v, n = secretmask.mask_value(box, strong=strong, words_ok=True)
+        done += out
+        hidden += int(res.get("hidden") or 0)
+        if res.get("strong"):
+            strong, why = True, res["why"][:2000] if isinstance(res.get("why"), str) else ""
+    rest = list(texts[len(done):])
+    if rest:
+        shown = secretmask.open_shields(run_dir(env))
+        _v, n = secretmask.mask_value(rest, strong=shown, words_ok=True)
+        done, hidden, strong = done + rest, hidden + n, strong or bool(shown)
+        why = why or ("the shields' record says a window showed a secret" if shown else "")
+    if found:
+        hidden += secretmask.replace_values(done, found, lambda _v: secretmask.MASK, neutralize=False)     # (the hub's handles stay)
     if isinstance(info, dict):
-        info["strong"], info["why"] = bool(strong), ("the shields' record says a window showed a secret" if strong else "")
-    return box, n
+        info["strong"], info["why"] = strong, why
+    return done, hidden
 
 
 def mask_bytes(data, env=None):
@@ -486,11 +519,31 @@ def media_in_spans(top, env=None, margin=5.0, why=None, untold=None):
     return hits
 
 
-def left_out(rows, most=20):
-    """Lines for a person: each (name, why) of what a copy leaves out, the names escaped (the computer chose them)."""
+NOT_SHOWN = "(not shown: whether it holds a secret can't be told now)"
+
+
+def quoted(texts, most=None, env=None):
+    """The computer's own words (an error it sent, its files' names) as a message on this Mac may show them: secrets masked
+    as in `metacomputer sh`'s output, then the last `most` characters, escaped for a terminal. Where that can't be told,
+    NOT_SHOWN for each, and for a text by itself that's too long to ask about: the words are never passed on unchecked."""
     from termsafe import escape_for_terminal  # noqa: E402
+    texts = [str(t) for t in texts]
+    if not texts:
+        return []
+    fits = [_wire(t) <= ASK_BYTES for t in texts]
+    try:
+        masked, _n = mask_text([t for t, ok in zip(texts, fits) if ok], env)
+    except Exception:      # noqa: BLE001  (Unknown, or whatever else kept it from being checked)
+        return [NOT_SHOWN] * len(texts)
+    masked = iter(masked)
+    texts = [next(masked) if ok else None for ok in fits]
+    return [NOT_SHOWN if t is None else escape_for_terminal(t if most is None else t[-most:]) for t in texts]
+
+
+def left_out(rows, most=20):
+    """Lines for a person: each (name, why) of what a copy leaves out, the names as quoted gives them."""
     rows = list(rows)
-    lines = [f"  {escape_for_terminal(name)} ({why})" for name, why in rows[:most]]
+    lines = [f"  {name} ({why})" for name, (_name, why) in zip(quoted(name for name, _why in rows[:most]), rows)]
     return "\n".join(lines + ([f"  ... and {len(rows) - most} more"] if len(rows) > most else []))
 
 
@@ -504,14 +557,17 @@ def guest_norm(path, home):
     return posixpath.normpath(p)
 
 
-def in_quarantine(path, home, env=None):
-    """Whether a path in the computer is a quarantined driver recording's folder, inside one, or holds one (a folder
-    the hub couldn't name counts as the run folder, home/metacomputer-runs)."""
+def quarantine_places(home, env=None):
+    """The folders in the computer that no copy takes, normalised: each quarantined driver recording's, and the whole run
+    folder (home/metacomputer-runs) once one's folder isn't known: it can be anywhere there, by any name."""
     dirs, unknown = secretmask.quarantined(run_dir(env))
-    if unknown:
-        dirs = dirs + [posixpath.join(home, "metacomputer-runs")]
+    return [guest_norm(x, home) for x in dirs + (["~/metacomputer-runs"] if unknown else [])]
+
+
+def in_quarantine(path, home, env=None):
+    """Whether a path in the computer is in one of those folders, is one, or holds one."""
     p = guest_norm(path, home)
-    for q in (guest_norm(x, home) for x in dirs):
+    for q in quarantine_places(home, env):
         if p == q or p.startswith(q.rstrip("/") + "/") or q.startswith(p.rstrip("/") + "/") or p == "/":
             return True
     return False
@@ -522,11 +578,10 @@ SAFE_PATH = re.compile(r"[A-Za-z0-9._/@+,:=-]{1,1024}")
 
 def excludes(base, home, env=None):
     """What a copy of the folder base (in the computer, archived as ".") leaves out: [tar --exclude= argument], or None
-    when nothing of it may be copied (it's inside a quarantined folder, or one can't be named safely)."""
-    dirs, unknown = secretmask.quarantined(run_dir(env))
+    when nothing of it may be copied (it's in one of those folders, or one can't be named safely)."""
     b = guest_norm(base, home)
     out = []
-    for q in (guest_norm(x, home) for x in dirs):
+    for q in quarantine_places(home, env):
         if b == q or b.startswith(q.rstrip("/") + "/") or q == "/":
             return None
         if q.startswith(b.rstrip("/") + "/"):
@@ -534,10 +589,14 @@ def excludes(base, home, env=None):
             if not SAFE_PATH.fullmatch(rel):
                 return None
             out.append(f"--exclude={rel}")
-    if unknown:
-        # A recording whose folder the hub couldn't name: the driver's recordings, where they're kept by convention.
-        out += ["--exclude=./recording", "--exclude=./*/recording"]
     return out
+
+
+def say_unknown():
+    """Why a copy is refused when it isn't known where a quarantined recording is (stderr), once."""
+    if secretmask.quarantined(run_dir())[1]:
+        print("a secret a site made stopped one of the driver's recordings, and its folder isn't known: nothing of "
+              "~/metacomputer-runs is copied, except at your own terminal", file=sys.stderr)
 
 
 def main(argv):
@@ -596,10 +655,15 @@ def main(argv):
             return 0 if st.record_ok else UNKNOWN
         if a.cmd == "excludes":
             ex = excludes(a.base, a.home)
+            if ex is None:
+                say_unknown()
             print("ALL" if ex is None else "\n".join(ex))
             return 0
         if a.cmd == "in-quarantine":
-            return REFUSED if in_quarantine(a.path, a.home) else 0
+            if not in_quarantine(a.path, a.home):
+                return 0
+            say_unknown()
+            return REFUSED
         if a.cmd == "media-sweep":
             unknown, why, untold = None, {}, {}
             try:

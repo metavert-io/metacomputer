@@ -394,7 +394,17 @@ final class CodeRequest {
     /// relay never gets that far with an unlisted host (refused, unnamed), so this shows only a host someone gave.
     var privateSummary: String { summaryText(showHost: source != "relay") }
 
-    func summaryText(showHost: Bool, tail: Bool = true) -> String {
+    func summaryText(showHost: Bool) -> String {
+        clean(action(showHost: showHost) + " on VM \(vm), for: \(why), asked by \(who.describe)", max: maxConfirmText)
+    }
+
+    /// Whether approving it can be asked at all: its sites and hosts and its computer are shown whole (shownWhole).
+    var askable: Bool {
+        [false, source != "relay"].allSatisfy { shownWhole(action(showHost: $0) + " on VM \(vm)", name: id, oneUse: true) }
+    }
+
+    /// What approving it does, with every site and host in it.
+    func action(showHost: Bool) -> String {
         let host = reportedLinkHost ?? (showHost ? linkHost : nil)
         var s = kind == "link"
             ? "open a one-time sign-in link" + (host.map { " to \($0)" } ?? (linkHost != nil ? " to another host" : "")) + " in the tab on \(site)"
@@ -403,7 +413,7 @@ final class CodeRequest {
         if kind == "link", !linkOK, host == nil, linkHost != nil { s += " (the link doesn't go to \(siteHost))" }
         if let f = fromOrigin { s += ", read from a page on \(f)" }
         if let src = source, fromOrigin == nil { s += ", given " + (src == "stdin" ? "by a program (no terminal)" : (src == "dialog" ? "in the dialog" : "at a terminal")) }
-        return clean(s + (tail ? " on VM \(vm), for: \(why), asked by \(who.describe)" : ", for: \(why)"), max: 400)
+        return s
     }
 
     var listing: [String: Any] {
@@ -537,7 +547,7 @@ extension UnlockServer {
         do { p = try load() } catch let e as VaultError { return (nil, e.code == Exit.locked ? lockedResult(e.message) : failed(e.message)) } catch {
             return (nil, failed("cannot read the vault"))
         }
-        guard p.vms[vm] != nil else { return (nil, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)")) }
+        guard p.vms[vm] != nil else { return (nil, failed(notBound(vm))) }
         guard let id = newRequestID(req["request_id"] as? String) else {
             return (nil, failed("the request id isn't 8 hex digits, or was used already in this unlock"))
         }
@@ -708,12 +718,11 @@ extension UnlockServer {
         if !cr.approved {
             // A person is there (a terminal, or the dialog on this Mac): the vault's own question, as for any use. The
             // question and macOS's dialog name a given link's real host; `requests` and the passphrase proof don't.
-            let mine = cr.summaryText(showHost: cr.source != "relay", tail: false)
-            let q = "  " + mine.prefix(1).uppercased() + mine.dropFirst() + "?"
+            let mine = cr.action(showHost: cr.source != "relay")
+            let q = "  " + mine.prefix(1).uppercased() + mine.dropFirst() + " on VM \(cr.vm)?\n  For: \(cr.why)\n  Asked by \(cr.who.describe)."
             let o = approve("code", cr.id, q, cr.who, vm: cr.vm, site: cr.site, use: cr.kind == "link" ? "link" : "code",
-                            summary: cr.summaryText(showHost: false, tail: false), identityProvider: cr.identityProvider,
-                            fixedID: cr.id, singleUse: true, forceLocalAuth: presentAtMac,
-                            dialogSummary: cr.summaryText(showHost: cr.source != "relay", tail: false))
+                            summary: cr.action(showHost: false), identityProvider: cr.identityProvider,
+                            fixedID: cr.id, singleUse: true, forceLocalAuth: presentAtMac, dialogSummary: mine, note: cr.why)
             if cr.final { return codeResult(cr) }        // it expired (or was refused) while the question waited
             cr.approval = o.how
             guard o.yes else {
@@ -739,8 +748,10 @@ extension UnlockServer {
         }
     }
 
-    /// No rule and no person here: the request waits for `approve ID` (or `deny ID`, or its expiry). Nothing blocks.
+    /// No rule and no person here: the request waits for `approve ID` (or `deny ID`, or its expiry). Nothing blocks. One that
+    /// couldn't be shown whole there is refused instead.
     func park(_ cr: CodeRequest) {
+        guard cr.askable else { return codeFinish(cr, state: "refused", reason: tooLongToAsk) }
         cr.parked = true
         var rec: [String: Any] = ["op": "request", "result": "pending", "request_id": cr.id, "use": cr.kind == "link" ? "link" : "code",
                                   "name": "request \(cr.id)", "vm": cr.vm, "origin": cr.site, "requester": cr.who.record]
@@ -762,35 +773,40 @@ extension UnlockServer {
             say("          -> request \(cr.id) given and approved; it waits for `metacomputer secrets fill --request \(cr.id)`")
             return codeResult(cr)
         }
-        guard !stopping else {
-            return lockedResult("the vault locked before the value was sent")
-        }
-        /// Right before anything goes to the VM: the request hasn't expired, a rule that approved it still covers it, and
-        /// a step may take no longer than the request has left. nil (with the request finished or parked) otherwise.
-        func dispatchTime() -> TimeInterval? {
-            if cr.final { return nil }
-            let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)
-            if left < 1 {
+        // Every program run for it here (the question about its computer too) ends when its time does: the sweep leaves it to them.
+        codeInFlight = cr.id
+        defer { codeInFlight = nil }
+        /// Right before anything goes to the VM, and when a step ended without the value having gone: what stopped it, if the vault is
+        /// locking (less than a second left counts), whoever asked has gone, the request's time is up or the rule that approved it
+        /// no longer covers it (then it waits for the person). nil when it may go on.
+        func over() -> [String: Any]? {
+            if stopping || remaining() < 1 { return lockedResult("the vault locked before the value was sent") }
+            if cr.final { return codeResult(cr) }
+            if requesterGone() {
+                // Withdrawn: it ends, and its value goes, whatever it was waiting for.
+                codeFinish(cr, state: "refused", reason: requesterLeftReason)
+            } else if cr.expires.timeIntervalSinceNow < 1 {
                 codeFinish(cr, state: "expired", reason: "it expired before it was filled")
-                return nil
-            }
-            if !approvalStillHolds(cr) {
+            } else if !approvalStillHolds(cr) {
                 // The rule that let it go ahead expired or was removed meanwhile: now it waits for the person.
                 cr.approved = false
                 say("          request \(cr.id): the rule that covered it no longer does")
                 park(cr)
+            } else {
                 return nil
             }
-            return left
+            return codeResult(cr)
         }
-        guard dispatchTime() != nil else { return codeResult(cr) }
+        if let out = over() { return out }
         let p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
-        guard let t = self.target(p, cr.vm) else { return failed("VM \(cr.vm) isn't bound to the vault (metacomputer secrets bind)") }
+        guard let t = self.target(p, cr.vm) else { return failed(notBound(cr.vm)) }
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
-            return denied(why)
+            return over() ?? denied(why)
         }
-        if let problem = runner.listenerProblem(t) { return problem.denied ? denied(problem.reason) : failed(problem.reason) }
+        if let problem = runner.listenerProblem(t, deadline: cr.expires) {
+            return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")
+        }
         if cr.kind == "link" && target.human {
             return denied("a sign-in link opens only in page-mode Chrome for now (human-mode browsers take codes)")
         }
@@ -806,37 +822,45 @@ extension UnlockServer {
             if let pr = target.profile { rq["profile"] = pr }
             if let bp = target.browserPID { rq["browser_pid"] = bp }
         }
-        func step(_ request: [String: Any], _ value: [UInt8]?, _ timeout: TimeInterval) -> [String: Any] {
-            codeInFlight = cr.id
-            defer { codeInFlight = nil }
+        // The same once more, right before the value is written to ssh (Guest.ssh's release): asking the provider about a
+        // computer elsewhere comes between over() and that, and takes up to half a minute.
+        let release: () -> String? = { [self] in
+            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)
+                ? "the request expired, or what allowed it ended, before the value was sent" : nil
+        }
+        func step(_ request: [String: Any], _ value: [UInt8]?) -> [String: Any] {
+            runner.sent = false
             do {
-                return target.human ? try runner.human(t, request: request, value: value, timeout: timeout)
-                                    : try runner.fill(t, request: request, value: value, timeout: timeout)
-            } catch let e as VaultError { return failed(e.message) } catch { return failed("the step in the VM failed") }
+                let rel = value == nil ? nil : release
+                return target.human ? try runner.human(t, request: request, value: value, timeout: 60, deadline: cr.expires, release: rel)
+                                    : try runner.fill(t, request: request, value: value, timeout: 60, deadline: cr.expires, release: rel)
+            } catch let e as VaultError { return stepFailed(e) } catch { return failed("the step in the VM failed") }
+        }
+        /// What failed with nothing of the value sent (the look at its computer above, the check, or the value's own step before any of
+        /// it went). The request isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
+        func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {
+            if let out = over() { return out }
+            cr.reason = reason
+            record(["op": "code_fill", "result": status == "denied" ? "denied" : "error", "request_id": cr.id, "origin": cr.site,
+                    "kind": cr.kind, "vm": cr.vm, "approval": cr.approval, "target": target.record, "requester": cr.who.record,
+                    "reason": reason, "step": step])
+            say("          -> request \(cr.id) not \(cr.kind == "link" ? "opened" : "filled") (\(reason)); the value wasn't sent, so `fill --request \(cr.id)` can try again until \(clockTime(cr.expires))")
+            flushSinks(force: true)
+            var out = codeResult(cr)
+            out["ok"] = false
+            out["status"] = "denied"
+            out["reason"] = reason
+            return out
         }
         if cr.kind == "code" {
             var chk = rq
             chk["mode"] = "check"
-            guard let left = dispatchTime() else { return codeResult(cr) }
-            let c = step(chk, nil, left)
+            if let out = over() { return out }
+            let c = step(chk, nil)
             if cr.final { return codeResult(cr) }
             guard c["ok"] as? Bool == true, originOK(c, [cr.site]) else {
                 let reason = (c["ok"] as? Bool == true) ? "the VM reported a site outside the request's site" : (c["reason"] as? String ?? "the check failed")
-                if c["status"] as? String == "cancelled" {
-                    codeFinish(cr, state: "refused", reason: requesterLeftReason)
-                    return codeResult(cr)
-                }
-                cr.reason = reason
-                record(["op": "code_fill", "result": c["status"] as? String == "denied" ? "denied" : "error", "request_id": cr.id, "origin": cr.site,
-                        "kind": cr.kind, "vm": cr.vm, "approval": cr.approval, "target": target.record, "requester": cr.who.record,
-                        "reason": reason, "step": "check"])
-                say("          -> request \(cr.id) not filled (\(reason)); the value wasn't sent, so `fill --request \(cr.id)` can try again until \(clockTime(cr.expires))")
-                flushSinks(force: true)
-                var out = codeResult(cr)
-                out["ok"] = false
-                out["status"] = "denied"
-                out["reason"] = reason
-                return out
+                return unsent(c["status"] as? String, reason, step: "check")
             }
             rq["mode"] = "fill"
         } else {
@@ -846,8 +870,11 @@ extension UnlockServer {
             rq["link_origin"] = lo
             rq["final_origins"] = lo == cr.site || lo.isEmpty ? [cr.site] : [cr.site, lo]
         }
-        guard let left = dispatchTime() else { return codeResult(cr) }
-        var r = step(rq, cr.value, left)
+        if let out = over() { return out }
+        var r = step(rq, cr.value)
+        if r["ok"] as? Bool != true, !runner.sent {
+            return unsent(r["status"] as? String, r["reason"] as? String ?? "the step in the VM failed", step: "value")
+        }
         let landed = (rq["final_origins"] as? [String]) ?? [cr.site]
         if r["ok"] as? Bool == true && !originOK(r, cr.kind == "link" ? landed : [cr.site]) {
             r = failed(cr.kind == "link" ? "the link led to another site (not shown); check the page" : "the VM reported a site outside the request's site")
@@ -909,7 +936,19 @@ extension UnlockServer {
         let p: Payload
         do { p = try load() } catch { codeFinish(cr, state: "refused", reason: "cannot read the vault"); return codeResult(cr) }
         guard let t = target(p, cr.vm) else { codeFinish(cr, state: "refused", reason: "the VM isn't bound"); return codeResult(cr) }
-        if let problem = runner.listenerProblem(t) {
+        /// What ended it before its code was read, if the vault is locking (less than a second left counts), whoever asked has gone or
+        /// the request's time is up.
+        func over() -> [String: Any]? {
+            if stopping || remaining() < 1 { return lockedResult("the vault locked before the code was read") }
+            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }
+            if !cr.final, cr.expires.timeIntervalSinceNow < 1 { codeFinish(cr, state: "expired", reason: "it expired before it was filled") }
+            return cr.final ? codeResult(cr) : nil
+        }
+        codeInFlight = cr.id                        // (both programs below end when its time does, as in codeAct)
+        defer { codeInFlight = nil }
+        let problem = runner.listenerProblem(t, deadline: cr.expires)
+        if let out = over() { return out }
+        if let problem {
             codeFinish(cr, state: "refused", reason: problem.reason)
             return codeResult(cr)
         }
@@ -918,16 +957,11 @@ extension UnlockServer {
         if let pr = from["profile"] as? String, validName(pr) { rq["profile"] = pr }
         if let bp = (from["browser_pid"] as? NSNumber)?.intValue, bp > 1 { rq["browser_pid"] = bp }
         let read: GuestRead
-        let readTime = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)
-        guard readTime >= 1 else { codeFinish(cr, state: "expired", reason: "it expired before it was filled"); return codeResult(cr) }
-        codeInFlight = cr.id
-        defer { codeInFlight = nil }
-        do { read = try runner.read(t, request: rq, timeout: readTime) } catch let e as VaultError {
-            codeFinish(cr, state: "refused", reason: e.message)
-            return codeResult(cr)
-        } catch { codeFinish(cr, state: "refused", reason: "reading the page failed"); return codeResult(cr) }
+        do { read = try runner.read(t, request: rq, timeout: 60, deadline: cr.expires) } catch {
+            read = GuestRead(ok: false, origin: nil, text: "", links: [], reason: (error as? VaultError)?.message ?? "reading the page failed")
+        }
         codeInFlight = nil
-        if cr.final { return codeResult(cr) }       // it ended while the page was read: nothing read is kept
+        if let out = over() { return out }          // it ended while the page was read: nothing read is kept
         guard read.ok, read.origin == fromOrigin else {
             codeFinish(cr, state: "refused", reason: read.reason ?? "the VM reported a page outside --from's site")
             return codeResult(cr)
@@ -1024,7 +1058,7 @@ extension UnlockServer {
         case "local-auth":
             say("\(clockTime())  request \(cr.id): asking macOS for Touch ID or the login password (`approve` from \(who.describe))")
             // macOS's dialog is the person's: it may name a given link's real host (privateSummary); nothing else does.
-            let la = startLocalAuth("approve request \(cr.id), for this one use: \(cr.privateSummary)")
+            let la = startLocalAuth(confirmRequestText(cr.id, .use, name: cr.id, cr.privateSummary))
             let deadline = min(cr.expires, Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining())))))
             while !la.done {
                 checkVault()
@@ -1061,10 +1095,12 @@ extension UnlockServer {
             // Allowed, but the `approve` that asked has gone: the fill it would wait for isn't started (it stays approved
             // for `fill --request ID` until it expires).
             say("          -> not filled now: the `approve` that asked went away")
-            return ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id]
+            return codeResult(cr, ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id])
         }
         var out = codeAct(cr)
         if out["status"] as? String == "filled" || out["status"] as? String == "given" { out["ok"] = true; out["approved"] = true }
+        // It's approved, whatever kept it from being filled: the answer says where the request stands (a locking vault drops it).
+        if out["status"] as? String != "locked" { out.merge(codeResult(cr)) { said, _ in said } }
         out["id"] = cr.id
         out["scope_words"] = "for this one use"
         return out

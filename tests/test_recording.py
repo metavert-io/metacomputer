@@ -282,11 +282,12 @@ def where_checks():
     # What it says to run is this computer's command: a bare one could reach another (scripts/lib.sh mc_cmd).
     left = recording.settings_summary({"MCOMP_RECORD_TO": "host", "MCOMP_RECORDING_LEFT": "demo-2"})
     said = {None: recording.status_line(left)}
-    own = {"MCOMP_VM_NAME": "work", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "work.env")}
+    # (A name no checkout's default computer has, which a bare command would reach.)
+    own = {"MCOMP_VM_NAME": "not-the-default", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "not-the-default.env")}
     before = {k: os.environ.pop(k, None) for k in own}
     try:
         os.environ.update(own)
-        said["work"] = recording.status_line(left)
+        said["own"] = recording.status_line(left)
     finally:
         for k, v in before.items():
             os.environ.pop(k)
@@ -294,7 +295,7 @@ def where_checks():
                 os.environ[k] = v
     check("status: a recording that isn't finished, and the command that finishes it, this computer's", all(
         "unfinished: demo-2" in x for x in said.values()) and "(`metacomputer record stop` finishes it)" in said[None]
-        and "(`metacomputer --vm work record stop` finishes it)" in said["work"], said)
+        and "(`metacomputer --vm not-the-default record stop` finishes it)" in said["own"], said)
     bare = []
     for path in [CLI] + [p for d in ("scripts/*.sh", "guests/*/cli.sh", "providers/*/cli.sh")
                          for p in sorted(glob.glob(os.path.join(LAB, d)))]:
@@ -521,6 +522,34 @@ def finalize_guard_checks():
         check("...ffmpeg itself is gone", pid and not _alive(pid), pid)
         check("...and its space claim is gone", claims_left() == [],
               claims_left())
+
+        # The MP4 (its drive, say) goes away right after ffmpeg is done: said, never a Python error.
+        mkv, mp4 = sparse_mkv("g.mkv", 4 * MIB), os.path.join(td, "g.mp4")
+        real_run, real_isfile = recording.run_ffmpeg, os.path.isfile
+
+        def there_then_gone(p):
+            was = real_isfile(p)
+            if p == mp4 and was:
+                os.unlink(p)
+            return was
+
+        def made(*_a, **_k):
+            open(mp4, "wb").close()
+            if os.path.isfile is real_isfile:
+                os.path.isfile = there_then_gone
+            else:
+                os.unlink(mp4)
+        err = io.StringIO()
+        recording.run_ffmpeg = made
+        try:
+            with contextlib.redirect_stderr(err):
+                rc = recording.cmd_finalize(argparse.Namespace(mkv=mkv, mp4=mp4, min_free_gb=0))
+        except OSError as e:
+            rc = e
+        finally:
+            recording.run_ffmpeg, os.path.isfile = real_run, real_isfile
+        check("finalize: a video that goes away right after it's made: a message and exit 1, the .mkv kept", rc == 1
+              and "not converted to MP4" in err.getvalue() and os.path.exists(mkv), (rc, err.getvalue()[-300:]))
 
         # Interrupted (TERM, Ctrl-C): ffmpeg stopped, the partial MP4 deleted, the .mkv kept.
         reset_ff()
@@ -1620,7 +1649,7 @@ class Computer:
         with open(os.path.join(tools, "ssh"), "w") as f:
             f.write(STREAMING_SSH)
         os.chmod(f.name, 0o755)
-        self.env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
+        self.env = {"MCOMP_CONFIG": "", "PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
                     "MCOMP_RUN_DIR": self.run, "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
     def cli(self, body, cfg="", answer=None, **more):
@@ -2202,6 +2231,14 @@ def only_in_vm_checks():
 
         # The same name again, which this time comes whole and is then moved away; a recording that came whole at once.
         c = got["nothing"][1]
+        scripts = os.path.join(c.td, "lab", "scripts")
+        os.symlink(os.path.join(LAB, "scripts"), scripts)           # (vm-commands.sh, which record start reads)
+        for vm in ("up", "down"):
+            r = c.cli("do_record start nothing", "RECORD_TO=guest", FAKE_VM=vm, MC_PROVIDER_COPY_KEYS="")
+            check(f"record start NAME, when the only whole video of an earlier NAME is in the computer ({vm}): refused, saying "
+                  "how to copy it, nothing noted", r.returncode == 9 and "only whole video of an earlier recording called nothing"
+                  in r.stderr and "recordings --sync" in r.stderr and not os.path.exists(c.state), (r.returncode, r.stderr[-400:]))
+        os.remove(scripts)                                          # (without it, record start goes ahead)
         c.cli("do_record start nothing", "RECORD_TO=guest")
         r = c.cli("do_record stop")
         os.rename(os.path.join(c.rec, "nothing.mp4"), os.path.join(td, "moved.mp4"))
@@ -2210,6 +2247,8 @@ def only_in_vm_checks():
         check("vm delete goes on once a recording has come whole, wherever it is now", r.returncode == 0
               and delete(c) == (True, "") and did and not said and os.path.exists(os.path.join(fine.rec, "fine.mp4")),
               (r.stderr[-300:], did, said))
+        r = fine.cli(vm_delete_step() + "do_record start other", "RECORD_TO=guest")
+        check("...and another name starts as before", r.returncode == 0 and os.path.exists(fine.state), r.stderr[-300:])
 
         # Not noted here (the VM's own doing), and its name is taken here; and a note that can't be made.
         c = Computer(os.path.join(td, "own"), os.path.join(td, "own", "rec"), video)
