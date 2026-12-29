@@ -618,6 +618,14 @@ def cmd_remove(a, p):
             raise Refused("no allowlist is in force; nothing to remove")
         allow, why = netremove.left(st["allow"], named, cli_words())
         if why:
+            # An earlier removal that the gateway didn't take is on the list all the same: asked for again, it's sent again, and it's said
+            # when it still isn't in force.
+            if gateway_running():
+                ok, not_yet = confirm(p, render(p, st))
+                if ok is False:
+                    print(f"metacomputer net: {why}, but the list isn't in force: {not_yet}. `{cli_words()} stop` and `start` put it "
+                          "in force", file=sys.stderr)
+                    return 4
             raise Refused(why)
         new = dict(st, allow=allow)
         digest = commit(p, new)
