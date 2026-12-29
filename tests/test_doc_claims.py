@@ -9782,8 +9782,14 @@ def capture_claims():
                         r"\(the\s+vault stores none that long\), unless it's a picture's or a sound's own bytes in base64",
          lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
          and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
-         and "long = [x for x in values if len(x) > MAX_VALUE]" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
-        ("SECURITY.md", r"A label counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
+         and "for n in heads[s[i:i + q]]:" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
+        ("SECURITY.md", r"What's found is hidden\s+everywhere in its message, and one where looking for it all takes more than about a "
+                        r"second \(past (\d+) Mi characters,\s+each counted once for every different start of a value, (\d+) at "
+                        r"most, with the places checked\) isn't passed on",
+         lambda m: secretmask.LOOK_MAX == int(m[1]) << 20 and secretmask.FEW_VALUES == int(m[2])
+         and "spend(sum(map(len, _strings(value))) * min(len(heads), FEW_VALUES))" in sm
+         and "if left[0] < 0:\n            raise Unfinished(" in sm and "spend(256) " in sm and "spend(n)\n" in sm),
+        ("SECURITY.md", r"A label\s+counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
                         r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
                         r"name, or a plain string\)\. In such a row's label or\s+name, or in a string that is one, what reads as a name "
                         r"is left: parts that are words or numbers, as in\s+`([^`]+)` or a file's name",

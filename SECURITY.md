@@ -4859,10 +4859,12 @@ running meanwhile.)
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). One
   counts at any length: past 8,192 characters it's judged by its first 8,192 and hidden whole, without a handle (the
-  vault stores none that long), unless it's a picture's or a sound's own bytes in base64. A label counts for what
-  follows it on its line and the next two (up to 160 characters), and in a result's fields for the value beside it and
-  the next two rows of its list (an element's value, text, label or name, or a plain string). In such a row's label or
-  name, or in a string that is one, what reads as a name is left: parts that are words or numbers, as in
+  vault stores none that long), unless it's a picture's or a sound's own bytes in base64. What's found is hidden
+  everywhere in its message, and one where looking for it all takes more than about a second (past 512 Mi characters,
+  each counted once for every different start of a value, 64 at most, with the places checked) isn't passed on. A label
+  counts for what follows it on its line and the next two (up to 160 characters), and in a result's fields for the value
+  beside it and the next two rows of its list (an element's value, text, label or name, or a plain string). In such a
+  row's label or name, or in a string that is one, what reads as a name is left: parts that are words or numbers, as in
   `settings/page-2` or a file's name, while a key's digits and capitals can stand anywhere in it. A
   guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
   or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,

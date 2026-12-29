@@ -808,6 +808,10 @@ FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (m
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
 HASH_MAX = 32 << 20         # bytes hashed by those checks in one message (more: likewise)
+FEW_VALUES = 64             # what's found is replaced: up to this many different starts of a value are looked for by one
+#                             pattern, more by a look at each place (which costs as much as this many, however many there are)
+LOOK_MAX = 1 << 29          # characters looked through for them in one message, each counted once for every such start (up to
+#                             FEW_VALUES), with the places checked: about a second (more: likewise)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"\r\n|[\r\n\t]")
 _UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])')
@@ -1097,30 +1101,52 @@ def find_values(value, strong=False, words_ok=False, names=None):
 
 
 def replace_values(value, values, replace, neutralize=True):
-    """Every occurrence of each of values (longest first) in every string of a JSON value (keys too) replaced by
-    replace(found value) -> text, and (neutralize) the VM's handle brackets neutralised; in place. Returns how many it
-    replaced."""
-    values = sorted(values, key=len, reverse=True)
-    long = [x for x in values if len(x) > MAX_VALUE]        # (each on its own: a pattern of 60 MB would take the memory)
-    rest = values[len(long):]
-    rx = re.compile("|".join(map(re.escape, rest))) if rest else None
-    count = [0]
+    """Every occurrence of each of values (the longest that starts at a place) in every string of a JSON value (keys
+    too) replaced by replace(found value) -> text, with nothing of a value left where two run into each other, and
+    (neutralize) the VM's handle brackets neutralised; in place. Returns how many it replaced. Raises Unfinished past
+    LOOK_MAX: the caller passes nothing on."""
+    values = set(filter(None, values))
+    q = min([DIGEST_Q, *map(len, values)])
+    heads = {}                          # {the first q characters: the lengths of the values that start so}
+    for v in values:
+        heads.setdefault(v[:q], set()).add(len(v))
+    heads = {h: sorted(lengths, reverse=True) for h, lengths in heads.items()}
+    few = re.compile("|".join(map(re.escape, heads))) if len(heads) <= FEW_VALUES else None
+    done, left = [0], [LOOK_MAX]
 
-    def one(v):
-        count[0] += 1
-        return replace(v)
+    def spend(n):
+        left[0] -= n
+        if left[0] < 0:
+            raise Unfinished("too many values to look for in that much text")
+    if values:                          # (before anything is replaced: a message that isn't passed on makes no handles)
+        spend(sum(map(len, _strings(value))) * min(len(heads), FEW_VALUES))
+
+    def places(s):                      # (where one of heads stands, wherever another one does)
+        if few is None:
+            yield from compress(count(), map(heads.__contains__, map(s.__getitem__, map(slice, count(), range(q, len(s) + 1)))))
+            return
+        m = few.search(s)
+        while m:
+            yield m.start()
+            m = few.search(s, m.start() + 1)
 
     def sub(s):
         s = neutral(s) if neutralize else s
-        parts = [s]                         # (text to look in; every second part is what stands for a long value)
-        for x in long:
-            for i in range(len(parts) - 1, -1, -2):
-                if x in parts[i]:
-                    first, *more = parts[i].split(x)
-                    parts[i:i + 1] = [first] + [p for t in more for p in (one(x), t)]
-        if rx:
-            parts[::2] = [rx.sub(lambda m: one(m.group()), p) for p in parts[::2]]
-        return "".join(parts)
+        if not values:
+            return s
+        out, at = [], 0                 # (what's done with, up to at)
+        for i in places(s):
+            for n in heads[s[i:i + q]]:
+                spend(256)              # (what a look at one place costs, in characters looked through)
+                if at < i + n <= len(s):
+                    spend(n)
+                    v = s[i:i + n]
+                    if v in values:
+                        out += s[at:i], replace(v)
+                        done[0] += 1
+                        at = i + n
+                        break
+        return "".join(out) + s[at:] if out else s
     root = [value]
     stack = [(root, 0)]
     seen = 0
@@ -1144,7 +1170,7 @@ def replace_values(value, values, replace, neutralize=True):
                 stack.append((v, i))
         elif isinstance(v, str):
             holder[k] = sub(v)
-    return count[0]
+    return done[0]
 
 
 def mask_value(value, strong=False, extra=(), words_ok=False):

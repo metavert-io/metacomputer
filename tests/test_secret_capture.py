@@ -776,6 +776,45 @@ def long_value_checks():
     check("400 of them in one message are masked in time", n == 400 and took < 20, (n, took))
 
 
+def many_value_checks():
+    """What was found is looked for in the whole message in about a second, however much was found; more isn't passed on."""
+    def replaced(text, values):
+        box, t = [text], time.process_time()
+        try:
+            n = secretmask.replace_values(box, values, lambda _v: "\0")
+        except secretmask.Unfinished:
+            n = None
+        return n, box[0], round(time.process_time() - t, 2)
+    prose = "the settings page of this console lists every key it made and who asked for each one, by day " * 11_000
+    short, mid, long = ([blob(f"m{n}-{i}", n) for i in range(m)] for n, m in ((24, 3000), (8000, 300), (9000, 1000)))
+    links = [f"https://cdn.example.com/{i}?sig={blob(f'l{i}', 40 + i % 300)}" for i in range(3000)]
+    wrong, said = [], {}
+    for what, values, text, want in (
+            ("50 values, 2 MB of text", short[:50], prose, 50), ("1,000 values, 2 MB", short[:1000], prose, 1000),
+            ("3,000 values, 3 MB", short, prose * 2, 3000), ("3,000 that start alike, 3 MB", links, prose, 3000),
+            ("300 of 8,000 characters, 4 MB", mid, prose, 300), ("one value, 40 MB", short[:1], prose * 40, 1),
+            ("100 values, 10 MB", short[:100], prose * 9, None), ("1,000 of 9,000 characters, 20 MB", long, prose * 10, None),
+            ("100 that start alike, a text of such starts", ["abcdefg1" * n + "x" for n in range(1, 101)], "abcdefg1" * 12_000, None)):
+        n, out, took = replaced(prose + " ".join(values) + text, values)
+        said[what] = (n, took)
+        if n != want or took > 4 or (n and any(v[:12] in out for v in values)):
+            wrong.append((what, n, took))
+    print(f"MEASURE: values looked for in one message (how many replaced, seconds): {said}")
+    check("thousands of values in megabytes of text are all replaced in time; what would take longer isn't looked through "
+          "(the message isn't passed on)", not wrong, wrong)
+    # The same as looking for each value at every place, wherever they stand in one another.
+    rng, wrong = random.Random(5), []
+    for _ in range(3000):
+        text = "".join(rng.choices("ab1", k=rng.randrange(8, 60)))
+        values = {text[i:i + 8 + n] for i, n in ((rng.randrange(len(text)), rng.randrange(12)) for _ in range(4)) if i + 8 + n <= len(text)}
+        values |= {"".join(rng.choices("ab1", k=9)) for _ in range(rng.choice((0, 2, 90)))}
+        hide = {k for v in values for i in range(len(text)) if text.startswith(v, i) for k in range(i, i + len(v))}
+        _n, out, _took = replaced(text, values)
+        if re.sub("\0+", "\0", out) != re.sub("\0+", "\0", "".join("\0" if k in hide else c for k, c in enumerate(text))):
+            wrong.append((text, values, out))
+    check("...nothing of a value stays, also where one runs into another, and nothing else goes", not wrong, wrong[:2])
+
+
 def false_positive_checks():
     print("# what must be masked and what must not (lib/secretmask.py's guesses)")
     for what, msg, value, modes in MUST_MASK_GUESSES:
@@ -915,6 +954,7 @@ def false_positive_checks():
           padded["text"] == f"Secret: {secretmask.MASK} end" and n == 1 and took < 20, (len(padded["text"]), n, took))
     del padded
     long_value_checks()
+    many_value_checks()
     kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
              + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
     longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"
