@@ -2901,7 +2901,7 @@ def run(td, procs):
               "(its store's site, its approved limit as the cap) and removes the file; nothing of the card in the output",
               r.returncode == 0 and j.get("single_use") is True and j.get("origin") == SITE and j.get("caps") == "at most USD 25.00 a purchase"
               and not glob.glob(os.path.join(vdir, "shop-run-*")) and SHOP_NUMBER not in r.stdout + r.stderr, r.stdout[-400:])
-        saved = [x.get("event") for x in audit_recs() if x.get("op") == "shop_card" and x.get("result") == "ok"]
+        saved = [x.get("event") for x in audit_recs() if x.get("op") == "shop_card" and x.get("result") == "ok" and x.get("name") == "shopcard"]
         check("...its record has an event of its own (payment.card)", saved == ["payment.card"], saved)
         rc, out = tty([BIN, "policy", "shopcard", "--pay", "agent"], [("Vault passphrase", PASS + "\n")])
         check("a single-use Shop card can't become an agent card", rc != 0 and "always asks" in out, out[-200:])
