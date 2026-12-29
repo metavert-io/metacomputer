@@ -968,7 +968,11 @@ def finalize(mkv, mp4, min_free, stop):
         why = run_ffmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", *capture_gate.only_file(mkv, "matroska"),
                           "-c", "copy", "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
         if why is None:
-            size = os.path.getsize(mp4) if os.path.isfile(mp4) and not os.path.islink(mp4) else -1
+            try:
+                made = os.lstat(mp4)
+                size = made.st_size if stat.S_ISREG(made.st_mode) else -1
+            except OSError:              # (gone, or its drive is: unusable says which)
+                size = -1
             # (At its limit, -fs ended it early: not the whole video.)
             why = "limit" if size >= limit - (1 << 20) else unusable(mp4, mkv, stop)
             if why is None:

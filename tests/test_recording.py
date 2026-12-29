@@ -522,6 +522,34 @@ def finalize_guard_checks():
         check("...and its space claim is gone", claims_left() == [],
               claims_left())
 
+        # The MP4 (its drive, say) goes away right after ffmpeg is done: said, never a Python error.
+        mkv, mp4 = sparse_mkv("g.mkv", 4 * MIB), os.path.join(td, "g.mp4")
+        real_run, real_isfile = recording.run_ffmpeg, os.path.isfile
+
+        def there_then_gone(p):
+            was = real_isfile(p)
+            if p == mp4 and was:
+                os.unlink(p)
+            return was
+
+        def made(*_a, **_k):
+            open(mp4, "wb").close()
+            if os.path.isfile is real_isfile:
+                os.path.isfile = there_then_gone
+            else:
+                os.unlink(mp4)
+        err = io.StringIO()
+        recording.run_ffmpeg = made
+        try:
+            with contextlib.redirect_stderr(err):
+                rc = recording.cmd_finalize(argparse.Namespace(mkv=mkv, mp4=mp4, min_free_gb=0))
+        except OSError as e:
+            rc = e
+        finally:
+            recording.run_ffmpeg, os.path.isfile = real_run, real_isfile
+        check("finalize: a video that goes away right after it's made: a message and exit 1, the .mkv kept", rc == 1
+              and "not converted to MP4" in err.getvalue() and os.path.exists(mkv), (rc, err.getvalue()[-300:]))
+
         # Interrupted (TERM, Ctrl-C): ffmpeg stopped, the partial MP4 deleted, the .mkv kept.
         reset_ff()
         mkv, mp4 = sparse_mkv("i.mkv", 40 * MIB), os.path.join(td, "i.mp4")
