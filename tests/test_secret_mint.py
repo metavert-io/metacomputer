@@ -968,6 +968,21 @@ def mint_checks(v, store, deploy, flaky_flag, paths):
           "and the new key deleted at the vendor again", r.returncode == 4 and "without spaces" in j.get("reason", "")
           and "deleted at the vendor again" in j.get("reason", "") and len(V.fly) == n_fly
           and sum(1 for x in V.log if x[:2] == ("fly", "delete")) == dels + 1, j)
+    api = ["--vault", "--kind", "api", "--api-host"]
+    took = [h for h in ("api.example.com:65536", "api.example.com:0", "a..b", "-a.example", "a-.example", "x" * 64 + ".example")
+            if v.run("dest", "add", "badhost", *api, h).returncode != 64]
+    check("dest add refuses an API host that `set` refuses: a port outside 1-65535, an empty part, one too long or that starts or ends "
+          "with '-'", not took, took)
+    # (A destination that an earlier vault took with a port past 65535: a key's requests would go to another port than the one named.)
+    v.tty(["dest", "add", "badhost", *api, "api.example.com:65979", "--replace"], answer, extra={"MCOMP_VAULT_TEST_EARLIER_API_HOST": "1"})
+    v.tty(["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "old/*", "--to", "badhost", "--passphrase"], answer)
+    r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "old/CF")
+    held = v.run("list", "--json").stdout
+    v.tty(["dest", "add", "badhost", *api, "api.example.com:443", "--replace"], answer)
+    r2, j2 = v.mint("cloudflare-token", "--for", "dns", "--as", "old/CF")
+    check("...one saved earlier with such a host gets no key, and says how to add it again; once it is, it works", r.returncode == 4
+          and "badhost: its API host (api.example.com:65979) isn't one" in j.get("reason", "") and "secrets dest add NAME --vault --kind api --api-host HOST --replace"
+          in j.get("reason", "") and "old.CF" not in held and r2.returncode == 0, (r.returncode, j, r2.returncode, j2))
 
     print("# rotation: the new key everywhere first, then the old one deleted at the vendor")
     r, j = v.mint("aws-access-key", "--for", "ci-other", "--as", "rot/AWS_SECRET", "--id-as", "rot/AWS_ID")

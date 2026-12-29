@@ -301,6 +301,10 @@ func destHasName(_ d: CaptureDest, name: String, timeout: TimeInterval = destTim
 func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secret?, String?) {
     guard value.count <= 4096, String(validating: value, as: UTF8.self) != nil else { return (nil, "the value is longer than the vault takes (4096 bytes)") }
     let kind = d.vault_kind ?? "text"
+    if kind == "api" && !validAPIHost(d.api_host ?? "") {          // (an earlier vault took ones that are refused now)
+        return (nil, "its API host (\(clean(d.api_host ?? "none", max: 60))) isn't one a key can go to; the owner adds it again: `metacomputer secrets "
+                + "dest add NAME --vault --kind api --api-host HOST --replace`")
+    }
     if kind == "api" && (value.count < 8 || !value.allSatisfy({ (0x21...0x7E).contains($0) })) {
         return (nil, "an API key is at least 8 printable ASCII characters, without spaces")
     }
@@ -700,8 +704,8 @@ func cmdDest(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             d.vault_kind = kind
             if kind == "api" {
                 guard a.all("origin").isEmpty else { throw usageError("--origin goes with --kind text") }
-                guard let h = a.last("api-host")?.lowercased(), matches(h, "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$") else {
-                    throw usageError("--api-host: the API's host name, like api.example.com")
+                guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || testEarlierAPIHost() else {
+                    throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; a port from 1 to 65535 allowed, as :8443)")
                 }
                 d.api_host = h
                 let template = a.last("header") ?? "Authorization: Bearer {value}"
