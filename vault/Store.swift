@@ -531,12 +531,20 @@ struct LaterFields {
 
     private static func same(_ a: Any, _ b: Any) -> Bool { (a as AnyObject).isEqual(b) }
 
+    private static func secret(_ d: [String: Any]) -> Secret? {
+        (try? JSONSerialization.data(withJSONObject: d)).flatMap { try? JSONDecoder().decode(Secret.self, from: $0) }
+    }
+
     /// A later field stays in the record it's in while that's the same one: a secret or a rule by its id, the others by when they were
     /// made. (Both are texts: a secret that's named "id", say, isn't one.) The entries of a list are told by their id or, without one, by
     /// what this version reads of them.
     private static func merged(_ stored: Any, _ known: Any, _ new: Any) -> Any {
         if let s = stored as? [String: Any], let k = known as? [String: Any], var n = new as? [String: Any] {
             for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }
+            // One that has an id only now is the same secret when it's the same account (an early version stored no ids).
+            if k["id"] == nil, n["id"] is String {
+                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else { return new }
+            }
             for (f, v) in s where !(v is NSNull) {
                 if let was = k[f] { n[f] = n[f].map { merged(v, was, $0) } } else { n[f] = v }
             }

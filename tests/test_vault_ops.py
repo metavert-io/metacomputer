@@ -588,12 +588,31 @@ def later_fields(td):
               not wrong, wrong)
 
 
+def later_fields_early(td):
+    """The same for a secret that an early version stored, which has no id: what replaces it gets one, for the same account and for another."""
+    with ts.OwnVault(td, "early") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username"]
+        for name in ("same", "other"):
+            v.own("set", name, *login, "jane", says=typed)
+        p = v.payload()
+        for name in ("same", "other"):
+            p["secrets"][name].pop("id")
+            p["secrets"][name]["new_field"] = "/later"
+        v.put_payload(p)
+        got = [v.own("set", name, *login, user, "--replace", says=typed) for name, user in (("same", "jane"), ("other", "kim"))]
+        now = v.payload()["secrets"]
+        check("a later version's field in a secret without an id: it stays with the same account's new value, and never goes to another account's",
+              [rc for rc, _ in got] == [0, 0] and all(now[n].get("id") for n in now) and now["same"].get("new_field") == "/later"
+              and "new_field" not in now["other"], (got, {n: sorted(now[n]) for n in now}))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
-        for checks in (sealed_whole, cut_short, who_listens, told_waiting, later_fields):
+        for checks in (sealed_whole, cut_short, who_listens, told_waiting, later_fields, later_fields_early):
             checks(td)
     finally:
         for p in procs:

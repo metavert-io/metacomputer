@@ -2172,7 +2172,8 @@ def saved_with_later_fields():
             and re.findall(r"try savePayload\(paths, key, \w+, keeping: (\w+)\)", every).count("later") == every.count("try savePayload(") - 1 == 4
             and every.count("try savePayload(paths, key, fresh, keeping: nil)") == every.count("writeFileAtomic(paths.vault") == 1
             and len(re.findall(r"var \(\w+, later\) = try loadToSave\(", every)) == 3
-            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st)
+            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st
+            and 'if k["id"] == nil, n["id"] is String {\n                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else' in st)
 
 
 def shown_whole_or_not_asked(limit):
