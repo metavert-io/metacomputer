@@ -2353,6 +2353,10 @@ done; `task verify` runs them and keeps each verdict
 - **Scoped.** `task show`, `list` and `verify` give an agent only the tasks
   started from its own project's folder; you see every task at your own terminal.
   `task finish` of another project's task with a contract is refused the same way.
+- **One controller.** A check can change files or take the focus like any script, so
+  an agent's or a program's `task verify` is refused while another session is using
+  the computer, and has it to itself while the checks run. At your own terminal it's
+  your decision: yours goes ahead.
 
 ## Storage
 

@@ -7232,6 +7232,14 @@ CLAIMS = [
      lambda m: "if need_scope and not in_scope(task, me):" in function_src("lib/tasks.py", "load_task")
      and "task is None or not in_scope(task, me)" in function_src("lib/tasks.py", "cmd_list")
      and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
+    ("SECURITY.md", r"an agent's or a program's `task verify` is refused while another session is using\s+the computer, and has it "
+                    r"to itself while the checks run\. At your own terminal it's\s+your decision: yours goes ahead",
+     lambda m: "    with holding_computer(me) as renew:\n        results, intact, problems = run_checks("
+     in function_src("lib/tasks.py", "cmd_verify")
+     and "        with owners.lock():\n            busy = [o for o in owners.others() if o[\"active\"]]\n            if not busy:\n"
+         "                claim()\n" in function_src("lib/tasks.py", "holding_computer")
+     and 'if me.get("kind") == "person":\n        yield lambda: None\n        return' in function_src("lib/tasks.py", "holding_computer")
+     and "        before()" in function_src("lib/tasks.py", "run_checks").split("check.run(")[0]),
     ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
      lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
      and 'items["action_log"] = tasks.action_log_refs(' in fn_src("bin/metacomputer", "do_task")),

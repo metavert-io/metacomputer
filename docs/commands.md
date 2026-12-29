@@ -147,7 +147,8 @@ computer ([More than one VM](#more-than-one-vm)).
 
 `stop`, `reset`, `restore`, `baseline`, `test`, `desktop-restart`, `sh` and
 `claude` (but `claude read`, `wait` and `status`) refuse while another session is
-using the VM; `--override` proceeds anyway.
+using the VM; `--override` proceeds anyway. `task verify` refuses too, but for you at
+your own terminal, and has no `--override` ([Verified task outcomes](#verified-task-outcomes)).
 
 `start`, `stop`, `restart`, `reset`, `restore`, `baseline`, `checkpoint`, `build`,
 `desktop-restart`, `test`, `security apply`, `vm create`, `vm move` and `vm delete` first print
@@ -228,8 +229,10 @@ timeout_s = 30                   # 1 to 300; 60 when left out
   misunderstanding can make the wrong change and a check that passes it. Nothing uses verdicts for learning yet.
 - A task is verified only on the computer it was started on (task.json's `vm`): `task verify` and `task finish` with
   another computer selected refuse, naming the one to select (`--vm NAME`).
-- `task verify` doesn't wait for the agent to release the computer (the agent asking holds it). Verifying, fixing and
-  verifying again is fine: every run is kept.
+- **One controller:** the checks are programs in the VM, so an agent's or a program's `task verify` is refused while
+  another session is using it (exit 6, no verdict; `task finish` then writes a not-run one), and has the VM to itself
+  while they run. The session that's using the VM verifies its own work, without releasing it first, and yours goes
+  ahead at your own terminal. Verifying, fixing and verifying again is fine: every run is kept.
 - **Reading them:** `task show NAME --json` (`metacomputer.task-show/1`: task.json, every verdict as written but for
   keys in its details, artifacts.json, which fields are untrusted) and `task list --json` (`metacomputer.task-list/1`)
   read these records from `results/` only. `task show` also asks the hub of the task's computer, if one runs, which
