@@ -62,6 +62,12 @@ private func shopSelftest(_ check: RailCheck) {
           && !proxyDestinationAllowed(v6("fe80::1"), own: []) && !proxyDestinationAllowed(v6("fd00::1"), own: [])
           && proxyDestinationAllowed(v6("::ffff:8.8.8.8"), own: []) && proxyDestinationAllowed([8, 8, 8, 8], own: [])
           && proxyDestinationAllowed(v6("2606:4700::1"), own: []) && !proxyDestinationAllowed(v6("2606:4700::1"), own: [v6("2606:4700::1")]))
+    let open6 = ["2606:4700::1", "2a00:1450:4001::1", "2001:4860:4860::8888", "2400:cb00::1", "64:ff9b::808:808"]
+    let shut6 = ["2002:c0a8:101::1", "2002:7f00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:2::1", "fec0::1", "64:ff9b:1::808:808",
+                 "64:ff9b:1::a00:1", "::ffff:0:10.0.0.1", "::ffff:0:8.8.8.8", "2001:db8::1", "3fff::1", "5f00::1", "100::1", "ff0e::1"]
+    check("proxy addresses: of IPv6, public ranges only (6to4, Teredo, site-local and the forms translated to IPv4 are refused, but for the "
+          + "well-known NAT64's with a public address)", (open6 + shut6).allSatisfy { v6($0) != v6("::") }
+          && open6.allSatisfy { proxyDestinationAllowed(v6($0), own: []) } && !shut6.contains { proxyDestinationAllowed(v6($0), own: []) })
     #if MCOMP_VAULT_TESTING
     // A worker closes its socket while stop() runs, and a new socket takes its number: stop() leaves that one alone.
     var reused = false, pairsWork = false

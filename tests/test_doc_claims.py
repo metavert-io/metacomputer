@@ -6792,6 +6792,12 @@ CLAIMS = [
      and "let c = canonicalAddress(bytes)" in raw("payments/shop/vault/ShopProxy.swift")
      and "case (172, let x, _) where x & 0xF0 == 16: return false" in raw("payments/shop/vault/ShopProxy.swift")
      and 'env += ["HTTPS_PROXY=\\(proxy.url)", "HTTP_PROXY=\\(proxy.url)"]' in raw("payments/shop/vault/ShopServer.swift")),
+    ("SECURITY.md", r"an IPv4 address in IPv6's mapped or NAT64 form\s+is checked as IPv4, and of IPv6 itself only its public range "
+                    r"goes, without the other forms that carry an IPv4 address,\s+6to4 and Teredo",
+     lambda m: "guard c.count == 4 ? publicV4(c) : publicV6(c) else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "guard b.count == 16, b[0] & 0xE0 == 0x20 else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x01) where b[2] < 2: return false" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x02): return false" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"without it the proxy\s+answers 407",
      lambda m: 'guard constantTimeEqual(given, want) else { refuse("407 Proxy Authentication Required"' in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"It serves at most (\d+) connections at once, (\d+) MiB each way per\s+connection",

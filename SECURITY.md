@@ -5507,8 +5507,9 @@ and one TCP connection target: a proxy of that run's own on 127.0.0.1, which the
 `HTTPS_PROXY` with a secret of that run's in its userinfo (Node sends it as Proxy-Authorization; without it the proxy
 answers 407, so nothing else on this Mac can use it). The proxy tunnels only to port 443 of public addresses: it resolves
 names itself, refuses loopback, private, link-local, shared and other special ranges and this Mac's own addresses
-(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in an IPv6 form is checked as
-IPv4), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
+(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in IPv6's mapped or NAT64 form
+is checked as IPv4, and of IPv6 itself only its public range goes, without the other forms that carry an IPv4 address,
+6to4 and Teredo), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
 connection, with deadlines on every read and write, and when the run ends it shuts every connection it still has: each
 socket is held as an object and closed once, so the shutdown never reaches a descriptor number that has since gone to
 something else. Seatbelt itself can't name address

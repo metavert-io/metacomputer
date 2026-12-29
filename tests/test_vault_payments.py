@@ -1305,6 +1305,8 @@ def run(td, procs):
           st.stdout[-600:])
     check("R19 (selftest): the proxy checks an IPv4 address written as IPv6 (mapped, NAT64, compatible) as IPv4, and refuses this "
           "Mac's own addresses in any form", "PASS  proxy addresses: an IPv4 address written as IPv6" in st.stdout, st.stdout[-300:])
+    check("(selftest) of IPv6 the proxy reaches public ranges only: not 6to4, Teredo, site-local, or a translated form that isn't the "
+          "well-known NAT64's", "PASS  proxy addresses: of IPv6, public ranges only" in st.stdout, st.stdout[-300:])
     check("R26 (selftest): the proxy's shutdown never shuts a descriptor it no longer owns: a socket its worker closed while stop() "
           "ran, whose number another socket then took, is left working", "PASS  proxy shutdown: a socket a worker closed while stop() ran" in st.stdout,
           st.stdout[-300:])
