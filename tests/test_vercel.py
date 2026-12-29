@@ -1467,6 +1467,8 @@ def review_peer():
 def sockets(td):
     broker_sockets.who_answers(check, bk, TUNNEL, "--sandbox")
     box, api = Box(os.path.join(td, "sockets")), RelayAPI()
+    broker_sockets.input_ended(check, bk.Broker(api, {"vm": "box", "sandbox": "box", "iid": f"box-{api.created}", "op": OP,
+                                                      "sock": "", "idle_min": 15, "cap_min": 45}))
     a, st = vc.Vercel({"box": box.s}, {}, api=api_on(Stand())), {"instance": f"box-{api.created}", "op": OP}
     remote.CREDS.clear()
     remote.CREDS.update(CREDS)

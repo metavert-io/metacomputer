@@ -33,7 +33,7 @@ import time
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
-from brokersock import ask, peer_uid, private  # noqa: E402
+from brokersock import ask, peer_uid, private, received  # noqa: E402
 
 MAX_REQUEST = 4096
 TICK_S = 60
@@ -179,7 +179,7 @@ class Broker:
         def up():
             try:
                 while True:
-                    d = conn.recv(65536)
+                    d = received(conn, 65536)
                     if not d:
                         break
                     ws.send(d)

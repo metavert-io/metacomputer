@@ -8,6 +8,7 @@ vault runs from a copy of its own, makes the same checks itself. Standard librar
 import hashlib
 import json
 import os
+import select
 import socket
 import stat
 import struct
@@ -16,6 +17,7 @@ import time
 
 _CS_DARWIN_USER_TEMP_DIR = 65537
 SHARED = "/tmp"          # where the brokers of earlier versions listen
+LOOK_S = 5
 
 
 def private(d, make=False):
@@ -83,6 +85,18 @@ def peer_uid(conn):
         return struct.unpack("iII", raw)[1]
     except (OSError, struct.error):
         return None
+
+
+def received(conn, size):
+    """The next bytes of a connection, b"" once the other end has stopped sending: recv(), called only when there's something
+    to take, and looked for again every LOOK_S. macOS now and then doesn't wake a recv() that's waiting on a Unix socket
+    when the other end stops sending, and the connection then stayed open."""
+    try:
+        while not select.select([conn], [], [], LOOK_S)[0]:
+            pass
+    except ValueError:          # closed at this end meanwhile
+        return b""
+    return conn.recv(size)
 
 
 def ask(sock_path, req, timeout=5.0):

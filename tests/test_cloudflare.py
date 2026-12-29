@@ -1429,6 +1429,8 @@ def broker_tests(td):
 def sockets(td):
     broker_sockets.who_answers(check, bk, TUNNEL, "--worker")
     box, do = Box(os.path.join(td, "sockets")), "d" * 64
+    broker_sockets.input_ended(check, bk.Broker(FakeWorker(do), {"vm": "box", "worker": "mc-box", "do": do, "op": OP, "sock": "",
+                                                                 "iid": cf.instance_id("mc-box", do)}))
     hooks.new_key(box.s)
     st = {"instance": cf.instance_id("metacomputer-box", do), "do_id": do, "op": OP,
           "url": f"https://metacomputer-box.{SUB}.workers.dev"}

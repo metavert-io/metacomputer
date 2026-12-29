@@ -4,15 +4,17 @@ earlier version, which listens in the shared /tmp. Each provider with a broker r
 
     who_answers(check, bk, tunnel, word)
     earlier_version(check, remote, bk, hooks, broker_paths, s, st, serve, start)
+    input_ended(check, b)
 
 bk: its broker module; tunnel: its tunnel.py; word: tunnel.py's option for the computer's name there ("--sandbox"); s, st: the
 settings and the record of a computer; serve(cfg): its broker with a stand-in of its service, cfg over the settings that
-start_broker would give it; start(): its start_broker for the computer."""
+start_broker would give it; start(): its start_broker for the computer; b: such a broker, its computer running."""
 import contextlib
 import importlib.util
 import io
 import json
 import os
+import select
 import shutil
 import socket
 import subprocess
@@ -185,3 +187,46 @@ def earlier_version(check, remote, bk, hooks, broker_paths, s, st, serve, start)
             b.stopping.set()
         brokersock.runtime_dir, brokersock.SHARED, hooks.BROKER_FACTORY = kept
         shutil.rmtree(base, ignore_errors=True)
+
+
+class NotWoken:
+    """A connection on which a recv() that's waiting when the other end stops sending is never woken: macOS's isn't, now and
+    then."""
+    def __init__(self, conn):
+        self.conn, self.asked, self.over = conn, threading.Event(), threading.Event()
+
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+    def fileno(self):
+        self.asked.set()
+        return self.conn.fileno()
+
+    def recv(self, n):
+        if not select.select([self.conn], [], [], 0)[0]:
+            self.asked.set()
+            select.select([self.conn], [], [])
+            if not self.conn.recv(1, socket.MSG_PEEK):
+                self.over.wait()
+        return self.conn.recv(n)
+
+
+def input_ended(check, b):
+    print("\na connection whose input has ended")
+    here, there = socket.socketpair()
+    conn = NotWoken(there)
+    t = threading.Thread(target=b.relay, args=(conn,), daemon=True)
+    t.start()
+    try:
+        here.settimeout(10)
+        said = here.recv(4096)
+        asked = conn.asked.wait(10)          # the broker waits for its input from here on
+        here.shutdown(socket.SHUT_WR)
+        t.join(10)
+        check("the broker closes it, also when macOS doesn't wake a recv() that was waiting for more", b'"ok": true' in said
+              and asked and not t.is_alive() and not b.relays, (said, asked, t.is_alive(), b.relays))
+    finally:
+        conn.over.set()
+        t.join(10)
+        here.close()
+        there.close()
