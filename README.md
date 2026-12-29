@@ -971,7 +971,7 @@ It moves your checkout to the latest release, sets metacomputer up for each agen
 OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor, including one you installed since; `--no-claude`, `--no-codex` and the like at
 install keep one out), rebuilds only what changed, restarts
 what runs older code (it asks before restarting a VM) and tells you what's left:
-a `secrets bind` when the gateway changed, or what a VM rebuild would add
+a `secrets bind` when a program your vault pins changed, or what a VM rebuild would add
 (`metacomputer build --replace`, when you're ready; it never rebuilds on its own).
 Before v0.4.1 there's no `update` command: run the install line again, which ends
 the same way. `metacomputer version` shows what's installed and what built each VM,

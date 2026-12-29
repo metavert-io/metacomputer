@@ -6260,6 +6260,17 @@ CLAIMS = [
      lambda m: 'go = restart == "yes" or (t is not None and ask(t,' in raw("lib/update.py")
      and 'mc(vm, "stop", timeout=300, expect=pin)' in raw("lib/update.py") and "--override" not in raw("lib/update.py")
      and raw("bin/metacomputer").count("expect_guard   # a caller that confirmed which VM (metacomputer update) named it") == 2),
+    ("docs/install.md", r"when a program that your secrets vault pins changed, it offers to run `secrets bind` for\s+each computer concerned: the "
+                        r"gateway program for a VM on this Mac, and for a computer\s+elsewhere metacomputer's own program that connects to it",
+     # (what's compared is what a binding pins: --program prints what each provider's tunnel hook, or a Mac host's, hands on)
+     lambda m: re.search(r'if info\.get\("elsewhere"\):\n\s+waits, changed = pending_elsewhere, tunnel_changed\(prev, info\.get\("tunnel"\)\)\n[^\n]+\n'
+                         r'\s+else:\n\s+waits, changed = pending, gateway_changed\n', function_src("lib/update.py", "after_install")) is not None
+     and 'git("diff", "--name-only", commit, "--", ' in function_src("lib/update.py", "tunnel_changed")
+     and 'print(computer.VAULT_TUNNEL if ep["transport"] == "host" else ep["proxy"][0])' in py_top_fn("lib/remote.py", "cmd_tunnel")
+     and "prog = VAULT_TUNNEL" in py_top_fn("lib/hostkit/computer.py", "tunnel")
+     and (lambda hooks: len(hooks) > 1 and all('return ep["proxy"], ' in py_top_fn(p, "tunnel") for p in hooks))(
+         [f"providers/{p}/remote.py" for p in placement.PROVIDERS
+          if os.path.exists(os.path.join(LAB, "providers", p, "remote.py")) and "\ndef tunnel(" in raw(f"providers/{p}/remote.py")])),
     ("docs/commands.md", r"it asks the project's public GitHub repository for its release tags, without credentials or any git settings "
                          r"\(yours, or those of the folder you're in\), and only for a checkout of the project",
      lambda m: '"git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO' in raw("lib/update.py")

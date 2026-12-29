@@ -1125,6 +1125,13 @@ def cli(td):
                      f"printf '%s\\n' \"$@\" > {blog}\n")
         os.chmod(bvault, 0o755)
         env_b = dict(env, MCOMP_VAULT_BIN=bvault)
+        r = b.run("--vm", "sp1", "_runinfo", env=env_b)
+        try:
+            info = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            info = {}
+        check("what an update is told connects to the Sprite: Fly's command, which the vault pins below (lib/update.py)",
+              r.returncode == 0 and info.get("elsewhere") is True and info.get("tunnel") == standin, (r.stderr[-300:], info))
         n0 = standin_state(b.home).get("api_n", 0)
         r = b.run("--vm", "sp1", "secrets", "bind", env=env_b)
         got = open(blog).read().splitlines() if os.path.exists(blog) else []

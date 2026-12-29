@@ -4,9 +4,10 @@ repository with three releases, a checkout of it with a stand-in install.sh and 
 says what's new and changes nothing; `update` moves main forward to the latest release (or a detached checkout to
 it) and runs install.sh; local changes, another branch and going back are refused. The after-install step: the hub
 and the watcher on older code are stopped (and the watcher started), a VM on an earlier gateway is restarted only
-when allowed, a vault is asked to be bound again when the gateway changed, a VM built from other guest files gets a
-rebuild note, and what's installed is recorded. status's update line comes from a daily check, which asks the same
-from any folder (its repositories are on this Mac's loopback)."""
+when allowed, a vault is asked to be bound again when what it pins changed (the gateway, or the program that connects to
+a computer elsewhere), a VM built from other guest files gets a rebuild note, and what's installed is recorded.
+status's update line comes from a daily check, which asks the same from any folder (its repositories are on this Mac's
+loopback)."""
 import concurrent.futures
 import json
 import os
@@ -94,6 +95,9 @@ for i, v in enumerate(["0.1.0", "0.2.0", "0.3.0"]):
         write(os.path.join(origin, "bin", "metacomputer"), STUB_CLI, 0o755)
         write(os.path.join(origin, "install.sh"), STUB_INSTALL, 0o755)
         write(os.path.join(origin, "guests", "ubuntu", "provision", "provision.sh"), "echo guest\n")
+    # What connects to a computer elsewhere (a provider's tunnel): one that every release changes, one that none does.
+    write(os.path.join(origin, "providers", "one", "tunnel.py"), f"# connects, as {v} does\n", 0o755)
+    write(os.path.join(origin, "providers", "two", "tunnel.py"), "# connects\n", 0o755)
     write(os.path.join(origin, "CHANGELOG.md"), changelog(["0.1.0", "0.2.0", "0.3.0"][:i + 1]))
     git("add", "-A", cwd=origin)
     git("commit", "-qm", f"release {v}", cwd=origin)
@@ -467,6 +471,58 @@ write(stamp, json.dumps({"version": "v0.1.0", "tag": "v0.1.0", "commit": tags["0
                          "gateway": {"program": NETGW, "sha": GW_SHA}}))
 out, calls, res = after(co, "no")
 check("another checkout's record says nothing about this one: no 'Updated from' it", "Updated:" not in out, out)
+
+# A computer elsewhere: its vault's binding pins the program that connects to it, and no gateway.
+ONE, TWO = (os.path.join(co, "providers", x, "tunnel.py") for x in ("one", "two"))
+THEIRS = os.path.join(TD, "bin", "connect")
+write(THEIRS, "# a provider's own command\n", 0o755)
+ELSEWHERE = {"far": ONE, "same": TWO, "theirs": THEIRS, "plain": None}
+runinfo("main", vms=sorted(ELSEWHERE), vault_exists=True)
+for name, program in ELSEWHERE.items():
+    runinfo(name, vault_exists=True, elsewhere=True, tunnel=program, build={"guest": "g1", "version": "v0.1.0"})
+CONNECTS = "the program that connects to it"
+
+
+def installed(commit, gateway=GW_SHA, **more):
+    """The record of an install at commit, whose gateway was the one with that digest."""
+    write(stamp, json.dumps(dict({"version": "v0.1.0", "tag": "v0.1.0", "commit": commit, "checkout": co,
+                                  "gateway": {"program": NETGW, "sha": gateway}}, **more)))
+
+
+def to_bind(res):
+    """{computer: what it says} for each one whose vault is to be bound again."""
+    return {t.split(":", 1)[0]: t for t in res.get("todo", []) if "secrets bind" in t}
+
+
+installed(tags["0.1.0"])
+out, calls, res = after(co, "no")
+told = to_bind(res)
+check("the program that connects to a computer elsewhere changed with an update: its vault is to be bound again, by a "
+      "command with its name", list(told) == ["far"] and "`metacomputer --vm far secrets bind`" in told["far"]
+      and f"the vault pins {CONNECTS}, which changed" in told["far"], res)
+check("…and nothing is said of one whose program is the same, isn't this checkout's, or that's reached with none",
+      not {"same", "theirs", "plain"} & (set(told) | set(res.get("bind_pending", ["same"]))), res)
+installed(tags["0.1.0"], gateway="old")
+out, calls, res = after(co, "no")
+told = to_bind(res)
+check("the gateway changed too: that's said of the VM on this Mac, and of no computer elsewhere", sorted(told) == ["far", "main"]
+      and "the vault pins the gateway program, which changed" in told["main"] and CONNECTS in told["far"], res)
+out, calls, res = after(co, "no")
+check("…both stay on the next run, each in its own words", sorted(to_bind(res)) == ["far", "main"]
+      and CONNECTS in to_bind(res)["far"] and "the gateway program" in to_bind(res)["main"], res)
+calls, out = answered(b"\n")
+check("…and at a terminal, answered yes, each is bound by its name and no longer waits", "secrets bind" in calls
+      and "--vm far secrets bind" in calls and f"far: the secrets vault pins {CONNECTS}, which changed. Run" in out
+      and "far: secrets bind done" in out and to_bind(after(co, "no")[2]) == {}, (calls, out))
+installed(tags["0.3.0"], bind_pending={"main": time.time(), "same": time.time(), "plain": time.time()})
+out, calls, res = after(co, "no")
+check("what an earlier version left to do for a computer elsewhere because the gateway changed isn't repeated",
+      list(to_bind(res)) == ["main"] and res.get("bind_pending") == ["main"], res)
+for commit, what in (("0" * 40, "a commit this checkout doesn't have"), (None, "no commit"), ("--output=x", "something else")):
+    installed(commit)
+    out, calls, res = after(co, "no")
+    check(f"a record of {what} doesn't say what the last install had: nothing is claimed of the program, and the rest goes on",
+          to_bind(res) == {} and json.load(open(stamp))["commit"] == tags["0.3.0"], (res, out))
 out, calls, res = (lambda: (None, None, None))()
 runinfo("main", state="running", vms=[], vault_exists=False, netgw_bin=NETGW,
         gateway={"pid": 1, "started": long_ago, "command": "/old/cua-netgw -config /x/gw.json"}, gateway_started={})
