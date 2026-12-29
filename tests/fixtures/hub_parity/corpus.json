@@ -8262,10 +8262,6 @@
          "/tmp/parity-runs/parity"
         ],
         "t": "<time>"
-       },
-       {
-        "dirs": null,
-        "t": "<time>"
        }
       ],
       "record_ok": true,

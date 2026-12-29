@@ -5717,6 +5717,10 @@ CLAIMS = [
     ("SECURITY.md", r"\*\*The value is typed as real foreground keystrokes through Cua Driver\*\*",
      lambda m: 'target = {"pid": pid, "window_id": window_id, "delivery_mode": "foreground"}' in human_script()
      and '"name": "type_text"' in human_script()),
+    ("SECURITY.md", r"It gives up after (\d+) seconds too, whichever step it has come to: no typing begins after that",
+     lambda m: f"\nDEADLINE = {m[1]} " in human_script() and "class OutOfTime(BaseException):" in human_script()
+     and "    raise OutOfTime\n" in human_script() and "signal.setitimer(signal.ITIMER_REAL, DEADLINE, 5)" in human_script()
+     and human_script().count("OutOfTime") == 3 and "except BaseException" not in human_script() and "except:" not in human_script()),
     ("SECURITY.md", r"a VM whose driver policy accepts only bounded sessions refuses human-mode fills",
      lambda m: 'if any(line.strip() == "bounded" for line in f):' in human_script()),
     ("SECURITY.md", r"not in a frame, whose site the bar doesn't\s+show",
@@ -5845,9 +5849,15 @@ CLAIMS = [
                                                       "        // Approving it fills it: only for the VM whose handoff the wrapper checked (asked before any dialog shows).\n        if let no = vmMismatch(cr, req) { return no }"))
      and 'let named = req["vm"] as? String\n        if named == cr.vm { return nil }' in raw(CODES)
      and '      [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"\n      secrets_run_acting "$kind" "$inflight" "$sub" "$@"' in raw("bin/metacomputer")),
-    ("SECURITY.md", r"every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
-     lambda m: 0 < raw(FILL).find('dt.on_event = fail_all') < raw(FILL).find('dt.send("Page.stopLoading")')
-     < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"If watching breaks \(a protocol error, the frame tree unreadable, the fill's (\d+)\s+seconds\s+over\), every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and 0 < raw(FILL).find("except (Failed, OutOfTime, OSError") < raw(FILL).find('dt.on_event = fail_all')
+     < raw(FILL).find('dt.send("Page.stopLoading")') < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"It gives up after (\d+) seconds, whichever step it has come to, and sends the value\s+nowhere after that",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and "class OutOfTime(BaseException):" in raw(FILL) and "    raise OutOfTime\n" in raw(FILL)
+     and 'signal.setitimer(signal.ITIMER_REAL, opts["deadline"], CLOSING)' in raw(FILL)
+     and raw(FILL).count("OutOfTime") == 4 and "except BaseException" not in raw(FILL) and "except:" not in raw(FILL)),
     ("SECURITY.md", r"each request must arrive whole within (\d+)\s+seconds of its connection, however slowly the bytes come, "
                     r"and expiries are serviced while it's read, every ([\d.]+)\s+seconds whether or not bytes arrive meanwhile",
      lambda m: int(m[1]) == int(swift_num(SERVER, r"let clientMessageSeconds: TimeInterval = (\d+)"))
@@ -7128,7 +7138,7 @@ CLAIMS = [
     ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
                     r"is back",
      lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
-     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            _ = restoreOld()'
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" && (!otherTarget || deletedThere) {\n            let left = putBack()'
      in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
@@ -7380,9 +7390,9 @@ CLAIMS = [
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",
      lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
-    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token`,\s+`rule add` or `mint` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
-                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add", "mint"))
      and "var res = try request(paths, req, timeout: 200, cancellable: true)\n" in raw("vault/Approvals.swift")
      and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
     ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
@@ -7412,11 +7422,15 @@ CLAIMS = [
      lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
     ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
                     r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
-                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture and its rollback say and "
-                    r"record that too\)",
+                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture, its rollback and a "
+                    r"mint say and record that too\)",
      lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()
      and "let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()\n            for c in codes { secrets[c]?.totp_for = nil }\n"
-     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2),
+     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2
+     and raw("vault/Mint.swift").count('rec["totp_unlinked"] = codes') == 1),
+    ("SECURITY.md", r"on `delete`, and when another account takes the name \(`set --replace`, a capture or its rollback, or a mint\)",
+     lambda m: [raw(f"vault/{x}.swift").count('rec["totp_unlinked"] = ') for x in ("Commands", "Capture", "Mint")] == [2, 2, 1]
+     and all("untiedWords(" in raw(f"vault/{x}.swift") for x in ("Capture", "Mint"))),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),
@@ -10508,6 +10522,7 @@ def capture_claims():
     import secretmask
     sm, hub, cap, rec = raw("lib/secretmask.py"), hub_src(), raw("vault/Capture.swift"), raw("lib/recording.py")
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
+    capcli = raw("lib/capture.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/hubguards/site_secrets.py`, run in `on_upstream`\), right after the card masks and before anything else sees it",
          lambda m: masks_first() and "sec_n, sec_new, shots = hub.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
@@ -10627,7 +10642,7 @@ def capture_claims():
         ("SECURITY.md", r"The fingerprint is an HMAC under a key derived from the vault's data\s+key \((\d+) hex digits\), of the name and the value, and only a stored value has one",
          lambda m: f'String(hmacSHA256Hex(key: k, data: Array("mcomp-capture|2|".utf8) + Array(name.utf8) + [0] + value).prefix({m[1]}))' in cap
          and 'hkdf32(key.bytes, salt: Array("mcomp-vault".utf8), info: "mcomp-vault|capture-fingerprint|1")' in cap
-         and 'let cid = newCaptureID()' in cap and 'if !stored.isEmpty || !reached.isEmpty { out["fingerprint"] = fp }' in cap),
+         and 'let cid = newCaptureID()' in cap and 'if kept { out["fingerprint"] = fp }' in cap),
         ("SECURITY.md", r"refuses without a terminal or under an agent session \(the vault's `requireTTY`, as `set` uses\)",
          lambda m: 'try requireTTY("rule add capture")' in cap and 'try requireTTY("dest add")' in cap
          and 'try requireTTY("capture-policy")' in cap and 'try requireTTY("capture rollback")' in cap),
@@ -10655,7 +10670,19 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch {\n            if unchanged { _ = saveCaptured(paths, key, name, old) }")
+         < cap.index("return refuse(\"the vault's record of captures couldn't be written, so nothing was sent\")") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"That record names every\s+destination that is about to get the value as one that may have it, and what each came to is written down before the next\s+"
+                        r"one gets anything, in a rollback too: a vault stopped halfway leaves none unnamed",
+         lambda m: cap.index("entry.given = sent + targets.filter { !sent.contains($0) }") < cap.index("if unchanged { c[name] = entry; q.captured = c }")
+         and "if i + 1 < targets.count { _ = saveCaptured(paths, key, name, entry) }" in cap
+         and cap.index("e.given = holders.filter { sent.contains($0) || targets.contains($0) }") < cap.index("guard targets.isEmpty || saveCaptured(paths, key, name, e) else {")
+         < cap.index("for t in targets where receivedSignal == 0 {") < cap.index("if t != targets.last { _ = saveCaptured(paths, key, name, e) }")),
+        ("SECURITY.md", r"One capture or rollback of a name runs at a time: a rollback waits for a capture of it\s+in progress and goes by what that one left, and a "
+                        r"capture is refused while either runs",
+         lambda m: cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n        do { p = try load() } catch {")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        let old = p.captured?[name]\n")
+         and cap.index('let lock = try ownerMintLock(paths, name, "capture")') < cap.index("    let p = try loadPayload(paths, key)\n    guard var e = p.captured?[name]")),
         ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
          lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
          < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
@@ -10681,6 +10708,18 @@ def capture_claims():
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
         ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
+        ("SECURITY.md", r"A destination that a rotation didn't reach stays listed as one that may still\s+have an earlier value \(`earlier_in`\), and a rollback "
+                        r"sends to it too",
+         lambda m: "entry.earlier = replacing ? old?.holders : old?.earlier" in cap and "entry.earlier?.removeAll { $0 == t }" in cap and 'd["earlier_in"] = before' in cap
+         and "[given, rolled, earlier].reduce(into: dests)" in cap and "holders = e.holders.filter { !removed.contains($0) }" in cap),
+        ("SECURITY.md", r"One whose program was given the value\s+and then failed, was stopped \(its 60 seconds, the vault locking, too much output\) or was killed may have it all the\s+same: "
+                        r"the answer, the audit log and `secrets capture --rules` name it \(`may_hold` with `--json`\)\. The vault then keeps\s+the new value, with the one a "
+                        r"rotation replaced, so a rollback can put that one back; only a new name whose first\s+destination said it failed keeps no record",
+         lambda m: "let ok = got.ok, may = !ok && (got.may || sent.contains(t))" in cap and 'if may { one["may_hold"] = true }' in cap
+         and cap.count('if let m = r["may_hold"] { one["may_hold"] = m }') == 1 and 'd["may_hold"] = g' in cap
+         and "let kept = !stored.isEmpty || !reached.isEmpty || unsure || (old != nil && !may.isEmpty)" in cap
+         and "saveCaptured(paths, key, name, kept ? entry : old)" in cap
+         and "previous: replacing ? (rotate ? old?.lastKnown : nil) : old?.previous," in cap),
         ("SECURITY.md", r"A key read from no one window \(a script's result, the clipboard, a batch\) puts\s+every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
         ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
@@ -10728,6 +10767,10 @@ def capture_claims():
          lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
          and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
          and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
+        ("SECURITY.md", r"When the hub can't learn its folder \(it was\s+started past the hub, say\), it can be anywhere in `~/metacomputer-runs`: nothing from there is copied except at your own\s+terminal, in later tasks too, until you delete that record",
+         lambda m: 'dirs + (["~/metacomputer-runs"] if unknown else [])' in gate and gate.count("quarantine_places(home, env)") == 2
+         and 'elif not placed and (known or sc.get("was_recording") is True):\n                self.capture.quarantine([None])' in hub
+         and "  user_tty && return 0\n  local ex e; ex=\"$(capture_gate excludes" in cli and 'if [ "$owner" = 0 ] && ! capture_gate in-quarantine' in cli),
         ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
@@ -10768,8 +10811,19 @@ def capture_claims():
          lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60
          and hub.index("why = self.capture_owner_problem(client)") < hub.index('if action == "end":')),
         ("skills/metacomputer/SECRETS.md", r"--for (\d+)m` at most", lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
-        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards",
-         lambda m: "cleared = self.clear_clipboard(window, pid)" in hub),
+        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards \(when the answer says it couldn't be, put something else on it with `clipboard_write`\)",
+         lambda m: 'text = self.read_clipboard(window)\n        said["clipboard_cleared"] = self.clear_clipboard(window, pid)\n' in hub
+         and 'if act in ("clipboard", "selection") and res.get("clipboard_cleared") is False else "")' in capcli),
+        ("SECURITY.md", r"`capture-sites\.json` \(the capture rules' sites, for\s+the hub's stronger masking there: sites only; when it can't be written, what made the rule and the unlock terminal\s+say so, and locking and unlocking the vault writes it again\)",
+         lambda m: "try writeFileAtomic(paths.dir + \"/capture-sites.json\"" in cap
+         and cap.count("if let untold { eprint(clean(untold, max: 1200)) }") == 1
+         and "if let untold = res[\"sites_untold\"] as? String { eprint(clean(untold, max: 1200)) }" in cap
+         and raw("vault/Server.swift").count("tellHubSites(paths, load)") == 3
+         and raw("vault/Server.swift").count('if let untold { say("  " + untold) }') == 2),
+        ("SECURITY.md", r"A clipboard that couldn't be overwritten may still hold what was copied: the answer says so, whether the\s+capture was stored or refused \(`clipboard_cleared` with `--json`\)",
+         lambda m: 'answer({"ok": False, "status": status, "reason": why, **said, **extra})' in hub
+         and 'out.update({"source": action, "window_id": window, **said})' in hub
+         and "{res.get('reason') or res.get('status') or 'no answer'}{left}" in capcli and '            + left + ".")' in capcli),
         ("skills/metacomputer/SECRETS.md", r"only inside a `--begin` shield on that window \(which cleared the clipboard as it started\)",
          lambda m: 'if action == "clipboard" and not (b and b.get("clipboard_cleared")):' in hub),
         ("SECURITY.md", r"`zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,\s+`metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`",
@@ -11198,6 +11252,14 @@ def mint_claims():
         ends = [x for x in (j, k) if x > 0]
         return mt[i:min(ends) if ends else len(mt)]
     vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
+
+    def mint_stops_until_asked():
+        """The last look at whether the program that asked is there comes before the record is reserved and the vendor asked, and no
+        step after it ends because that program went."""
+        body = fn("func opMint(")
+        last = body.index('if requesterGone() { return refuse("stopped") }\n        requesterProbe = nil\n        requesterFD = -1\n')
+        return last < body.index("guard ctx.save(name, &entry, expect: old?.rev, when: {") < body.index('runMintAdapter(kind, k, op: "create"') \
+            and "requesterGone()" not in body[last + 20:]
     return [
         ("SECURITY.md", r"It runs in isolated mode \(no `PYTHON\*` variable, no user or site packages\), from `/`,\s+with the vault's fixed environment",
          lambda m: 'runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
@@ -11248,17 +11310,42 @@ def mint_claims():
         ("SECURITY.md", r"a mint rule's removal\s+is refused at the socket and done at your terminal with the passphrase",
          lambda m: '($0.use == "capture" || $0.use == "mint")' in srv and 'try requireTTY("rule remove (a capture or mint rule)")' in raw("vault/Approvals.swift")),
         ("SECURITY.md", r"a rotation deletes the\s+old key only once every destination that held it has the new one",
-         lambda m: fn("func mintFinish").index("let results = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
+         lambda m: fn("func mintFinish").index("(results, unsure, codes) = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
+        ("SECURITY.md", r"The same command gives up a rotation that a destination\s+hasn't taken: once you've said yes, the new key is deleted at the vendor and "
+                        r"the earlier one is the name's again\. The\s+vault keeps no copy of that key, so every destination that has the new one, or may, is "
+                        r"named, and the record no longer\s+says that it has the earlier one",
+         lambda m: 'if unknowns.isEmpty, e.stateKnown == "delivering", e.old_key_id != nil, let old = e.earlier {' in fn("func cmdMintResolve(")
+         and fn("func mintGiveUp(").index("may have the new one") < fn("func mintGiveUp(").index('Type yes: ") == "yes" else {')
+         < fn("func mintGiveUp(").index("mintUndo(ctx, name, &e, old: back)")
+         and "back.dests = old.dests.filter { !has.contains($0) && !may.contains($0) }" in fn("func mintGiveUp(")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
-         lambda m: "} else if !reachedAny && !hadAny && !retry, let kid = entry.key_id {" in mt),
+         lambda m: re.search(r"\} else if !retry && unsent == nil && !reachedAny && !unsure && \(may\.isEmpty \|\| entry\.old_key_id == nil\) \{"
+                             r"[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),
+        ("SECURITY.md", r"The record stops being one to deliver before the vendor is asked, so nothing that goes wrong from there on \(a stop, a full "
+                        r"disk, no answer from the vendor\) leaves a deleted key for a retry to send",
+         lambda m: fn("func mintUndo(").index("guard ctx.save(name, &aside, expect: e.rev) else {") < fn("func mintUndo(").index("mintDeleteKey(")
+         < fn("func mintUndo(").index("if gone == .no, ctx.save(name, &e, expect: aside.rev)")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.value = nil" in fn("func mintSetAside(")
+         and mt.count("mintUndo(ctx, name, &entry, old: old)") == 2),
+        ("SECURITY.md", r"A destination may have the key when its program was given it and was then stopped \(its 60 seconds, the vault locking, too "
+                        r"much output\) or killed; on a rotation also when the program said it failed",
+         lambda m: "func stopped(_ why: String) -> Handed { Handed(why: why, may: got, unsure: got) }" in cap and "let got = r.written > 0" in cap
+         and all(f"if r.{x} {{ return stopped(" in cap for x in ("cancelled", "timedOut", "interrupted", "tooLarge"))
+         and "return r.status >= 128 ? stopped(" in cap and "(may.isEmpty || entry.old_key_id == nil)" in fn("func mintFinish")),
+        ("SECURITY.md", r"Before anything is sent, the record names every destination that is about to get the key as one that may have it, and what "
+                        r"each came to is written down before the next one gets anything",
+         lambda m: fn("func opMint(").index("entry.given = plan.targets") < fn("func opMint(").index("guard ctx.save(name, &entry, expect: reservedRev) else {")
+         and fn("func mintFinish").index("now.given = missing") < fn("func mintFinish").index("mintDeliver(")
+         and "now.given = e.targets.filter { may.contains($0) || next.contains($0) }" in fn("func mintDeliver")),
         ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\), with their own 180 seconds from the\s+vendor's answer",
          lambda m: "if !full && i == 0 { break }" in fn("func mintDeliver") and "let captureDeliveryBudget: TimeInterval = 180" in cap
          and fn("func opMint(").index("let made = runMintAdapter(") < fn("func opMint(").index("let deadline = Moment().addingTimeInterval(captureDeliveryBudget)")),
-        ("SECURITY.md", r"`mint revoke` names every destination still holding a deleted key",
+        ("SECURITY.md", r"`mint revoke` names every destination still\s+holding a deleted key, or that may",
          lambda m: 'var holders = e.stateKnown == "revoked" ? e.dests + (e.reached ?? [:]).keys.sorted() : []' in revoke
-         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke),
+         and "holders += heldOld.filter {" in revoke and "if !holders.isEmpty {" in revoke
+         and revoke.index("let may = e.mayHold") < revoke.index("ctx.save(") and "if !maybe.isEmpty {" in revoke),
         ("SECURITY.md", r"whatever else it\s+sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
          lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
         ("SECURITY.md", r"replaces only the key this vault minted under that\s+name: the same kind, target, id name and destinations \(a narrower `--to` or another `--id-as` is refused\), never a\s+name another key or a capture holds",
@@ -11270,7 +11357,8 @@ def mint_claims():
          < fn("func opMintRetry").index("return mintRetryCore(")),
         ("SECURITY.md", r"a create that got no usable answer is kept as unknown until you resolve it, whatever else is done with its name before "
                         r"that \(your own revoke included\)",
-         lambda m: 'e2.state = "unknown"' in mt and "o.unknowns = (o.unknowns ?? []) + [u]" in mt
+         lambda m: "mintSetAside(entry, old: old, MintUnknown(" in fn("func opMint(")
+         and 'x.state = "unknown"' in fn("func mintSetAside(") and "x.unknowns = (x.unknowns ?? []) + [u]" in fn("func mintSetAside(")
          and 'return .refuse("a mint of \\(r.name) got no usable answer' in mt
          # (a revoke lists it before the state that said so goes; nothing but resolve clears the list)
          and revoke.index("e.unknowns = possible.isEmpty ? nil : possible") < revoke.index("ctx.save(")
@@ -11336,6 +11424,15 @@ def mint_claims():
          lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
          < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
          < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+        ("SECURITY.md", r"A mint is stopped only until its vendor is asked\. There may be a key from then on,\s+so it goes on to its end, whoever waits "
+                        r"for it\.", lambda m: mint_stops_until_asked()),
+        ("SECURITY.md", r"A command that's stopped takes its\s+question with it: until the vendor is asked, that makes no key",
+         lambda m: mint_stops_until_asked() and "request(paths, req, timeout: 900, cancellable: true)" in fn("func cmdMint(")),
+        ("docs/mint.md", r"the command waits up to (\d+) seconds for what became of it",
+         lambda m: f"let withdrawAckSeconds: TimeInterval = {m[1]}\n" in raw("vault/Commands.swift")),
+        ("skills/metacomputer/SECRETS.md", r"a mint whose vendor was asked goes on to its end\. Run `metacomputer secrets settle`",
+         lambda m: mint_stops_until_asked() and "return Exit.unconfirmed" in fn("func cmdMint(")
+         and "static let unconfirmed: Int32 = 5 " in raw("vault/Util.swift")),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

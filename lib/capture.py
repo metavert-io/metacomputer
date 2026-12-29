@@ -134,10 +134,13 @@ def words(res, req):
     """The answer as a line for a person (or an agent): never a value (there is none in it). A refusal or an error
     says why, whatever was asked."""
     act = req.get("action")
+    # (a capture that read the clipboard, stored or refused, and couldn't overwrite it: the hub's capture_clipboard)
+    left = (". The VM's clipboard couldn't be cleared, so it may still hold what was copied: put something else on it"
+            if act in ("clipboard", "selection") and res.get("clipboard_cleared") is False else "")
     if not res.get("ok"):
         what = {"status": "no status", "end": "the shield wasn't ended", "begin": "no shield", "held": "not listed",
                 "release": "nothing released"}.get(act, "not captured")
-        return f"{what}: {res.get('reason') or res.get('status') or 'no answer'}"
+        return f"{what}: {res.get('reason') or res.get('status') or 'no answer'}{left}"
     if act == "held":
         hs = res.get("handles") or []
         lines = [f"{len(hs)} hold(s) on {res.get('vm') or 'this computer'}:"]
@@ -208,7 +211,7 @@ def words(res, req):
             + (f", under {how}" if how else "")
             + ((" (a rotation: the previous value is kept for capture rollback)" if res.get("previous_kept") else
                 " (a rotation; it wasn't captured before, so nothing was kept for capture rollback)") if res.get("rotated") else "")
-            + ".")
+            + left + ".")
 
 
 def log_capture(req, res):
@@ -216,8 +219,8 @@ def log_capture(req, res):
     went, the rule), never the value (there is none here). Never fails the command."""
     try:
         import actionlog  # noqa: E402
-        dests = ",".join(str(d.get("name")) + ("" if d.get("ok") else ":failed") for d in res.get("dests") or []
-                         if isinstance(d, dict))
+        dests = ",".join(str(d.get("name")) + ("" if d.get("ok") else ":may_hold" if d.get("may_hold") else ":failed")
+                         for d in res.get("dests") or [] if isinstance(d, dict))
         actionlog.record_event("secrets_capture", {
             "ok": bool(res.get("ok")), "status": str(res.get("status") or ""), "name": str(res.get("name") or req.get("name") or ""),
             "fingerprint": str(res.get("fingerprint") or ""), "looks_like": str(res.get("kind") or ""), "site": str(res.get("site") or ""),

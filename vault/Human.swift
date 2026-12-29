@@ -61,6 +61,7 @@ MAX_NODES = 6000
 LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
 DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
+DEADLINE = 40                    # seconds for all of it
 
 
 MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
@@ -91,6 +92,11 @@ class Refused(Exception):
 
 class Failed(Exception):
     """It couldn't be done."""
+
+
+class OutOfTime(BaseException):
+    """The time is up. Not an Exception, so that no question the browser leaves unanswered takes it for a failure of its
+    own and goes on to type: only main ends with it."""
 
 
 def parse_origin(url):
@@ -789,7 +795,10 @@ class Driver:
             self.p.stdin.close()
             self.p.wait(5)
         except Exception:
-            self.p.kill()
+            pass
+        finally:
+            if self.p.poll() is None:
+                self.p.kill()
 
 
 def run(req, tree=None, env=None, info=None, driver=None):
@@ -854,29 +863,33 @@ def run(req, tree=None, env=None, info=None, driver=None):
 
 
 def out_of_time(signum, frame):
-    raise Failed("ran out of time")
+    raise OutOfTime
 
 
 def main():
     value = None
     req = None
     try:
-        signal.signal(signal.SIGALRM, out_of_time)
-        signal.alarm(40)
-        req = json.loads(sys.stdin.buffer.read(1 << 16).decode("utf-8"))
-        if not isinstance(req, dict):
-            raise ValueError
-        value = req.get("value")
-        out = run(req)
-    except Refused as e:
-        out = {"ok": False, "denied": True, "reason": str(e)}
-    except Failed as e:
-        out = {"ok": False, "denied": False, "reason": str(e)}
-    except (ValueError, UnicodeDecodeError):
-        out = {"ok": False, "denied": False, "reason": "bad request"}
-    except Exception as e:  # noqa: BLE001 - never a traceback (it could hold the value)
-        out = {"ok": False, "denied": False, "reason": "guest error: " + type(e).__name__}
-    signal.alarm(0)
+        try:
+            signal.signal(signal.SIGALRM, out_of_time)
+            signal.setitimer(signal.ITIMER_REAL, DEADLINE, 5)       # (again while the driver is still being closed)
+            req = json.loads(sys.stdin.buffer.read(1 << 16).decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError
+            value = req.get("value")
+            out = run(req)
+        except Refused as e:
+            out = {"ok": False, "denied": True, "reason": str(e)}
+        except Failed as e:
+            out = {"ok": False, "denied": False, "reason": str(e)}
+        except (ValueError, UnicodeDecodeError):
+            out = {"ok": False, "denied": False, "reason": "bad request"}
+        except Exception as e:  # noqa: BLE001 - never a traceback (it could hold the value)
+            out = {"ok": False, "denied": False, "reason": "guest error: " + type(e).__name__}
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except OutOfTime:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        out = {"ok": False, "denied": False, "reason": "ran out of time"}
     # (A card's short part, like a month or a security code, can be in a site's address by chance: the vault cuts the answer
     # to fixed forms anyway, so those aren't withheld here.)
     short_card = isinstance(req, dict) and req.get("field") == "card" and isinstance(value, str) and len(value) < 6

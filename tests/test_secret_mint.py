@@ -709,6 +709,8 @@ op, name = sys.argv[1], sys.argv[2].replace("/", "__")
 if op == "check":
     sys.exit(0 if os.path.exists(os.path.join(d, name)) else 1)
 open(os.path.join(d, name), "w").write(sys.stdin.read())
+if os.path.exists({TD + "/fill-disk"!r}):      # (no record can be written from here on)
+    open({TD + "/record-fail"!r}, "w").close()
 """)
     flaky_flag = os.path.join(TD, "flaky-fails")
     flaky = standin(os.path.join(d, "flaky"), f"""import os, sys
@@ -1169,7 +1171,8 @@ def owner_tty(v, argv, more=()):
 
 # A vendor's stand-in of its own for the checks below, as one adapter: a create waits while `cut-hold` is there (once
 # `cut-started` says it runs) and answers what `cut-answer.json` says, if it's there; a key is deleted only with the
-# credential and for the target it was made with, and not while `cut-fail` names it. `cut-runs` lists what ran. Its second
+# credential and for the target it was made with, and not while `cut-fail` names it; the answer is lost while `cut-dark` is
+# there, and no record can be written from then on (record-fail) while `cut-full` is. `cut-runs` lists what ran. Its second
 # kind, cut-tpl, is the same with templates.
 CUT = """import hashlib, json, os, sys, time
 ADAPTER = 1
@@ -1214,7 +1217,9 @@ else:
         ans = {"outcome": "failed", "error": "forbidden"}
     else:
         add("cut-gone", kid)
-        ans = {"outcome": "deleted"}
+        ans = {"outcome": "unknown", "error": "no_answer"} if os.path.exists(at("cut-dark")) else {"outcome": "deleted"}
+    if os.path.exists(at("cut-full")):
+        open(at("record-fail"), "w").close()
 print(json.dumps(ans))
 """
 
@@ -1448,9 +1453,10 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
 
     def _f13():
         # F16: every destination took it, but the record couldn't be written: a failure, retryable.
-        open(os.path.join(TD, "record-fail"), "w").close()
+        open(os.path.join(TD, "fill-disk"), "w").close()
         r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/F16")
-        os.remove(os.path.join(TD, "record-fail"))
+        for f in ("fill-disk", "record-fail"):
+            os.remove(os.path.join(TD, f))
         check("F16: delivered, but the vault's record couldn't be written: not success (exit 4, no secret_minted), mint retry named",
               r.returncode == 4 and j.get("ok") is False and "mint retry" in j.get("reason", ""), j)
 
@@ -1914,6 +1920,36 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
             check(f"...{what}", r.returncode == 4 and "mint resolve " + name in j.get("reason", "") and "Not a target" not in r.stdout
                   and not os.path.exists(store_file(store, name)) and e.get("state") == "unknown" and len(e.get("unknowns", [])) == 1
                   and "key_id" not in e["unknowns"][0] and rc == 0, (j, e, out[-200:]))
+        name = "cut/" + "L" * 60
+        json.dump({"outcome": "created", "key_id": "79", "target": "Not a target!", "value": "cutvalue" + rand(20)}, open(cut("answer.json"), "w"))
+        r, j = v.mint("cut-key", "--for", "spy", "--as", name)
+        os.remove(cut("answer.json"))
+        resolve(name)
+        why = j.get("reason", "")
+        check("a long answer comes whole: the command it names, and what comes after it", len(why) > 300 and f"`metacomputer secrets mint resolve {name}`" in why
+              and why.endswith("the key's id is 79)"), why)
+        # A line break at the end is no part of an id or a name.
+        json.dump({"outcome": "created", "key_id": "7900000001\n", "value": "cutvalue" + rand(20)}, open(cut("answer.json"), "w"))
+        r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/LINE")
+        os.remove(cut("answer.json"))
+        e = entry_of(v, "cut/LINE")
+        rc, out = resolve("cut/LINE")
+        check("an answer whose id ends in a line break: kept as unknown, with no id, and delivered nowhere", r.returncode == 4 and rc == 0
+              and e.get("state") == "unknown" and "key_id" not in (e.get("unknowns") or [{"key_id": 0}])[0]
+              and not os.path.exists(store_file(store, "cut/LINE")), (j, e))
+        for kid, end, what in (("7900000002", "\n", "a line break"), ("7900000003", "\r\n", "one with a carriage return")):
+            vendor_made(kid, "spy", tokens["now"])
+            json.dump({"outcome": "created", "key_id": kid, "value": "cutvalue" + rand(20) + end}, open(cut("answer.json"), "w"))
+            r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/VALUE")
+            os.remove(cut("answer.json"))
+            check(f"a new key whose value ends in {what}: not one the vault keeps, so it's deleted at the vendor again and delivered nowhere",
+                  r.returncode == 4 and "wasn't one the vault keeps" in j.get("reason", "") and "deleted at the vendor again" in j.get("reason", "")
+                  and kid in cut_lines("gone") and not entry_of(v, "cut/VALUE") and not os.path.exists(store_file(store, "cut/VALUE")), j)
+        n = len(cut_lines("made"))
+        got = [raw_request(dict({"op": "mint", "kind": "cut-key", "target": "spy", "name": "cut/LINE2", "dests": []}, **x)).get("reason", "")
+               for x in ({"name": "cut/LINE2\n"}, {"id_name": "cut/LINE3\n"}, {"dests": ["somewhere\n"]}, {"kind": "cut-key\n"})]
+        check("...and a request whose name, destination or kind ends in one is no request: nothing is made", len(cut_lines("made")) == n
+              and all(x.startswith("bad request: ") for x in got), got)
 
     def _late_setup():
         # The kind set up again, or removed, after a mint was checked and before its record is reserved: nothing is made with
@@ -2100,6 +2136,526 @@ open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.std
         owner_tty(v, ["mint-revoke", "cut/UNREAD"])
         resolve("cut/UNREAD")
 
+    def odd(*do):
+        """What the destination `odd` does with the next value it gets: stores it (not with `drop`), then `full` (no record can be
+        written from then on), `wait` (until the test takes odd-hold away), `flood` (its output passes what the vault reads, so it's
+        stopped there), or a number, its exit code."""
+        open(os.path.join(TD, "odd-do"), "w").write(" ".join(do))
+
+    def odd_has(name):
+        f = os.path.join(deploy, "odd__" + name.replace("/", "__"))
+        return open(f).read() if os.path.exists(f) else None
+
+    def key_of(value):
+        """The id of the stand-in's key with this value (its last digits)."""
+        return (value or "").rsplit("x", 1)[-1]
+
+    def room():
+        """The disk has room again."""
+        for f in (cut("full"), os.path.join(TD, "record-fail")):
+            if os.path.exists(f):
+                os.remove(f)
+
+    def cut_mint(name, *more):
+        r, j = v.mint("cut-key", "--for", "spy", "--as", name, *more)
+        return r.returncode, j
+
+    def retry(name):
+        r = v.run("mint-retry", name, "--json")
+        return r.returncode, json.loads(r.stdout or "{}")
+
+    def _odd():
+        prog = standin(os.path.join(TD, "dests", "odd"), f"""import os, sys, time
+at = lambda name: os.path.join({TD!r}, name)
+op, path = sys.argv[1], os.path.join({deploy!r}, "odd__" + sys.argv[2].replace("/", "__"))
+if op == "check":
+    sys.exit(0 if os.path.exists(path) else 1)
+value, do = sys.stdin.read(), []
+if os.path.exists(at("odd-do")):
+    do = open(at("odd-do")).read().split()
+    os.remove(at("odd-do"))
+if "drop" not in do:
+    open(path, "w").write(value)
+if "full" in do:
+    open(at("record-fail"), "w").close()
+if "wait" in do:
+    open(at("odd-hold"), "w").close()
+    while os.path.exists(at("odd-hold")):
+        time.sleep(0.02)
+if "flood" in do:
+    sys.stdout.write("x" * 200000)
+    sys.stdout.flush()
+    time.sleep(60)
+sys.exit(next((int(x) for x in do if x.isdigit()), 0))
+""")
+        rcs = [owner_tty(v, ["dest", "add", "odd", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg",
+                             "{name}", "--stdin", "value"])[0],
+               owner_tty(v, ["dest", "add", "oddvault", "--vault", "--kind", "api", "--api-host", "api.example.com"])[0]]
+        for names, to in (("odd/*", ("odd", "keys")), ("keys/*", ("keys", "odd")), ("oddf/*", ("odd", "flaky")), ("landed/*", ("oddvault", "odd"))):
+            rcs.append(owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", names, "--to", to[0], "--to",
+                                     to[1], "--rotate", "--lifetime", "7d", "--passphrase"])[0])
+        check("(a destination that does what it's told, first and second, under rotation rules)", rcs == [0] * 6, rcs)
+
+    def _undone():
+        # A new key that's deleted again because no destination has it: nothing delivers it later, whatever stops the undoing.
+        rc, j = cut_mint("odd/BACK")
+        first, had = j.get("key_id"), odd_has("odd/BACK")
+        for f in (cut("started"),):
+            if os.path.exists(f):
+                os.remove(f)
+        open(cut("hold"), "w").close()
+        open(cut("full"), "w").close()
+        prog, box = os.path.join(TD, "dests", "odd"), {}
+        th = threading.Thread(target=lambda: box.setdefault("r", cut_mint("odd/BACK", "--rotate")))
+        th.start()
+        up = until(lambda: os.path.exists(cut("started")))
+        os.chmod(prog, 0o644)           # (its program can't run any more once the vendor has made the key)
+        os.remove(cut("hold"))
+        th.join(60)
+        os.chmod(prog, 0o755)
+        room()
+        rc2, j2 = box.get("r", (None, {}))
+        e, gone = entry_of(v, "odd/BACK"), cut_lines("gone")
+        rc3, j3 = retry("odd/BACK")
+        check("a rotation whose new key is deleted again, and whose record then can't be put back: the answer says so and what to run, and a "
+              "retry sends the deleted key nowhere and leaves the key in use alone", rc == 0 and up and rc2 == 4
+              and "deleted at the vendor again" in j2.get("reason", "") and "mint resolve odd/BACK" in j2.get("reason", "") and gone and gone[-1] != first
+              and e.get("state") == "active" and e.get("key_id") == first and [x.get("key_id") for x in e.get("unknowns", [])] == gone[-1:]
+              and odd_has("odd/BACK") == had and first not in cut_lines("gone"), (j2, e, gone[-2:], rc3, j3))
+        rc, out = resolve("odd/BACK")
+        rc2, j2 = cut_mint("odd/BACK", "--rotate")
+        check("...once that's resolved, the next rotation replaces it as usual", rc == 0 and rc2 == 0 and first in cut_lines("gone")
+              and key_of(odd_has("odd/BACK")) == j2.get("key_id"), (out[-200:], j2))
+
+        # The same for a first mint.
+        open(cut("full"), "w").close()
+        odd("drop", "5")
+        rc, j = cut_mint("odd/NEW")
+        room()
+        e, gone = entry_of(v, "odd/NEW"), cut_lines("gone")
+        rc2, j2 = retry("odd/NEW")
+        check("a first mint undone, its record not put back: said, kept as an unknown one with the key's id, and a retry refuses", rc == 4
+              and "deleted at the vendor again" in j.get("reason", "") and "mint resolve odd/NEW" in j.get("reason", "") and e.get("state") == "unknown"
+              and [x.get("key_id") for x in e.get("unknowns", [])] == gone[-1:] and rc2 == 2 and odd_has("odd/NEW") is None, (j, e, gone[-1:], rc2, j2))
+        rc, out = owner_tty(v, ["mint-revoke", "odd/NEW"])
+        check("...and your revoke finds the key gone and ends it", rc == 0 and "already gone" in out and entry_of(v, "odd/NEW").get("state") == "revoked"
+              and not possible("odd/NEW"), out[-300:])
+
+        # The disk is full before the vendor is asked to delete it: a record that would still deliver it keeps its key.
+        odd("drop", "full", "5")
+        rc, j = cut_mint("odd/FULL")
+        room()
+        e = entry_of(v, "odd/FULL")
+        live = e.get("key_id") and e.get("key_id") not in cut_lines("gone")
+        rc2, j2 = retry("odd/FULL")
+        check("a first mint no destination took, while no record can be written: the key stays at the vendor, said, and a retry delivers it",
+              rc == 4 and "couldn't be written" in j.get("reason", "") and "mint retry odd/FULL" in j.get("reason", "") and live and rc2 == 0
+              and key_of(odd_has("odd/FULL")) == e.get("key_id") and entry_of(v, "odd/FULL").get("state") == "active", (j, e, j2))
+
+        # The vendor's answer to the delete never comes: the key may be gone, so nothing delivers it.
+        open(cut("dark"), "w").close()
+        odd("drop", "5")
+        rc, j = cut_mint("odd/DARK")
+        os.remove(cut("dark"))
+        e = entry_of(v, "odd/DARK")
+        rc2, j2 = retry("odd/DARK")
+        rc3, out = owner_tty(v, ["mint-revoke", "odd/DARK"])
+        check("a delete at the vendor that got no answer: the key is never delivered after it, and your revoke settles it", rc == 4
+              and "may still be at the vendor" in j.get("reason", "") and "mint revoke odd/DARK" in j.get("reason", "") and e.get("state") == "unknown"
+              and rc2 == 2 and odd_has("odd/DARK") is None and rc3 == 0 and entry_of(v, "odd/DARK").get("state") == "revoked", (j, e, j2, out[-300:]))
+        check("...and the answer names that key", j.get("key_id") and j.get("key_id") == cut_lines("made")[-1].split()[0] and j.get("fingerprint"), j)
+
+        # The same on a rotation: the key in use is what the record goes back to, and never what's reported as the failed one. (Its first
+        # destination's program can't be started any more: what runs it is gone.)
+        sh, prog = (os.path.join(TD, "dests", x) for x in ("lame-sh", "lame"))
+        os.symlink("/bin/sh", sh)
+        open(prog, "w").write(f'#!{sh}\ncat > "{deploy}/lame"\n')
+        os.chmod(prog, 0o755)
+        rcs = [owner_tty(v, ["dest", "add", "lame", "--run", prog, "--stdin", "value"])[0],
+               owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", "lame/*", "--to", "lame", "--rotate",
+                             "--lifetime", "7d", "--passphrase"])[0]]
+        rc, j = cut_mint("lame/KEY")
+        first, shown = j.get("key_id"), len(v.unlock.text())
+        os.remove(sh)
+        open(cut("dark"), "w").close()
+        rc2, j2 = cut_mint("lame/KEY", "--rotate")
+        os.remove(cut("dark"))
+        new, e, said = cut_lines("made")[-1].split()[0], entry_of(v, "lame/KEY"), " ".join(v.unlock.text()[shown:].split())
+        spool = v.env["MCOMP_EVENTS_SPOOL"]
+        ev = [x.get("data", {}) for x in (json.load(open(os.path.join(spool, f))) for f in os.listdir(spool) if f.endswith(".json"))
+              if x.get("type") == "secret_mint_failed" and x.get("data", {}).get("name") == "lame/KEY"]
+        check("a rotation undone whose delete got no answer: the answer, the unlock terminal and the event name the new key, and the record is the "
+              "key in use's, with the new one listed", rcs == [0, 0] and rc == 0 and rc2 == 4 and new != first and j2.get("key_id") == new
+              and j2.get("fingerprint") and j2.get("fingerprint") != j.get("fingerprint") and j2.get("old_key_active") == first
+              and f"key {new}, fingerprint {j2.get('fingerprint')}" in said and [(x.get("key_id"), x.get("fingerprint")) for x in ev] == [(new, j2.get("fingerprint"))]
+              and e.get("key_id") == first and e.get("state") == "active" and [x.get("key_id") for x in e.get("unknowns", [])] == [new],
+              (rcs, j, j2, e, ev, said[-400:]))
+        owner_tty(v, ["mint-revoke", "lame/KEY"])
+
+    def _landed():
+        # A write that fails once the new file is in place (its folder can't be opened to flush it): what the vault holds counts, a
+        # record as well as a secret of its own.
+        if os.path.exists(cut("started")):
+            os.remove(cut("started"))
+        open(cut("hold"), "w").close()
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", cut_mint("landed/KEY")))
+        th.start()
+        up = until(lambda: os.path.exists(cut("started")))
+        os.chmod(VDIR, 0o300)
+        try:
+            os.remove(cut("hold"))
+            th.join(60)
+        finally:
+            os.chmod(VDIR, 0o700)
+        rc, j = box.get("r", (None, {}))
+        e, listed = entry_of(v, "landed/KEY"), v.run("list", "--json").stdout
+        check("a record that was written though the vault's folder couldn't be flushed: the key in it isn't deleted at the vendor, and goes on to "
+              "its destinations", up and rc == 0 and e.get("state") == "active" and e.get("key_id") not in cut_lines("gone")
+              and key_of(odd_has("landed/KEY")) == e.get("key_id") and "landed.KEY" in listed, (j, e))
+
+        # A record of a development version, without a revision, that can't be taken out: it's there still, and that's said.
+        f = os.path.join(TD, "rec.json")
+        json.dump({"kind": "cut-key", "target": "spy", "state": "pending", "targets": ["odd"], "dests": [], "created": "2026-12-01T00:00:00Z",
+                   "vendor_name": "metacomputer landed/NOREV"}, open(f, "w"))
+        rc0, _ = owner_tty(v, ["test-mint-record", "landed/NOREV", f])
+
+        def yes():
+            os.chmod(VDIR, 0o500)
+            return "yes\n"
+        try:
+            rc, out = owner_tty(v, ["mint-resolve", "landed/NOREV"], [("Type yes: ", yes)])
+        finally:
+            os.chmod(VDIR, 0o700)
+        still = entry_of(v, "landed/NOREV").get("state")
+        rc2, _ = resolve("landed/NOREV")
+        check("a record that couldn't be taken out isn't said to be gone", rc0 == 0 and still == "pending" and rc not in (0, None) and "nothing was written" in out
+              and "Resolved" not in out and rc2 == 0 and not entry_of(v, "landed/NOREV"), (rc, still, out[-300:], rc2))
+
+    def _maybe():
+        # A destination that was given the key and never said it has it: it may, so the key it may hold is never deleted without a word.
+        odd("flood")
+        rc, j = cut_mint("odd/MAY")
+        e, d = entry_of(v, "odd/MAY"), {x["name"]: x for x in j.get("dests", [])}
+        line = next((x for x in v.run("mint-info").stdout.splitlines() if x.startswith("  odd/MAY ")), "")
+        check("a first destination stopped after it stored the key: the key stays at the vendor, and the answer, the record and mint --rules say "
+              "the destination may have it", rc == 4 and key_of(odd_has("odd/MAY")) == j.get("key_id") and j.get("key_id") not in cut_lines("gone")
+              and d.get("odd", {}).get("may_hold") is True and "odd may have it" in j.get("reason", "") and "mint retry odd/MAY" in j.get("reason", "")
+              and e.get("state") == "delivering" and e.get("may_hold") == ["odd"] and "may be in odd" in line and "not yet in keys" in line,
+              (j, e, line))
+        rc, j = retry("odd/MAY")
+        e = entry_of(v, "odd/MAY")
+        check("...and a retry finishes it", rc == 0 and e.get("state") == "active" and "may_hold" not in e
+              and key_of(open(store_file(store, "odd/MAY")).read()) == e.get("key_id"), (j, e))
+
+        rc, j = cut_mint("odd/SAIDNO")
+        first = j.get("key_id")
+        odd("5")
+        rc2, j2 = cut_mint("odd/SAIDNO", "--rotate")
+        second = j2.get("key_id")
+        check("a rotation whose first destination stored the new key and then failed: neither key is deleted (it may have the new one in the "
+              "old one's place), and the answer says so", rc == 0 and rc2 == 4 and key_of(odd_has("odd/SAIDNO")) == second and second
+              and not {first, second} & set(cut_lines("gone")) and "odd may have it" in j2.get("reason", "") and j2.get("old_key_active") == first
+              and "`metacomputer secrets mint resolve odd/SAIDNO` deletes it and keeps the old one (`mint revoke` would end both)" in j2.get("reason", ""), j2)
+        rc, j = retry("odd/SAIDNO")
+        check("...a retry finishes the rotation: the old key deleted then", rc == 0 and first in cut_lines("gone") and second not in cut_lines("gone")
+              and entry_of(v, "odd/SAIDNO").get("state") == "active", j)
+
+        odd("5")
+        rc, j = cut_mint("odd/DEAD")
+        d = {x["name"]: x for x in j.get("dests", [])}
+        check("a first mint whose destination stored the key and then failed: the key is deleted again, and the answer names who may hold it",
+              rc == 4 and "deleted at the vendor again" in j.get("reason", "") and "odd had it before it failed" in j.get("reason", "")
+              and d.get("odd", {}).get("may_hold") is True and "keys" not in d and not entry_of(v, "odd/DEAD")
+              and key_of(odd_has("odd/DEAD")) in cut_lines("gone"), j)
+
+    def _given_up():
+        # A rotation that a destination never took, given up at the owner's terminal: the new key goes, and the one in use stays.
+        def row(name):
+            return next((x for x in v.run("mint-info").stdout.splitlines() if x.startswith(f"  {name} ")), "")
+
+        def rotated(name, *do):
+            """NAME minted, then rotated with its first destination doing DO: the two keys' ids, the record between, and what the rotation said."""
+            rc, j = cut_mint(name)
+            was = entry_of(v, name)
+            odd(*do)
+            rc2, j2 = cut_mint(name, "--rotate")
+            return j.get("key_id"), j2.get("key_id"), was, rc == 0 and rc2 == 4 and entry_of(v, name).get("state") == "delivering", j2.get("reason", "")
+
+        def gone(kid):
+            return kid in cut_lines("gone")
+        first, second, was, ready, why = rotated("odd/GIVE", "drop", "5")
+        rc0, out0 = owner_tty(v, ["mint-resolve", "odd/GIVE"], [("Type yes: ", "no\n")])
+        kept = rc0 not in (0, None) and entry_of(v, "odd/GIVE").get("state") == "delivering" and not gone(second)
+        rc, out = resolve("odd/GIVE")
+        e, flat = entry_of(v, "odd/GIVE"), " ".join(out.split())
+        same = {k: x for k, x in was.items() if k != "dests"} == {k: x for k, x in e.items() if k not in ("dests", "may_hold", "missing")}
+        check("a rotation given up: once you've said yes, the new key is deleted at the vendor and the one in use is the name's again, as it was", ready and kept
+              and rc == 0 and gone(second) and not gone(first) and e.get("state") == "active" and e.get("key_id") == first and same, (why, out0[-200:], out[-600:], was, e))
+        check("...the destination that may have the new key is named, before you say yes, with what gives it a key that works, and the record doesn't say it "
+              "has the earlier one", "odd may have the new one" in flat.split("Type yes")[0] and "the vault keeps no copy" in flat
+              and "`metacomputer secrets mint cut-key --for spy --as odd/GIVE --rotate`" in flat and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"]
+              and "may be in odd" in row("odd/GIVE"), (flat[-900:], e, row("odd/GIVE")))
+        odd("drop", "5")
+        cut_mint("odd/GIVE", "--rotate")
+        between = entry_of(v, "odd/GIVE")
+        rc, out = resolve("odd/GIVE")
+        e = entry_of(v, "odd/GIVE")
+        check("...and still named after another rotation that ends the same way, while it lasts and once it's given up", rc == 0
+              and between.get("old_key_id") == first and between.get("old_dests") == ["keys", "odd"] and e.get("key_id") == first
+              and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"], (between, out[-300:], e))
+        rc, j = retry("odd/GIVE")
+        rc2, j2 = cut_mint("odd/GIVE", "--rotate")
+        check("...a retry has nothing to send it and says so, and the next rotation gives every destination a new key", rc == 2 and "no copy" in j.get("reason", "")
+              and "--rotate" in j.get("reason", "") and rc2 == 0 and gone(first) and entry_of(v, "odd/GIVE").get("dests") == ["odd", "keys"]
+              and key_of(odd_has("odd/GIVE")) == j2.get("key_id"), (j, j2))
+
+        # The first destination has the new key, and the second got it and failed.
+        cut_mint("oddf/GIVE")
+        first = entry_of(v, "oddf/GIVE").get("key_id")
+        open(flaky_flag, "w").close()
+        rc0, j0 = cut_mint("oddf/GIVE", "--rotate")
+        os.remove(flaky_flag)
+        rc, out = resolve("oddf/GIVE")
+        e, flat = entry_of(v, "oddf/GIVE"), " ".join(out.split())
+        check("one that reached the first destination: that one is named as having the deleted key, and as lacking the earlier one", rc0 == 4 and rc == 0
+              and "odd has the new one" in flat and gone(j0.get("key_id")) and not gone(first) and e.get("key_id") == first and e.get("state") == "active"
+              and "odd" not in e.get("dests", []) + e.get("may_hold", []) and e.get("missing") == ["odd", "flaky"] and "not in odd" in row("oddf/GIVE"),
+              (j0, flat[-700:], e, row("oddf/GIVE")))
+
+        # The vendor refuses to delete the new key, or never says.
+        first, second, was, ready, why = rotated("odd/GIVENO", "drop", "5")
+        open(cut("fail"), "w").write(f"{second}\n")
+        rc, out = resolve("odd/GIVENO")
+        os.remove(cut("fail"))
+        e, flat = entry_of(v, "odd/GIVENO"), " ".join(out.split())
+        rc2, j2 = retry("odd/GIVENO")
+        check("...when the vendor refuses to delete the new key: said, and the rotation is as it was, so a retry can still finish it", ready and rc not in (0, None)
+              and "deleting the new key failed" in flat and e.get("state") == "delivering" and e.get("key_id") == second and rc2 == 0 and gone(first)
+              and not gone(second), (flat[-600:], e, j2))
+        first, second, was, ready, why = rotated("odd/GIVEDARK", "drop", "5")
+        open(cut("dark"), "w").close()
+        rc, out = resolve("odd/GIVEDARK")
+        os.remove(cut("dark"))
+        e, flat = entry_of(v, "odd/GIVEDARK"), " ".join(out.split())
+        rc2, out2 = resolve("odd/GIVEDARK")
+        e2 = entry_of(v, "odd/GIVEDARK")
+        check("...and when it never says: the key in use is the name's, with the new one listed until you've looked", ready and rc not in (0, None)
+              and "may still be at the vendor" in flat and e.get("state") == "active" and e.get("key_id") == first and [x.get("key_id") for x in e.get("unknowns", [])] == [second]
+              and rc2 == 0 and e2.get("key_id") == first and "unknowns" not in e2 and e2.get("dests") == ["keys"], (flat[-600:], e, out2[-300:], e2))
+
+        # An earlier version's record of such a rotation kept only the old key's id, target and destinations.
+        vendor_made("903", "spy", tokens["now"])
+        vendor_made("904", "spy", tokens["now"])
+        f = os.path.join(TD, "rec.json")
+        json.dump({"kind": "cut-key", "target": "spy", "state": "delivering", "key_id": "904", "value": "cutvalue" + "x" * 20 + "904", "fingerprint": "f" * 16,
+                   "expires": "2099-01-01T00:00:00Z", "vendor_name": "metacomputer odd/GIVEOLD new", "targets": ["odd", "keys"], "dests": [], "rotate": True,
+                   "created": "2026-12-01T00:00:00Z", "old_key_id": "903", "old_target": "spy", "old_dests": ["keys", "odd"]}, open(f, "w"))
+        rc0, _ = owner_tty(v, ["test-mint-record", "odd/GIVEOLD", f])
+        rc, out = resolve("odd/GIVEOLD")
+        e = entry_of(v, "odd/GIVEOLD")
+        check("...an earlier version's record of one: the same, and nothing of the new key is left in the record", rc0 == 0 and rc == 0 and gone("904") and not gone("903")
+              and e.get("state") == "active" and e.get("key_id") == "903" and not {"fingerprint", "expires", "old_key_id"} & set(e) and e.get("dests") == []
+              and e.get("may_hold") == ["odd", "keys"], (out[-500:], e))
+
+    def _written_down():
+        # What each destination holds is written down as it goes: a stop between two of them loses none.
+        odd("wait")
+        th = threading.Thread(target=lambda: cut_mint("keys/KILLED"))
+        th.start()
+        up = until(lambda: os.path.exists(os.path.join(TD, "odd-hold")))       # (keys has it, and odd is at it)
+        stop_unlock(v)
+        os.remove(os.path.join(TD, "odd-hold"))
+        th.join(60)
+        v.start_unlock()
+        e = entry_of(v, "keys/KILLED")
+        rc, out = owner_tty(v, ["mint-revoke", "keys/KILLED"])
+        flat = " ".join(out.split())
+        check("a mint whose unlock process was stopped between two destinations: the record names the one that has it and the one that may, and so "
+              "does your revoke", up and e.get("state") == "delivering" and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"] and rc == 0
+              and "no longer works: keys." in flat and "may hold it too" in flat and "stopped first): odd." in flat, (e, out[-700:]))
+        e = entry_of(v, "keys/KILLED")
+        line = next((x for x in v.run("mint-info").stdout.splitlines() if x.startswith("  keys/KILLED ")), "")
+        check("...and the revoked record goes on naming both", e.get("state") == "revoked" and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"]
+              and "may be in odd" in line, (e, line))
+
+        odd("full")
+        open(flaky_flag, "w").close()
+        rc, j = cut_mint("oddf/FULL")
+        os.remove(flaky_flag)
+        room()
+        e = entry_of(v, "oddf/FULL")
+        rc2, out = owner_tty(v, ["mint-revoke", "oddf/FULL"])
+        flat = " ".join(out.split())
+        check("a delivery that reached one of two while no record could be written: said, and the record from before it names both as ones "
+              "that may have it", rc == 4 and "record couldn't be written" in j.get("reason", "") and e.get("may_hold") == ["odd", "flaky"]
+              and rc2 == 0 and "stopped first): odd, flaky." in flat, (j, e, out[-500:]))
+
+        # An earlier version's record doesn't say who was sent it.
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        vendor_made("901", "spy", tokens["now"])
+        f = os.path.join(TD, "rec.json")
+        json.dump({"kind": "cut-key", "target": "spy", "state": "delivering", "key_id": "901", "value": "cutvalue" + "x" * 20 + "901",
+                   "targets": ["keys", "odd"], "dests": ["keys"], "created": now}, open(f, "w"))
+        rc0, _ = owner_tty(v, ["test-mint-record", "keys/OLD", f])
+        e = entry_of(v, "keys/OLD")
+        rc, out = owner_tty(v, ["mint-revoke", "keys/OLD"])
+        flat = " ".join(out.split())
+        check("an earlier version's unfinished record: the destination it lacks may have it, and the revoke says so", rc0 == 0 and rc == 0
+              and e.get("may_hold") == ["odd"] and "no longer works: keys." in flat and "stopped first): odd." in flat, (e, out[-500:]))
+
+    def _same_record():
+        # A rotation's record is the earlier key's until every destination has the new one: when it was made stays, whatever comes between.
+        made = lambda: entry_of(v, "odd/MADE").get("created")
+        rc, _ = cut_mint("odd/MADE")
+        was, first = made(), entry_of(v, "odd/MADE").get("key_id")
+        until(lambda: datetime.datetime.now().astimezone().isoformat(timespec="seconds") > was)         # (another second than that one)
+        seen = {}
+        json.dump({"outcome": "not_created", "error": "limit"}, open(cut("answer.json"), "w"))
+        rc2, _ = cut_mint("odd/MADE", "--rotate")
+        os.remove(cut("answer.json"))
+        seen["refused"] = rc2 == 4 and entry_of(v, "odd/MADE").get("key_id") == first and made() == was
+        up = cut_off(v, "cut-key", "--for", "spy", "--as", "odd/MADE", "--rotate")
+        e = entry_of(v, "odd/MADE")
+        seen["cut off"] = up and e.get("state") == "pending" and made() == was and [x["at"] > was for x in e.get("unknowns", [])] == [True]
+        rc2, out = resolve("odd/MADE")
+        seen["then resolved"] = rc2 == 0 and entry_of(v, "odd/MADE").get("key_id") == first and made() == was
+        prog = os.path.join(TD, "dests", "odd")
+        if os.path.exists(cut("started")):
+            os.remove(cut("started"))
+        open(cut("hold"), "w").close()
+        th = threading.Thread(target=lambda: cut_mint("odd/MADE", "--rotate"))
+        th.start()
+        up = until(lambda: os.path.exists(cut("started")))
+        os.chmod(prog, 0o644)
+        os.remove(cut("hold"))
+        th.join(60)
+        os.chmod(prog, 0o755)
+        seen["undone"] = up and entry_of(v, "odd/MADE").get("key_id") == first and entry_of(v, "odd/MADE").get("state") == "active" and made() == was
+        odd("drop", "5")
+        cut_mint("odd/MADE", "--rotate")
+        seen["not delivered yet"] = entry_of(v, "odd/MADE").get("state") == "delivering" and made() == was
+        rc3, _ = retry("odd/MADE")
+        seen["delivered"] = rc3 == 0 and entry_of(v, "odd/MADE").get("state") == "active" and (made() or "") > was
+        check("a rotation: the record says when the earlier key was made until every destination has the new one, whether it's refused, cut off, "
+              "undone or only half done, and a possible key's own time is the rotation's", rc == 0 and list(seen.values()) == [True] * 6, (was, made(), seen))
+        odd("drop", "5")
+        cut_mint("odd/MADE", "--rotate")
+        half = made()
+        rc, out = owner_tty(v, ["mint-revoke", "odd/MADE"])
+        check("...and one revoked halfway is the new key's record", rc == 0 and entry_of(v, "odd/MADE").get("state") == "revoked" and made() >= half, out[-300:])
+
+    def _login():
+        # The vault as a destination, where a login has the key's name by now: the login's 2FA code goes with it to nobody.
+        def owner(argv, *more):
+            return owner_tty(v, argv, more)[0]
+
+        def last():
+            return next((x for x in map(json.loads, reversed(open(os.path.join(VDIR, "audit.jsonl")).read().splitlines())) if x.get("op") == "mint"), {})
+        pw = "Dummy-login-pw-1"
+        outputs.append(pw)
+        rcs = [cut_mint("landed/LOGIN")[0],
+               owner(["set", "landed.LOGIN", "--kind", "password", "--origin", "https://login.example", "--username", "jane", "--replace"],
+                     ("Password for", pw + "\n"), ("same password again", pw + "\n")),
+               owner(["set", "jane-otp", "--kind", "totp", "--origin", "https://login.example"], ("TOTP seed", "JBSWY3DPEHPK3PXP\n")),
+               owner(["test-legacy-totp-link", "jane-otp", "landed.LOGIN"]),
+               owner(["policy", "jane-otp", "--approval", "each"])]            # (which ties it by the login's id, as an import does)
+        shown = len(v.unlock.text())
+        rc, j = cut_mint("landed/LOGIN", "--rotate")
+        rec, said = last(), v.unlock.text()[shown:]
+        check("a rotated key that takes a login's name in the vault: the login's 2FA code belongs to no login now, which is said and recorded",
+              rcs == [0] * 5 and rc == 0 and rec.get("totp_unlinked") == ["jane-otp"]
+              and "No longer tied to a login (landed.LOGIN now holds another account): jane-otp." in " ".join(said.split()), (rcs, j, rec, said[-300:]))
+        rc, j = cut_mint("landed/LOGIN", "--rotate")
+        check("...and the next key says nothing of it", rc == 0 and last().get("name") == "landed/LOGIN" and "totp_unlinked" not in last(), (j, last()))
+        for n in ("jane-otp", "landed.LOGIN"):
+            owner(["delete", n])
+
+    def _left():
+        # The program that asked for a key goes away: while its question waits, after your yes while it's checked again, and once the
+        # vendor was asked.
+        def asks(name, *more):
+            err = open(os.path.join(TD, "left-err"), "w+")
+            p = subprocess.Popen([v.bin, "mint", "cut-key", "--for", "spy", "--as", name, "--json", *more], env=v.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=err, text=True)
+            return p, lambda: open(err.name).read()
+
+        def ended(p, secs=60):
+            try:
+                out = p.communicate(timeout=secs)[0]
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out = p.communicate()[0]
+            outputs.append(out)
+            return p.returncode, json.loads(out or "{}")
+
+        def last(name):
+            return [x.get("result") for x in map(json.loads, open(os.path.join(VDIR, "audit.jsonl"))) if x.get("op") == "mint" and x.get("name") == name]
+        owner_tty(v, ["capture-policy", "--outside-rules", "ask"])
+        n, seen = len(cut_lines("made")), {}
+        for name, sig in (("left/STOPPED", signal.SIGINT), ("left/KILLED", signal.SIGKILL)):
+            p, _ = asks(name, "--to", "keys")
+            v.unlock.expect(f"Type {name}", timeout=60)
+            shown = len(v.unlock.text())
+            p.send_signal(sig)
+            gone = until(lambda: "withdrawn: the program that asked went away" in v.unlock.text()[shown:])
+            if not gone:
+                v.unlock.send("no\n")
+            rc, j = ended(p)
+            until(lambda: last(name))
+            seen[name] = gone, rc, j.get("status"), last(name), entry_of(v, name)
+        check("a mint whose program is stopped while its question waits: the question goes, nothing is made, and the command says it was stopped",
+              seen == {"left/STOPPED": (True, 4, "cancelled", ["cancelled"], {}), "left/KILLED": (True, -9, None, ["cancelled"], {})}
+              and len(cut_lines("made")) == n, seen)
+
+        waiting, hold = os.path.join(TD, "gate-waits"), os.path.join(TD, "gate-hold-check")
+        if os.path.exists(waiting):
+            os.remove(waiting)
+        p, said = asks("left/YES", "--to", "gate")
+        v.unlock.expect("Type left/YES", timeout=60)
+        open(hold, "w").close()
+        v.unlock.send("left/YES\n")
+        up = until(lambda: os.path.exists(waiting))          # (allowed, and its destination is asked again)
+        p.send_signal(signal.SIGINT)
+        until(lambda: "withdrawing" in said() or p.poll() is not None)
+        rc, j = ended(p) if until(lambda: p.poll() is not None, 10) else (None, {})
+        os.remove(hold)
+        if rc is None:
+            rc, j = ended(p)
+        until(lambda: last("left/YES"))
+        check("...stopped after your yes, before the vendor is asked: nothing is made either", up and rc == 4 and j.get("status") == "cancelled"
+              and last("left/YES") == ["cancelled"] and not entry_of(v, "left/YES") and len(cut_lines("made")) == n, (rc, j, last("left/YES")))
+        owner_tty(v, ["capture-policy", "--outside-rules", "refuse"])
+
+        # From there on it goes to its end: the key is delivered and recorded, whoever waits.
+        seen = {}
+        for name, sigs in (("keys/LEFT", 1), ("keys/IMPATIENT", 2), ("keys/KILLED2", 0)):
+            if os.path.exists(cut("started")):
+                os.remove(cut("started"))
+            open(cut("hold"), "w").close()
+            p, said = asks(name)
+            up = until(lambda: os.path.exists(cut("started")))
+            if sigs:
+                p.send_signal(signal.SIGINT)
+                until(lambda: "withdrawing" in said() or p.poll() is not None)
+            if sigs != 1:
+                p.send_signal(signal.SIGINT if sigs else signal.SIGKILL)
+                got = ended(p)
+            os.remove(cut("hold"))
+            if sigs == 1:
+                got = ended(p)
+            active = until(lambda: entry_of(v, name).get("state") == "active")
+            seen[name] = up, got[0], got[1].get("status"), "mint --rules" in got[1].get("reason", ""), active
+        check("...once the vendor was asked, the mint goes on to its end: stopping the command waits for its answer, and a second Ctrl-C says where "
+              "to look", seen == {"keys/LEFT": (True, 0, "ok", False, True), "keys/IMPATIENT": (True, 5, "unconfirmed", True, True),
+                                  "keys/KILLED2": (True, -9, None, False, True)}, seen)
+
+    def _odd_end():
+        live = [x["name"] for x in json.loads(v.run("mint-info", "--json").stdout or "{}").get("minted", [])
+                if x["name"].split("/")[0] in ("odd", "keys", "oddf", "landed") and x["state"] != "revoked"]
+        rcs = [owner_tty(v, ["mint-revoke", name])[0] for name in live]
+        check("(their keys revoked: nothing of the kind is left live for what follows)", live and set(rcs) == {0}, (live, rcs))
+
     def _stopped_revoke():
         # A revoke stopped right after any of its writes: the record never speaks of a key nobody made, and never loses one.
         now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2157,12 +2713,19 @@ open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.std
                      (_set_race, "a key minted while a kind is set up again"), (_cut_first, "a mint cut off, then revoked"),
                      (_cut_rotation, "a rotation cut off, then revoked"), (_cut_older, "another version's records, revoked"),
                      (_half, "a revoke that stops halfway"), (_unreadable, "a vault that can't be read"),
+                     (_odd, "a destination that does what it's told"), (_undone, "a mint undone"),
+                     (_landed, "a record written though its folder wasn't flushed"), (_maybe, "a destination that may have it"),
+                     (_given_up, "a rotation given up"),
+                     (_written_down, "a mint stopped between destinations"), (_left, "a mint whose program goes away"),
+                     (_same_record, "when a rotated key was made"), (_login, "a key that takes a login's name"),
+                     (_odd_end, "their keys revoked"),
                      (_stopped_revoke, "a revoke stopped between its writes"),
                      (_elsewhere, "a key made for another target"),
                      (_remove_race, "a key minted while its kind is removed")):
         safe(title, f)
         for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json"),
-                         cut("hold"), cut("fail"), cut("answer.json"), *(os.path.join(TD, "gate-" + x) for x in ("hold-check", "hold-set", "fail"))):
+                         cut("hold"), cut("fail"), cut("answer.json"), cut("full"), cut("dark"),
+                         *(os.path.join(TD, x) for x in ("gate-hold-check", "gate-hold-set", "gate-fail", "fill-disk", "odd-do", "odd-hold"))):
             if os.path.exists(leftover):      # (a group that stopped early leaves nothing for the next)
                 os.remove(leftover)
 

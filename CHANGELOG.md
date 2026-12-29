@@ -278,6 +278,27 @@ All notable changes to metacomputer are recorded here. The format follows
 - **JSON text in an answer stays readable as JSON when a number in it is hidden as a card number**, also with no purchase
   open, and the rest of it stays as it was written. Long decimals have such digits by chance.
 - **A vault build started from another repository's git hook checks the payment rails' files against this checkout.**
+- **A new key that was deleted again is never sent on by a later `mint retry`**, also when the disk was full or the vault
+  stopped just then. The answer says when the vault's record couldn't be put back, and what to run.
+- **A store that was given a key and didn't confirm it is named, for minted and for captured keys.** The answer,
+  `mint --rules` and `capture --rules` say that it may have the key (`may_hold` with `--json`), and so does `mint revoke`.
+  The key is kept, so that `mint retry`, or the same capture again, can finish. On a rotation both minted keys stay
+  active until every store has the new one, and a capture keeps the value before it for `capture rollback`.
+- **What each store got is written down before the next one gets anything**, so after a crash, `mint revoke` and
+  `capture --rules` still name every store that has the key, or may.
+- **`secrets capture rollback` waits for a capture of the same name that's under way**, and a capture is refused while a
+  rollback or another capture of that name runs. A rollback says when its record can't be written, and Ctrl-C stops it
+  between stores.
+- **`secrets mint` stopped with Ctrl-C takes its question with it** and makes no key. Once the vendor was asked, the mint
+  goes on to its end: the command waits for what became of it, or says where to look (exit 5).
+- **A key that takes a login's name in the vault says which 2FA codes belonged to that login** and don't any more, for a
+  mint, a capture and `capture rollback`, as `set --replace` does. The audit log has it too (`totp_unlinked`).
+- **`metacomputer secrets mint resolve NS/NAME` gives up a rotation that a store never took**: the new key is deleted at the
+  vendor and the old one stays. It names every store that has the new key, or may: the vault keeps no copy of the old one,
+  so put that back there yourself, or rotate again once the store works. (`mint revoke` in that state ends both keys.)
+- **After a rotation that didn't reach every store, `capture --rules` lists the ones that may still have an earlier value**
+  (`earlier_in` with `--json`), and `capture rollback` sends to them too.
+- The vault's longer answers come whole, with the command to run at their end.
 
 ### Security
 
@@ -534,6 +555,19 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`metacomputer secrets set --kind api` and `secrets dest add --vault --kind api` refuse an `--api-host` that can't be a
   host**, as they do for sites. A key saved earlier with one gets no token until you set it again with the right host, and a
   destination saved earlier with one takes no key until you add it again; the refusal says so.
+- **A fill that runs out of time ends, whatever step it's at**, and one that runs out with the value on its way no longer
+  says that nothing was typed. In human mode that comes with this update; in page mode it comes with the computer's image, so
+  rebuild your computers to get it.
+- **A recording that a secret stopped, whose folder isn't known, stays out of every copy**, wherever under
+  `~/metacomputer-runs` it is: until you delete `capture-quarantine.jsonl` in the computer's run folder, `task finish` and
+  `recordings --sync` copy nothing from there, except at your own terminal. When the folder is known, only that one stays.
+- **`secrets capture --from clipboard` and `--from selection` say when the VM's clipboard couldn't be cleared** (with
+  `--json`: `clipboard_cleared`). Put something else on it then.
+- **A page whose address holds another address** (a sign-in page's `next=https://...`) counts as its own site, for masking
+  and for hidden text.
+- **Making or removing a capture rule, and unlocking, say when the hub couldn't be told your rules' sites**, on a full
+  disk for example. Until it's told, a new rule's site doesn't get its stronger masking.
+- **An id, a name or a new key with a line break after it isn't taken** when keys are made or captured.
 
 ## [0.11.0] - 2026-12-28
 

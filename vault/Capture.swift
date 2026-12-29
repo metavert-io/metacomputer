@@ -56,6 +56,35 @@ struct CapturedEntry: Codable, Equatable {
     var rule: String? = nil
     var pending: Bool? = nil        // reserved before its destinations got it: their answer isn't recorded (yet)
     var rolled: [String]? = nil     // a rollback that reached only these so far: the rest get the previous value next
+    var given: [String]? = nil      // those a value was sent to that never said whether they have it: written before it's sent
+    var earlier: [String]? = nil    // those a rotation hasn't reached: they had this name's value from before it, or might
+}
+
+extension CapturedEntry {
+    /// The destinations known to have the value, and every one it's known of: that has it or may, got the previous one back from a
+    /// rollback that isn't finished, or wasn't reached by the last rotation.
+    var sure: [String] { dests.filter { !(given ?? []).contains($0) } }
+    var holders: [String] {
+        [given, rolled, earlier].reduce(into: dests) { all, more in all += (more ?? []).filter { !all.contains($0) } }
+    }
+    /// What a rotation keeps when it replaces this one: its value, or the one before it when no destination ever said it has this.
+    var lastKnown: String { dests.isEmpty && !(given ?? []).isEmpty ? previous ?? value : value }
+}
+
+/// Writes NAME's capture record (nil: removes it). That can fail with the vault's file already the new one (its folder couldn't be
+/// flushed): what the vault holds counts then. Under the name's lock nothing else writes it.
+func saveCaptured(_ paths: Paths, _ key: VaultKey, _ name: String, _ e: CapturedEntry?) -> Bool {
+    #if MCOMP_VAULT_TESTING
+    // A stand-in for a disk with no room left: a file's presence.
+    if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL"], access(f, F_OK) == 0 { return false }
+    #endif
+    do {
+        try updateVault(paths, key) { q in var c = q.captured ?? [:]; c[name] = e; q.captured = c }
+        return true
+    } catch {
+        guard let now = try? loadPayload(paths, key) else { return false }
+        return now.captured?[name] == e
+    }
 }
 
 let maxCaptureBytes = 8192
@@ -131,15 +160,17 @@ func newCaptureID() -> String { "c" + randomBytes(6).map { String(format: "%02x"
 
 /// The capture rules' sites, for the hub's stronger masking there (lib/secretmask.py reads it): capture-sites.json in
 /// the vault folder, 0600, written whenever the rules change and at unlock. Sites only (never a name or a destination).
-func writeCaptureSites(_ paths: Paths, _ p: Payload) {
-    let sites = Array(Set((p.rules ?? []).filter { $0.use == "capture" && $0.live }.compactMap(\.site))).sorted()
-    let path = paths.dir + "/capture-sites.json"
-    let tmp = path + ".tmp-\(getpid())"
-    let fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return }
-    let ok = writeAll(fd, Array((jsonLine(["v": 1, "sites": sites]) + "\n").utf8))
-    close(fd)
-    if !ok || rename(tmp, path) != 0 { unlink(tmp) }
+/// What to tell the owner when it can't be written: the hub goes by the one it has, so a new rule's site is masked like any other.
+func tellHubSites(_ paths: Paths, _ load: () throws -> Payload) -> String? {
+    do {
+        let sites = Array(Set((try load().rules ?? []).filter { $0.use == "capture" && $0.live }.compactMap(\.site))).sorted()
+        try writeFileAtomic(paths.dir + "/capture-sites.json", Array((jsonLine(["v": 1, "sites": sites]) + "\n").utf8))
+        return nil
+    } catch {
+        return "WARNING: the hub couldn't be told the capture rules' sites (\(tildePath(paths.dir))/capture-sites.json couldn't be written; is the disk full?): "
+            + "until it is, keys on a new rule's site are masked only as on any other site. Put that right, then lock and unlock the vault: "
+            + "`metacomputer secrets lock`, `metacomputer secrets unlock`"
+    }
 }
 
 // MARK: - capture rules (UnattendedRule with use "capture")
@@ -256,13 +287,32 @@ func destFormProblem(_ d: CaptureDest, name: String, value: [UInt8]) -> String? 
     return nil
 }
 
-/// Run a command destination with the value on its standard input: (ok, why not). Its output and error output are
+/// What giving a destination a value came to: it has it, or why not. One that was given it and failed may hold it all the same;
+/// it's unsure when its program never got to say (it was stopped, or died).
+struct Handed {
+    var ok = false
+    var why: String? = nil
+    var may = false
+    var unsure = false
+}
+
+/// What a vault destination came to whose write failed: the file may be the new one already (its folder couldn't be flushed), so
+/// the vault is read again. GEN is what the secret would have there, its own at every write (the value alone could be another
+/// account's); nil when it didn't get that far: WHY, when it was refused.
+func vaultTook(_ paths: Paths, _ key: VaultKey, _ name: String, _ gen: String?, _ why: String?) -> Handed {
+    guard let gen, why == nil else { return Handed(why: why ?? "the vault couldn't be written") }
+    guard let p = try? loadPayload(paths, key) else { return Handed(why: "the vault couldn't be written, nor read again", may: true, unsure: true) }
+    if p.secrets[name]?.gen == gen { return Handed(ok: true) }
+    return Handed(why: "the vault couldn't be written")
+}
+
+/// Run a command destination with the value on its standard input. Its output and error output are
 /// read and dropped (a program may echo what it got); only whether it worked is kept. It runs from / (its working
 /// folder), with destEnv's environment and its pinned absolute path, within timeout.
-func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool, timeout: TimeInterval = destTimeout) -> (Bool, String?) {
-    if let why = destProgramProblem(d) { return (false, why) }
-    if let why = destFormProblem(d, name: name, value: value) { return (false, why) }
-    guard timeout >= 1 else { return (false, "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first") }
+func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool, timeout: TimeInterval = destTimeout) -> Handed {
+    if let why = destProgramProblem(d) { return Handed(why: why) }
+    if let why = destFormProblem(d, name: name, value: value) { return Handed(why: why) }
+    guard timeout >= 1 else { return Handed(why: "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first") }
     var input: [UInt8]
     switch d.stdin_form ?? "line" {
     case "value": input = value
@@ -275,12 +325,17 @@ func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool
     var r = runProcess(d.program!, destArgs(d.args ?? [], name: name), env: destEnv(d, name: name, rotate: rotate), stdin: input,
                        timeout: timeout, maxStdout: 1 << 16, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
-    if let why = r.refused { return (false, r.written == 0 ? why : "stopped while its value was being written: " + why) }
-    if r.cancelled { return (false, "stopped: the program that asked went away") }
-    if r.timedOut { return (false, "it didn't finish within \(Int(timeout)) s") }
-    if r.interrupted { return (false, "the vault was stopped while it ran") }
-    if r.tooLarge { return (false, "it wrote more than 64 KiB") }
-    return r.status == 0 ? (true, nil) : (false, "its program exited with \(r.status)")
+    // (Nothing of the value went to its input: it can't have it.)
+    let got = r.written > 0
+    func stopped(_ why: String) -> Handed { Handed(why: why, may: got, unsure: got) }
+    if let why = r.refused { return stopped(got ? "stopped while its value was being written: " + why : why) }
+    if r.cancelled { return stopped("stopped: the program that asked went away") }
+    if r.timedOut { return stopped("it didn't finish within \(Int(timeout)) s") }
+    if r.interrupted { return stopped("the vault was stopped while it ran") }
+    if r.tooLarge { return stopped("it wrote more than 64 KiB") }
+    if r.status == 0 { return Handed(ok: true) }
+    guard r.spawned else { return Handed(why: "its program couldn't be started") }
+    return r.status >= 128 ? stopped("its program was ended by a signal or exited with \(r.status)") : Handed(why: "its program exited with \(r.status)", may: got)
 }
 
 /// Whether NAME already exists in a command destination, as the owner's check arguments answer: true (0), false (1),
@@ -401,10 +456,13 @@ extension UnlockServer {
         let rules = (p.rules ?? []).filter { $0.use == "capture" && $0.live }.map { $0.listing }
         let dests = (p.capture_dests ?? [:]).sorted { $0.key < $1.key }.map { destListing($0.key, $0.value) }
         let caps = (p.captured ?? [:]).sorted { $0.key < $1.key }.map { (k, e) -> [String: Any] in
-            var d: [String: Any] = ["name": k, "fingerprint": e.fingerprint, "kind": e.kind, "site": e.site, "dests": e.dests,
+            var d: [String: Any] = ["name": k, "fingerprint": e.fingerprint, "kind": e.kind, "site": e.site, "dests": e.sure,
                                     "created": e.created, "previous_kept": e.previous != nil]
             if let r = e.rotated { d["rotated"] = r }
             if e.pending == true { d["pending"] = true }
+            if let g = e.given, !g.isEmpty { d["may_hold"] = g }
+            let before = (e.earlier ?? []).filter { e.given?.contains($0) != true }
+            if !before.isEmpty { d["earlier_in"] = before }
             if let r = e.rolled, !r.isEmpty { d["rollback_reached"] = r }
             return d
         }
@@ -431,7 +489,8 @@ extension UnlockServer {
         // that no rule can name, refused like any other (below), never a bad request that skips the record.
         let siteOK = siteRaw.isEmpty || canonicalOrigin(siteRaw) == siteRaw
         let site: String? = siteRaw.isEmpty || !siteOK ? nil : siteRaw
-        // One name at a time, from before the vault is read until this is done: a mint or another capture of it meanwhile is refused.
+        // One name at a time, from before the vault is read until its record says what each destination came to: a mint or another capture
+        // of it meanwhile is refused, and the owner's rollback waits.
         let lock = MintLock.take(paths, name, wait: 0)
         defer { _ = lock }
         var p: Payload
@@ -478,7 +537,7 @@ extension UnlockServer {
             return refuse("no destination named \(bad) (`metacomputer secrets capture --rules` lists them; only the owner defines one, in their own terminal)")
         }
         guard lock != nil else {
-            return refuse("\(name) is being changed right now (another capture, a mint, or the owner's revoke or resolve): try again shortly")
+            return refuse("\(name) is being changed right now (another capture, a mint, or the owner's rollback, revoke or resolve): try again shortly")
         }
         if let of = mintedHolder(p, name) {
             return refuse("\(name) belongs to the key minted as \(of), and a capture never replaces that: the owner names another, or ends that key first (`metacomputer secrets mint revoke \(of)`, their own terminal)")
@@ -533,6 +592,13 @@ extension UnlockServer {
         rec["approval"] = how
         if let r = rule { rec["rule_id"] = r.id }
         let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
+        #if MCOMP_VAULT_TESTING
+        // A stand-in for what else can happen while the checks run: a capture waits here while a file is there.
+        if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CAPTURE_HOLD"], access(f, F_OK) == 0 {
+            _ = FileManager.default.createFile(atPath: f + "-waits", contents: nil)
+            while access(f, F_OK) == 0 { usleep(20_000) }
+        }
+        #endif
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]
@@ -543,10 +609,12 @@ extension UnlockServer {
             return refuse("a rollback of \(name) reached only \(r.joined(separator: ", ")) so far: the owner finishes it first (`metacomputer secrets capture rollback \(name)`, their own terminal), then capture it again")
         }
         let again = old.map { Array($0.value.utf8) == value } ?? false
+        // Those that were sent this very value and never said: they get it again, and may be the ones that have the name.
+        let sent = again ? old?.given ?? [] : []
         var reached: [String] = []
-        if again, let o = old, o.pending != true {
-            reached = o.dests.filter { targets.contains($0) }
-            targets = targets.filter { !o.dests.contains($0) }
+        if again, let o = old, o.pending != true || o.given != nil {
+            reached = o.sure.filter { targets.contains($0) }
+            targets = targets.filter { !o.sure.contains($0) }
             if targets.isEmpty {
                 rec["result"] = "ok"
                 rec["already"] = true
@@ -561,7 +629,7 @@ extension UnlockServer {
         var exists: [String] = []
         if old != nil && !again { exists.append("this vault's captures") }
         let (found, unclear) = captureExists(p, name: name, targets: targets, deadline: deadline)
-        exists += found
+        exists += found.filter { !rotate || !sent.contains($0) }.map { sent.contains($0) ? "\($0), which may have been sent this value before" : $0 }
         if let u = unclear { return refuse("the destination \(u) couldn't say whether \(name) exists there (its check failed), so nothing was stored") }
         if !exists.isEmpty && !rotate {
             return refuse("\(name) already exists (\(exists.joined(separator: ", "))): a capture never replaces a stored value unless its rule says --rotate")
@@ -575,10 +643,15 @@ extension UnlockServer {
         let now = isoTime()
         let replacing = old != nil && !again
         var entry = CapturedEntry(value: String(decoding: value, as: UTF8.self),
-                                  previous: replacing ? (rotate ? old?.value : nil) : old?.previous,
+                                  previous: replacing ? (rotate ? old?.lastKnown : nil) : old?.previous,
                                   fingerprint: fp, kind: kind, site: siteRaw, dests: again ? (old?.dests ?? []) : [],
-                                  created: replacing || old == nil ? now : (old?.created ?? now),
+                                  created: old?.created ?? now,
                                   rotated: replacing ? now : old?.rotated, rule: rule?.id ?? old?.rule, pending: true)
+        entry.given = sent + targets.filter { !sent.contains($0) }      // (from here on it may be sent to any of them)
+        entry.earlier = replacing ? old?.holders : old?.earlier         // (until this value is stored there)
+        // While a rotation is under way its record is still the earlier value's, which may be put back: when that was captured stays. One that
+        // was cut off began when it was reserved.
+        let captured = old.map { replacing ? now : ($0.pending == true ? $0.rotated ?? $0.created : $0.created) } ?? now
         let dests = p.capture_dests ?? [:]
         var unchanged = false
         do {
@@ -589,28 +662,36 @@ extension UnlockServer {
                     && (rotate || !q.hasSecret(for: name, in: targets))
                 if unchanged { c[name] = entry; q.captured = c }
             }
-        } catch { return refuse("the vault's record of captures couldn't be written, so nothing was sent") }
+        } catch {
+            if unchanged { _ = saveCaptured(paths, key, name, old) }        // (the vault's file may be the new one all the same)
+            return refuse("the vault's record of captures couldn't be written, so nothing was sent")
+        }
         guard unchanged else {
             return refuse("\(name), a destination or the rule was changed while this was being checked, so nothing was sent: capture it again")
         }
         rec["fingerprint"] = fp
-        // The destinations, the first one first: nothing goes on without it.
+        // The destinations, the first one first: nothing goes on without it. What each came to is written down before the next one
+        // gets anything, so a stop at any point leaves every one that has the value, or may, named in the record.
         var results: [[String: Any]] = []
         var stored: [String] = []
+        var unsure = false
         for (i, t) in targets.enumerated() {
             let d = dests[t]!                   // (destProblem checked every target is defined)
-            var ok = false
-            var why: String? = nil
+            var got = Handed()
             let left = deadline.timeIntervalSinceNow
             if left < 1 {
-                why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
+                got.why = "the capture's time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"
             } else if d.kind == "vault" {
                 let vname = captureVaultName(name)!
-                var rules: [String] = [], codes: [String] = []
+                var why: String? = nil, rules: [String] = [], codes: [String] = [], gen: String? = nil
                 do {
-                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) { codes = $0 } }
-                    ok = why == nil
-                } catch { (ok, why, rules, codes) = (false, "the vault couldn't be written", [], []) }
+                    try updateVault(paths, key) { q in
+                        (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) { codes = $0 }
+                        gen = q.secrets[vname]?.gen
+                    }
+                    got = Handed(ok: why == nil, why: why)
+                } catch { got = vaultTook(paths, key, vname, gen, why) }
+                if !got.ok { (rules, codes) = ([], []) }
                 let ruled = recordRulesOfAnother(vname, rules) { record($0) }
                 if !ruled.isEmpty { say("          " + ruled) }
                 if !codes.isEmpty {
@@ -618,46 +699,54 @@ extension UnlockServer {
                     say("          " + untiedWords(vname, codes))
                 }
             } else {
-                (ok, why) = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
+                got = runCaptureDest(d, name: name, value: value, rotate: rotate, timeout: min(destTimeout, left))
             }
+            let ok = got.ok, may = !ok && (got.may || sent.contains(t))
             var one: [String: Any] = ["name": t, "ok": ok]
-            if let w = why { one["reason"] = w }
+            if let w = got.why { one["reason"] = w }
+            if may { one["may_hold"] = true }
             results.append(one)
-            if ok { stored.append(t) }
-            if !ok && i == 0 && reached.isEmpty { break }
-        }
-        // What reached the destinations, recorded; a record that can't be written leaves the name reserved (pending) and
-        // the capture said to have failed.
-        var recordOK = true
-        if stored.isEmpty && reached.isEmpty {
-            do {
-                try updateVault(paths, key) { q in var c = q.captured ?? [:]; c[name] = old; q.captured = c }
-            } catch { recordOK = false }
-        } else {
-            entry.dests = Array(Set(entry.dests + stored)).sorted { (targets.firstIndex(of: $0) ?? 99, $0) < (targets.firstIndex(of: $1) ?? 99, $1) }
-            entry.pending = nil
-            do {
-                #if MCOMP_VAULT_TESTING
-                // A stand-in for a record that can't be written once the destinations have the value: a file's presence.
-                if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL"], access(f, F_OK) == 0 {
-                    throw VaultError("test: the record can't be written")
-                }
-                #endif
-                try updateVault(paths, key) { q in var c = q.captured ?? [:]; c[name] = entry; q.captured = c }
-            } catch {
-                recordOK = false
-                results.append(["name": "(the vault's record)", "ok": false, "reason": "couldn't be written: \(name) stays reserved"])
+            unsure = unsure || got.unsure
+            if ok {
+                stored.append(t)
+                if !entry.dests.contains(t) { entry.dests.append(t) }
+                entry.earlier?.removeAll { $0 == t }
             }
+            if !may { entry.given?.removeAll { $0 == t } }
+            if !ok && i == 0 && reached.isEmpty { break }
+            // (A write that fails leaves the record before it, which names this one and those still to come.)
+            if i + 1 < targets.count { _ = saveCaptured(paths, key, name, entry) }
         }
+        // (Nothing went to the ones after a first that failed.)
+        entry.given?.removeAll { t in !sent.contains(t) && !results.contains { $0["name"] as? String == t } }
+        // The new record stays when any destination has the value, or may; not for a new name whose destination said it failed (the
+        // answer names it). Otherwise the one from before is back.
+        let may = targets.filter { (entry.given ?? []).contains($0) }
+        let kept = !stored.isEmpty || !reached.isEmpty || unsure || (old != nil && !may.isEmpty)
+        entry.dests.sort { (targets.firstIndex(of: $0) ?? 99, $0) < (targets.firstIndex(of: $1) ?? 99, $1) }
+        if entry.given?.isEmpty == true { entry.given = nil }
+        if entry.earlier?.isEmpty == true { entry.earlier = nil }
+        // (An earlier version's record that was cut off doesn't say where the value went: only every destination having it settles that.)
+        entry.pending = again && old?.pending == true && old?.given == nil && stored.count < targets.count ? true : nil
+        // A record that can't be written leaves the one from before this, which names every destination that was sent the value; the name
+        // stays reserved, and the capture is said to have failed.
+        entry.created = captured
+        let recordOK = saveCaptured(paths, key, name, kept ? entry : old)
+        if kept && !recordOK { results.append(["name": "(the vault's record)", "ok": false, "reason": "couldn't be written: \(name) stays reserved"]) }
         let allOK = stored.count == targets.count && recordOK
-        let replaced = !exists.isEmpty            // a value was there before (in the captures, or a destination said so)
-        let previousKept = rotate && replacing && recordOK && !stored.isEmpty
-        rec["result"] = allOK ? "ok" : (stored.isEmpty ? "error" : "partial")
-        rec["delivered"] = results.map { ["dest": $0["name"] ?? "", "ok": $0["ok"] ?? false] }
+        // A value was there before (in the captures, or a destination said so), or this finishes a rotation that was cut off.
+        let replaced = !exists.isEmpty || (!sent.isEmpty && old?.previous != nil)
+        let previousKept = kept && recordOK && entry.previous != nil
+        rec["result"] = allOK ? "ok" : (kept ? "partial" : "error")
+        rec["delivered"] = results.map { r -> [String: Any] in
+            var one: [String: Any] = ["dest": r["name"] ?? "", "ok": r["ok"] ?? false]
+            if let m = r["may_hold"] { one["may_hold"] = m }
+            return one
+        }
         if replaced { rec["rotated"] = true }
-        if !stored.isEmpty || !reached.isEmpty { rec["fingerprint"] = fp } else { rec["fingerprint"] = nil }
+        if kept { rec["fingerprint"] = fp } else { rec["fingerprint"] = nil }
         record(rec)
-        let went = results.map { "\($0["name"] ?? "?")" + (($0["ok"] as? Bool) == true ? "" : " (failed)") }.joined(separator: ", ")
+        let went = results.map { "\($0["name"] ?? "?")" + (($0["ok"] as? Bool) == true ? "" : ($0["may_hold"] == nil ? " (failed)" : " (may have it)")) }.joined(separator: ", ")
         let fpWords = stored.isEmpty ? "capture \(cid)" : "fingerprint \(fp)"
         say("\(clockTime())  captured \(name) (\(fpWords), \(kind)) from \(siteRaw.isEmpty ? "no site" : siteRaw) into \(went), \(how), asked by \(who.describe)")
         var data: [String: Any] = ["name": name, "site": recSite, "capture_id": cid, "kind": kind, "dests": stored.joined(separator: ","),
@@ -672,12 +761,22 @@ extension UnlockServer {
                                   "chars": chars, "kind": kind, "capture_id": cid,
                                   "site": siteRaw, "dests": results, "rotated": replaced, "previous_kept": previousKept,
                                   "asked": rule == nil]
-        if !stored.isEmpty || !reached.isEmpty { out["fingerprint"] = fp }
+        if kept { out["fingerprint"] = fp }
         if let r = rule { out["rule"] = r.id }
         if !allOK {
-            out["reason"] = stored.isEmpty ? "no destination took it" + (recordOK ? "" : " (and the vault's record couldn't be put back: \(name) stays reserved)")
-                : (recordOK ? "stored in \(stored.joined(separator: ", ")); the rest failed: capture it again (the same value) for the ones that didn't take it"
-                   : "stored in \(stored.joined(separator: ", ")), but the vault's record couldn't be written: \(name) stays reserved")
+            let has = (reached + stored).joined(separator: ", "), maybe = may.joined(separator: ", ")
+            var why: String
+            if !has.isEmpty {
+                why = "stored in \(has)" + (recordOK ? "; the rest failed" + (may.isEmpty ? "" : " (\(maybe) may have it all the same)") + ": capture it again (the same value) for the ones that didn't take it"
+                    : ", but the vault's record couldn't be written: \(name) stays reserved")
+            } else if kept {
+                why = "no destination says it has it (\(maybe) may have it)" + (recordOK ? ": capture it again (the same value)" : ", and the vault's record couldn't be written: \(name) stays reserved")
+                    + (previousKept ? ", or the owner puts the one it replaced back with `metacomputer secrets capture rollback \(name)`" : "")
+            } else {
+                why = "no destination took it" + (may.isEmpty ? "" : " (\(maybe) had it before it failed: look for \(name) there)")
+                    + (recordOK ? "" : " (and the vault's record couldn't be put back: \(name) stays reserved)")
+            }
+            out["reason"] = why
         }
         return out
     }
@@ -879,9 +978,12 @@ func cmdCaptureInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let caps = res["captured"] as? [[String: Any]] ?? []
     if !caps.isEmpty { oprint("Captured (names and fingerprints only):") }
     for c in caps {
-        oprint(clean("  \(c["name"] ?? "")  \(c["fingerprint"] ?? "")  \(c["kind"] ?? ""), from \(c["site"] ?? ""), in \((c["dests"] as? [String] ?? []).joined(separator: ", "))"
+        let may = c["may_hold"] as? [String] ?? [], sure = c["dests"] as? [String] ?? []
+        oprint(clean("  \(c["name"] ?? "")  \(c["fingerprint"] ?? "")  \(c["kind"] ?? ""), from \(c["site"] ?? "")" + (sure.isEmpty ? "" : ", in \(sure.joined(separator: ", "))")
+                     + (may.isEmpty ? "" : "; may be in \(may.joined(separator: ", ")): nothing says whether it's stored there (capture it again, the same value)")
+                     + ((c["earlier_in"] as? [String]).map { "; may still have an earlier value: \($0.joined(separator: ", "))" } ?? "")
                      + ((c["previous_kept"] as? Bool) == true ? "; the previous value is kept (capture rollback)" : "")
-                     + ((c["pending"] as? Bool) == true ? "; reserved: where it went isn't recorded (a capture whose record couldn't be written)" : "")
+                     + ((c["pending"] as? Bool) == true && may.isEmpty ? "; reserved: where it went isn't recorded (a capture whose record couldn't be written)" : "")
                      + ((c["rollback_reached"] as? [String]).map { "; a rollback reached only \($0.joined(separator: ", ")) so far" } ?? ""), max: 600))
     }
     return Exit.ok
@@ -899,13 +1001,22 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard only.allSatisfy(validDestName) else { throw usageError("--to DEST: a destination's name") }
     try requireTTY("capture rollback")
     installPromptSignalHandlers()
-    let (key, p) = try unlockKey(paths)
+    let (key, before) = try unlockKey(paths)
     defer { key.wipeKey() }
-    guard let e = p.captured?[name] else { throw VaultError("nothing was captured as \(name)") }
+    guard before.captured?[name] != nil else { throw VaultError("nothing was captured as \(name)") }
+    // A capture of the name in progress finishes first, and none starts until this is done: it goes by what that one left.
+    let lock = try ownerMintLock(paths, name, "capture")
+    defer { _ = lock }
+    let p = try loadPayload(paths, key)
+    guard var e = p.captured?[name] else { throw VaultError("nothing was captured as \(name)") }
     guard let prev = e.previous else { throw VaultError("\(name) has no previous value: only a rotation (a rule with --rotate) keeps one") }
-    let done = e.rolled ?? []
-    let named = only.isEmpty ? e.dests : e.dests.filter { only.contains($0) }
-    guard !named.isEmpty else { throw VaultError("\(name) didn't go to \(only.joined(separator: ", ")) (it went to \(e.dests.joined(separator: ", ")))") }
+    // (One that a rotation didn't reach and you've removed since can't be sent anything: it stays listed.)
+    let removed = (e.earlier ?? []).filter { p.capture_dests?[$0] == nil && !(e.dests + (e.given ?? []) + (e.rolled ?? [])).contains($0) }
+    let done = e.rolled ?? [], holders = e.holders.filter { !removed.contains($0) }, sent = e.given ?? []
+    let untold = e.pending == true && e.given == nil        // (an earlier version's, cut off: others may have the newer value)
+    guard !holders.isEmpty else { throw VaultError("where \(name) went isn't recorded (a capture of it was cut off), so nothing was sent: capture it again first") }
+    let named = only.isEmpty ? holders : holders.filter { only.contains($0) }
+    guard !named.isEmpty else { throw VaultError("\(name) didn't go to \(only.joined(separator: ", ")) (it went to \(holders.joined(separator: ", ")))") }
     let targets = named.filter { !done.contains($0) }
     var value = Array(prev.utf8)
     defer { wipe(&value) }
@@ -913,50 +1024,79 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first {
         throw VaultError("rollback of \(name): \(why): nothing was sent")
     }
-    var failed: [String] = [], reached: [String] = [], codes: [String] = []
-    for t in targets {
+    // Who's about to get it is written down before anything is sent, and what each came to before the next one gets anything: a
+    // stop at any point leaves every one named that may have either value, and the next rollback goes on from there.
+    e.given = holders.filter { sent.contains($0) || targets.contains($0) }
+    guard targets.isEmpty || saveCaptured(paths, key, name, e) else { throw VaultError("the vault's record couldn't be written, so nothing was sent") }
+    var failed: [String] = [], reached: [String] = [], tried: [String] = [], codes: [String] = []
+    for t in targets where receivedSignal == 0 {
         let d = p.capture_dests![t]!
+        var got = Handed()
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
-            var why: String?, rules: [String] = []
-            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: true) { codes += $0 } }
+            var why: String? = nil, rules: [String] = [], theirs: [String] = [], gen: String? = nil
+            do {
+                try updateVault(paths, key) { q in
+                    (why, rules) = q.storeCaptured(d, vname, value, replace: true) { theirs = $0 }
+                    gen = q.secrets[vname]?.gen
+                }
+                got = Handed(ok: why == nil, why: why)
+            } catch { got = vaultTook(paths, key, vname, gen, why) }
+            if got.ok { codes += theirs } else { rules = [] }
             let ruled = recordRulesOfAnother(vname, rules) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
             if !ruled.isEmpty { oprint(ruled) }
-            if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
         } else {
-            let (ok, why) = runCaptureDest(d, name: name, value: value, rotate: true)
-            if ok { reached.append(t) } else { failed.append("\(t) (\(why ?? "error"))") }
+            got = runCaptureDest(d, name: name, value: value, rotate: true)
         }
+        tried.append(t)
+        if got.ok { reached.append(t) } else { failed.append("\(t) (\(got.why ?? "error")\(got.may ? "; it may have it all the same" : ""))") }
+        if got.ok || !(got.may || sent.contains(t)) { e.given?.removeAll { $0 == t } }
+        e.rolled = holders.filter { done.contains($0) || reached.contains($0) }
+        if t != targets.last { _ = saveCaptured(paths, key, name, e) }
     }
+    // (Nothing went to the ones a stop left out.)
+    e.given?.removeAll { targets.contains($0) && !tried.contains($0) && !sent.contains($0) }
+    if e.given?.isEmpty == true { e.given = nil }
+    if e.rolled?.isEmpty == true { e.rolled = nil }
     let fp = captureFingerprint(captureFingerprintKey(key), name: name, value)
-    let all = Set(done + reached)
-    let whole = Set(e.dests).isSubset(of: all)
-    try updateVault(paths, key) { q in
-        if whole {
-            q.captured?[name]?.previous = e.value
-            q.captured?[name]?.value = prev
-            q.captured?[name]?.fingerprint = fp
-            q.captured?[name]?.rotated = isoTime()
-            q.captured?[name]?.rolled = nil
-        } else {
-            q.captured?[name]?.rolled = e.dests.filter { all.contains($0) }
-        }
+    let has = e.rolled ?? [], left = holders.filter { !has.contains($0) }
+    let whole = left.isEmpty
+    if whole {
+        e.previous = e.value
+        e.value = prev
+        e.fingerprint = fp
+        e.rotated = isoTime()
+        (e.dests, e.rolled, e.given, e.earlier, e.pending) = (holders, nil, nil, removed.isEmpty ? nil : removed, untold ? true : nil)
     }
-    var rec: [String: Any] = ["op": "capture_rollback", "result": failed.isEmpty ? (whole ? "ok" : "partial") : (reached.isEmpty ? "error" : "partial"),
-                              "name": name, "fingerprint": fp, "dests": targets, "failed": failed, "reached": e.dests.filter { all.contains($0) }]
+    let recorded = saveCaptured(paths, key, name, e)
+    var rec: [String: Any] = ["op": "capture_rollback", "result": whole && recorded ? "ok" : (has.isEmpty ? "error" : "partial"),
+                              "name": name, "fingerprint": fp, "dests": targets, "failed": failed, "reached": has]
+    if let g = e.given { rec["may_hold"] = g }
+    if !recorded { rec["note"] = "the vault's record couldn't be written" }
     if !codes.isEmpty { rec["totp_unlinked"] = codes }
     audit(paths, rec, macKey: vaultAuditKey(paths, key))
     if !codes.isEmpty { oprint(untiedWords(captureVaultName(name)!, codes)) }
-    if failed.isEmpty && whole {
-        oprint("Rolled \(name) back to its previous value (fingerprint \(fp)) in \(e.dests.joined(separator: ", ")); the value it replaced is kept as the previous one.")
+    let again = "`metacomputer secrets capture rollback \(name)`"
+    if whole && recorded {
+        oprint("Rolled \(name) back to its previous value (fingerprint \(fp)) in \(holders.joined(separator: ", ")); the value it replaced is kept as the previous one.")
         return Exit.ok
     }
-    if failed.isEmpty {
-        oprint("Sent \(name)'s previous value to \(reached.joined(separator: ", ")); it becomes the current one once \(e.dests.filter { !all.contains($0) }.joined(separator: ", ")) has it too (run capture rollback again).")
-        return Exit.ok
+    if !recorded {
+        eprint(clean("mcomp-vault: rollback of \(name): " + (whole ? "every destination has its previous value again" : (has.isEmpty ? "no destination says it has its previous value" : "only \(has.joined(separator: ", ")) has its previous value so far"))
+                     + (failed.isEmpty ? "" : " (failed in \(failed.joined(separator: ", ")))") + ", but the vault's record couldn't be written: run \(again) again, which sends it to every one it isn't recorded for", max: 1200))
+        return Exit.error
     }
-    eprint(clean("mcomp-vault: rollback of \(name): failed in \(failed.joined(separator: ", ")); the destinations that took it are recorded, and the next rollback sends the same previous value to the rest", max: 800))
-    return Exit.error
+    if !failed.isEmpty {
+        eprint(clean("mcomp-vault: rollback of \(name): failed in \(failed.joined(separator: ", ")); the destinations that took it are recorded, and the next rollback sends the same previous value to the rest", max: 1200))
+        return Exit.error
+    }
+    let rest = "it becomes the current one once \(left.joined(separator: ", ")) has it too (run capture rollback again)"
+    if tried.count < targets.count {
+        eprint(clean("mcomp-vault: rollback of \(name): stopped" + (has.isEmpty ? " before anything was sent" : "; \(has.joined(separator: ", ")) has its previous value, and \(rest)"), max: 1200))
+        return Exit.error
+    }
+    oprint((targets.isEmpty ? "\(named.joined(separator: ", ")) has \(name)'s previous value already" : "Sent \(name)'s previous value to \(reached.joined(separator: ", "))") + "; \(rest).")
+    return Exit.ok
 }
 
 /// `rule add capture --site https://site --names NS/PATTERN ... --to DEST ... [--rotate] [--expires 90d]`: keys a page on
@@ -1000,12 +1140,13 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         guard let rule else { throw VaultError(why ?? "can't make that rule") }
         guard rule.confirmText == shown else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }
         try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
-        if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
+        let untold = tellHubSites(paths) { try loadPayload(paths, key) }
         var rec = rule.record
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
         oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: maxRuleLine))
+        if let untold { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }
     let req: [String: Any] = ["op": "rule_add", "use": "capture", "site": site, "names": names, "dests": dests, "rotate": rotate,
@@ -1013,6 +1154,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: maxRuleLine))
+        if let untold = res["sites_untold"] as? String { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 600))

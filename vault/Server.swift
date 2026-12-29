@@ -199,7 +199,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add", "mint"]
 /// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
 /// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
 /// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
@@ -957,18 +957,20 @@ final class UnlockServer {
             say("          -> no rule (\(rec["reason"] ?? "not confirmed"))")
             return stopped
         }
-        if let q = try? load() { writeCaptureSites(paths, q) }
+        let untold = tellHubSites(paths, load)
         var rec = rule.record
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         rec["requester"] = who.record
         record(rec)
         say("          -> rule \(rule.id) made")
+        if let untold { say("  " + untold) }
         flushSinks(force: true)
         var out = rule.listing
         out["rule_text"] = rule.what        // (`what` is cut on its way out: reply)
         out["ok"] = true
         out["status"] = "ok"
+        if isCapture, let untold { out["sites_untold"] = untold }
         return out
     }
 
@@ -992,7 +994,7 @@ final class UnlockServer {
             }
             guard gone != nil else { return failed("no rule \(id)") }
         } catch { return failed("cannot write the vault") }
-        if let q = try? load() { writeCaptureSites(paths, q) }
+        if let untold = tellHubSites(paths, load) { say("  " + untold) }
         record(["op": "rule_remove", "result": "ok", "rule_id": id, "requester": who.record])
         say("\(clockTime())  rule \(id) removed (from \(who.describe))")
         flushSinks(force: true)
@@ -1247,7 +1249,7 @@ final class UnlockServer {
         guard listen(fd, 8) == 0 else { close(fd); unlink(paths.socket); throw VaultError("cannot listen on \(paths.socket)") }
         listenFD = fd
         importActivePurchases()             // an earlier unlock's masks still in their window stay listed
-        if let p = try? load() { writeCaptureSites(paths, p) }   // the capture rules' sites, for the hub (Capture.swift)
+        let untold = tellHubSites(paths, load)      // the capture rules' sites, for the hub (Capture.swift)
 
         let h: @convention(c) (Int32) -> Void = { sig in receivedSignal = sig }
         signal(SIGINT, h)
@@ -1258,6 +1260,7 @@ final class UnlockServer {
         say("metacomputer secrets: unlocked until \(clockTime(expires))" + (mins > 0 ? " (\(mins) min)" : "")
             + (confirmEach ? "; every use asks here first" : "; secrets and sessions set to 'each' ask here first"))
         say("  Requests and their outcomes appear here (never values). Ctrl-C locks the vault.")
+        if let untold { say("  " + untold) }
         reconcilePendingSpend()                 // completions a locked or stopped vault couldn't record (PaymentServer.swift)
         if let m = multiplexer {
             say("  WARNING: this terminal runs inside \(m). Any program of yours can type into it (for example")
@@ -1494,6 +1497,8 @@ final class UnlockServer {
         let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests", "rules", "rule_text"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
+        // What to run stands at the end of these, and is read there whole.
+        for k in ["reason", "note", "sites_untold"] { if let v = obj[k] { safe[k] = cleanAll(v, max: 1200) } }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))
     }
 

@@ -247,7 +247,10 @@ def host_of(url):
     if not isinstance(url, str) or not url or len(url) > 4096:
         return None
     u = url.strip()
-    if "://" not in u:
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*://", u):
+        # (as an address bar shows it, with no scheme: a host, maybe its port, then the path, which may hold another address)
+        if not re.match(r"[^/?#:\s]+(?::[0-9]{1,5})?(?:[/?#]|\Z)", u):
+            return None
         u = "http://" + u
     try:
         p = urlsplit(u)

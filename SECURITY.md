@@ -3524,7 +3524,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - checks that the same element now holds that many characters, and that no frame
      on the way navigated.
 
-   It gives up after 40 seconds.
+   It gives up after 40 seconds, whichever step it has come to, and sends the value
+   nowhere after that.
 7. Claude gets back only the outcome, for example
    `{"ok":true,"field":"password","origin":"https://x.com","chars":16}`, or a refusal
    and its reason. The exit code is 0 for ok, 2 refused, 3 locked, 4 error, 5 no
@@ -3916,10 +3917,10 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   or the link's own origin (an identity provider's included) is failed there: the tab never visits it, a hop through
   another site and back is stopped at that hop, and the outcome is a failure that doesn't name the site. The frame
   tree is read throughout too: a site outside the list that shows there anyway (a navigation the interception didn't
-  see) refuses afterwards. If watching breaks (a protocol error, the frame tree unreadable), every paused request is
-  refused and loading is stopped (`Page.stopLoading`) before the interception is turned off, since the browser lets
-  whatever is still paused go on when it ends, and the outcome is a failure. The request is used either way. After
-  the 8 seconds nothing is watched. Human-mode browsers take codes only, for now.
+  see) refuses afterwards. If watching breaks (a protocol error, the frame tree unreadable, the fill's 40 seconds
+  over), every paused request is refused and loading is stopped (`Page.stopLoading`) before the interception is
+  turned off, since the browser lets whatever is still paused go on when it ends, and the outcome is a failure. The
+  request is used either way. After the 8 seconds nothing is watched. Human-mode browsers take codes only, for now.
 - **A code is checked first, without the value**: the tab on the site and the field, as a fill's check. A refusal
   there (no tab on the site yet, no field focused) leaves the request `given`, since nothing reached the VM:
   `metacomputer secrets fill --request ID [--selector CSS | --human]` tries again until it expires. **Once the value
@@ -4025,6 +4026,7 @@ it a degraded sign-in; a regular browser gets the normal one. Page-mode fills st
   passed on: the reason is one of the vault's own sentences.
 - It's checked before every use (a human-mode fill always checks first, then asks where the secret or the unlock says
   to), and the value then goes only to the site that check named.
+- It gives up after 40 seconds too, whichever step it has come to: no typing begins after that.
 
 **How this binding differs from page mode.** A page-mode fill gets each frame's site from Chrome's DevTools
 (`Page.getFrameTree`, confirmed inside an isolated world) and types into the very element it checked, in the same
@@ -4050,9 +4052,9 @@ answer lists the fields filled, the site and a masked username.
 
 ### A request whose requester goes away stops
 
-While the unlock process serves a `fill`, `login`, `session save|load`, `token` or
-`rule add` request, it watches the requester's connection. If the requester closes its
-side or dies, the vault stops the request:
+While the unlock process serves a `fill`, `login`, `session save|load`, `token`,
+`rule add` or `mint` request, it watches the requester's connection. If the requester
+closes its side or dies, the vault stops the request:
 
 - **What withdraws it.** The client closes its side when it gets SIGINT, SIGTERM or
   SIGHUP, when the program that ran it ends (the `metacomputer secrets` wrapper killed
@@ -4064,6 +4066,8 @@ side or dies, the vault stops the request:
     password, and a yes that comes just then makes no rule.
   - A step in progress, the ssh to the VM, is killed with its process group.
   - A request still queued behind another's question never starts.
+  - A mint is stopped only until its vendor is asked. There may be a key from then on,
+    so it goes on to its end, whoever waits for it.
 - **The confirmation.** It then answers (`cancelled`), and records the request as
   `cancelled` with its request id. That answer is the confirmation the client waits for
   (up to 40 s; exit 4). With no answer the client exits 5, and `metacomputer secrets
@@ -4610,7 +4614,8 @@ confirmed like every rule: macOS's Touch ID / password dialog, shown by the unlo
   previous value of what came in through a capture; it can't read a value a destination held from elsewhere, so the
   answer's `previous_kept` says whether there is one.) A rollback that reaches only some destinations is recorded so,
   and the next one sends the same previous value to the rest; only then is it the current one, and until then no
-  capture of that name goes ahead;
+  capture of that name goes ahead. One capture or rollback of a name runs at a time: a rollback waits for a capture of it
+  in progress and goes by what that one left, and a capture is refused while either runs;
 - **an expiry**: 90 days by default, at most 365 (a capture rule only lets a key in, never out).
 
 Removing a capture rule is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at your own
@@ -4637,7 +4642,7 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 `.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
 than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
 rules that name it are removed, which is said and recorded, and a 2FA code that belonged to it belongs to no login (a
-capture and its rollback say and record that too).
+capture, its rollback and a mint say and record that too).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -4656,13 +4661,20 @@ capture and its rollback say and record that too).
 - **Checked first:** every destination a capture would reach (defined, as pinned, the value in a form it takes, a name
   the vault can store), before the first gets anything; one that fails refuses the capture with nothing sent. The name
   is reserved in the vault's record before anything is sent, so a record that can't be written stops it, and one that
-  can't be written afterwards leaves the name reserved and the capture said to have failed.
+  can't be written afterwards leaves the name reserved and the capture said to have failed. That record names every
+  destination that is about to get the value as one that may have it, and what each came to is written down before the next
+  one gets anything, in a rollback too: a vault stopped halfway leaves none unnamed.
 - **What comes back:** whether it exited 0 within 60 seconds, and within 180 seconds for all of a capture's checks and
   deliveries (the hub waits longer than an approval and those together). Its output and error output are read and
   dropped, since a program may echo what it got.
 - **Fan-out:** the first destination first; when it fails, nothing goes on to the next. A later one that fails is
   named in the answer and the audit log; the value is in the ones that took it, and the same value captured again
-  under the same name goes only to the ones that didn't (it isn't a replacement).
+  under the same name goes only to the ones that didn't (it isn't a replacement). One whose program was given the value
+  and then failed, was stopped (its 60 seconds, the vault locking, too much output) or was killed may have it all the
+  same: the answer, the audit log and `secrets capture --rules` name it (`may_hold` with `--json`). The vault then keeps
+  the new value, with the one a rotation replaced, so a rollback can put that one back; only a new name whose first
+  destination said it failed keeps no record. A destination that a rotation didn't reach stays listed as one that may still
+  have an earlier value (`earlier_in`), and a rollback sends to it too.
 - **The agent only names one.** `--to DEST` must be a destination you defined and one the rule names. Nothing an
   agent sends can define, change or pass a program or an argument: the capture request carries a destination's name,
   and the vault looks up the rest in itself.
@@ -4807,7 +4819,9 @@ screenshot and the refusals name each window still to read and why its last read
 - **the driver's own recording** (`start_recording`), which lives in the VM where nothing on the Mac can blank it, is
   stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
   folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and
-  `recordings --sync` leave it out (you can copy it at your own terminal). A picture or a video those copy that was
+  `recordings --sync` leave it out (you can copy it at your own terminal). When the hub can't learn its folder (it was
+  started past the hub, say), it can be anywhere in `~/metacomputer-runs`: nothing from there is copied except at your own
+  terminal, in later tasks too, until you delete that record. A picture or a video those copy that was
   made while a window was on display is left out too (`get` refuses), each named with why. A picture goes by its time in
   the computer; a video by the whole time it was being recorded, from that time back by its length (read with a time
   limit), and one whose length can't be read is left out when a window went on display at any time before it ended. Each
@@ -4850,8 +4864,9 @@ page's: `--from field --role R --name N` (the hub reads the window once, its add
 same read: the vault's fill in reverse; a site only another read gives, the browser's answer in page mode, refuses), `--from clipboard` (only inside a `--begin` shield on that window, which
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
-overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:
-never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on, its
+overwritten). A clipboard that couldn't be overwritten may still hold what was copied: the answer says so, whether the
+capture was stored or refused (`clipboard_cleared` with `--json`). Each refuses when the window's read can't say what it
+shows (the same read as a handle's capture: never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on, its
 window on display, the driver's recording stopped. It's masked in every read, in what `sh` and `inspect` pass on and in
 the hub's own answers, in each form it can show in: as it is; JSON-escaped, as the driver writes a tree's row, and that
 escaped again, as inside JSON text; with its line breaks as spaces. That lasts for as long as a handle holds it, a window
@@ -5053,8 +5068,9 @@ AWS, Cloudflare or Fly.io themselves.
 - **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
   unknown until you resolve it, whatever else is done with its name before that (your own revoke included). Never a
   destination left holding a deleted key without saying so: a rotation deletes the old key only once every destination
-  that held it has the new one, a mint that reached no destination deletes its new key again, and `mint revoke` names
-  every destination still holding a deleted key. Mint, retry, revoke and resolve of one name never overlap.
+  that held it has the new one, a mint that reached no destination deletes its new key again, a destination that was given
+  a key and never said what became of it counts as one that may hold it, and `mint revoke` names every destination still
+  holding a deleted key, or that may. Mint, retry, revoke and resolve of one name never overlap.
 
 Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
 talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
@@ -5117,7 +5133,8 @@ your own terminal, and the unlock process refuses a program that asks. A rule ha
 
 Inside a rule nothing asks. Outside every rule a mint is refused, or asks you once when you chose that with
 `capture-policy --outside-rules ask` (the same setting as captures): never for a rotation, never replacing a stored
-value, and everything is checked again on the vault as it is once you've answered.
+value, and everything is checked again on the vault as it is once you've answered. A command that's stopped takes its
+question with it: until the vendor is asked, that makes no key ("A request whose requester goes away stops").
 
 **What happens, in order** (`vault/Mint.swift`, in the unlock process, under a lock on the name that the owner's
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
@@ -5145,10 +5162,19 @@ Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
   vendor (with the setup that made it); when that fails, the answer says the old key is still active, and `mint retry`
   deletes it. A record that can't be written then is a failure, said, and retryable;
-- **some do:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
-  rotation's old key stays active, so a destination still holding it still works;
-- **none did:** the new key is deleted at the vendor again and the earlier record is back; if that delete fails, the
-  record keeps the key for `mint retry` (or your `mint revoke`).
+- **some do, or may:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
+  rotation's old key stays active, so a destination still holding it still works. A destination may have the key when its
+  program was given it and was then stopped (its 60 seconds, the vault locking, too much output) or killed; on a rotation
+  also when the program said it failed, since the new key may be there in the old one's place. The answer, `mint --rules`
+  (`may_hold` with `--json`) and `mint revoke` name it;
+- **none did:** the new key is deleted at the vendor again and the earlier record is back; if the vendor refuses that
+  delete, the record keeps the key for `mint retry` (or your `mint revoke`). The record stops being one to deliver before
+  the vendor is asked, so nothing that goes wrong from there on (a stop, a full disk, no answer from the vendor) leaves a
+  deleted key for a retry to send: the possible key stays listed, and the answer says how you end it. When the first
+  destination of a first mint was given the key and said it failed, the answer names it.
+
+Before anything is sent, the record names every destination that is about to get the key as one that may have it, and what
+each came to is written down before the next one gets anything: a vault stopped halfway leaves none unnamed.
 
 Every write of a name's record checks the revision it read, so nothing written by an operation that overlapped can be
 written over. A key whose id is part of it (an access key ID) is delivered too, as `--id-as NS/NAME`.
@@ -5159,15 +5185,18 @@ anything is delivered or deleted; when no rule covers it any more, only you fini
 command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAME` (your terminal, the passphrase) waits
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
-holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
+holds a deleted key's value, or may: remove it there with each store's own command, or mint a new one into the same name
+with `--rotate`. Each deletion is written down as it's done, with what the record is after it, so a revoke that stops halfway
 goes on when you run it again, and nothing delivers a deleted key or lists one nobody made meanwhile. A key that may exist
 and has no id to delete it by (a mint cut off before its
 answer was recorded, another version's record) stays listed with the revoked record in `mint --rules`: what it was for,
 its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
 mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
 answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
-being replaced back as the current one, with its destinations.
+being replaced back as the current one, with its destinations. The same command gives up a rotation that a destination
+hasn't taken: once you've said yes, the new key is deleted at the vendor and the earlier one is the name's again. The
+vault keeps no copy of that key, so every destination that has the new one, or may, is named, and the record no longer
+says that it has the earlier one. (`mint revoke` in that state ends both keys.)
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
@@ -5733,7 +5762,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in [docs/payments.md](docs/payments.md#the-audit-trail) |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
-| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
+| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback, or a mint): the 2FA codes no longer tied to that login |
 | `sites`, `cookies` | the sites a cookie session's load was narrowed to (`--site`), and how many cookies went |
 | `identity_provider` | `true` on a request for an identity provider's site |
 | `requester` | `client`, `client_pid`, `claude_pid`, `project`; `on_behalf` (`claude_pid`, `project`, `client_pid`, `verified: false`) when a client named a process with `--on-behalf-pid`, which is never trusted |
@@ -6325,7 +6354,8 @@ uses, on stderr.
 - **Vault folder:** `~/Library/Application Support/metacomputer/` (0700), or
   `MCOMP_VAULT_DIR`. It holds `vault.json`, `vault.sock`, `audit.jsonl`,
   `sessions/*.sealed`, `sinks/` (each sink's delivery state) and `capture-sites.json` (the capture rules' sites, for
-  the hub's stronger masking there: sites only). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
+  the hub's stronger masking there: sites only; when it can't be written, what made the rule and the unlock terminal
+  say so, and locking and unlocking the vault writes it again). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
   were withheld (times and window ids only; once it's long, what's older than two days leaves it, unless an unfinished
   recording needs it), which `record stop`, `shot` and the action-log relay read when no hub
   answers, `capture-quarantine.jsonl`, the folders of driver recordings a shield stopped (paths only), and

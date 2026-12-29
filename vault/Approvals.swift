@@ -1016,9 +1016,10 @@ func removeRuleWithPassphrase(_ paths: Paths, _ id: String) throws -> Int32 {
     defer { key.wipeKey() }
     guard (existing.rules ?? []).contains(where: { $0.id == id }) else { throw VaultError("no rule \(id)") }
     try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.id != id && $0.live } }
-    if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
+    let untold = tellHubSites(paths) { try loadPayload(paths, key) }
     audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id], macKey: vaultAuditKey(paths, key))
     oprint("Removed rule \(id).")
+    if let untold { eprint(clean(untold, max: 1200)) }
     return Exit.ok
 }
 

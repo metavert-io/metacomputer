@@ -20,8 +20,8 @@ from hubguards import CLI, clean
 # A capture's answer from the vault: an approval may wait 2 minutes (the vault's promptTimeout), then its destinations'
 # checks and deliveries 3 minutes in all (vault/Capture.swift captureDeliveryBudget), then its record and audit.
 CAPTURE_VAULT_S = 360
-CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")   # vault/Capture.swift
-DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
+CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\Z")  # vault/Capture.swift
+DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}\Z")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
 PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a card mask "
@@ -193,10 +193,12 @@ class CaptureRequests:
             return None
         text = self.capture.unmask(sc["text"], strict=True)
         return sc["text"] if text is None else text     # (a handle it couldn't put back stays: placeholder() refuses)
-    def capture_clipboard(self, window, pid, copy):
+    def capture_clipboard(self, window, pid, copy, said):
         """(value, None) from the VM's clipboard, which is then cleared; or (None, why not). For a selection, the
         clipboard is cleared first, the guest's own copy chord (its manifest's copy_keys) goes to the window, and only
-        what arrived after counts. Acts on the VM: under the dispatch lock (a handoff refuses)."""
+        what arrived after counts. Acts on the VM: under the dispatch lock (a handoff refuses). said: what the capture's
+        answer says besides, whatever becomes of the value: from when the clipboard may hold it, clipboard_cleared,
+        whether it was cleared since."""
         if copy:
             pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
             if not isinstance(pid, int):
@@ -204,16 +206,19 @@ class CaptureRequests:
             if not self.clear_clipboard(window, pid):
                 return None, "the VM's clipboard couldn't be cleared first, so a copy couldn't be told from what was there"
             keys = list(_guest_manifests.manifest(_GUEST).get("copy_keys") or ("ctrl", "c"))
+            said["clipboard_cleared"] = False
             r = self.ask_for_capture("hotkey", {"keys": keys, "pid": pid, "window_id": window,
                                                 "delivery_mode": "foreground"})
             if not isinstance((r or {}).get("result"), dict) or r["result"].get("isError"):
-                return None, f"the copy key couldn't be sent to window {window}"
+                said["clipboard_cleared"] = self.clear_clipboard(window, pid)       # (it may have gone through)
+                return None, f"the copy key to window {window} failed"
             time.sleep(0.3)
+        said["clipboard_cleared"] = False
         text = self.read_clipboard(window)
-        cleared = self.clear_clipboard(window, pid)
+        said["clipboard_cleared"] = self.clear_clipboard(window, pid)
         if not text or not text.strip() or text.strip() == CLIPBOARD_CLEARED:
             return None, ("nothing new arrived on the clipboard: select the key first" if copy else
-                          "the clipboard holds no text") + ("" if cleared else " (and it couldn't be cleared)")
+                          "the clipboard holds no text")
         return text.strip(), None
     def on_capture(self, client, msg):
         """metacomputer/capture (lib/capture.py: `metacomputer secrets capture`; lib/capture_gate.py): a handle's value,
@@ -227,13 +232,14 @@ class CaptureRequests:
     def _on_capture(self, client, msg):
         p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         action = p.get("action")
+        said = {}                                # (every answer's from then on: capture_clipboard)
 
         def answer(d):
             self.capture.scrub(d)                # never a value the hub holds, whatever the answer carries
             self.reply(client, msg, d)
 
         def no(status, why, **extra):
-            answer({"ok": False, "status": status, "reason": why, **extra})
+            answer({"ok": False, "status": status, "reason": why, **said, **extra})
         if action == "status":
             return answer({"ok": True, "status": "ok", "vm": self.capture.vm, **self.capture.status()})
         if action == "state":
@@ -401,7 +407,7 @@ class CaptureRequests:
                         if b and b.get("site") and site != b["site"]:
                             return no("denied", f"window {window} doesn't show the shield's site now: nothing was "
                                                 "captured")
-                        value, why = self.capture_clipboard(window, pid, copy=action == "selection")
+                        value, why = self.capture_clipboard(window, pid, action == "selection", said)
                 except owners.HandoffOpen as e:
                     self.handoff_seen = time.time()
                     return no("denied", owners.handoff_refusal(e.rec))
@@ -446,7 +452,7 @@ class CaptureRequests:
         if out.get("ok") and hid:
             self.capture.mark_captured(hid, name, value)
         value = held = None
-        out.update({"source": action, "window_id": window})
+        out.update({"source": action, "window_id": window, **said})
         if hid:
             out["handle"] = hid
         self.note(f"capture {name} ({action}): {out.get('status')}", kind="secrets")

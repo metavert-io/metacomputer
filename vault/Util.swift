@@ -356,8 +356,11 @@ func parseJSONObject(_ bytes: [UInt8]) -> [String: Any]? {
 
 // MARK: - validation
 
+/// Whether PATTERN finds something in S. A pattern's last `$` means the very end: on its own it can match before a line break at
+/// the end too, and a name, an id or a value is never taken with one.
 func matches(_ s: String, _ pattern: String) -> Bool {
-    s.range(of: pattern, options: .regularExpression) != nil
+    let toEnd = pattern.hasSuffix("$") && !pattern.hasSuffix("\\$")
+    return s.range(of: toEnd ? pattern.dropLast() + "\\z" : pattern, options: .regularExpression) != nil
 }
 
 /// Secret, VM, session and profile names: letters, digits, '.', '_', '-'; not starting with '-'.
