@@ -14,6 +14,8 @@ settings, vault or keys is read or changed.
 import json
 import os
 import re
+import resource
+import shlex
 import shutil
 import signal
 import stat
@@ -1033,6 +1035,62 @@ def create_and_list_checks(td):
         b.close()
 
 
+def full_disk_checks(td):
+    """A settings file is written whole or not at all. The disk that fills up halfway is stood in for by a limit on the
+    size of a file: a write past it fails as one on a full disk does."""
+    print("\nsettings written when the disk fills up halfway")
+    b = Lab(td, "full")
+
+    def limited(*args, most=1024):
+        def limit():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)       # (the write fails; the program isn't ended)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (most, most))
+        return subprocess.run([b.mc, *args], env=b.env(), capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL, preexec_fn=limit, restore_signals=False)
+    try:
+        rel = "config/local.env"
+        path = os.path.join(b.co, rel)
+        text = ("VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n" + "".join(f"# note {i} {'x' * 60}\n" for i in range(30))
+                + "MODE=human\nBROWSER_PACING=human\nEVENTS=off\n")
+        for words, line in ((("default", "chrome"), "BROWSER=chrome"), (("mode", "page"), "MODE=page"),
+                            (("pacing", "fast"), "BROWSER_PACING=fast")):
+            write(path, text, 0o640)
+            r = limited("browser", *words)
+            left = [f for f in os.listdir(os.path.dirname(path)) if f.startswith((".settings-", "local.env."))
+                    and f != "local.env.example"]
+            check(f"browser {' '.join(words)} with no room to write: refused, saying so, the settings file as it was",
+                  r.returncode == 1 and open(path).read() == text and "nothing was changed" in r.stderr and not left
+                  and line.split("=")[1] not in r.stdout, (r.returncode, len(open(path).read()), r.stdout, r.stderr[-300:], left))
+            r = b.run("browser", *words)
+            key = line.split("=")[0]
+            want = "".join(x for x in text.splitlines(True) if not x.startswith(key + "=")) + line + "\n"
+            check(f"...with room: {line} written, every other line and the file's mode kept", r.returncode == 0
+                  and open(path).read() == want and stat.S_IMODE(os.stat(path).st_mode) == 0o640,
+                  (r.returncode, r.stderr[-300:], oct(os.stat(path).st_mode)))
+        write(path, "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        r = limited("vm", "create", "tight", "--no-build", most=512)
+        there = [f for f in os.listdir(os.path.join(b.co, "config/vms")) if f.startswith("tight")]
+        check("vm create with no room to write its settings: refused, saying so, no settings file left",
+              r.returncode == 1 and "couldn't write" in r.stderr and not there, (r.returncode, r.stderr[-400:], there))
+        bare = [f"{os.path.relpath(p, LAB)}: {ln.strip()}" for p in [os.path.join(LAB, "bin", "metacomputer")]
+                + [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(LAB, "providers")) for f in fs if f == "cli.sh"]
+                for ln in open(p).read().replace("\\\n", " ").splitlines() if re.search(r"(?<![\w`])browser_set [A-Z]", ln)
+                and "||" not in ln.split("browser_set ", 1)[1]]
+        check("every command that writes a setting says so when it couldn't (its status is looked at)", not bare, bare)
+        # Two at once: both settings are there afterwards.
+        write(path, text)
+        ps = [subprocess.Popen(["/bin/bash", "-c", '. "$1/scripts/lib.sh"; settings_set "$2" "$3" x', "_", b.co, path, f"K_{i}"],
+                               env=b.env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              for i in range(8)]
+        ended = [p.wait(timeout=60) for p in ps]
+        got = open(path).read()
+        check("eight settings written at the same time: all eight there, every other line kept", ended == [0] * 8
+              and got.startswith(text) and sorted(got[len(text):].split()) == [f"K_{i}=x" for i in range(8)],
+              (ended, got[len(text):]))
+    finally:
+        b.close()
+
+
 # --- review round 1: every copy's state, aliased locations, folder volumes, interrupts, and the rest -------------------
 def move_state_checks(td):
     print("\nvm move: anything of the VM running, in either location, refuses (its run process too)")
@@ -1991,7 +2049,7 @@ def settings_choice_checks(td):
 
 
 SECTIONS = (plumbing_checks, start_stop_checks, linked_checkout_checks, other_spelling_checks, build_checks, location_checks,
-            move_checks, move_dry_run_checks, move_failure_checks, move_refusal_checks, create_and_list_checks, move_state_checks,
+            move_checks, move_dry_run_checks, move_failure_checks, move_refusal_checks, create_and_list_checks, full_disk_checks, move_state_checks,
             alias_checks, folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks,
             guard_checks, settings_choice_checks)
 

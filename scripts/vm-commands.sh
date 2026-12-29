@@ -537,11 +537,11 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a
 # that are refused are removed again, and the command stops. For a VM on a Mac host a provider picks or makes for it
 # (mh), tried once before that, with the provider's name for the host's: what would be refused then costs nothing.
 vm_create_settings() {
+  local lines
   left=""; left_here=""
   ( umask 077; mkdir -p "$MC_VMS_DIR" ) || die "couldn't make config/vms/"
   tmp="$f.tmp.$$"
-  {
-    printf '%s\n' "# metacomputer settings for the VM $name, made by \`metacomputer vm create\` on $(date '+%Y-%m-%d')." \
+  lines=("# metacomputer settings for the VM $name, made by \`metacomputer vm create\` on $(date '+%Y-%m-%d')." \
       "# Used by: metacomputer --vm $name COMMAND (or MCOMP_VM=$name). Read after config/defaults.env, on its own:" \
       "# config/local.env isn't read for this VM. Plain NAME=value lines only; anything else refuses. Its own names and ports:" \
       "VM_NAME=$name" "BASELINE_NAME=$name-baseline" "SSH_PORT=$ssh" "VNC_PORT=$vnc" \
@@ -555,32 +555,33 @@ vm_create_settings() {
       ${hosted_lines[@]+"${hosted_lines[@]}"} \
       "# Its folders are fixed by its name and can't be set here (SSH_DIR, RUN_DIR, LOG_DIR, VAULT_DIR, EVENTS_SPOOL):" \
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
-      "#   vault $(mc_tilde "$vault") (its event spool in it)."
-    def="$( unset $VM_COPY_KEYS; . "$LAB_ROOT/config/defaults.env"; for k in $VM_COPY_KEYS; do eval "printf '%s=%s\n' \"\$k\" \"\${$k:-}\""; done )"
-    # A guest's own lines (above) win: nothing copied here may set them again. And what its computers don't take (its
-    # manifest's not_copied: what it can't run, or what its own setup decides) is left out, as is what works only for
-    # a VM on this Mac when it's elsewhere (VM_HERE_KEYS); vm_create says which.
-    own=" "; for v in ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"}; do own="$own${v%%=*} "; done
-    nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
-    a=0
-    for k in $VM_COPY_KEYS; do
-      [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
-      eval "v=\${$k:-}"
-      [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
-      [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
-      case "$own" in *" $k "*) continue ;; esac
-      case "$nc" in *" $k "*) left="${left:+$left, }$k"; continue ;; esac
-      [ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac
-      case "$k" in ACTION_LOG_KEY|SSH_CA_KEY|DRIVER_MANIFEST|STORAGE_DIR) [ -n "$v" ] || continue ;; esac
-      [ "$a" = 1 ] || { printf '%s\n' "# Copied from $MC_SETTINGS_LABEL when this file was made (they differ from the defaults):"; a=1; }
-      # A runner in your home is written as install.sh writes it ("$HOME/..."), a plain value get.sh accepts.
-      case "$k=$v" in LUME="$HOME"/.local/bin/*)
-        case "${v#"$HOME"/}" in *[!A-Za-z0-9._/-]*) ;; *) printf 'LUME="$HOME/%s"\n' "${v#"$HOME"/}"; continue ;; esac ;; esac
-      vm_q "$k" "$v"
-    done
-    # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
-    [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
-  } > "$tmp" || { rm -f "$tmp"; die "couldn't write $f"; }
+      "#   vault $(mc_tilde "$vault") (its event spool in it).")
+  def="$( unset $VM_COPY_KEYS; . "$LAB_ROOT/config/defaults.env"; for k in $VM_COPY_KEYS; do eval "printf '%s=%s\n' \"\$k\" \"\${$k:-}\""; done )"
+  # A guest's own lines (above) win: nothing copied here may set them again. And what its computers don't take (its
+  # manifest's not_copied: what it can't run, or what its own setup decides) is left out, as is what works only for
+  # a VM on this Mac when it's elsewhere (VM_HERE_KEYS); vm_create says which.
+  own=" "; for v in ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"}; do own="$own${v%%=*} "; done
+  nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
+  a=0
+  for k in $VM_COPY_KEYS; do
+    [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
+    eval "v=\${$k:-}"
+    [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
+    [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
+    case "$own" in *" $k "*) continue ;; esac
+    case "$nc" in *" $k "*) left="${left:+$left, }$k"; continue ;; esac
+    [ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac
+    case "$k" in ACTION_LOG_KEY|SSH_CA_KEY|DRIVER_MANIFEST|STORAGE_DIR) [ -n "$v" ] || continue ;; esac
+    [ "$a" = 1 ] || { lines+=("# Copied from $MC_SETTINGS_LABEL when this file was made (they differ from the defaults):"); a=1; }
+    # A runner in your home is written as install.sh writes it ("$HOME/..."), a plain value get.sh accepts.
+    case "$k=$v" in LUME="$HOME"/.local/bin/*)
+      case "${v#"$HOME"/}" in *[!A-Za-z0-9._/-]*) ;; *) lines+=("LUME=\"\$HOME/${v#"$HOME"/}\""); continue ;; esac ;; esac
+    lines+=("$(vm_q "$k" "$v")")
+  done
+  # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
+  [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || lines+=("VNC_PASSWORD_STORE=keychain")
+  # In one write whose status counts for all of it (a disk that fills up halfway).
+  ( printf '%s\n' "${lines[@]}" > "$tmp" ) 2>/dev/null || { rm -f "$tmp"; die "couldn't write $f (is the disk full?); no settings were made"; }
   chmod 600 "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; die "couldn't write $f"; }
   # The new file must resolve like every other: its names, ports and folders against every VM's (scripts/lib.sh).
   a="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; })" \

@@ -67,7 +67,8 @@ print(("internet" if d.get("outside") == "internet" else "off") + (":running" if
   got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "the egress reads back as '$got', not $want; the setting wasn't changed"
   ok "Cloudflare's outbound rules: EGRESS=$want (in force now, outside the computer; or from its next start if it's stopped)"
-  browser_set EGRESS "$want"
+  browser_set EGRESS "$want" \
+    || die "EGRESS=$want is set (above), but it couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL), which still says EGRESS=${EGRESS:-internet}. Run this again once it can"
   ok "EGRESS=$want in $MC_SETTINGS_LABEL"
   return 0
 }

@@ -1141,7 +1141,8 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
   got="$(remote_egress_guest)"
   [ "$got" = "$want" ] || die "its firewall reads back as '$got', not $want (metacomputer --vm $VM_NAME net status)"
   ok "its own firewall: EGRESS=$want (in force now; connections it had open are cut where the new rule refuses them)"
-  browser_set EGRESS "$want"
+  browser_set EGRESS "$want" \
+    || die "EGRESS=$want is set (above), but it couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL), which still says EGRESS=${EGRESS:-internet}. Run this again once it can"
   ok "EGRESS=$want in $MC_SETTINGS_LABEL"
 }
 vault_disconnect() { # the vault's connections to this computer (its API proxy's tunnel), closed: in whatever vault it uses
@@ -2796,12 +2797,9 @@ mc_in_words() { # WORD WORD...: whether the first is one of the others
   for x in "$@"; do [ "$x" = "$w" ] && return 0; done
   return 1
 }
-browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
-  local tmp; tmp="$(mktemp)"
-  { if [ -f "$LOCAL_CONFIG" ]; then grep -v "^$1=" "$LOCAL_CONFIG"; else echo "# This Mac's settings for metacomputer (see config/local.env.example)"; fi
-    echo "$1=$2"; } > "$tmp"
-  mv "$tmp" "$LOCAL_CONFIG"
-}
+# KEY VALUE: written to this computer's settings file (scripts/lib.sh settings_set). Status 1 with the reason in
+# MC_REFUSAL: the file is as it was.
+browser_set() { settings_set "$LOCAL_CONFIG" "$1" "$2"; }
 browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
   # that `browser default` takes here (the first is its default), or that have page mode; space-separated
   "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
@@ -2844,11 +2842,14 @@ do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast |
       fi ;;
     default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
              mc_in_words "$2" $here || die "$2 isn't on $label computers, and $VM_NAME runs $label: its browsers are ${here// / and } (metacomputer browser default ${here%% *}); nothing was changed"
-             browser_set BROWSER "$2"; echo "default browser: $2" ;;
+             browser_set BROWSER "$2" || die "couldn't write BROWSER=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default browser: $2" ;;
     mode)    case "${2:-}" in human|page|hybrid) ;; *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac
              [ "$2" = human ] || [ -n "$page" ] || die "$2 mode needs a browser with page tools ($MC_BROWSER_PAGE), which $label computers don't have ($VM_NAME runs $label): human mode only there; nothing was changed"
-             browser_set MODE "$2"; echo "default mode: $2" ;;
-    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
+             browser_set MODE "$2" || die "couldn't write MODE=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default mode: $2" ;;
+    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2" \
+                                            || die "couldn't write BROWSER_PACING=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
                                           echo "pacing: $2 (the hub picks it up when no session is using it; metacomputer hub stop restarts it)" ;;
                               *) die "usage: metacomputer browser pacing human|fast" ;; esac ;;
     profiles)
@@ -3605,7 +3606,8 @@ view_remember_decide() {
   read -r a || a=n
   case "$a" in
     ""|y|Y|yes|Yes) VIEW_SAVE=create ;;
-    *) browser_set VIEW_REMEMBER off
+    *) browser_set VIEW_REMEMBER off \
+         || { warn "Not saved. VIEW_REMEMBER=off couldn't be written in $LOCAL_CONFIG ($MC_REFUSAL), so the next view asks again"; return 0; }
        echo "Not saved, and not asked again (VIEW_REMEMBER=off in $LOCAL_CONFIG). To save it later, set VIEW_REMEMBER=ask"
        echo "there (or remove that line), then run metacomputer view --remember." ;;
   esac
