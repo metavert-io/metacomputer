@@ -3787,6 +3787,8 @@ def test_s3_two_names_in_bucket():
     r, ran = tried(["ERROR : no answer from the bucket"], rc=1)
     check("...and when the bucket can't be listed, rclone doesn't sync it either, and the reason is said", not r["ok"] and not ran
           and "no answer from the bucket" in r["summary"], (r, ran))
+    r, ran = tried(["all files were changed.txt", "ERROR : no answer from the bucket"], rc=1)
+    check("...whatever the names it had listed until then say", not r["ok"] and not ran and "--force" not in r["summary"], (r["summary"], ran))
 
 
 def test_s3_nothing_yet():

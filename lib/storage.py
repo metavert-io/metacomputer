@@ -4473,7 +4473,8 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     # a folder, which rclone needn't find out first, and says why when the store can't be reached.)
                     rc, text = run_rclone(["lsf", "-R", "--files-only", *leave_out, s3_remote(b) + "/"], b, keys, rclone,
                                           state=d, sandbox=sandbox, whole=True)
-                    if rc == 0:
+                    listed = rc == 0                   # (if not, text holds names of files, not only what rclone says)
+                    if listed:
                         twice = one_name_twice(text.split("\n"), sync)
                         if twice:
                             raise StorageError(f"the bucket has two names that this Mac's disk takes for one, {twice[0]} and "
@@ -4485,9 +4486,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                                                f"ready: metacomputer volume sync {name} --resync")
                         out["resynced"] = bool(extra)
                         rc, text = run(base_args + extra + (["--force"] if force else []))
-                    if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
-                        rc, text = run(base_args + extra + ["--force"])
-                        out["forced"] = True
+                        if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
+                            rc, text = run(base_args + extra + ["--force"])
+                            out["forced"] = True
                     used = max(0, free_before - free_bytes_path(sync))
                     left[2] -= used
                     if shared_disk:
@@ -4508,11 +4509,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                                or "stopped" in l]
                         out["error"] = (why or text.strip().splitlines()[-1:] or ["rclone failed"])[-1][:300]
                         hint = ""
-                        if "--resync" in text and "must run" in text.lower():
+                        if listed and "--resync" in text and "must run" in text.lower():
                             hint = (f"; rclone needs a resync, which keeps only the newer one wherever both sides have a "
                                     f"different file ({resync_keeps(rec)}). When you're ready: metacomputer volume sync "
                                     f"{name} --resync")
-                        elif "all files were changed" in text:
+                        elif listed and "all files were changed" in text:
                             hint = f"; if every file really changed, metacomputer volume sync {name} --force"
                         out["summary"] = f"sync failed ({out['error']})" + hint
                     # Whatever rclone managed (all of it, part, nothing) reaches the shared copy the same way.
