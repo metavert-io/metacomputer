@@ -28,11 +28,13 @@ value is a dummy, made here by joining pieces (so no file holds one whole). Cove
 Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
+import base64
 import collections
 import concurrent.futures
 import contextlib
 import copy
 import glob
+import hashlib
 import http.server
 import io
 import json
@@ -658,6 +660,54 @@ def after_code_checks():
           box[0][-120:])
 
 
+def blob(name, n):
+    """n characters of base64 that look random and are the same in every run (a key made of nothing: a counter's hashes)."""
+    raw = b"".join(hashlib.sha256(f"{name}-{i}".encode()).digest() for i in range(n // 40 + 1))
+    return base64.b64encode(raw).decode().rstrip("=")[:n]
+
+
+def long_value_checks():
+    """A key longer than any handle's (MAX_VALUE: a credentials file in base64) is masked whole, and never cut to one."""
+    top = secretmask.MAX_VALUE
+    keys = {"one more than a handle takes": blob("a", top + 1), "a credentials file": blob("b", 9300),
+            "...with padding": blob("c", 9302) + "==", "a large one": blob("d", 200_000)}
+    wrong = []
+    for what, key in keys.items():
+        for mode, strong, before in (("labelled", False, "Secret key:"), ("on a rule's site", True, "look:"),
+                                     ("name=value", True, "blob_data=")):
+            box = [f"{before} {key}\nnext".replace("= ", "=")]
+            secretmask.mask_value(box, strong=strong)
+            if key[:40] in box[0] or key[-40:] in box[0] or not box[0].endswith(secretmask.MASK + "\nnext"):
+                wrong.append((what, mode, box[0][:80]))
+    check(f"a random string of more than {top:,} characters is masked whole: labelled, on a rule's site, after a name=",
+          not wrong, wrong)
+    key = keys["a credentials file"]
+    check("...and passed over where a shorter one is: with no label, on no rule's site", not secretmask.find_values([f"x {key} y"]))
+    conn = "postgres://app:" + BR9 + "@db.example.com/app"
+    box = [f"{key}={conn} {AKID}{key} {key[:5000]}{AKID}{key[5000:]}"]
+    secretmask.mask_value(box, strong=True)
+    left = [w for w in (key[:40], key[-40:], key[4960:5000], key[5000:5040], AKID, BR9) if w in box[0]]
+    check("...beside or around a key in a known format, too: nothing of either stays", not left, (left, box[0][:300]))
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    m = {"result": {"content": [{"type": "text", "text": f"Secret key: {key}"}], "structuredContent": {"value": key}}}
+    n, made, _newly = st.mask_message(m, 7, 1, CONSOLE)
+    on = st.shielded(7)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "the list of keys"}]}}, 7, 1, CONSOLE, whole=True)
+    check("...in a read it's hidden with no handle (the vault stores none that long, and a part of it is no key); its window "
+          "is on display until a whole read shows none", n == 2 and not made and not st.handles and key[:40] not in dumps(m)
+          and on and not st.shielded(7), (n, made, len(st.handles), on, st.status()))
+    picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest()
+                                                                 for i in range(400))).decode()
+    found = secretmask.find_values([f"<img src='data:image/png;base64,{picture}'>"], strong=True)
+    check("...a picture's own bytes in a page's text aren't a key (checked, as in a field of their own)", len(picture) > top
+          and not found, [len(k) for k in found])
+    many = {"rows": [blob(f"r{i}", top + 100) for i in range(300)], "text": " ".join(blob(f"t{i}", top + 100) for i in range(100))}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(many, strong=True)
+    took = time.process_time() - t0_
+    check("400 of them in one message are masked in time", n == 400 and took < 20, (n, took))
+
+
 def false_positive_checks():
     print("# what must be masked and what must not (lib/secretmask.py's guesses)")
     for what, msg, value, modes in MUST_MASK_GUESSES:
@@ -789,11 +839,14 @@ def false_positive_checks():
     check("spans of 1,000,000 distinct name=value tokens (17 MB) in one string: what it remembers is bounded (peak "
           "under 48 MB above the text; unbounded it was about 500 MB) and it finishes", peak < 48 << 20,
           (peak >> 20, round(took, 1)))
-    padded = "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000
-    found = secretmask.find_values({"text": padded})
+    padded = {"text": "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000 + " end"}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(padded)
+    took = time.process_time() - t0_
+    check("a 60 MB token of a key and '=' padding is masked whole, in a few seconds (no pattern is made of it)",
+          padded["text"] == f"Secret: {secretmask.MASK} end" and n == 1 and took < 20, (len(padded["text"]), n, took))
     del padded
-    check("a 60 MB token of a key and '=' padding is not a found value (never one longer than MAX_VALUE, padding "
-          "included)", not found, [len(k) for k in found])
+    long_value_checks()
     kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
              + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
     longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"

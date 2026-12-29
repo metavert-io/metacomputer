@@ -9718,6 +9718,11 @@ def capture_claims():
          and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(own)" in sm and "self._make_room(True)" in sm
          and "if bool(x.sticky) == bool(sticky) and hid != keep]" in sm
          and "self.handles.popitem" not in sm),
+        ("SECURITY.md", r"One\s+counts at any length: past ([\d,]+) characters it's judged by its first ([\d,]+) and hidden whole, without a handle "
+                        r"\(the\s+vault stores none that long\), unless it's a picture's or a sound's own bytes in base64",
+         lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
+         and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
+         and "long = [x for x in values if len(x) > MAX_VALUE]" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),

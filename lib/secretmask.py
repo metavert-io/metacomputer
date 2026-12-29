@@ -377,6 +377,8 @@ class Detector:
 
         def judged(tok, start):
             """(start, end, kind) of what a guess hides of a token; () when it's passed over, None when it's no key's."""
+            if len(tok) > MAX_VALUE and media_bytes(tok):
+                return ()                   # (a picture's or a sound's own bytes in a text, as in a field of theirs)
             if tok.startswith("//"):
                 n = self._address(text, tok, start)
                 tok, start = tok[n:], start + n
@@ -468,12 +470,10 @@ class Detector:
 
 def entropic(tok, min_len, min_bits):
     """A long string that looks random: at least min_len characters and min_bits of Shannon entropy per character,
-    with letters and digits both (or 32+ characters of mixed case at 4 bits). Never one longer than MAX_VALUE, padding
-    included (a token of a key and 60 MB of "=" isn't one)."""
-    if len(tok) > MAX_VALUE:
-        return False
-    t = tok.strip("=")
-    if len(t) < min_len or len(t) > MAX_VALUE:
+    with letters and digits both (or 32+ characters of mixed case at 4 bits). One longer than MAX_VALUE, padding not
+    counted, is judged by its first MAX_VALUE characters."""
+    t = tok.strip("=")[:MAX_VALUE]
+    if len(t) < min_len:
         return False
     counts = collections.Counter(t)
     bits = -sum(c / len(t) * math.log2(c / len(t)) for c in counts.values())
@@ -1054,18 +1054,27 @@ def replace_values(value, values, replace, neutralize=True):
     """Every occurrence of each of values (longest first) in every string of a JSON value (keys too) replaced by
     replace(found value) -> text, and (neutralize) the VM's handle brackets neutralised; in place. Returns how many it
     replaced."""
-    rx = re.compile("|".join(re.escape(x) for x in sorted(values, key=len, reverse=True))) if values else None
+    values = sorted(values, key=len, reverse=True)
+    long = [x for x in values if len(x) > MAX_VALUE]        # (each on its own: a pattern of 60 MB would take the memory)
+    rest = values[len(long):]
+    rx = re.compile("|".join(map(re.escape, rest))) if rest else None
     count = [0]
+
+    def one(v):
+        count[0] += 1
+        return replace(v)
 
     def sub(s):
         s = neutral(s) if neutralize else s
-        if rx is None:
-            return s
-
-        def one(m):
-            count[0] += 1
-            return replace(m.group())
-        return rx.sub(one, s)
+        parts = [s]                         # (text to look in; every second part is what stands for a long value)
+        for x in long:
+            for i in range(len(parts) - 1, -1, -2):
+                if x in parts[i]:
+                    first, *more = parts[i].split(x)
+                    parts[i:i + 1] = [first] + [p for t in more for p in (one(x), t)]
+        if rx:
+            parts[::2] = [rx.sub(lambda m: one(m.group()), p) for p in parts[::2]]
+        return "".join(parts)
     root = [value]
     stack = [(root, 0)]
     seen = 0
