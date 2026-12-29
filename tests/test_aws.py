@@ -2642,6 +2642,37 @@ def mac_host_script(td):
           raises(machost.user_data, "x", "ssh-rsa AAAA", key, kind=AdapterError) is not None)
 
 
+def mac_host_bundle(td):
+    print("\nEC2 Mac: the commit a host is sent")
+    import remote as R
+    here, other, sent = (os.path.join(td, n) for n in ("this-checkout", "another-repository", "sent.bundle"))
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+
+    def git(d, *args):
+        return subprocess.run(["git", "-C", d, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args], env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    for d in (here, other):
+        os.mkdir(d)
+        git(d, "init", "-q")
+        git(d, "commit", "-q", "--allow-empty", "-m", os.path.basename(d))
+
+    class Here:
+        LAB = here
+        child_env = staticmethod(R.child_env)
+    was = os.environ.get("GIT_DIR")
+    os.environ["GIT_DIR"] = os.path.join(other, ".git")
+    try:
+        with open(sent, "wb") as f:
+            f.write(machost.git_bundle(Here))
+    finally:
+        os.environ.pop("GIT_DIR")
+        if was is not None:
+            os.environ["GIT_DIR"] = was
+    heads = git(here, "bundle", "list-heads", sent)
+    check("it's this checkout's, also where GIT_DIR names another repository (a git hook's environment)",
+          heads.split()[:1] == [git(here, "rev-parse", "HEAD")], heads)
+
+
 def fresh_records(R):
     """No host records, host settings or host keys left by an earlier check."""
     from hostkit import hosts as H
@@ -4115,6 +4146,7 @@ def main():
         mac_host_zones(td)
         mac_host_setup(td)
         mac_host_script(td)
+        mac_host_bundle(td)
         mac_host_recovery(td)
         manifest_options()
         mac_host_shell(td)

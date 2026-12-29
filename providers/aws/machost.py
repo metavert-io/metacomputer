@@ -904,11 +904,13 @@ def agent_check(name):
 
 
 def git_bundle(R):
-    """This checkout's commit (HEAD) as a git bundle: what the host installs (the same code as this Mac's)."""
+    """This checkout's commit (HEAD) as a git bundle: what the host installs (the same code as this Mac's). Without the
+    caller's GIT_* variables: GIT_DIR alone would make it another repository's commit."""
+    env = {k: v for k, v in R.child_env().items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory(prefix="mcomp-bundle-") as td:
         p = os.path.join(td, "checkout.bundle")
         r = subprocess.run(["git", "-C", R.LAB, "bundle", "create", "--quiet", p, "HEAD"], capture_output=True,
-                           env=R.child_env(), timeout=300)
+                           env=env, timeout=300)
         if r.returncode != 0:
             raise Refused("couldn't bundle this checkout's commit (git bundle)")
         with open(p, "rb") as f:
