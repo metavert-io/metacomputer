@@ -6787,6 +6787,9 @@ def capture_checks(v, store, deploy):
         check("...the read's own screenshot is taken out, with a note saying why", not g.images
               and "withheld the screenshot" in text, g.raw.get("content"))
         check("...the hub's note says how to capture, never the value", "metacomputer secrets capture HANDLE" in text)
+        stop = time.time() + 20             # (the hub asks for it beside the read's answer)
+        while os.path.exists(os.path.join(STATE, "recording")) and time.time() < stop:
+            time.sleep(0.05)
         check("...the driver's recording was stopped (it lives in the VM), and the result says so",
               not os.path.exists(os.path.join(STATE, "recording")) and calls("stop_recording")
               and "stopped the driver's recording" in text)
