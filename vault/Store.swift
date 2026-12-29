@@ -174,6 +174,9 @@ struct Payload: Codable {
     // or a log older than this vault): records up to it are legacy, unverified, not forgeries.
     var audit_key_since: Int? = nil
     var rules: [UnattendedRule]? = nil      // unattended rules (Approvals.swift): uses that don't ask, until they expire
+    // The rules were looked through for ones left from a secret or session that was deleted or replaced (unlockKey). A version that
+    // doesn't know this writes the vault without it: then they're looked through again.
+    var rules_checked: Bool? = nil
     var require_presence: String? = nil     // "on" | "off": the unlock's presence mode when no flag says; nil: on where Touch ID is
     var biometry_seen: String? = nil        // when an unlock first found Touch ID enrolled: presence mode then stays on by default
     var spend: [SpendEntry]? = nil          // purchases that filled a card, for the period caps (Payments.swift); pruned by age
@@ -195,7 +198,7 @@ struct Payload: Codable {
         defer { wipe(&k); wipe(&a) }
         return Payload(secrets: [:], vms: [:], session_key: Data(k).base64EncodedString(), session_key_prev: nil,
                        session_key_rotated: nil, sessions: [:], audit_sinks: nil, created: isoTime(),
-                       session_keys_old: nil, audit_key: Data(a).base64EncodedString(), audit_key_since: boundary)
+                       session_keys_old: nil, audit_key: Data(a).base64EncodedString(), audit_key_since: boundary, rules_checked: true)
     }
 
     /// Records up to this seq were written before the audit key: no MAC is expected on them.
@@ -483,6 +486,10 @@ func loadPayload(_ paths: Paths, _ key: VaultKey) throws -> Payload {
 }
 
 func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
+    #if MCOMP_VAULT_TESTING
+    var payload = payload
+    if testKeepsRules { payload.rules_checked = nil }       // (which that version doesn't know)
+    #endif
     let enc = JSONEncoder()
     enc.outputFormatting = [.sortedKeys]
     var plain = Array(try enc.encode(payload))

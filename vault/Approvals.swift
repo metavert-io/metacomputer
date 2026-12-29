@@ -247,24 +247,24 @@ extension Payload {
         return theirs.filter { $0.live }.map { $0.id }
     }
 
-    /// The rules still holding that name a secret or a sealed session that's gone, or that were made before the one which has
-    /// the name now: v0.10.0 and earlier left them when they deleted what a rule named.
-    var rulesLeftBehind: [String] {
+    /// The rules still holding that name a secret or a sealed session that's gone, or that were made before the name got the value it
+    /// has now: v0.10.0 and earlier left them when they deleted or replaced what a rule named, whoever's account came next.
+    var rulesLeftBehind: [UnattendedRule] {
         #if MCOMP_VAULT_TESTING
         if testKeepsRules { return [] }
         #endif
         let iso = ISO8601DateFormatter()
         return (rules ?? []).filter { r in
             guard r.live, r.secret != nil || r.session != nil else { return false }
-            let made = r.secret != nil ? secrets[r.secret!]?.created : sessions[r.session!]?.saved_at
-            guard let there = made.flatMap({ iso.date(from: $0) }), let ruled = iso.date(from: r.created) else { return true }
+            let s = r.secret.flatMap { secrets[$0] }, since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }
+            guard let there = since.flatMap({ iso.date(from: $0) }), let ruled = iso.date(from: r.created) else { return true }
             return ruled < there
-        }.map { $0.id }
+        }
     }
 }
 
 #if MCOMP_VAULT_TESTING
-/// Whether rules stay when what they name is deleted, as v0.10.0 and earlier left them.
+/// Whether rules stay when what they name is deleted or replaced, as v0.10.0 and earlier left them.
 var testKeepsRules: Bool { ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_KEEP_RULES"] == "1" }
 #endif
 

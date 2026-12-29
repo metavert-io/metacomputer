@@ -280,16 +280,22 @@ func unlockKey(_ paths: Paths) throws -> (VaultKey, Payload) {
         for n in notes { oprint(clean("2FA code \(n)", max: 300)) }
         if !notes.isEmpty { audit(paths, ["op": "totp_links", "result": "ok", "changes": notes], macKey: vaultAuditKey(paths, key)) }
     }
-    // Unattended rules an earlier version left when what they were made for went: never for another secret or session of that name.
-    if !payload.rulesLeftBehind.isEmpty {
-        var left: [String] = []
+    // Unattended rules an earlier version left when what they were made for was deleted or replaced: never for another secret or session of
+    // that name. This version drops them itself, so they're looked for only once an earlier one has written the vault.
+    if payload.rules_checked != true {
+        var left: [UnattendedRule] = []
         try updateVault(paths, key) { p in
             left = p.rulesLeftBehind
-            p.rules = p.rules?.filter { !left.contains($0.id) }
+            p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }
+            p.rules_checked = true
             payload = p
         }
-        _ = recordDroppedRules(paths, key, left, why: "what it was made for had been deleted or replaced")
-        oprint("Removed the unattended rule\(left.count == 1 ? "" : "s") \(left.joined(separator: ", ")): the secret or session \(left.count == 1 ? "it was" : "they were") made for has been deleted or replaced.")
+        _ = recordDroppedRules(paths, key, left.map { $0.id }, why: "what it was made for had been deleted or replaced")
+        for r in left {
+            oprint(clean("Removed the unattended rule \(r.id) (\(r.what), for Claude Code sessions in \(tildePath(r.project)), until \(r.expires)): "
+                         + "\(r.secret ?? r.session ?? "what it's for") was deleted or replaced after the rule was made. To have it for the one with that "
+                         + "name now, make it again (`metacomputer secrets rule add`).", max: 900))
+        }
     }
     return (key, payload)
 }

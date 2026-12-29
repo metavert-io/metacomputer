@@ -1936,6 +1936,18 @@ def asking_ends_what_was_allowed():
             and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
 
 
+def rules_left_go_once():
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
+    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
+    u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
+    return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
+            and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
+            and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
+            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "audit_key_since: boundary, rules_checked: true)" in s)
+
+
 def replace_keeps_settings():
     """set --replace: each setting is the one typed, else the one the secret has when it's written (read in the vault's update, so
     another terminal's change holds); replacedWords says what stayed, what changed and what allows more than before."""
@@ -6558,11 +6570,12 @@ CLAIMS = [
      and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
-                    r"delete` and `import-session --replace`\.\s+One that an earlier version left when its secret or session was deleted goes "
-                    r"at the\s+next `unlock`, which says so\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
+                    r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
                     r"rule allowed",
-     lambda m: asking_ends_what_was_allowed() and "p.rules = p.rules?.filter { !left.contains($0.id) }" in raw("vault/Commands.swift")
-     and "return ruled < there" in raw("vault/Approvals.swift") and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
+     lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"So the first `unlock` after an earlier version has written the vault removes\s+every rule older than the value its secret or "
+                    r"session has now, and says which",
+     lambda m: rules_left_go_once() and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
     ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
                     r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
                     r"provider keeps that mark",
