@@ -26,6 +26,7 @@ It checks that:
   check of what the Mac doesn't have. A file copied before, whose path the Mac spells another way
   than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
+import contextlib
 import io
 import json
 import os
@@ -984,6 +985,36 @@ def vm_words_checks(td):
     except guest_put.PutError as e:
         said = str(e)
     check("`put`: likewise", "mkdir: " in said and "no room" in said and key not in said, said.replace(key, "<THE KEY>"))
+
+    # A whole `put`, the VM a shell on this Mac with an answer of its own to the last step.
+    import handoff_gate
+    inbox, answer = os.path.join(os.path.realpath(box), "inbox"), os.path.join(box, "answer")
+    shell = ["/bin/sh", "-c", f'case "$1" in *renameat2*) cat "{answer}" ;; *) exec /bin/sh -c "$1" ;; esac', "sh"]
+
+    def put(said, name="note.txt"):
+        with open(answer, "w") as f:
+            json.dump(said, f)
+        with open(os.path.join(box, name), "w") as f:
+            f.write("x")
+        out, err, keep = io.StringIO(), io.StringIO(), (handoff_gate.wait_or_hold, handoff_gate.owners_dir_for)
+        handoff_gate.wait_or_hold, handoff_gate.owners_dir_for = (lambda *a, **k: None), (lambda *a, **k: None)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = guest_put.main(["--transport", str(len(shell)), *shell, os.path.join(box, name), "--to", inbox])
+        except Exception as e:      # noqa: BLE001  (a traceback, to the user)
+            return repr(e), out.getvalue(), err.getvalue()
+        finally:
+            handoff_gate.wait_or_hold, handoff_gate.owners_dir_for = keep
+        return rc, out.getvalue(), err.getvalue()
+    rc, out, err = put({"ok": True, "left": [], "items": [{"name": "note.txt", "dest": f"{inbox}/{key}", "renamed": True}]})
+    check("...and when it worked: where the VM says a copy is, without the key in it", rc == 0 and out.startswith(inbox + "/")
+          and "this copy is" in err and key not in out + err, (rc, (out + err).replace(key, "<THE KEY>")))
+    rc, out, err = put({"ok": True, "left": [], "items": [{"name": key, "dest": f"{inbox}/{key}", "renamed": False}]}, name=key)
+    check("...a path that's the one you gave is said as it is", rc == 0 and out == f"{inbox}/{key}\n", (rc, len(out), err.replace(key, "<THE KEY>")))
+    odd = [put({"ok": True, "left": [], "items": items}) for items in (
+        ["note.txt"], [None], [{"name": "note.txt"}], [{"name": "note.txt", "dest": 5}], [{"name": key, "dest": f"{inbox}/{key}"}], [])]
+    check("...an answer of another shape is one that can't be read: said, exit 1", all(rc == 1 and "no answer from the VM" in err and not out
+          and key not in err for rc, out, err in odd), [(rc, (out + err).replace(key, "<THE KEY>")[:200]) for rc, out, err in odd])
     real = capture_gate.ask
 
     def unknown(*_a, **_k):

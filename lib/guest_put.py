@@ -302,7 +302,9 @@ def put(ssh, files, to, overwrite, user):
         except PutError as e:
             out, err = "", str(e)
         res = last_json(out)
-        if not isinstance(res, dict) or not isinstance(res.get("items"), list):
+        placed = res.get("items") if isinstance(res, dict) else None
+        if not isinstance(placed, list) or (res.get("ok") is True and not (
+                all(isinstance(i, dict) and isinstance(i.get("dest"), str) for i in placed) and [i.get("name") for i in placed] == names)):
             raise PutError(f"no answer from the VM on putting the files in place in {dest}"
                            + (f" ({vm_said(err)})" if err.strip() else "") + ": each is there now or what was "
                            f"there still is. Look in {dest}; the copies may still be in {tmp} there")
@@ -311,10 +313,13 @@ def put(ssh, files, to, overwrite, user):
             print("metacomputer: not everything that was to go could be deleted; what's left is in the VM: "
                   + ", ".join(quoted(left[:20])), file=sys.stderr)
         if res.get("ok") is not True:
-            there = [str(i.get("dest", "")) for i in res["items"] if isinstance(i, dict)]
+            there = [str(i.get("dest", "")) for i in placed if isinstance(i, dict)]
             raise PutError(f"could not put the files in place in {dest}: {quoted([res.get('error')])[0]}"
                            + (" (in place before that: " + ", ".join(quoted(there[:20])) + ")" if there else ""))
-        return res["items"], len(hashes)
+        # shown: for a terminal. The path that was asked for is the user's own; another one is the VM's words.
+        shown = [esc(i["dest"]) if i["dest"] == os.path.join(dest, i["name"]) else said
+                 for i, said in zip(placed, quoted([i["dest"] for i in placed]))]
+        return [dict(i, shown=s) for i, s in zip(placed, shown)], len(hashes)
     finally:
         if not done:
             try:
@@ -384,10 +389,9 @@ def main(argv):
         print(f"metacomputer: {e}", file=sys.stderr)
         return 1
     for it in items:
-        dest = str(it.get("dest", ""))
-        print(esc(dest))
+        print(it["shown"])
         if it.get("renamed"):
-            print(f"  (a {esc(it.get('name'))} already exists there; this copy is {esc(os.path.basename(dest))}; "
+            print(f"  (a {esc(it['name'])} already exists there; this copy is {os.path.basename(it['shown'])}; "
                   "--overwrite replaces instead)", file=sys.stderr)
     print(f"  ✓ {nfiles} file{'s' if nfiles != 1 else ''} verified (SHA-256)", file=sys.stderr)
     return 0
