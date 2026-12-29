@@ -4936,7 +4936,8 @@ CLAIMS = [
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
     ("SECURITY.md", r"`net status` and `cloud doctor` read every firewall\s+the provider applies to the computer, added up, never one found by its name",
-     lambda m: "on = self.api.instance_nsgs(iid, known)" in raw("lib/cloud/vps.py")
+     lambda m: "on, rules = self.api.instance_nsgs(iid, known), []" in raw("lib/cloud/vps.py")
+     and "if not its and self.api.nsg_owner(fw) is None:" in raw("lib/cloud/vps.py")
      and 'on, rules = self.on_server(i["id"])' in raw("lib/cloud/vps.py") and "api.nsg(" not in raw("lib/cloud/vps.py")
      and all("def instance_nsgs(self, iid, known=()):" in raw(f"providers/{p}/adapter.py")
              for p in ("oci", "hetzner", "digitalocean", "vultr", "aws"))),
