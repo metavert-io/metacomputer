@@ -7920,6 +7920,13 @@ CLAIMS = [
      lambda m: 'if let t = eventTime(e) { s += ",\\"time\\":" + canonicalString(t) }' in raw(SINKS)
      and '"timeUnixNano": epochNanos(eventTime(e) ?? "")' in raw(SINKS) and '>1 \\(eventTime(e) ?? "-") \\(hostLabel())' in raw(SINKS)
      and raw(SINKS).count('e["ts"]') == 1),
+    ("SECURITY.md", r"Of a receiver's answer it keeps at most (\d+) KB and ends the request past that: a webhook's\s+or ntfy's 2xx counts "
+                    r"all the same",
+     lambda m: swift_num(SINKS, r"let sinkAnswerMax = ([^\n]+)") == int(m.group(1)) << 10
+     and "over = over || body.count + data.count > sinkAnswerMax\n            if !over { body.append(data) }" in raw(SINKS)
+     and "if stop { dataTask.cancel() }" in raw(SINKS) and re.findall(r"dataTask\(with.*", raw(SINKS)) == ["dataTask(with: req).resume()"]
+     and "(nil, answer.over ? nil : answer.body)" in raw(SINKS)
+     and 'guard let body else { return "the collector\'s answer can\'t be read (over ' in raw(SINKS)),
     ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")

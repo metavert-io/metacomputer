@@ -156,17 +156,43 @@ func parseHeaderLine(_ s: String) -> (String, String)? {
 
 // MARK: - HTTP (no redirects, no cookies, no cache)
 
-final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// The most of a receiver's answer that's kept, in bytes, as the event stream does (lib/events.py http_post).
+let sinkAnswerMax = 64 << 10
+
+/// What a receiver answers: its status, and its body as it comes, decoded, up to sinkAnswerMax. The receiver decides how long its
+/// answer is, and the unlock process would hold all of it: past that the request ends. Redirects aren't followed.
+final class SinkAnswer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var response: URLResponse?
+    var body = Data()
+    var over = false                // more than that came: what's here isn't the whole answer
+    var error: Error?
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
-}
 
-final class HTTPBox: @unchecked Sendable {
-    var data: Data?
-    var response: URLResponse?
-    var error: Error?
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        lock.withLock { self.response = response }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let stop = lock.withLock { () -> Bool in
+            over = over || body.count + data.count > sinkAnswerMax
+            if !over { body.append(data) }
+            return over
+        }
+        if stop { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { self.error = over ? nil : error }      // (cancelled here: not an error of the receiver's)
+        done.signal()
+    }
 }
 
 func plainSessionConfig(timeout: Double) -> URLSessionConfiguration {
@@ -186,32 +212,29 @@ func httpPost(_ url: URL, headers: [(String, String)], body: Data, timeout: Doub
     httpPostAnswer(url, headers: headers, body: body, timeout: timeout).0
 }
 
-/// POST; (nil, the answer's body) on a 2xx answer, else (why not, nil).
+/// POST; (nil, the answer's body) on a 2xx answer, else (why not, nil). The body is nil too when it's over sinkAnswerMax.
 func httpPostAnswer(_ url: URL, headers: [(String, String)], body: Data, timeout: Double = 8) -> (String?, Data?) {
-    let session = URLSession(configuration: plainSessionConfig(timeout: timeout), delegate: NoRedirects(), delegateQueue: nil)
+    let answer = SinkAnswer()
+    let session = URLSession(configuration: plainSessionConfig(timeout: timeout), delegate: answer, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.httpBody = body
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-    let box = HTTPBox()
-    let sem = DispatchSemaphore(value: 0)
-    session.dataTask(with: req) { d, r, e in
-        box.data = d
-        box.response = r
-        box.error = e
-        sem.signal()
-    }.resume()
-    if sem.wait(timeout: .now() + timeout + 2) == .timedOut { session.invalidateAndCancel(); return ("no answer in \(Int(timeout)) s", nil) }
-    if let e = box.error { return (oneLine(e.localizedDescription, max: 160), nil) }
-    guard let h = box.response as? HTTPURLResponse else { return ("no HTTP answer", nil) }
-    return (200..<300).contains(h.statusCode) ? (nil, box.data ?? Data()) : ("HTTP \(h.statusCode)", nil)
+    session.dataTask(with: req).resume()
+    if answer.done.wait(timeout: .now() + timeout + 2) == .timedOut { session.invalidateAndCancel(); return ("no answer in \(Int(timeout)) s", nil) }
+    return answer.lock.withLock {
+        if let e = answer.error { return (oneLine(e.localizedDescription, max: 160), nil) }
+        guard let h = answer.response as? HTTPURLResponse else { return ("no HTTP answer", nil) }
+        return (200..<300).contains(h.statusCode) ? (nil, answer.over ? nil : answer.body) : ("HTTP \(h.statusCode)", nil)
+    }
 }
 
 /// An OTLP export answer that accepted only part of the batch (partialSuccess with rejected
-/// records) is a failure: those records weren't stored. So is one that can't be read. nil when
+/// records) is a failure: those records weren't stored. So is one that can't be read (nil: over sinkAnswerMax). nil when
 /// every record was accepted.
 func otlpRejection(_ body: Data?) -> String? {
+    guard let body else { return "the collector's answer can't be read (over \(sinkAnswerMax >> 10) KB)" }
     guard let (n, msg) = otlpRejected(body) else {
         return "the collector's answer can't be read (not OTLP's JSON, or its partial success's count of rejected records isn't a whole number)"
     }

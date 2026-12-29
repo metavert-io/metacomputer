@@ -145,7 +145,8 @@ class Receiver(http.server.BaseHTTPRequestHandler):
     """Webhook, OTLP and ntfy endpoints: records each POST; paths in server.down answer 503, paths in
     server.slow wait 4 s first, paths in server.partial answer 200 with an OTLP partial success, paths in
     server.counts (path: JSON text) answer 200 with a partial success whose rejectedLogRecords is that text, paths in
-    server.bodies (path: bytes) answer 200 with those bytes."""
+    server.bodies (path: bytes) answer 200 with those bytes, paths in server.long (path: megabytes) answer 200 with that
+    much, as far as it's taken (server.took: how much was)."""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
@@ -158,6 +159,19 @@ class Receiver(http.server.BaseHTTPRequestHandler):
             return
         self.server.got.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                 "signature": self.headers.get("X-Metacomputer-Signature"), "body": body})
+        long = next((n for p, n in self.server.long.items() if self.path.startswith(p)), None)
+        if long is not None:
+            self.send_response(200)
+            self.end_headers()           # HTTP/1.0: the body ends when the connection does
+            took = 0
+            try:
+                while took < long:
+                    self.wfile.write(b" " * (1 << 20))
+                    took += 1
+            except OSError:
+                pass
+            self.server.took[self.path] = took
+            return
         answer = b""
         if any(self.path.startswith(p) for p in self.server.partial):
             answer = json.dumps({"partialSuccess": {"rejectedLogRecords": "1", "errorMessage": "dummy rejection"}}).encode()
@@ -249,6 +263,7 @@ class ThreadingHTTPServer6(http.server.ThreadingHTTPServer):
 def http_server(handler, host="127.0.0.1"):
     srv = (ThreadingHTTPServer6 if ":" in host else http.server.ThreadingHTTPServer)((host, 0), handler)
     srv.got, srv.down, srv.slow, srv.partial, srv.counts, srv.bodies = [], set(), set(), set(), {}, {}
+    srv.long, srv.took = {}, {}
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -1726,6 +1741,16 @@ def run(td, procs):
           for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
     check("a record with a time past what OTLP's field holds doesn't end the unlock process: it reaches the collector, its time unknown, and "
           "the events after it too", got and alive and ns.get(str(far["seq"])) == "0", (bool(got), alive, ns.get(str(far["seq"])), su.text()[-300:]))
+    # A receiver decides how long its answer is, and the unlock process reads it.
+    rx2.long["/long"] = 64
+    added = [add_sink("longhook", "webhook", f"http://127.0.0.1:{hp2}/longhook"), add_sink("longotlp", "otlp", f"http://127.0.0.1:{hp2}/longotlp")]
+    r, r2 = client("audit-sink", "test", "longhook", extra=senv), client("audit-sink", "test", "longotlp", extra=senv)
+    check("a receiver's answer is read up to 64 KB, however long it is: the vault ends the request there (of 64 MB, not what the "
+          "connection didn't hold); a webhook's 2xx still counts", added == [True] * 2 and r.returncode == 0 and "Sent" in r.stdout
+          and rx2.took and all(n < 32 for n in rx2.took.values()), (added, r.stdout + r.stderr, rx2.took))
+    check("...an OTLP collector's answer that long can't be read, so it accepts nothing", r2.returncode == 4 and "over 64 KB" in r2.stderr, r2.stdout + r2.stderr)
+    for n_ in ("longhook", "longotlp"):
+        tty([BIN, "audit-sink", "remove", n_], [("Vault passphrase", PASS + "\n")], extra=senv)
     slock(su)
 
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------

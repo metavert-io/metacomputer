@@ -5782,6 +5782,8 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
   `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
   meanwhile (it would start at the first event ever recorded).
+  Of a receiver's answer it keeps at most 64 KB and ends the request past that: a webhook's
+  or ntfy's 2xx counts all the same.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's
@@ -5794,9 +5796,10 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   acknowledgements of a use are dropped for every sink once it's decided. Only sinks
   that acknowledge each record can be required: a webhook (a 2xx answer) or OTLP (a 2xx
   answer whose partial success rejects nothing; one that can't be read, such as a body
-  that isn't JSON or a count of rejected records that isn't a whole number, is a failure,
-  while an empty body is OTLP's empty response, a full success). Syslog over TLS confirms only that
-  bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
+  that isn't JSON, one over 64 KB or a count of rejected records that isn't a whole
+  number, is a failure, while an empty body is OTLP's empty response, a full success).
+  Syslog over TLS confirms only that bytes left this Mac, and ntfy keeps no record, so
+  `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
   terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
