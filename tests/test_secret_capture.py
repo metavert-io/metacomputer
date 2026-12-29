@@ -8490,6 +8490,41 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               "was cut off; one that's finished is the new value's record", list(seen.values()) == [True] * 4, (was, seen, entry("turn/MADE"), why))
     safe("when a rotated value was captured", _same_record)
 
+    def _login():
+        # The vault as a destination, where a login has the key's name by now: the login's 2FA code goes with it to nobody.
+        pw = "Dummy-login-pw-1"
+        outputs.append(pw)
+
+        def owner(argv, *more):
+            return v.tty(argv, [("Vault passphrase", PASS + "\n"), *more])[0]
+
+        def login():
+            return [owner(["set", "held.KEY", "--kind", "password", "--origin", TOLD_SITE, "--username", "jane", "--replace"],
+                          ("Password for", pw + "\n"), ("same password again", pw + "\n")),
+                    owner(["test-legacy-totp-link", "jane-otp", "held.KEY"]),
+                    owner(["policy", "jane-otp", "--approval", "each"])]       # (which ties it by the login's id, as an import does)
+
+        def last():
+            return json.loads(open(os.path.join(VDIR, "audit.jsonl")).read().splitlines()[-1])
+        words = "No longer tied to a login (held.KEY now holds another account): jane-otp."
+        rcs = [owner(["rule", "add", "capture", "--site", TOLD_SITE, "--names", "held/*", "--to", "toldvault", "--rotate", "--passphrase"]),
+               owner(["set", "jane-otp", "--kind", "totp", "--origin", TOLD_SITE], ("TOTP seed", "JBSWY3DPEHPK3PXP\n"))]
+        cap("held/KEY", one)
+        rcs += login()
+        shown = len(v.unlock.text())
+        ans, why, d = cap("held/KEY", two)
+        rec, said = last(), " ".join(v.unlock.text()[shown:].split())
+        rcs += login()
+        rc, out = rollback("held/KEY")
+        rec2 = last()
+        check("a key captured under a login's name in the vault, and a rollback that takes it: the login's 2FA code belongs to no login now, which "
+              "is said and recorded", rcs == [0] * 8 and ans.get("ok") is True and rec.get("op") == "capture" and rec.get("totp_unlinked") == ["jane-otp"]
+              and words in said and rc == 0 and rec2.get("op") == "capture_rollback" and rec2.get("totp_unlinked") == ["jane-otp"] and words in out,
+              (rcs, ans, rec, said[-300:], rec2, out[-300:]))
+        for n in ("jane-otp", "held.KEY"):
+            owner(["delete", n])
+    safe("a captured key that takes a login's name", _login)
+
     def _together():
         # A rollback and a capture of one name at the same time: the one that began first finishes, and the other goes by what it left.
         cap("turn/BUSY", one)

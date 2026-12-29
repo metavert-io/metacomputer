@@ -778,10 +778,11 @@ func mintUndo(_ ctx: MintCtx, _ name: String, _ e: inout MintedEntry, old: Minte
 /// Each destination in order gets each part it lacks; the first one must have every part before any other gets
 /// anything (the source of truth first). What each came to goes into the entry (dests, reached, given) and NAME's record before
 /// the next one gets anything, so a stop at any point leaves every destination that has the key, or may, named there. Returns
-/// each one's result, and whether one was given it with no word of how that ended. EARLIER: those that may have it already.
+/// each one's result, whether one was given it with no word of how that ended, and the 2FA codes of a login whose name a key took in
+/// the vault. EARLIER: those that may have it already.
 func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: inout MintedEntry, items: [(String, [UInt8])], earlier: [String],
-                 deadline: Moment) -> (results: [[String: Any]], unsure: Bool) {
-    var results: [[String: Any]] = []
+                 deadline: Moment) -> (results: [[String: Any]], unsure: Bool, untied: [String]) {
+    var results: [[String: Any]] = [], untied: [String] = []
     var reached = e.reached ?? [:]
     var may = Set(earlier)
     var unsure = false
@@ -795,14 +796,18 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: inout Minted
                 if left < 1 { got = Handed(why: "the time for its destinations (\(Int(captureDeliveryBudget)) s) ran out first"); break }
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
-                    var why: String? = nil, rules: [String] = []
+                    var why: String? = nil, rules: [String] = [], codes: [String] = []
                     do {
-                        try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) }
+                        try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) { codes = $0 } }
                         got = Handed(ok: why == nil, why: why)
                     } catch { got = vaultTook(ctx.paths, ctx.key, vname, v) }
-                    if !got.ok { rules = [] }
+                    if !got.ok { (rules, codes) = ([], []) }
                     let ruled = recordRulesOfAnother(vname, rules, ctx.record)
                     if !ruled.isEmpty { ctx.say(ruled) }
+                    if !codes.isEmpty {
+                        untied += codes
+                        ctx.say(untiedWords(vname, codes))
+                    }
                 } else {
                     got = runCaptureDest(d, name: n, value: v, rotate: e.rotate == true, timeout: min(destTimeout, left))
                 }
@@ -831,7 +836,7 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ name: String, _ e: inout Minted
             e.rev = now.rev
         }
     }
-    return (results, unsure)
+    return (results, unsure, untied)
 }
 
 /// Deliveries (a mint's, or a retry's), then what follows from them, recorded and answered: every destination has it
@@ -843,7 +848,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
     var entry = start
     var rec = rec
     let again = "`metacomputer secrets mint retry \(name)`"
-    var results: [[String: Any]] = []
+    var results: [[String: Any]] = [], codes: [String] = []
     var unsure = false
     // Who's about to get it is written down before anything is sent (a mint's record says so already, a retry's may not).
     var unsent: String? = nil
@@ -857,7 +862,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
         if ctx.save(name, &now, expect: start.rev) { entry = now } else { unsent = "the vault's record couldn't be written" }
     }
     if let p, unsent == nil {
-        (results, unsure) = mintDeliver(ctx, p, name, &entry, items: items, earlier: earlier, deadline: deadline)
+        (results, unsure, codes) = mintDeliver(ctx, p, name, &entry, items: items, earlier: earlier, deadline: deadline)
     } else {
         results = missing.map { ["name": $0, "ok": false, "reason": "nothing was sent to it"] }
     }
@@ -913,6 +918,7 @@ func mintFinish(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, items: [(S
         if let m = r["may_hold"] { one["may_hold"] = m }
         return one
     }
+    if !codes.isEmpty { rec["totp_unlinked"] = codes }
     if let n = note { rec["note"] = n }
     if retry { rec["op"] = "mint_retry" }
     ctx.record(rec)

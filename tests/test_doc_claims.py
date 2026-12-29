@@ -7099,8 +7099,15 @@ CLAIMS = [
      lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
     ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
                     r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
-                    r"which is said and recorded",
-     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
+                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture, its rollback and a "
+                    r"mint say and record that too\)",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()
+     and "let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()\n            for c in codes { secrets[c]?.totp_for = nil }\n"
+     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2
+     and raw("vault/Mint.swift").count('rec["totp_unlinked"] = codes') == 1),
+    ("SECURITY.md", r"on `delete`, and when another account takes the name \(`set --replace`, a capture or its rollback, or a mint\)",
+     lambda m: [raw(f"vault/{x}.swift").count('rec["totp_unlinked"] = ') for x in ("Commands", "Capture", "Mint")] == [2, 2, 1]
+     and all("untiedWords(" in raw(f"vault/{x}.swift") for x in ("Capture", "Mint"))),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),

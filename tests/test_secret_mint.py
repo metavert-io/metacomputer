@@ -2409,6 +2409,32 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         rc, out = owner_tty(v, ["mint-revoke", "odd/MADE"])
         check("...and one revoked halfway is the new key's record", rc == 0 and entry_of(v, "odd/MADE").get("state") == "revoked" and made() >= half, out[-300:])
 
+    def _login():
+        # The vault as a destination, where a login has the key's name by now: the login's 2FA code goes with it to nobody.
+        def owner(argv, *more):
+            return owner_tty(v, argv, more)[0]
+
+        def last():
+            return next((x for x in map(json.loads, reversed(open(os.path.join(VDIR, "audit.jsonl")).read().splitlines())) if x.get("op") == "mint"), {})
+        pw = "Dummy-login-pw-1"
+        outputs.append(pw)
+        rcs = [cut_mint("landed/LOGIN")[0],
+               owner(["set", "landed.LOGIN", "--kind", "password", "--origin", "https://login.example", "--username", "jane", "--replace"],
+                     ("Password for", pw + "\n"), ("same password again", pw + "\n")),
+               owner(["set", "jane-otp", "--kind", "totp", "--origin", "https://login.example"], ("TOTP seed", "JBSWY3DPEHPK3PXP\n")),
+               owner(["test-legacy-totp-link", "jane-otp", "landed.LOGIN"]),
+               owner(["policy", "jane-otp", "--approval", "each"])]            # (which ties it by the login's id, as an import does)
+        shown = len(v.unlock.text())
+        rc, j = cut_mint("landed/LOGIN", "--rotate")
+        rec, said = last(), v.unlock.text()[shown:]
+        check("a rotated key that takes a login's name in the vault: the login's 2FA code belongs to no login now, which is said and recorded",
+              rcs == [0] * 5 and rc == 0 and rec.get("totp_unlinked") == ["jane-otp"]
+              and "No longer tied to a login (landed.LOGIN now holds another account): jane-otp." in " ".join(said.split()), (rcs, j, rec, said[-300:]))
+        rc, j = cut_mint("landed/LOGIN", "--rotate")
+        check("...and the next key says nothing of it", rc == 0 and last().get("name") == "landed/LOGIN" and "totp_unlinked" not in last(), (j, last()))
+        for n in ("jane-otp", "landed.LOGIN"):
+            owner(["delete", n])
+
     def _left():
         # The program that asked for a key goes away: while its question waits, after your yes while it's checked again, and once the
         # vendor was asked.
@@ -2554,7 +2580,7 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
                      (_odd, "a destination that does what it's told"), (_undone, "a mint undone"),
                      (_landed, "a record written though its folder wasn't flushed"), (_maybe, "a destination that may have it"),
                      (_written_down, "a mint stopped between destinations"), (_left, "a mint whose program goes away"),
-                     (_same_record, "when a rotated key was made"),
+                     (_same_record, "when a rotated key was made"), (_login, "a key that takes a login's name"),
                      (_odd_end, "their keys revoked"),
                      (_stopped_revoke, "a revoke stopped between its writes"),
                      (_elsewhere, "a key made for another target"),
