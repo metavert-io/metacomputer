@@ -2969,6 +2969,25 @@ def run(td, procs):
         rc, res, text = finish(p)
         check("R5: a checkout that expired while the approval waited isn't signed: its time is checked again right before signing",
               rc == 2 and "no longer valid" in res.get("reason", "") and not res.get("payment_mandate"), text[-300:])
+        # The key replaced from another terminal while the question waits (the old one may be known to someone else).
+        kfile = os.path.join(td, "newkey.jwt")
+        open(kfile, "w").write(jwt_with(dict(checkout_payload, order_id="o-15")))
+        ask = ("ap2", "sign", "visa", "--vm", "pvm", "--origin", SITE, "--checkout-jwt", kfile)
+        p = bg(*ask)
+        u.expect("Type visa to allow this one purchase", timeout=60)
+        rk, _ = tty([BIN, "ap2", "init", "--replace"], [("Vault passphrase", PASS + "\n")])
+        u.send("visa\n")
+        rc, res, text = rc2, res2, text2 = finish(p)
+        if rc == 2:                             # (nothing was signed, so the same checkout can be asked about again)
+            p = bg(*ask)
+            u.expect("Type visa to allow this one purchase", timeout=60)
+            u.send("visa\n")
+            rc2, res2, text2 = finish(p)
+        kid = js(client("ap2", "key", "--json").stdout).get("kid")
+        check("ap2 sign: a key replaced while the approval waited signs nothing, and says to ask again; asked again, the same checkout "
+              "is signed with the new one", rk == 0 and kid and kid != jwk["kid"] and rc == 2 and "key changed while it asked" in res.get("reason", "")
+              and not res.get("payment_mandate") and rc2 == 0 and sd_parts(res2["payment_mandate"])[0]["kid"] == kid,
+              (rk, kid, text[-300:], text2[-200:]))
         t13 = len(u.text())
         mixed = dict(checkout_payload, order_id="o-14", currency="USD", totals=[{"type": "total", "amount": 1000, "currency": "EUR"}])
         r = client("ap2", "sign", "visa", "--vm", "pvm", "--origin", SITE, "--checkout-jwt", "-", stdin=jwt_with(mixed))

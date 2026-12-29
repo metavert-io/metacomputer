@@ -5578,7 +5578,8 @@ the raw JSON, before it's read), the merchant's id, name and website (which must
 one payable total in whole minor units and one supported currency (the payable total's own currency, when it names one,
 must be the checkout's), every form of the total agreeing; a checkout that
 says when it expires (`exp`) or starts (`nbf`) must be valid, when it's read and again right before it's signed (after
-however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
+however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. A key
+replaced while the approval waited (`ap2 init --replace`) signs nothing. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
 says so (`risk_data.checkout_signature_verified: false`), the question and its summary say so, and an agent card refuses
 to sign. Each checkout (its merchant and its id, however the JWT is written or signed) is signed once, and counts against
 the caps before it's signed. No Metavert server takes part, and almost no merchants accept AP2 yet.

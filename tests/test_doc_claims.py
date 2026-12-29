@@ -7138,6 +7138,10 @@ CLAIMS = [
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
+    ("SECURITY.md", r"A key\s+replaced while the approval waited \(`ap2 init --replace`\) signs nothing",
+     lambda m: raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("guard p2.ap2_key == p.ap2_key else {")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
      lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("payments/web-bot-auth/vault/WebBotAuth.swift")
      and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")
