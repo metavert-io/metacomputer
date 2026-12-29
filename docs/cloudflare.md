@@ -106,8 +106,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **The idle stop is the Worker's.** It stops the computer (a snapshot, then the stop) `IDLE_STOP` minutes after its
   last connection closed (the hub's, a command's, the live view's), looking every minute (every 30 s for
   `IDLE_STOP=1`); while one is open it never does. Under it, the container's own inactivity timeout is `IDLE_STOP` plus
-  10 minutes: if the Worker's stop ever fails three times in a row, Cloudflare's timeout ends it, without a snapshot.
-  `IDLE_STOP` goes up to 350 minutes (Cloudflare's own timeout is 6 hours at most); there's no `off`.
+  10 minutes: if the Worker's stop ever fails three times in a row, with no connection in between, Cloudflare's timeout
+  ends it, without a snapshot. `IDLE_STOP` goes up to 350 minutes (Cloudflare's own timeout is 6 hours at most); there's
+  no `off`.
 - **Cloudflare can stop it without warning.** A container has no guaranteed runtime: a host event can end it. What
   changed since its last snapshot (its last stop, checkpoint or baseline) is then lost. The Worker sees it as a stop by
   Cloudflare, and `status` and `start` say so, with the date of the snapshot it went back to. Take a checkpoint before

@@ -598,9 +598,10 @@ export class Computer extends DurableObject {
           try {
             await this.stop(r, "idle");
           } catch (e) {
-            // A snapshot that failed: tried again at the next look, IDLE_TRIES times in all. Then the container's own
-            // inactivity timeout ends it, without a snapshot (a stop by Cloudflare, said in status), so it doesn't run
-            // and bill unattended. (A container that didn't end after its snapshot is "stopping": tried again.)
+            // A snapshot that failed: tried again at the next look, IDLE_TRIES times in a row (a connection starts them
+            // over: tcp). Then the container's own inactivity timeout ends it, without a snapshot (a stop by Cloudflare,
+            // said in status), so it doesn't run and bill unattended. (A container that didn't end after its snapshot is
+            // "stopping": tried again.)
             if (r.state !== "stopping") {
               r.idle_failures = (r.idle_failures || 0) + 1;
               r.idle_error = L.say(e, 200);
@@ -671,6 +672,15 @@ export class Computer extends DurableObject {
     const writer = sock.writable.getWriter();
     this.sockets++;
     this.lastActivity = Date.now();
+    // In use again: the idle stop's failed tries are forgotten and its next look is set (after IDLE_TRIES none is).
+    // Under the lock, so a change under way, which saves its own copy of the record, can't bring them back.
+    this.lock(async () => {
+      const cur = await this.ctx.storage.get("rec");
+      if (!cur || !cur.idle_failures) return;
+      cur.idle_failures = 0;
+      await this.save(cur);
+      await this.schedule(cur);
+    }).catch(() => {});
     let open = true;
     const done = async () => {
       if (!open) return;

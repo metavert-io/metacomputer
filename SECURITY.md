@@ -3260,7 +3260,8 @@ Worker's signed channel), with these differences:
   end after it is recorded and said as it is (stopping: the disk saved, still running), tried again every minute. Cloudflare can end a container
   without warning: what changed since the last snapshot is lost, and the Worker says so. The idle stop is the Worker's
   (no connection for `IDLE_STOP` minutes: a snapshot, then the stop); the container's own inactivity timeout,
-  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times.
+  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times in a row,
+  with no connection in between.
 - **Snapshots can't be deleted.** Cloudflare keeps each 30 days after it was made or last restored and refuses to
   delete one through its API. The Worker renews the ones the computer keeps before they expire, running or stopped
   (in a container of its own, so a running computer isn't interrupted), trying a failed renewal again with a back-off

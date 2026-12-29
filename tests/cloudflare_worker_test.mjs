@@ -267,7 +267,8 @@ class FakeContainer {
   async setInactivityTimeout(ms) { this.timeout = ms; }
   async interceptOutboundHttps(n, h) { this.names[n] = h.kind; this.log.push(["https", n, h.kind, h.props && h.props.host]); }
   async interceptOutboundHttp(n, h) { this.log.push(["http", n, h.kind]); }
-  async snapshotContainer(o) { if (this.failSnapshot) throw new Error("snapshot failed"); this.n++; this.disks["snap-" + this.n] = this.disk; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
+  getTcpPort() { return { connect: () => ({ opened: Promise.resolve(), readable: new ReadableStream({}), writable: new WritableStream({}), close() {} }) }; }
+  async snapshotContainer(o) { if (this.failSnapshot) { this.log.push(["snapshot-failed"]); throw new Error("snapshot failed"); } this.n++; this.disks["snap-" + this.n] = this.disk; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
   async exec(argv, opts) {
     this.log.push(["exec", argv, !!(opts && opts.stdin)]);
     const code = argv[0] === "true" ? 0 : this.execCode;
@@ -675,6 +676,110 @@ await section("a start after a stop by Cloudflare, a checkpoint newer than the l
   check("...a record an older Worker wrote: its status shows the checkpoint is newer than its latest, and it's there to go back to",
         st.lost && st.latest.id === stop.id && st.checkpoints.ck.made > st.latest.fresh && r.status === 200 && c.disk === "tuesday", [st, r]);
   skew = 0;
+});
+
+// Idle stops whose snapshot failed, with the computer used in between: each stretch of idle time has its own tries, so
+// the last one still saves what's on the disk. Minute by minute, as at Cloudflare: the alarm when it's due, and a
+// container left alone past its own inactivity timeout ended without a snapshot.
+await section("idle stops that failed, the computer used in between", async () => {
+  skew = 0;
+  const real = { Response: globalThis.Response, WebSocketPair: globalThis.WebSocketPair };
+  let server;
+  class Side { on = {}; accept() {} send() {} addEventListener(k, f) { this.on[k] = f; } close() { this.on.close({}); } }
+  globalThis.WebSocketPair = class { constructor() { this[0] = new Side(); this[1] = server = new Side(); } };
+  globalThis.Response = class extends real.Response {        // (node's takes no 101)
+    constructor(body, init) { super(body, init && init.status === 101 ? { headers: init.headers } : init); this.upgraded = !!(init && init.webSocket); }
+  };
+  try {
+    const computer = async () => {
+      const c = new FakeContainer(), { d, ctx } = makeDO(c);
+      await d.call("start", { from_image: true, boot: false });
+      const connect = async () => {
+        const r = await d.fetch(new Request("https://computer/v1/tcp", { headers: { upgrade: "websocket" } }));
+        if (!r.upgraded) throw new Error("no connection: " + r.status);
+      };
+      const use = async (work) => {                          // connected for ten minutes, then nothing is
+        await connect();
+        c.disk = work;
+        await minutes(10);
+        server.close();
+      };
+      const minutes = async (n) => {
+        for (let i = 0; i < n && c.running; i++) {
+          await new Promise((r) => setTimeout(r, 0));        // (what's under way gets its turn)
+          skew += L.MINUTE;
+          if (ctx.alarm !== null && ctx.alarm <= Date.now()) { ctx.alarm = null; await d.alarm(); }
+          if (c.running && !d.sockets && Date.now() - d.lastActivity >= c.timeout) c.end();
+        }
+      };
+      return { c, d, ctx, connect, use, minutes };
+    };
+    const failed = (c) => c.log.filter((x) => x[0] === "snapshot-failed").length;
+    let m = await computer();
+    for (const day of ["monday", "tuesday", "wednesday"]) {
+      await m.use(day);
+      m.c.failSnapshot = true;
+      await m.minutes(15);
+      m.c.failSnapshot = false;                              // passing, but it's used again before the next try
+    }
+    check("three idle stops, each on another day, whose snapshot failed once: the computer kept running", m.c.running && failed(m.c) === 3, failed(m.c));
+    await m.use("thursday");
+    await m.minutes(60);
+    let st = (await m.d.call("status")).body;
+    check("...the next idle stop still snapshots it, then stops it (not Cloudflare's own timeout, which snapshots nothing)",
+          !m.c.running && st.stop_reason === "idle" && !st.lost, [st.stop_reason, st.lost]);
+    await m.d.call("start", { boot: false });
+    check("...and the start brings the last day's work back", m.c.disk === "thursday", m.c.disk);
+    // The same with a connection that comes and goes while a change under way holds a copy of the record from before it:
+    // the third try itself, or a checkpoint once three have failed.
+    const during = async (m, change) => {
+      const snapshot = m.c.snapshotContainer;
+      let go;
+      m.c.snapshotContainer = (o) => {                       // made (or failed) at once, answered when it's let go
+        const made = snapshot.call(m.c, o);
+        made.catch(() => {});
+        return new Promise((resolve, reject) => { go = () => made.then(resolve, reject); });
+      };
+      const done = change();
+      while (!go) await new Promise((r) => setTimeout(r, 1));
+      await m.connect();
+      m.c.disk = "meanwhile";
+      server.close();
+      go();
+      await done;
+      m.c.snapshotContainer = snapshot;
+      m.c.failSnapshot = false;
+      await m.minutes(60);
+      const reason = (await m.d.call("status")).body.stop_reason;
+      await m.d.call("start", { boot: false });
+      return [reason, m.c.disk];
+    };
+    m = await computer();
+    await m.use("before");
+    m.c.failSnapshot = true;
+    await m.minutes(16);
+    skew += L.MINUTE;
+    let came = await during(m, () => m.d.alarm());
+    check("...used while the third try was under way: the next idle stop snapshots what's there", failed(m.c) === 3 && came.join() === "idle,meanwhile", [failed(m.c), came]);
+    m = await computer();
+    await m.use("before");
+    m.c.failSnapshot = true;
+    await m.minutes(18);
+    m.c.failSnapshot = false;
+    came = await during(m, () => m.d.call("snapshot", { label: "ck" }));
+    check("...or, once three have failed, while a checkpoint was being taken: the same", failed(m.c) === 3 && came.join() === "idle,meanwhile", [failed(m.c), came]);
+    // Left alone, three in a row are the end of it: Cloudflare's timeout ends it (docs/cloudflare.md).
+    m = await computer();
+    await m.use("lost");
+    m.c.failSnapshot = true;
+    await m.minutes(60);
+    st = (await m.d.call("status")).body;
+    check("...three in a row with nothing connected: no fourth, and Cloudflare's own timeout ends it, said",
+          failed(m.c) === 3 && !m.c.running && st.stop_reason === "cloudflare", [failed(m.c), st.stop_reason]);
+  } finally {
+    Object.assign(globalThis, real);
+    skew = 0;
+  }
 });
 
 // [P2-body], [N1-body] The entry reads no body before its signature (over the body's declared length and hash) and its
