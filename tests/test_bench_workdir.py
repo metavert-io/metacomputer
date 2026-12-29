@@ -1095,16 +1095,30 @@ def test_printed_words():
 def test_which_commit():
     """The commit a run records is this checkout's, whatever GIT_* the caller has (a git hook's GIT_DIR)."""
     td = tempfile.mkdtemp(prefix="mcomp-bench-git-")
+    lab, env = bench.LAB, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    shas = {}
     try:
-        want = bench.git_info()
-        subprocess.run(["git", "init", "-q", td], check=True, capture_output=True)
-        os.environ["GIT_DIR"] = os.path.join(td, ".git")
+        for name in ("ours", "other"):
+            d = os.path.join(td, name)
+            for args in (["init", "-q", d], ["-C", d, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                                             "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", name]):
+                subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+            shas[name] = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                                        env=env).stdout.strip()
+        bench.LAB = os.path.join(td, "ours")
+        before = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(td, "other", ".git")
         try:
             got = bench.git_info()
         finally:
-            del os.environ["GIT_DIR"]
-        check("a run records this checkout's commit also when GIT_DIR names another repository", want["sha"] and got == want, (want, got))
+            if before is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = before
+        check("a run records this checkout's commit also when GIT_DIR names another repository",
+              got["sha"] == shas["ours"] != shas["other"], (shas, got))
     finally:
+        bench.LAB = lab
         shutil.rmtree(td, ignore_errors=True)
 
 
