@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1416,17 +1417,45 @@ def review_peer():
     b = bk.Broker(api, {"vm": "box", "sandbox": "box", "iid": f"box-{api.created}", "op": OP, "sock": "/tmp/x.sock",
                         "idle_min": 15, "cap_min": 45})
     real = bk.peer_uid
-    bk.peer_uid = lambda conn: os.getuid() + 1
-    try:
+
+    def asked(uid, op):
+        """What a peer with this uid (None: it can't be told) gets for `op`."""
+        bk.peer_uid = lambda conn: uid
         c1, c2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        c2.sendall(b'{"op": "relay", "sandbox": "box"}\n')
-        b.handle(c1)
-        ans = c2.recv(4096)
-        c2.close()
-        check("a peer of another uid: refused before its request is read, no relay run",
-              b"another account" in ans and not api.cmds, ans)
-    finally:
-        bk.peer_uid = real
+        c2.settimeout(10)
+        t = threading.Thread(target=b.handle, args=(c1,), daemon=True)
+        try:
+            c2.sendall(json.dumps({"op": op, "sandbox": "box"}).encode() + b"\n")
+            t.start()
+            return c2.recv(4096)
+        finally:
+            c2.close()          # (a relay that was run ends with its connection)
+            t.join(10)
+            bk.peer_uid = real
+    ans = asked(os.getuid() + 1, "relay")
+    check("a peer of another uid: refused before its request is read, no relay run",
+          b"another account" in ans and not api.cmds, ans)
+    for op in ("relay", "check", "quit"):
+        ans = asked(None, op)
+        check(f"a peer whose uid can't be told: its {op} refused too, nothing done", b'"ok": false' in ans
+              and b"account" in ans and not api.cmds and not b.stopping.is_set(), ans)
+        b.stopping.clear()
+        api.cmds.clear()
+    if sys.platform == "darwin":
+        class Conn:
+            """A connection with this record of its peer (macOS's struct xucred: its version, then the uid)."""
+            def __init__(self, raw):
+                self.raw = raw
+
+            def getsockopt(self, *_a):
+                if self.raw is None:
+                    raise OSError(57, "Socket is not connected")
+                return self.raw
+        rest = b"\0" * 68
+        check("...the uid read from the kernel's record unsigned; a record of another version, one cut short or none: it "
+              "can't be told", [bk.peer_uid(Conn(raw)) for raw in (
+                  struct.pack("II", 0, 501) + rest, struct.pack("II", 0, 4294967294) + rest,
+                  struct.pack("II", 1, os.getuid()) + rest, b"\0\0\0\0", None)] == [501, 4294967294, None, None, None])
 
 def credentials_off_env():
     print("\nthe credentials, off every other program's environment")

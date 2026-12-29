@@ -172,9 +172,9 @@ Nothing in a container is reachable from the internet. metacomputer reaches it t
 - **The broker** (`providers/cloudflare/broker.py`) runs on your Mac, one per computer, started by `start` (and the
   build) with the key on its standard input. It's the only program besides `lib/remote.py` that holds the key: ssh,
   the hub, the vault and every helper never do. It listens on a private socket (`/tmp/mcomp-UID-cloudflare/HASH.sock`,
-  0600 in a 0700 folder; another account's process is refused), carries SSH connections, says whether the Worker still
-  answers for this computer, and ends once the computer is stopped and nothing is connected. It never starts a stopped
-  computer.
+  0600 in a 0700 folder; another account's process, or one whose account can't be told, is refused), carries SSH
+  connections, says whether the Worker still answers for this computer, and ends once the computer is stopped and
+  nothing is connected. It never starts a stopped computer.
 - **Each connection**: ssh runs `providers/cloudflare/tunnel.py` as its ProxyCommand through `lib/proxywrap.py`, which
   first asks the broker for the computer's identity as its Worker says it now (this computer, the operation that made
   it, its Durable Object) and refuses unless it's the one recorded. The broker opens a websocket to the Worker, whose

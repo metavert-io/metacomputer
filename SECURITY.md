@@ -3111,9 +3111,9 @@ the first connection, read over Vercel's authenticated API), with these differen
   provider's credentials are) and reach `lib/remote.py`, and from it the computer's **broker**
   (`providers/vercel/broker.py`) on its standard input: never its arguments, its environment, a file or a log. ssh,
   the hub, the vault and every helper reach the sandbox through the broker's socket (0600, in a 0700 folder of the
-  account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
-  it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
-  command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
+  account's; a peer of another account, or one whose account can't be told, is refused), which carries SSH connections
+  to that one sandbox, answers whether it's still the computer's own, and does nothing else: no request can make it
+  act on another sandbox, run another command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
   printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
   command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the

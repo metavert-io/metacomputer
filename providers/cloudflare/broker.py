@@ -38,13 +38,14 @@ CHECK_CACHE_S = 3.0
 
 
 def peer_uid(conn):
-    """The uid of the process at the other end of a Unix socket, or None when it can't be told."""
+    """The uid of the process at the other end of a Unix socket, or None when it can't be told (which refuses it)."""
     try:
         if sys.platform == "darwin":
             raw = conn.getsockopt(0, 0x001, 76)          # SOL_LOCAL, LOCAL_PEERCRED: struct xucred
-            return struct.unpack_from("Ii", raw, 0)[1]
+            version, uid = struct.unpack_from("II", raw, 0)
+            return uid if version == 0 else None         # (another version may have something else there)
         raw = conn.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_PEERCRED", 17), 12)
-        return struct.unpack("iii", raw)[1]
+        return struct.unpack("iII", raw)[1]
     except (OSError, struct.error):
         return None
 
@@ -129,8 +130,9 @@ class Broker:
         try:
             conn.settimeout(10)
             uid = peer_uid(conn)
-            if uid is not None and uid != os.getuid():
-                self._reply(conn, ok=False, why="another account's process: refused")
+            if uid != os.getuid():
+                self._reply(conn, ok=False, why="another account's process: refused" if uid is not None else
+                            "the account of the process that asks can't be told: refused")
                 return
             buf = b""
             while not buf.endswith(b"\n"):

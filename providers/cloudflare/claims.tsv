@@ -10,6 +10,9 @@ SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/brok
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	remote.py	env=R.child_env({"PYTHONDONTWRITEBYTECODE": "1"})
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	broker.py	raw = sys.stdin.buffer.read(65536)
 SECURITY.md	handed to the computer's \*\*broker\*\* \(`providers/cloudflare/broker\.py`\) on its standard input: never its arguments, its environment or a log	broker.py	self.worker.scrub(str(msg), 600)
+docs/cloudflare.md	0600 in a 0700 folder; another account's process, or one whose account can't be told, is refused\)	broker.py	if uid != os.getuid():
+docs/cloudflare.md	0600 in a 0700 folder; another account's process, or one whose account can't be told, is refused\)	broker.py	return uid if version == 0 else None
+docs/cloudflare.md	0600 in a 0700 folder; another account's process, or one whose account can't be told, is refused\)	broker.py	os.umask(0o177)
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/logic.js	await crypto.subtle.verify("HMAC", key, unhex(a.sig), enc.encode(data))
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/logic.js	export const SKEW_S = 300;
 SECURITY.md	which the Worker checks in constant time \(WebCrypto's verify\) within 300 s of its own clock	worker/index.js	if (!auth.ok) return json({ error: "unauthorized" }, 401);

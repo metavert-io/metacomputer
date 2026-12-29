@@ -8,8 +8,9 @@ SECURITY.md	refused by an nftables rule by uid \(`tcp dport 23456 meta skuid != 
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	p.stdin.write(json.dumps(cfg).encode())
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	env=R.child_env({"PYTHONDONTWRITEBYTECODE": "1"})
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	broker.py	raw = sys.stdin.buffer.read(65536)
-SECURITY.md	a peer of another account is refused\)	broker.py	if uid is not None and uid != os.getuid():
-SECURITY.md	a peer of another account is refused\)	broker.py	os.umask(0o177)
+SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	if uid != os.getuid():
+SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	return uid if version == 0 else None
+SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	os.umask(0o177)
 docs/vercel.md	Its snapshots never\s+expire by themselves \(`snapshotExpiration` 0\)	api.py	"persistent": True, "snapshotExpiration": 0
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	api.py	/network-policy"
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))

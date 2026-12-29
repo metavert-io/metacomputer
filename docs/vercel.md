@@ -120,9 +120,9 @@ its output is text, not bytes. metacomputer carries SSH over it:
 - **The broker** (`providers/vercel/broker.py`) runs on your Mac, one per computer, started by `start` (and the build)
   with the credentials on its standard input. It's the only program besides `lib/remote.py` that holds them: ssh, the
   hub, the vault and every helper never do. It listens on a private socket (`/tmp/mcomp-UID-vercel/HASH.sock`, 0600 in
-  a 0700 folder; another account's process is refused) and does three things only: carry an SSH connection to this
-  computer's sandbox, say whether the sandbox is still this computer's own, and keep the session going while a
-  connection is open. It ends once the session has ended and nothing is connected.
+  a 0700 folder; another account's process, or one whose account can't be told, is refused) and does three things
+  only: carry an SSH connection to this computer's sandbox, say whether the sandbox is still this computer's own, and
+  keep the session going while a connection is open. It ends once the session has ended and nothing is connected.
 - **Each connection**: ssh runs `providers/vercel/tunnel.py` as its ProxyCommand through `lib/proxywrap.py`, which first
   asks the broker for the sandbox's identity as Vercel has it now (its name and the time Vercel made it, with the
   computer's and the build's tags) and refuses unless it's the one recorded when the computer was made. The broker

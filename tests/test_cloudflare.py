@@ -39,6 +39,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1378,10 +1379,30 @@ def broker_tests(td):
               b.tick() is True and (setattr(fw, "running", False) or b.tick() is False))
         fw.running = True
         real_uid = bk.peer_uid
-        bk.peer_uid = lambda conn: os.getuid() + 1
-        r = tunnel_run("check", sock, "mc-box")
-        bk.peer_uid = real_uid
-        check("a peer of another account: refused before its request is read", r.returncode == 1)
+        for uid, who in ((os.getuid() + 1, "a peer of another account"), (None, "a peer whose account can't be told")):
+            bk.peer_uid = lambda conn, uid=uid: uid
+            n = fw.tcps
+            got = [tunnel_run("check", sock, "mc-box"), tunnel_run("relay", sock, "mc-box"), bk.ask(sock, {"op": "quit"})]
+            bk.peer_uid = real_uid
+            check(f"{who}: refused before its request is read (a check, a connection, a quit)",
+                  [getattr(r, "returncode", r) for r in got[:2]] == [1, 1] and b"account" in got[1].stderr
+                  and (got[2] or {}).get("ok") is False and fw.tcps == n and not b.stopping.is_set(), got)
+            b.stopping.clear()
+        if sys.platform == "darwin":
+            class Conn:
+                """A connection with this record of its peer (macOS's struct xucred: its version, then the uid)."""
+                def __init__(self, raw):
+                    self.raw = raw
+
+                def getsockopt(self, *_a):
+                    if self.raw is None:
+                        raise OSError(57, "Socket is not connected")
+                    return self.raw
+            rest = b"\0" * 68
+            check("...the uid read from the kernel's record unsigned; a record of another version, one cut short or none: "
+                  "it can't be told", [bk.peer_uid(Conn(raw)) for raw in (
+                      struct.pack("II", 0, 501) + rest, struct.pack("II", 0, 4294967294) + rest,
+                      struct.pack("II", 1, os.getuid()) + rest, b"\0\0\0\0", None)] == [501, 4294967294, None, None, None])
         check("ping: its identity; quit: it ends, its socket gone", bk.ask(sock, {"op": "ping"})["iid"] == iid
               and bk.ask(sock, {"op": "quit"})["ok"] and (t.join(5) or not os.path.exists(sock)))
         r = tunnel_run("relay", sock, "mc-box")
