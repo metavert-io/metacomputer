@@ -847,6 +847,32 @@ def run(td, procs):
         waits.append((changed, rc, res.get("reason"), [c for c in calls()[n:] if c.get("kind") == "fill:fill"]))
     check("a secret replaced or deleted while its question waits: a yes given then sends nothing, and says to ask again",
           all(w[:2] == ([0], 2) and "ask again" in (w[2] or "") and not w[3] for w in waits), waits)
+    # What an earlier version did when a secret was deleted: the rules that named it stayed, for whatever took the name next.
+    earlier = {"MCOMP_VAULT_TEST_KEEP_RULES": "1"}
+    setpw("mail", [SITE])
+    setpw("gone", [SITE])
+    old = [add_rule("--secret", x, "--project", proj1) for x in ("mail", "gone")]
+    for x in ("mail", "gone"):
+        tty([BIN, "delete", x], [("Vault passphrase", PASS + "\n")], extra=earlier)
+    t0 = time.time()
+    while int(time.time()) == int(t0):          # (times are kept to the second)
+        time.sleep(0.05)
+    rc, out = tty([BIN, *replace[:-1], "--username", "someone-else@example.com"], [("Vault passphrase", PASS + "\n"), *new_value], extra=earlier)
+    stayed = rules_now()
+    lock(u)
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    said, left = all(x in u.text() for x in old), rules_now()
+    gone = [x.get("rule_id") for x in audit_recs() if x.get("op") == "rule_remove" and x.get("result") == "ok"]
+    p, outs = as_claude(proj1, fill_mail)
+    ruled = asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]
+    check("the rules an earlier version left for deleted secrets go at the next unlock, which is said and recorded: a new secret of that "
+          "name asks", rc == 0 and sorted(stayed) == sorted(old) and said and left == [] and set(old) <= set(gone) and ruled == (True, 2),
+          (rc, old, stayed, u.text()[:900], left, ruled))
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    lock(u)
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    check("...and a rule made for the one that's there stays", rules_now() == [mail_rule], (mail_rule, rules_now(), u.text()[:900]))
+    secured("delete", "mail")
     lock(u)
 
     # --- 4c. a rule is kept with the date it ends on: setting the Mac's date back while the vault is unlocked adds nothing ----

@@ -3708,6 +3708,8 @@ metacomputer secrets rule list | rule remove ID
 - A rule that names a secret goes with it: `delete` removes it and says so, and so does
   whatever puts another account under the name (`set --replace`, a captured or minted key, a
   rollback). A sealed session's goes with `session delete` and `import-session --replace`.
+  One that an earlier version left when its secret or session was deleted goes at the
+  next `unlock`, which says so.
   The secret's API tokens end then too. `rule remove` alone ends no token the rule allowed
   (`tokens` lists them, `revoke ID` ends one).
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes

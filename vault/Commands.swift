@@ -280,6 +280,17 @@ func unlockKey(_ paths: Paths) throws -> (VaultKey, Payload) {
         for n in notes { oprint(clean("2FA code \(n)", max: 300)) }
         if !notes.isEmpty { audit(paths, ["op": "totp_links", "result": "ok", "changes": notes], macKey: vaultAuditKey(paths, key)) }
     }
+    // Unattended rules an earlier version left when what they were made for went: never for another secret or session of that name.
+    if !payload.rulesLeftBehind.isEmpty {
+        var left: [String] = []
+        try updateVault(paths, key) { p in
+            left = p.rulesLeftBehind
+            p.rules = p.rules?.filter { !left.contains($0.id) }
+            payload = p
+        }
+        _ = recordDroppedRules(paths, key, left, why: "what it was made for had been deleted or replaced")
+        oprint("Removed the unattended rule\(left.count == 1 ? "" : "s") \(left.joined(separator: ", ")): the secret or session \(left.count == 1 ? "it was" : "they were") made for has been deleted or replaced.")
+    }
     return (key, payload)
 }
 

@@ -1057,6 +1057,19 @@ def run(td, procs):
     stood.append(asks())
     check("...session policy --approval each ends that answer, and says so; a session imported under a deleted one's name asks too",
           rc == rc2 == rc3 == 0 and "approvals already given for it have ended" in out and stood == [False, True, False, True], (out[-300:], stood))
+    # An earlier version left the rule for a session it deleted.
+    rc, out = tty([BIN, "rule", "add", "--session", "local", "--project", td, "--for", "1h", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+    t0 = time.time()
+    while int(time.time()) == int(t0):          # (times are kept to the second)
+        time.sleep(0.05)
+    for cmd in (["session", "delete", "local"], put_local):
+        tty([BIN, *cmd], [("Vault passphrase", PASS + "\n")], extra={"MCOMP_VAULT_TEST_KEEP_RULES": "1"})
+    was = [x.get("id") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    rc2, out2 = tty([BIN, "session", "policy", "local", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    left = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules")
+    check("a rule an earlier version left for a session it deleted goes the next time the passphrase is typed, not on to the one that has its "
+          "name now", rc == rc2 == 0 and was == [rid] and left == [] and rid in out2, (rid, was, left, out2[-400:]))
 
     # the loader itself, against a VM-side profile made here
     loader = shlex.split(load_cmd[load_cmd.index("exec python3"):])[4] if "exec python3" in load_cmd else ""

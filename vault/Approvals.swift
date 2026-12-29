@@ -232,11 +232,34 @@ extension Payload {
     /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
     /// was allowed for the one never covers the other. The ids of those that still held.
     mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
+        #if MCOMP_VAULT_TESTING
+        if testKeepsRules { return [] }
+        #endif
         let theirs = (rules ?? []).filter { (name != nil && $0.secret == name) || (session != nil && $0.session == session) }
         if !theirs.isEmpty { rules = (rules ?? []).filter { r in !theirs.contains { $0.id == r.id } } }
         return theirs.filter { $0.live }.map { $0.id }
     }
+
+    /// The rules still holding that name a secret or a sealed session that's gone, or that were made before the one which has
+    /// the name now: versions before this one left them when they deleted what a rule named.
+    var rulesLeftBehind: [String] {
+        #if MCOMP_VAULT_TESTING
+        if testKeepsRules { return [] }
+        #endif
+        let iso = ISO8601DateFormatter()
+        return (rules ?? []).filter { r in
+            guard r.live, r.secret != nil || r.session != nil else { return false }
+            let made = r.secret != nil ? secrets[r.secret!]?.created : sessions[r.session!]?.saved_at
+            guard let there = made.flatMap({ iso.date(from: $0) }), let ruled = iso.date(from: r.created) else { return true }
+            return ruled < there
+        }.map { $0.id }
+    }
 }
+
+#if MCOMP_VAULT_TESTING
+/// Whether rules stay when what they name is deleted, as versions before this one left them.
+var testKeepsRules: Bool { ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_KEEP_RULES"] == "1" }
+#endif
 
 /// The audit records of rules dropped with what they named, and the words for the person (empty: there were none).
 func recordDroppedRules(_ paths: Paths, _ key: VaultKey, _ ids: [String], why: String) -> String {

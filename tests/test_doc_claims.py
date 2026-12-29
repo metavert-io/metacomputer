@@ -6539,9 +6539,11 @@ CLAIMS = [
      and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
-                    r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
+                    r"delete` and `import-session --replace`\.\s+One that an earlier version left when its secret or session was deleted goes "
+                    r"at the\s+next `unlock`, which says so\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
                     r"rule allowed",
-     lambda m: asking_ends_what_was_allowed()),
+     lambda m: asking_ends_what_was_allowed() and "p.rules = p.rules?.filter { !left.contains($0.id) }" in raw("vault/Commands.swift")
+     and "return ruled < there" in raw("vault/Approvals.swift") and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
     ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
                     r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
                     r"provider keeps that mark",
