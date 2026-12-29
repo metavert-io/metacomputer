@@ -502,9 +502,25 @@ def offline_checks(td):
         except Exception as e:      # noqa: BLE001 - an older lib/: the checks after it in that part fail, the run goes on
             check(f"[{part}] ran to its end", False, repr(e)[:300])
     try:
+        offline_rows(td, cardmask, M)
+    except Exception as e:          # noqa: BLE001 - an older lib/
+        check("[the masks' rows and numbers] ran to its end", False, repr(e)[:300])
+    try:
         offline_human()
     except Exception as e:          # noqa: BLE001 - an older helper: its checks fail, the run goes on
         check("[human mode's helper] ran to its end", False, repr(e)[:300])
+
+
+def offline_rows(td, cardmask, M):
+    """What the masks read as a row, a label, a number's parts and JSON, and what they keep in memory meanwhile."""
+    def mask(v, active):
+        return cardmask.mask_value(json.loads(json.dumps(v)), active)
+    act = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
+    where = tempfile.mkdtemp(prefix="open-", dir=td)
+    for until in (True, False):
+        with open(os.path.join(where, "purchases-active.json"), "w") as f:
+            json.dump({"purchases": [{"exp": True, "cvc_len": 3, "until": until}]}, f)
+        check(f"an open purchase whose time is {json.dumps(until)} counts as one that can't be read", len(cardmask.active_purchases(where)) == 2)
 
 
 def offline_masks(td, cardmask, M):

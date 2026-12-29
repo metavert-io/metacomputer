@@ -812,7 +812,7 @@ def active_purchases(vault_dir, vm=None, now=None):
         data = None
     listed = data.get("purchases") if isinstance(data, dict) else None
     listed = listed if isinstance(listed, list) else [None]
-    known = [p for p in listed if isinstance(p, dict) and isinstance(p.get("until"), (int, float)) and isinstance(p.get("vm"), (str, type(None)))]
+    known = [p for p in listed if isinstance(p, dict) and type(p.get("until")) in (int, float) and isinstance(p.get("vm"), (str, type(None)))]
     now = time.time() if now is None else now
     out = [p for p in known if not p["until"] < now and (vm is None or p.get("vm") in (None, vm))]
     if len(known) < len(listed):
