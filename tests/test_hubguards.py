@@ -2020,13 +2020,14 @@ def bot_cut_checks():
             dict(asked, **(args or {})))
         return first(res)
 
-    def after(*reads, seen=True, handed=False, cleared=False):
-        """The window's state ("marked", "cleared", None) after a whole read that shows the check (seen; else a query's), a
-        handoff opened since (handed) or the person's hand-back (cleared), and then these reads; and the last one's text."""
+    def after(*reads, seen=True, handed=False, cleared=False, was="Sign in"):
+        """The window's state ("marked", "cleared", None) after a whole read that shows the check (seen; else a query's), its
+        title then (was), a handoff opened since (handed) or the person's hand-back (cleared), and then these reads; and the
+        last one's text."""
         for table in (hub.bot_marks, hub.bot_seen, hub.bot_cleared):
             table.clear()
         hub.handoff_seen = 0.0
-        read(form, None if seen else {"query": "robot"})
+        read(form, None if seen else {"query": "robot"}, title=was)
         if handed:
             hub.handoff_seen = time.time()
         if cleared:
@@ -2054,6 +2055,14 @@ def bot_cut_checks():
         check("a window that has gone on to another page since (its title isn't the check's) loses the mark on a cut read "
               "too; a count in front of the same title, no title, or a check no whole read showed isn't that",
               [g[0] for g in got] == [None, "marked", "marked", "marked"], got)
+        fox = " \u2014 Mozilla Firefox"
+        same = (("Sign up", "Error: Sign up"), ("Sign up", "Sign up (12 left)"), ("Step 1 of 3", "Step 2 of 3"), ("Sign in", "SIGN IN"),
+                ("Sign up" + fox, "Sign up - Garden shop" + fox), ("Garden shop: 10:42", "Garden shop: 9:07"), ("404", "Garden news"))
+        other = (("Just a moment\u2026", "Garden shop"), ("Sign up" + fox, "Garden news" + fox), ("Step 1 of 3", "Your order 123"))
+        got = [[after(({}, dict(moved, title=now)), was=was, cleared=c)[0] for was, now in pairs] for pairs in (same, other) for c in (False, True)]
+        check("…so is a title that differs only in its digits or in case, one that holds the other, or one with no words: it can be the "
+              "same page",
+              got == [["marked"] * len(same), ["cleared"] * len(same), [None] * len(other), [None] * len(other)], got)
         got = after(cut["the driver cut it"], handed=True)
         check("after a handoff any read without the check lifts it, a cut one too", got == (None, plain), got)
         got = [after(r, cleared=True)[0] for r in (cut["the driver cut it"], whole, ({}, moved))]

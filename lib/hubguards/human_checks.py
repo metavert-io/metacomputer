@@ -45,6 +45,7 @@ POINT_KEYS = ("x", "y", "from_x", "from_y", "to_x", "to_y")
 # tell whether it's the widget.
 ELEMENT_KEYS = ("element_index", "role", "name", "label", "nth", "selector", "element", "ref")
 SNAPSHOT_RE = re.compile(r"s[0-9a-f]{8}")
+DIGITS_RE = re.compile(r"\d+")
 # The browser's page tools that act on a page, aimed by target_id (the window get_browser_state bound it to: the hub's
 # page_window). PAGE_INPUT reaches the page's elements; the hub can't tell which of a page's refs is a check's widget.
 PAGE_INPUT = ("browser_click", "browser_type", "browser_pointer", "browser_select", "browser_set_input_files",
@@ -69,6 +70,12 @@ WindowRead = collections.namedtuple("WindowRead", "wid pid res whole lifts scan 
 
 def _int(v):
     return isinstance(v, int) and not isinstance(v, bool)
+
+
+def title_words(title):
+    """A window's title as moved_on compares it: without the browser's name, a count or a marker (unmarked), its digits and
+    its case. "" when that leaves nothing, or there was no title: it's in every other one."""
+    return " ".join(DIGITS_RE.sub(" ", unmarked(botcheck.ENDING_RX.sub("", title or ""))).casefold().split())
 
 
 class HumanChecks:
@@ -175,10 +182,12 @@ class HumanChecks:
                 self.drop_mark(wid)                   # a whole read without a check: what an earlier one showed is gone
 
     def moved_on(self, read, clear):
-        """Whether the window shows another page than the one with its check: its title isn't the one it had at the last
-        whole read that showed the check (bot_seen), or at the hand-back (clear). A read cut short can say that much."""
-        was, now = (clear or self.bot_seen.get(read.wid) or {}).get("title"), botcheck.title_of(read.res)
-        return bool(was and now) and unmarked(now) != unmarked(was)
+        """Whether the window shows another page than the one with its check: its title is another than at the last whole
+        read that showed the check (bot_seen), or at the hand-back (clear). A read cut short can say that much. Titles of
+        which one holds the other (title_words: "Error: Sign up", "Step 2 of 3"), or has no words, can be the same page's."""
+        was = title_words((clear or self.bot_seen.get(read.wid) or {}).get("title"))
+        now = title_words(botcheck.title_of(read.res))
+        return was not in now and now not in was
 
     def drop_mark(self, wid):
         """A window's mark ends (lifted, 30 minutes on, its window gone): what the check showed (bot_seen), a hand-back

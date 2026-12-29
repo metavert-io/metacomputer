@@ -5630,13 +5630,16 @@ CLAIMS = [
      lambda m: bot_limits(m) and unchecked_reads()),
     ("SECURITY.md", r"A read that stops short of the window \(the driver's limit of elements or of time, or a cap the call "
                     r"set\) can show a check, but not that one is gone: it ends a mark, or what you cleared, only when the "
-                    r"window's title shows another page than the check's\. Else the hub's note says that the window stays "
-                    r"marked, and to read it with a larger `max_elements`",
+                    r"window's title shows another page than the check's\. A title that differs only in digits or case, or of "
+                    r"which one holds the other \(\"(.+?)\" and \"(.+?)\"\), can be the same page's\. Else the hub's note says that "
+                    r"the window stays marked, and to read it with a larger `max_elements`",
      lambda m: "secretmask.read_problem(args, res) is None" in hc_fn("full_read")
      and "full=full_read(args, res))]" in hc_fn("window_reads")
      and all(x in hub_fn("mark_bot_check") for x in ("if gone or (self.handoff_seen", "elif clear is not None and gone:",
                                                      "elif gone and checked:"))
-     and "unmarked(now) != unmarked(was)" in hub_fn("moved_on")
+     and "return was not in now and now not in was" in hub_fn("moved_on")
+     and human_checks_mod().title_words(m[1]) in human_checks_mod().title_words(m[2])
+     and human_checks_mod().title_words("Step 1 of 3") == human_checks_mod().title_words("STEP 2 of 3")
      and "larger max_elements" in botcheck_mod().cut_note(7, "recaptcha")),
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",

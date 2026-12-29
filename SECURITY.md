@@ -1517,7 +1517,9 @@ past those), no text at all, or the check failing. Such a read gets the hub's no
 it couldn't check all of it, and the window stays marked; a check found in what it
 looked at still counts. A read that stops short of the window (the driver's limit of elements or
 of time, or a cap the call set) can show a check, but not that one is gone: it ends a mark, or
-what you cleared, only when the window's title shows another page than the check's. Else the
+what you cleared, only when the window's title shows another page than the check's. A title that
+differs only in digits or case, or of which one holds the other ("Sign up" and "Error: Sign up"),
+can be the same page's. Else the
 hub's note says that the window stays marked, and to read it with a larger `max_elements`. The
 check looks at a read as the VM sent it (masked), before any other step on the result
 changes it, so the hidden-text marks and the hub's notes, which put a list where the
