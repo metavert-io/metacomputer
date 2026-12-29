@@ -26,6 +26,7 @@ It checks that:
   check of what the Mac doesn't have. A file copied before, whose path the Mac spells another way
   than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
+import contextlib
 import io
 import json
 import os
@@ -152,6 +153,7 @@ def main():
 
 
 def run(td):
+    harness_run_ids(td)
     victim_dir = os.path.join(td, "mac-files")
     os.makedirs(victim_dir)
     victim = os.path.join(victim_dir, "precious.txt")
@@ -604,6 +606,51 @@ def same_name_checks(td):
     r, got = get("whole")
     check("...and a whole copy prints where it is", r.returncode == 0 and got == {"notes/a.txt": b"one"}
           and r.stdout.strip() == os.path.join(box, "got", "whole", "notes"), (r.returncode, r.stdout, r.stderr[-300:]))
+
+
+def harness_run_ids(td):
+    """`metacomputer test --run-id ID`: the test's commands in the VM reach its own folder there, whatever ID holds, run here
+    by sh with a folder of TD as the VM's; and an ID that leads elsewhere is refused before anything."""
+    import types
+    import harness
+    import run_tests
+    vm, asked = os.path.join(td, "vm"), []
+    saved = harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub
+
+    def sh(cmd, **_k):
+        asked.append(cmd)
+        return subprocess.run(["/bin/sh", "-c", cmd], cwd=vm, capture_output=True, timeout=30)
+    answer = types.SimpleNamespace(is_error=False, structured={}, text="")
+    hub = types.SimpleNamespace(connect=lambda: None, claim=lambda _w: {"claimed": True}, request=lambda *_a: {}, info={},
+                                call=lambda *_a, **_k: answer, close=lambda: None, conn=None)
+    try:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest = os.path.join(vm, "runs"), os.path.join(td, "lab"), sh
+        harness.mcomp_sdk.Hub = lambda **_k: hub
+        harness.collect_guest = lambda argv, _dest: (sh(argv[-1]).returncode == 0, [])
+        for run_id in ("my run", "x; touch ran", "$(touch ran)", "it's", "plain-1", "day/one"):
+            os.makedirs(os.path.join(vm, "run-A"), exist_ok=True)       # (what "my run" would have deleted beside its own)
+            old = os.path.join(vm, "runs", run_id + "-A", "old")
+            os.makedirs(old)
+            t = harness.TestRun(run_id, "A", "t", "t")
+            t.start()
+            started = os.path.isdir(os.path.dirname(old)) and not os.path.exists(old)
+            t.stop()
+            check(f"--run-id {run_id!r}: the test's own folder in the VM is made anew and copied back, nothing else is touched",
+                  started and t.evidence["collection_complete"] and os.path.isdir(os.path.join(vm, "run-A"))
+                  and not os.path.exists(os.path.join(vm, "ran")), (asked[-2:], os.listdir(vm)))
+    finally:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub = saved
+    ran, real = [], run_tests.subprocess.run
+    run_tests.subprocess.run = lambda *a, **_k: ran.append(a) or types.SimpleNamespace(stdout="{}")
+    try:
+        for run_id in ("../x", "a/../../x", "/tmp/x", "..", "a\nb"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = run_tests.main(["A", "--run-id", run_id])
+            check(f"--run-id {run_id!r} is refused before anything is asked of the VM", rc == 2 and not ran
+                  and "names a folder in results/" in out.getvalue(), (rc, ran, out.getvalue()))
+    finally:
+        run_tests.subprocess.run = real
 
 
 class Counting:

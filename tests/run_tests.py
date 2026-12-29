@@ -40,7 +40,11 @@ def main(argv):
         if a == "--run-id":
             if i + 1 >= len(argv) or "--run-id" in argv[:i]:
                 print("--run-id takes one value, once"); return 2
-            run_id = argv[i + 1]; i += 2; continue
+            run_id = argv[i + 1]; i += 2
+            # Folders here and in the VM are named after it; the one in the VM is deleted first.
+            if run_id.startswith("/") or ".." in run_id.split("/") or not run_id.isprintable() or not run_id.strip():
+                print("--run-id names a folder in results/: no / at its start, no .. and no control characters"); return 2
+            continue
         if a.upper() in TESTS:
             sel.append(a.upper())
         elif a.lower() != "all":
