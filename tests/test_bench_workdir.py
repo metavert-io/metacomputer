@@ -27,7 +27,9 @@ of its own): never this checkout's main VM or a default computer, nor any while 
 of copy, with stand-ins for the agents and for metacomputer's command: a benchmark that's stopped (Ctrl-C, a kill, a closed
 terminal), or whose task ends in any other way, leaves no process of the agent's session behind.
 """
+import contextlib
 import gzip
+import io
 import json
 import os
 import pty
@@ -1062,6 +1064,34 @@ def test_remetric():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_printed_words():
+    """What the VM's programs said, on the terminal of whoever runs the benchmark or reads its report."""
+    evil, td = "a\x1b]52;c;QQ==\x07b\x9b2J|c", tempfile.mkdtemp(prefix="mcomp-bench-words-")
+    try:
+        for run_id in ("r", "s"):
+            os.makedirs(os.path.join(td, run_id))
+            with open(os.path.join(td, run_id, "run.json"), "w") as f:
+                json.dump({"run_id": run_id, "switches": {}, "agent_version": evil}, f)
+            with open(os.path.join(td, run_id, "results.jsonl"), "w") as f:
+                f.write(json.dumps({"task": evil, "check": {"pass": False, "score": 0}, "session": {"wall_s": 1}, "setup": {"ok": True},
+                                    "metrics": {"cost_usd": 0.5, "error_samples": [{"tool": "mcp:click", "kind": "errors_other",
+                                                                                     "text": evil}]}}) + "\n")
+        for argv in (["report", "r"], ["compare", "r", "s"]):
+            r = subprocess.run([sys.executable, "-B", os.path.join(LAB, "bench", "bench.py"), *argv], capture_output=True,
+                               text=True, timeout=60, env=dict(os.environ, BENCH_RESULTS=td))
+            files = "".join(open(os.path.join(d, f)).read() for d, _s, fs in os.walk(td) for f in fs if f.endswith(".md"))
+            check(f"bench.py {argv[0]}: the VM's words come out with their control characters written out, in the file too",
+                  r.returncode == 0 and not [c for c in "\x1b\x07\x9b" if c in r.stdout + files]
+                  and "a\\x1b]52;c;QQ==\\x07b" in r.stdout, (r.returncode, r.stderr[-300:], ascii(r.stdout[-400:])))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bench.log(f"  infrastructure problem ({evil})")
+        check("...and in the lines a run prints (a setup's error, a check's score)", "\x1b" not in out.getvalue()
+              and "\x07" not in out.getvalue() and "\\x1b]52" in out.getvalue(), ascii(out.getvalue()))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -1340,6 +1370,7 @@ def main():
     test_which_vm()
     test_run_folders()
     test_remetric()
+    test_printed_words()
     test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()

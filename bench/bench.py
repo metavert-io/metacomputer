@@ -127,10 +127,12 @@ DEFAULTS = {"model": hooks(DEFAULT_AGENT).DEFAULT_MODEL, "skill": os.path.join(L
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
+import termsafe  # noqa: E402  (the VM's words on their way to a terminal)
 
 
 def log(msg):
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    # (a setup's error and a check's score come from the VM)
+    print(f"[{time.strftime('%H:%M:%S')}] {termsafe.escape_for_terminal(msg)}", flush=True)
 
 
 def note(msg):
