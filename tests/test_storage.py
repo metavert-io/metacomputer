@@ -3807,6 +3807,143 @@ def test_reconnected_drive():
             hdiutil("detach", "-quiet", "-force", at)
 
 
+def test_drive_not_connected():
+    """What's on a drive that isn't connected isn't taken for deleted: volumes, reference disks and checkpoints with a file on it
+    stay, saying so, until it's connected again, or they're given up (--keep-image: the files stay there)."""
+    base = os.path.join(TMP, "away")
+    mnt, dmg = os.path.join(base, "mnt"), os.path.join(base, "drive.dmg")
+
+    def hdiutil(*args):
+        r = subprocess.run(["hdiutil", *args], capture_output=True, text=True)
+        return r.stderr.strip()[:200] or f"exit {r.returncode}" if r.returncode else ""
+
+    def connect():
+        return hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", mnt, dmg)
+
+    def take_off():
+        return hdiutil("detach", "-quiet", "-force", mnt)
+
+    def said_by(fn, a):
+        """(what fn was refused with, or None; what it printed)"""
+        out, e = io.StringIO(), None
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                fn(a)
+            except storage.StorageError as refused:
+                e = str(refused)
+        return e, out.getvalue()
+
+    def step(op, name="aw", volumes=""):
+        os.environ["MCOMP_VOLUMES"] = volumes
+        try:
+            return said_by(storage.cmd_checkpoint, Args(op=op, name=name))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def drop(kind, name, **more):
+        return said_by(storage.cmd_volume_delete if kind == "volume" else storage.cmd_refdisk_delete, Args(name=name, yes=True, **more))
+
+    def listed(c, which="volumes"):
+        """{volume: its snapshot} of checkpoint c, by its list."""
+        try:
+            with open(storage.ckpt_manifest(storage.vm_name(), c)) as f:
+                return {v["name"]: v["snapshot"] for v in json.load(f).get(which, [])}
+        except FileNotFoundError:
+            return {}
+
+    def told(e, name, verb="volume"):
+        return e is not None and "connected" in e and f"metacomputer {verb} delete {name} --keep-image" in e
+    os.makedirs(mnt)
+    bad = hdiutil("create", "-quiet", "-size", "400m", "-fs", "APFS", "-volname", "mcaway", dmg) or connect()
+    if bad:
+        print(f"SKIP a drive that isn't connected (hdiutil: {bad})")
+        return
+    os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
+    try:
+        vols, copies, src = (os.path.join(mnt, d) for d in ("vols", "copies", "src"))
+        for d in (vols, copies, src):
+            os.makedirs(d)
+        open(os.path.join(src, "f.txt"), "w").write("x\n")
+        for n, d in (("awvol", vols), ("awroot", mnt), ("awlost", vols)):
+            quiet(storage.cmd_volume_create, Args(name=n, size="16M", dir=d))
+        for n in ("awref", "awlostref"):
+            quiet(storage.cmd_refdisk_create, Args(name=n, src=src, dir=vols))
+        quiet(storage.cmd_volume_create, Args(name="aws3", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=copies, size=None, folder=None))
+        here = make_volume("awhere")
+        vol = {n: storage.reg_load("volume", n) for n in ("awvol", "awroot", "awlost", "aws3")}
+        ref = {n: storage.reg_load("refdisk", n) for n in ("awref", "awlostref")}
+        r, _ = sync_with(vol["aws3"], 'case "$1" in bisync) echo b > "$2/from-bucket.txt" ;; esac\nexit 0\n')
+        stage = storage.stage_folder(vol["aws3"])
+        check("(an S3 volume there has synced)", r["ok"] and os.path.isdir(stage), r.get("summary"))
+        step("save", "aw", "awvol awhere")
+        step("save", "awlost", "awlost awhere")
+        saved = listed("aw")
+        snap = {"awvol": saved["awvol"], "awlost": listed("awlost")["awlost"]}
+        bad = take_off()
+        if bad or os.path.exists(vols):
+            print(f"SKIP a drive that isn't connected ({bad or 'it stayed'})")
+            return
+
+        for n, where in (("awvol", "in a folder on"), ("awroot", "right on")):
+            e, _ = drop("volume", n)
+            check(f"volume delete, its image {where} a drive that isn't connected: refused, saying so, and it's still a volume",
+                  told(e, n) and storage.reg_load("volume", n) and listed("aw") == saved, e)
+        e, _ = drop("refdisk", "awref")
+        check("...and so is a reference disk's", told(e, "awref", "refdisk") and storage.reg_load("refdisk", "awref"), e)
+        e, _ = step("delete")
+        check("a checkpoint's delete, with a snapshot on it: refused, saying so, with all of the checkpoint still there",
+              told(e, "awvol") and listed("aw") == saved and os.path.exists(saved["awhere"]), e)
+        check("...and none of them makes a folder where the drive's was", os.listdir(mnt) == [], os.listdir(mnt))
+        e, said = step("save", "aw", "awhere")
+        check("one saved again, without that volume: it's saved, its old snapshot there stays listed, and it says so",
+              e is None and snap["awvol"] in said and "connected" in said and listed("aw", "unfinished") == {"awvol": snap["awvol"]}
+              and list(listed("aw")) == ["awhere"] and not os.path.exists(saved["awhere"]), (e, said))
+        # Given up: a drive that's gone for good.
+        e, said = drop("volume", "awlost", keep_image=True)
+        check("--keep-image removes the volume alone, says what stays on its drive, and takes it out of the checkpoint",
+              e is None and not storage.reg_load("volume", "awlost") and vol["awlost"]["path"] in said and "snapshot" in said
+              and list(listed("awlost")) == ["awhere"], (e, said, listed("awlost")))
+        e, _ = step("delete", "awlost")
+        check("...which can be deleted then", e is None and not listed("awlost"), e)
+        e, said = drop("refdisk", "awlostref", keep_image=True)
+        check("...and so for a reference disk", e is None and not storage.reg_load("refdisk", "awlostref")
+              and ref["awlostref"]["path"] in said, (e, said))
+        e, said = drop("volume", "aws3")
+        check("an S3 volume whose local copy is on it says that the folder beside the copy stays there too",
+              e is None and stage in said and not storage.reg_load("volume", "aws3"), (e, said))
+        bad = connect()
+        there = [vol["awvol"]["path"], vol["awroot"]["path"], ref["awref"]["path"], snap["awvol"], vol["awlost"]["path"], snap["awlost"],
+                 ref["awlostref"]["path"], stage]
+        check("connected again, every file is still there", not bad and all(map(os.path.exists, there)),
+              (bad, [p for p in there if not os.path.exists(p)]))
+        got = [step("delete")[0], drop("volume", "awvol")[0], drop("volume", "awroot")[0], drop("refdisk", "awref")[0]]
+        check("...and what wasn't given up is deleted now", got == [None] * 4 and not any(map(os.path.exists, there[:4])),
+              (got, [p for p in there[:4] if os.path.exists(p)]))
+        # A folder that someone deleted, on a drive that is there: nothing's left, and nothing keeps the volume from going.
+        lone = os.path.join(TMP, "away-folder")
+        os.makedirs(lone)
+        for n in ("awgone", "awgone2"):
+            quiet(storage.cmd_volume_create, Args(name=n, size="16M", dir=lone))
+        as_recorded_before("volume", storage.reg_load("volume", "awgone2"))
+        shutil.rmtree(lone)
+        e, _ = drop("volume", "awgone")
+        check("a volume whose folder was deleted from a drive that's there is deleted", e is None
+              and not storage.reg_load("volume", "awgone"), e)
+        e, _ = drop("volume", "awgone2")
+        check("...one whose record (an earlier version's) doesn't name the drive can't be told: refused, with the way out",
+              told(e, "awgone2") and drop("volume", "awgone2", keep_image=True)[0] is None
+              and not storage.reg_load("volume", "awgone2"), e)
+        storage.cmd_volume_delete(Args(name=here["name"], yes=True))
+    finally:
+        os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
+        for n in ("awvol", "awroot", "awlost", "aws3", "awhere", "awgone", "awgone2"):
+            storage.reg_delete("volume", n)
+        for n in ("awref", "awlostref"):
+            storage.reg_delete("refdisk", n)
+        take_off()
+
+
 def test_delete_refused_whole():
     """A volume's delete that can't go through leaves all of it there, its checkpoint's snapshot included; an image its
     owner has no permission to read still goes."""
@@ -4902,6 +5039,7 @@ def main():
         test_s3_real_rclone()
         test_image_paths()
         test_reconnected_drive()
+        test_drive_not_connected()
         test_told_by_drive()
         test_delete_refused_whole()
         test_s3_staging()

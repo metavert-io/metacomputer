@@ -627,15 +627,50 @@ def stays_put(st, dfd):
     return ""
 
 
-def unlink_walked(path, rec=None, kind="volume", look=False):
+class Away(StorageError):
+    """What was to be deleted may still be on a drive that isn't connected."""
+
+
+def look_away(path, item, kind="volume"):
+    """For a file that isn't at path. It's gone when the drive it was on is there: the nearest folder on the way to it that
+    exists is on that drive (item, the record of what it belongs to, names it), or, where no name is recorded, the folder it
+    was in exists. Otherwise Away: most likely that drive isn't connected, and the file still is on it."""
+    folder, drive = os.path.dirname(path), item.get("drive")
+    while True:
+        try:
+            fd = walk_dir(folder)
+        except FileNotFoundError:
+            if not drive:
+                break
+            folder = os.path.dirname(folder)
+            continue
+        except OSError:                             # (changed just now)
+            break
+        try:
+            if not drive or drive_of(fd)[0] == drive:
+                return
+            break
+        finally:
+            os.close(fd)
+    what, verb = ("reference disk", "refdisk") if kind == "refdisk" else ("volume", "volume")
+    name = f"{what} '{item['name']}': " if item.get("name") else ""
+    forget = (f" If it's gone for good: `metacomputer {verb} delete {item['name']} --keep-image` forgets the {what}, and deletes "
+              "nothing on that drive") if item.get("kind") else ""
+    raise Away(f"{name}{path} isn't there, and its drive doesn't seem to be connected, so it may still be on it; it wasn't "
+               f"deleted. Connect the drive, then run this again.{forget}")
+
+
+def unlink_walked(path, rec=None, kind="volume", look=False, of=None):
     """Remove the file at path, its folder reached by walk_parent; with rec, only when it's the image rec was made with
-    (is_made). One that's gone, at any moment, is fine. StorageError, and it's still there, when the path can't be walked,
-    the file isn't that one or can't be told to be, or it can't be removed. look: only check, also what shows that it
-    couldn't be (stays_put)."""
+    (is_made). One that's gone, at any moment, is fine, but not one that may be on a drive that isn't connected (look_away;
+    of: the record of the volume it belongs to, for a file that isn't its image). StorageError, and it's still there, when the
+    path can't be walked, the file isn't that one or can't be told to be, or it can't be removed. look: only check, also what
+    shows that it couldn't be (stays_put)."""
+    item = rec or of or {}
     try:
         dfd, leaf = walk_parent(path)
     except FileNotFoundError:
-        return
+        return look_away(path, item, kind)
     except OSError as e:
         raise StorageError(f"{path} can't be reached without following a link ({e.strerror}); not deleting through it")
     try:
@@ -663,7 +698,7 @@ def unlink_walked(path, rec=None, kind="volume", look=False):
             os.chmod(leaf, 0o600, dir_fd=dfd, follow_symlinks=False)
         os.unlink(leaf, dir_fd=dfd)
     except FileNotFoundError:
-        return
+        return look_away(path, item, kind)
     except OSError as e:
         raise StorageError(f"{path} couldn't be deleted ({e.strerror}); it's still there") from None
     finally:
@@ -1248,7 +1283,8 @@ def acquire(items, vm, lab, pid):
             name = record_name(it, vm, lab)
             atomic_json(os.path.join(locks_dir(), name + ".json"), rec)
             written.append(name)
-            if it["kind"] == "disk":
+            # (Only where its folder is: atomic_json would make the one of a drive that isn't connected.)
+            if it["kind"] == "disk" and os.path.isdir(os.path.dirname(it["path"])):
                 try:
                     atomic_json(sidecar_path(it), {"host": host, "vm": vm, "since": rec["since"]}, mode=0o644)
                 except OSError:
@@ -2489,34 +2525,62 @@ def cmd_volume_delete(a):
     return 0
 
 
+def volume_of(v):
+    """The record of the volume that v (a manifest's entry, or a record) is of, naming the drive its image is on now, where that's
+    there: what's beside the image is on that one. v itself when there's no record."""
+    rec = reg_load("volume", v["name"])
+    if not rec or fold(rec.get("path", "")) != fold(v["path"]):
+        return v
+    try:
+        fd = open_image(rec)
+    except StorageError:
+        return rec
+    try:
+        return dict(rec, drive=drive_of(fd)[0])
+    finally:
+        os.close(fd)
+
+
 def delete_disk(a, rec, snaps):
     """With the volume and its checkpoints held (reserved). Everything is removed through walks (no link
     followed), the image only while it's still the file that was made. Each file it deletes or rewrites is looked at before
     anything is asked, and one that shows it can't go refuses it whole; the image goes first, so while it can't, nothing
-    does. Stopped after that, running it again finishes it (a missing image is fine)."""
-    keep = bool(getattr(a, "keep_image", False))
-    extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
+    does. Stopped after that, running it again finishes it (a missing image is fine). With --keep-image, what's on a drive
+    that isn't connected stays there too."""
+    keep, away, here = bool(getattr(a, "keep_image", False)), set(), volume_of(rec)
     if not keep:
         unlink_walked(rec["path"], rec, look=True)
     for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:
-        unlink_walked(path, look=True)
+        try:
+            unlink_walked(path, of=here, look=True)
+        except Away:
+            if not keep:
+                raise
+            away.add(path)
     # The checkpoints' lists and the volume's record are rewritten or removed too (a link may lead to their folder).
     for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:
         unlink_walked(os.path.realpath(path), look=True)
     mans = {m: ckpt_read(m) for m in sorted({m for m, _ in snaps})}
+    stay = sum(s in away for _, s in snaps)
+    extra = f" and its {len(snaps) - stay} checkpoint snapshot(s)" if len(snaps) > stay else ""
     if keep:
-        confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
-                "protected)?", a.yes)
+        confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']}"
+                + (f" and {stay} checkpoint snapshot(s) of it, on a drive that isn't connected" if stay else "")
+                + " (no longer a volume, no longer protected)?", a.yes)
     else:
         confirm(f"Delete volume '{a.name}' ({rec['path']}){extra}? Its files are gone for good", a.yes)
         unlink_walked(rec["path"], rec)
     for m, man in mans.items():
         for v in ckpt_volumes(man) + ckpt_unfinished(man):
-            if v["name"] == a.name:
-                unlink_walked(v["snapshot"])
+            if v["name"] == a.name and v["snapshot"] not in away:
+                unlink_walked(v["snapshot"], of=here)
         atomic_json(m, dict(man, **{k: [v for v in man[k] if v["name"] != a.name] for k in CKPT_LISTS if k in man}))
-    unlink_walked(restoring_path(rec["path"]))      # (what a restore that was killed left)
-    unlink_walked(sidecar_path(rec))
+    for path in (restoring_path(rec["path"]), sidecar_path(rec)):       # (the first: what a restore that was killed left)
+        if path not in away:
+            unlink_walked(path, of=here)
+    if stay:
+        print(f"  ! {stay} checkpoint snapshot(s) of it stay on the drive that isn't connected, beside the image (hidden files, with "
+              ".ckpt- in the name)")
 
 
 def cmd_volume_resize(a):
@@ -2873,11 +2937,19 @@ def cmd_refdisk_delete(a):
     rec = reg_load("refdisk", check_name(a.name, "reference disk"))
     if not rec:
         raise StorageError(f"no reference disk named {a.name} (metacomputer refdisk list)")
-    confirm(f"Delete reference disk '{a.name}' ({rec['path']})? A VM using it keeps it until it stops", a.yes)
-    unlink_walked(rec["path"], rec, kind="refdisk")   # never through a link, never another file
+    keep = bool(getattr(a, "keep_image", False))
+    if keep:
+        confirm(f"Remove reference disk '{a.name}', keeping its image file {rec['path']} (no longer a reference disk)?", a.yes)
+    else:
+        unlink_walked(rec["path"], rec, kind="refdisk", look=True)      # never through a link, never another file
+        confirm(f"Delete reference disk '{a.name}' ({rec['path']})? A VM using it keeps it until it stops", a.yes)
+        unlink_walked(rec["path"], rec, kind="refdisk")
     with GlobalLock():                                # a start may be bringing its record up to date (remember)
         reg_delete("refdisk", a.name)
-    print(f"reference disk '{a.name}' deleted (the folder it was packed from is untouched)")
+    if keep:
+        print(f"reference disk '{a.name}' removed; its image stays at {esc(rec['path'])}")
+    else:
+        print(f"reference disk '{a.name}' deleted (the folder it was packed from is untouched)")
     return 0
 
 
@@ -2980,7 +3052,7 @@ def settle(man_path, man, gone):
     said, left = [], []
     for v in gone:
         try:
-            unlink_walked(v["snapshot"])
+            unlink_walked(v["snapshot"], of=volume_of(v))
         except StorageError as e:
             said.append(str(e))
             left.append(v)
@@ -3009,11 +3081,12 @@ def cmd_checkpoint(a):
         if not ckpt_read(man_path):                 # a checkpoint without volumes: nothing of it is kept here
             return 0
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
-            snaps = [v["snapshot"] for v in own_snapshots(man_path, ckpt_read(man_path))]
-            for path in snaps + [os.path.realpath(man_path)]:       # all of it can go, or nothing does
-                unlink_walked(path, look=True)
-            for path in snaps:
-                unlink_walked(path)
+            snaps = own_snapshots(man_path, ckpt_read(man_path))
+            for v in snaps:                                         # all of it can go, or nothing does
+                unlink_walked(v["snapshot"], of=volume_of(v), look=True)
+            unlink_walked(os.path.realpath(man_path), look=True)
+            for v in snaps:
+                unlink_walked(v["snapshot"], of=volume_of(v))
             try:
                 os.unlink(man_path)
             except FileNotFoundError:
@@ -4079,6 +4152,12 @@ def remove_stage(rec):
     p = stage_folder(rec)
     try:
         fd = walk_dir(p)
+    except FileNotFoundError:
+        try:
+            look_away(p, rec)
+        except Away:
+            print(f"  ! {esc(p)}, where its syncs put files together, stays there too: its drive doesn't seem to be connected")
+        return
     except OSError:
         return
     try:
@@ -5524,6 +5603,7 @@ def main(argv):
     p = ref.add_parser("delete")
     p.add_argument("name")
     p.add_argument("--yes", action="store_true")
+    p.add_argument("--keep-image", action="store_true")
     p.set_defaults(fn=cmd_refdisk_delete)
     p = sub.add_parser("prepare")
     p.add_argument("--pid", type=int, required=True)

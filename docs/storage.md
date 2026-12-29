@@ -88,9 +88,12 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
   files on it (copy out what you need first). All of them, the lock file beside the image
   and the records of them are looked at before anything goes: where one is locked, or the
-  image can't be told to be the volume's, nothing is deleted. With `--keep-image` the image
+  image can't be told to be the volume's, nothing is deleted. Nor is anything while their
+  drive isn't connected: a file that isn't there counts as gone only when its drive is there
+  (its folder, for an item that doesn't name its drive yet). With `--keep-image` the image
   file stays where it is, no longer a volume and no longer protected; it can't be attached
-  again (create a new volume instead).
+  again (create a new volume instead). That's also the way to give up a volume whose drive is
+  gone for good.
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant
@@ -102,7 +105,7 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   before it asks. Without `--with-volumes`, checkpoints leave volumes alone.
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes
   their snapshots first, then the VM's copy, also while the computer runs. When one of them
-  can't go, the checkpoint stays. A checkpoint saved without volumes removes the snapshots
+  can't go (its drive isn't connected, say), the checkpoint stays. A checkpoint saved without volumes removes the snapshots
   that are still there under its name. Saving, restoring and deleting a checkpoint each take the
   checkpoint's lock first, then read its manifest (which nothing else can change now).
   Saving and restoring then hold exactly the volumes they copy or roll back until every
@@ -367,7 +370,7 @@ again, and its first sync brings the bucket's files back.
 ```bash
 metacomputer refdisk create NAME --from FOLDER [--dir PATH]
 metacomputer refdisk list [--json]
-metacomputer refdisk delete NAME [--yes]
+metacomputer refdisk delete NAME [--yes] [--keep-image]
 ```
 
 `create` packs a copy of the folder into a hybrid UDF and ISO 9660 image. Every file
@@ -384,7 +387,9 @@ anything else that goes into the VM ([below](#what-may-not-go-into-the-vm)).
 It's read-only at the hypervisor: the first reference disk is attached with
 `lume run --mount`, the others as USB storage, both read-only, and the VM mounts them
 read-only, `nodev,nosuid`. So any number of VMs can attach the same one at once, and
-none can change it. To update one, delete it and create it again.
+none can change it. To update one, delete it and create it again. While the drive its image
+is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the reference
+disk and leaves the image file.
 
 ## Attaching: VOLUMES and REFDISKS
 

@@ -123,14 +123,14 @@
 #                                  up one that can't be finished (your own terminal)
 #   recordings [--sync] [N]
 #   checkpoint NAME [--replace] [--with-volumes] | checkpoint --delete NAME [--yes] | checkpoints | restore NAME [--yes] [--discard-unsynced]
-#   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json] | delete NAME [--yes]
-#          | resize NAME --size 40G
+#   volume create NAME --size 20G [--dir PATH] | create NAME --folder PATH | list [--json]
+#          | delete NAME [--yes] [--keep-image] | resize NAME --size 40G
 #                                  disk volumes (kept outside the VM) and Mac folders (shared, read-only unless
 #                                  :rw), attached with VOLUMES=name[:mountpoint][:rw]
 #   volume create NAME --s3 --bucket B --endpoint URL [--region R] [--prefix P] [--dir PATH]
 #          | keys NAME (your own terminal) | test NAME | sync NAME [--force] [--resync]
 #                                  S3 volumes: a folder kept in step with a bucket (rclone bisync, on the Mac)
-#   refdisk create NAME --from FOLDER [--dir PATH] | list [--json] | delete NAME [--yes]
+#   refdisk create NAME --from FOLDER [--dir PATH] | list [--json] | delete NAME [--yes] [--keep-image]
 #                                  read-only reference disks, attached with REFDISKS=name[:mountpoint]
 #   view [--open | --print | --tailnet | --forget] [--remember | --no-remember]
 #                                  watch / take over the desktop (VNC). --open (and plain view at a terminal on the

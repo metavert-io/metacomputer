@@ -281,7 +281,8 @@ def checkpoint_deleted_whole():
     cmd = fn_src("bin/metacomputer", "do_checkpoint")
     first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
     return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
-            and 0 < st.find("+ [os.path.realpath(man_path)]:") < st.find("unlink_walked(path, look=True)") < st.find("unlink_walked(path)\n")
+            and 0 < st.find('unlink_walked(v["snapshot"], of=volume_of(v), look=True)')
+            < st.find("unlink_walked(os.path.realpath(man_path), look=True)") < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
             < st.find("os.unlink(man_path)")
             and 0 < first.find('storage_py checkpoint delete "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
             and 0 < rest.find('storage_py checkpoint delete "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
@@ -7077,11 +7078,21 @@ CLAIMS = [
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
      and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
           < f.find('for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:\n'
-                   "        unlink_walked(path, look=True)")
+                   "        try:\n            unlink_walked(path, of=here, look=True)")
           < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
-          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+          < f.find('unlink_walked(v["snapshot"], of=here)') < f.find('for path in (restoring_path(rec["path"]), sidecar_path(rec)):'))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"Nor is anything while their drive isn't connected: a file that isn't there counts as gone only when its drive is "
+                        r"there \(its folder, for an item that doesn't name its drive yet\)",
+     lambda m: py_top_fn("lib/storage.py", "unlink_walked").count("except FileNotFoundError:\n        return look_away(path, item, kind)") == 2
+     and "if not drive or drive_of(fd)[0] == drive:\n                return\n" in py_top_fn("lib/storage.py", "look_away")
+     and "except Away:\n            if not keep:\n                raise\n" in py_top_fn("lib/storage.py", "delete_disk")),
+    ("docs/storage.md", r"While the drive its image is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the "
+                        r"reference disk and leaves the image file",
+     lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
     ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
                         r"be read, nothing is saved",
      lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
@@ -7091,7 +7102,8 @@ CLAIMS = [
                         r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
      lambda m: checkpoint_saved_first()),
     ("docs/storage.md", r"`checkpoint --delete` removes their snapshots first, then the VM's copy, also while the computer runs\. When "
-                        r"one of them can't go, the checkpoint stays\. A checkpoint saved without volumes removes the snapshots that are "
+                        r"one of them can't go \(its drive isn't connected, say\), the checkpoint stays\. A checkpoint saved without "
+                        r"volumes removes the snapshots that are "
                         r"still there under its name",
      lambda m: checkpoint_deleted_whole()),
     ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
