@@ -2155,8 +2155,11 @@ def sealed_with_its_record():
     f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
     return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p, ") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
             < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
-            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 5 and every.count("try p.seal(paths, name, ") == 2
-            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2)
+            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 6 and every.count("try p.seal(paths, name, ") == 2
+            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2
+            and f.index("let waiting = waitingSealed(paths, p).filter(") < f.index("try change(&p)") < f.index("for n in waiting where ")
+            < f.index("try savePayload(paths, key, p, ") and "sessions[name]?.sha256 = sha256Hex(archive)" in st
+            and "if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }" in raw("vault/Server.swift"))
 
 
 def saved_with_later_fields():
@@ -7090,7 +7093,8 @@ CLAIMS = [
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
-                    r"other's sites and approval\.",
+                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and nothing\s+"
+                    r"changes its record until it's there\. A load sends only what the record's hash is of",
      lambda m: sealed_with_its_record()),
     ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
                     r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",

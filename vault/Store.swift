@@ -143,6 +143,7 @@ struct SessionMeta: Codable {
     var source: String? = nil       // cookies: where they came from ("chrome:Default")
     var sites: [String]? = nil      // cookies: the sites named at import
     var gen: String? = nil          // random, new when it's saved again or made to ask: standing answers are bound to it
+    var sha256: String? = nil       // of what was sealed: no other archive is this session's. nil: saved by an earlier version
 }
 
 extension SessionMeta {
@@ -573,9 +574,15 @@ func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ c
     try withFileLock(paths.lock) {
         var (p, later) = try loadToSave(paths, key)
         settleSealed(paths, p)                                  // (what a command that was stopped left)
+        let waiting = waitingSealed(paths, p).filter(\.recorded).map(\.name)        // (what couldn't take its place)
         let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
         do {
             try change(&p)
+            // Its file's name is all that ties such an archive to its record: it would be lost with a record that's another one now.
+            for n in waiting where p.sessions[n] != nil && !waitingSealed(paths, p, n).contains(where: \.recorded) {
+                throw VaultError("the archive of the sealed session \(n) can't take its place yet (\(sealedPath(paths, n)) couldn't be replaced), "
+                                 + "so its record can't change: nothing was changed. See that this file and its folder can be written, then run it again")
+            }
             testStopAfter("saving", 1)
             try savePayload(paths, key, p, keeping: later)
             testStopAfter("saving", 2)
@@ -594,8 +601,9 @@ func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ c
 
 // A session's archive is a file of its own, sealed with the vault's session key, and its record is in the vault. A new archive waits
 // beside the one it replaces, under a name with its record's generation and the time it was saved (NAME.sealed.GEN-TIME), until the vault
-// is saved with that record: a full disk or a stop in between then never puts one session's contents under another's record. Every reader
-// and writer holds the vault's lock.
+// is saved with that record: a full disk or a stop in between then never puts one session's contents under another's record. The record has
+// the contents' hash, too. (The seal itself doesn't name the record: an unlock of an earlier version couldn't open such an archive.) Every
+// reader and writer holds the vault's lock.
 
 func sealedPath(_ paths: Paths, _ name: String) -> String { paths.sessions + "/\(name).sealed" }
 
@@ -636,6 +644,7 @@ extension Payload {
         try writeFileAtomic(sealedPath(paths, name) + ".\(gen)-\(digits(m.saved_at))",
                             try sealGCM(key: Array(k), plaintext: archive, aad: sessionAAD(name)))
         sessions[name] = m
+        sessions[name]?.sha256 = sha256Hex(archive)
     }
 }
 

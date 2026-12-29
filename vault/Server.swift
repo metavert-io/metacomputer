@@ -2358,11 +2358,14 @@ final class UnlockServer {
     // MARK: sealed browser sessions (the desktop account)
 
     /// The archive of a sealed session, under the current session key or, while a rotation
-    /// was cut short, the previous one.
+    /// was cut short, the previous one. nil also when it isn't the one that the vault's record is about.
     func openSession(_ p: Payload, _ name: String) -> [UInt8]? {
         guard let sealed = try? readFileBytes(sealedFile(paths, p, name)) else { return nil }
         for k in p.sessionKeyring {
-            if let plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) { return plain }
+            if var plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) {
+                if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }
+                return plain
+            }
         }
         return nil
     }

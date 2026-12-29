@@ -25,6 +25,7 @@ import shutil
 import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -183,6 +184,70 @@ def replaced_whole(td):
                   (rc, rc2, out2[-300:], got, files()))
 
 
+def waits_for_its_place(td):
+    """A new session's archive that couldn't take the old one's place: it's the one that every load sends, and nothing changes the vault's
+    record of it until it's there. No other archive is ever sent under that record."""
+    chrome = os.path.join(td, "place-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "place", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        folder, sent = os.path.join(v.dir, "sessions"), os.path.join(v.stubdir, "loaded-cookies.json")
+        place = os.path.join(folder, "work.sealed")
+
+        def put(*argv, **env):
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load():
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=("Type work to allow", "work"))
+            return [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else json.loads(r.stdout or "{}").get("reason")
+        policy = lambda: v.own("session", "policy", "work", "--approval", "each")  # noqa: E731
+        v.unlock()
+        for what, has_gen in (("", True), (" (its record saved by an earlier version)", False)):
+            put(*local)
+            put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            p = v.payload()
+            if not has_gen:
+                p["sessions"]["work"].pop("gen", None)
+                v.put_payload(p)
+            os.chflags(place, stat.UF_IMMUTABLE)        # the old archive can't be replaced, though the folder takes changes
+            try:
+                first, (rc, out), files, second = load(), policy(), len(os.listdir(folder)), load()
+                now = v.payload()["sessions"]["work"]
+            finally:
+                os.chflags(place, 0)
+            check(f"an archive that can't take its place: loads send it, and a change of its record is refused, with the reason{what}",
+                  first == second == [".google.com"] and rc == 1 and "nothing was changed" in out and files == 2
+                  and now.get("gen") == p["sessions"]["work"].get("gen"), (first, second, rc, out[-300:], files, now))
+            rc, out = policy()
+            got = load()
+            check(f"...and once it can, it's there and the record changes{what}", rc == 0 and got == [".google.com"]
+                  and os.listdir(folder) == ["work.sealed"], (rc, out[-300:], got, os.listdir(folder)))
+        put(*local)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chflags(place, stat.UF_IMMUTABLE)
+        rc, out = put(*local)
+        got = load()
+        os.chflags(place, 0)
+        check("...a session saved over it meanwhile is the one that loads", rc == 0 and got == ["localhost"], (rc, out[-300:], got))
+        load()
+        old = open(place, "rb").read()
+        put(*google)
+        with open(place, "wb") as f:
+            f.write(old)
+        got = load()
+        check("the archive that was there before, put back under the new session's record: nothing is sent", isinstance(got, str)
+              and "missing or was changed" in got, got)
+        put(*local)
+        p = v.payload()
+        p["sessions"]["work"].pop("sha256", None)
+        v.put_payload(p)
+        got = load()
+        check("...and a session of an earlier version, whose record doesn't say what its archive holds, loads", got == ["localhost"], got)
+
+
 def saved_meanwhile(td):
     """import-session, when a session of that name was saved between its start and its writing (macOS's question can take a while)."""
     chrome = os.path.join(td, "meanwhile-chrome")
@@ -272,7 +337,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (replaced_whole, saved_meanwhile, same_export_twice, virtual_tables):
+        for checks in (replaced_whole, waits_for_its_place, saved_meanwhile, same_export_twice, virtual_tables):
             checks(td)
     finally:
         for p in procs:
