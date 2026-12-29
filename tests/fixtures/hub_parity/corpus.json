@@ -6987,6 +6987,7 @@
         "include_screenshot": false,
         "pid": 50,
         "session": "pa",
+        "tree_format": "both",
         "window_id": 11
        },
        "name": "get_window_state"
@@ -7009,9 +7010,20 @@
       ],
       "structuredContent": {
        "app_name": "Mousepad",
+       "elements": [
+        {
+         "element_index": 0,
+         "element_token": "<S17>:0",
+         "label": "- [0] document \"Inbox\" [actions=[]]",
+         "role": "text"
+        }
+       ],
        "pid": 50,
+       "returned_element_count": 1,
        "snapshot_id": "<S17>",
+       "total_element_count": 1,
        "tree_markdown": "- [0] document \"Inbox\" [actions=[]]",
+       "truncated": false,
        "window_bounds": {
         "height": 600,
         "width": 800,
@@ -7023,7 +7035,7 @@
       }
      }
     },
-    "step": "A: get_window_state {\"include_screenshot\": false, \"pid\": 50, \"window_id\": 11}"
+    "step": "A: get_window_state {\"include_screenshot\": false, \"pid\": 50, \"tree_format\": \"both\", \"window_id\": 11}"
    },
    {
     "driver": [
