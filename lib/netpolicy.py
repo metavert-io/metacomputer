@@ -340,17 +340,18 @@ class Elsewhere:
         self.tell(now, ended, terminal=not setup)
         return now
 
-    def tell(self, now, ended=False, terminal=False, failed=False):
-        """The event of a change of the list since the stream was last told, if there's one, and the record of it.
+    def tell(self, now, ended=None, terminal=False, failed=False):
+        """The event of a change of the list since the stream was last told, if there's one, and the record of it. ended:
+        whether this command ends the list (None: it only reads it, and the record says whether the last one was to end it);
         failed: the change this command asked for failed, and may have been made all the same."""
         with self.alone():
             last = self.record()
             if last and last != self.told:          # another command told a change since this one read: read again
                 self.told, now = last, self.look()
-            if failed and now.get("outside") == self.told["outside"]:
+            if ended is None:
+                ended = self.ending
+            elif failed and now.get("outside") == self.told["outside"]:
                 ended = False                       # (what's in force is as it was: nothing says that this ended the list)
-            elif self.ending:                       # (this command ends it, or one before it did and couldn't tell)
-                ended = True
             was, new = self.told, self.state(now, ended)
             if not new["outside"]:                  # (what can't be told now is left to the next command)
                 return

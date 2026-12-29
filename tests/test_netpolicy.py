@@ -443,12 +443,26 @@ def told_checks():
         untold([b])
         untold("off")
         after = later(6)
+    run, there, logs = run_dir("t-stays"), There(), os.path.join(TD, "t-stays-logs")
+    with events_in(logs):
+        tell(run, there, [a])
+        net = netpolicy.Elsewhere(run, "box", "id-1", there)
+        net.read()
+        with contextlib.suppress(KeyboardInterrupt):
+            net.change(cut_off, ended=True)
+        os.chmod(run, 0o500)
+        try:
+            tell(run, there, "off")
+        finally:
+            os.chmod(run, 0o700)
+    own = [(x[0], x[4]) for x in sent(logs)[1:]]
     empty = {"instance": "id-1", "outside": "off", "names": []}
     check("the end of a list whose event can't be recorded is told as that, once, by the next command that reads the list, also "
           "when a list without names lets out as much", ends == (lifted, dict(empty, names=None)), (ends, sent(logs)))
-    check("...but not an end that didn't come to it, or that another change followed: the last name taken off is told as that",
-          cut == ([], dict(empty, outside="allowlist", names=[a]))
-          and last == after == ([("net_allowlist_changed", {"names": 0, "removed": 1})], empty), (cut, last, after, sent(logs)))
+    check("...but not an end that didn't come to it, or that another change followed (also when the record of it can't be "
+          "written): the last name taken off is told as that", cut == ([], dict(empty, outside="allowlist", names=[a]))
+          and last == after == (own, empty) and own == [("net_allowlist_changed", {"names": 0, "removed": 1})],
+          (cut, last, after, own))
 
     run, there, logs = run_dir("t-two"), There(), os.path.join(TD, "t-two-logs")
 
