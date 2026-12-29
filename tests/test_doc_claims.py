@@ -2433,12 +2433,15 @@ CLAIMS = [
      and all(t in hub_fn("script_guarded") for t in ("GUARDED_RE.search(script)", "self.app_of.items()",
                                                      "self.window_pid.items()", "w in wids and w >= least", "self.snapshots.get(s)"))),
     ("SECURITY.md", r"A number counts as a window's id beside `window_id` or `windowId`, and elsewhere from ([\d,]+) up: a smaller one "
-                    r"can be a pause or a size\. The id of a window that a whole list no longer has doesn't count",
+                    r"can be a pause or a size\. The id of a window that a whole list no longer has doesn't count, until an answer shows a "
+                    r"window with that id again \(one opened later can get it\)",
      lambda m: "LOOSE_WINDOW_ID = 1 << 16\n" in raw("lib/hubguards/chrome_guard.py") and int(m[1].replace(",", "")) == 1 << 16
      and "[(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
      and "[(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
-     and "if p in pids} - self.closed_windows" in hub_fn("script_guarded")
-     and "if whole and not n:\n                self.closed_windows = frozenset(w for w, " in hub_fn("remember_listed")),
+     and "if p in pids and not self.window_closed(w)}" in hub_fn("script_guarded")
+     and ".get(wid, float(\"inf\")) < self.closed_windows.get(wid, 0)" in hub_fn("window_closed")
+     and "if whole and not n:\n                self.closed_windows = {w: seq for w, " in hub_fn("remember_listed")
+     and "self.saw_window(wid)" in hub_fn("learn_apps") and "self.saw_window(wid)" in hub_fn("saw_windows")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "

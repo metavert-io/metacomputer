@@ -203,6 +203,8 @@ for line in sys.stdin:
                             "screenshot_width": 1920, "screenshot_height": 1080}, images=1)
     elif name == "get_cursor_position":
         ok(mid, "Cursor at (1700, 950)", {"x": 1700, "y": 950, "source": "x11"})
+    elif name == "launch_app" and said("launch", mid):
+        pass
     elif name in ("click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag",
                   "move_cursor", "set_value", "launch_app", "mouse_button_down", "mouse_drag"):
         tok = a.get("element_token")
@@ -387,8 +389,8 @@ def set_windows(ws):
 
 def say(what, **answer):
     """What the stand-in driver answers from now on, whatever its shape, to initialize, tools (tools/list), resources,
-    prompts, recording (get_recording_state) or recording_in (one that names a session): the answer's fields. None given:
-    its own answers again."""
+    prompts, recording (get_recording_state), recording_in (one that names a session) or launch (launch_app): the answer's
+    fields. None given: its own answers again."""
     p = os.path.join(STATE, f"say_{what}.json")
     if answer:
         with open(p + ".tmp", "w") as f:
@@ -2869,6 +2871,25 @@ def chrome_checks():
         fg = [p for p in sent if p["name"] == "click"]
         check(f"{kind}: input aimed at Chrome goes in the foreground", fg and fg[-1]["arguments"].get("delivery_mode") == "foreground", fg)
         h.close()
+    # Chrome quits, and gets the same window number when it's opened again.
+    h, got = client(r), []
+    naming = {"script": f"const a = await cua.getApp({{windowId: {CHROME}}}); return 1;"}
+    try:
+        for windows in (BASE_WINDOWS, [w for w in BASE_WINDOWS if w["window_id"] != CHROME]):
+            set_windows(windows)
+            h.call("list_windows", {})
+            got.append(h.call("run_script", naming).is_error)
+        set_windows([dict(w, pid=78) if w["window_id"] == CHROME else w for w in BASE_WINDOWS])
+        say("launch", result={"content": [{"type": "text", "text": "launched"}], "structuredContent": {
+            "pid": 78, "windows": [win(CHROME, 78, "Google-chrome", 1000, 100, 800, 700)]}})
+        h.call("launch_app", {"name": "google-chrome"})
+        got.append(h.call("run_script", naming).is_error)
+    finally:
+        say("launch")
+        set_windows(BASE_WINDOWS)
+        h.close()
+    check("a run_script that names the number of a Chrome window is refused, not once a list of every window lacks it, and again "
+          "once a launch shows a Chrome window with that number", got == [True, False, True], got)
     clear_claims()
     r.stop()
 

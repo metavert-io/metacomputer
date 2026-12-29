@@ -83,8 +83,9 @@ def stricter(v1, v2):
 class ChromeGuard:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: guard_lock (its input resets, one at a
     time), mpx_dirty (whether a virtual-device route was used since the last reset; unknown for a new runtime),
-    closed_windows (those the last list of every window no longer had: site_secrets remember_listed)."""
-    closed_windows = frozenset()
+    closed_windows (window id -> the request number of the last list of every window, which no longer had it:
+    site_secrets remember_listed)."""
+    closed_windows = {}
 
     def guarded_verdict(self, args, outer=None):
         """Is a call (or a run_steps step; outer = its batch, whose target applies when the step names none) aimed at
@@ -133,6 +134,10 @@ class ChromeGuard:
                     "the keyboard. The driver connection starts again before its next background input to another "
                     "app (its old pair is gone); read that window again then, since element tokens from before are stale.")
         return None
+    def window_closed(self, wid):
+        """Whether the last list of every window no longer had this one, and was asked for after the last answer that showed it
+        (targets saw_window): a window opened later can have the same id."""
+        return getattr(self, "window_seen", {}).get(wid, float("inf")) < self.closed_windows.get(wid, 0)
     def script_guarded(self, script):
         """Does a run_script's script name a guarded browser: by its name, its pid, the id of one of its open windows or an
         element token (or snapshot id) of a read of it? What the hub has learned of them; what a script finds out for
@@ -142,7 +147,7 @@ class ChromeGuard:
         pids = {p for p, app in list(self.app_of.items()) if GUARDED_RE.search(app or "")}
         if any(re.search(rf"\b{p}\b", script) for p in pids):
             return True
-        wids = {w for w, p in list(self.window_pid.items()) if p in pids} - self.closed_windows
+        wids = {w for w, p in list(self.window_pid.items()) if p in pids and not self.window_closed(w)}
         numbers = ([(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]
                    + [(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)])
         if any(w in wids and w >= least for w, least in ((int(n, 16 if n[1:2] in ("x", "X") else 10), least)

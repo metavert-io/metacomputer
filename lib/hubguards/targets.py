@@ -97,8 +97,8 @@ def _int(v):
 
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
-    state there: app_of, window_pid, window_title, snapshots (what it learned, capped; cleared for a new driver
-    runtime), call_seq, _named (the window list one call read: named_record) and _named_lock."""
+    state there: app_of, window_pid, window_seen, window_title, snapshots (what it learned, capped; cleared for a new
+    driver runtime), call_seq, _named (the window list one call read: named_record) and _named_lock."""
     _named_lock = threading.Lock()          # (the hub sets its own; this one is for stand-ins)
     @staticmethod
     def _remember(table, key, value, cap):
@@ -106,6 +106,12 @@ class Targets:
         table.move_to_end(key)
         while len(table) > cap:
             table.popitem(last=False)
+    def saw_window(self, wid):
+        """An answer shows a window with this id: when, as the hub numbers its requests (secretmask next_seq), so that only a
+        list asked for after it can say that window closed (chrome_guard window_closed)."""
+        cap, seen = getattr(self, "capture", None), getattr(self, "window_seen", None)
+        if cap is not None and seen is not None and _int(wid):
+            self._remember(seen, wid, cap.next_seq(), MAX_WINDOW_PIDS)
     def learn_apps(self, obj, depth=0, by_name=True):
         """pid -> app name, window id -> pid and snapshot id -> (pid, window id, app name), from a result.
         by_name: a "name" beside a pid is the app's (list_apps); in batch results it can be an element's."""
@@ -119,6 +125,7 @@ class Targets:
             wid = obj.get("window_id") if _int(obj.get("window_id")) else None
             if pid and wid is not None:
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
+                self.saw_window(wid)
                 title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
                 titles = getattr(self, "window_title", None)
                 if by_name and isinstance(title, str) and titles is not None:
@@ -153,7 +160,10 @@ class Targets:
         if not isinstance(sc, dict):
             return
         ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if "window_id" in sc else []
-        cap.windows_seen([w.get("window_id") for w in ws if isinstance(w, dict)])
+        ids = [w.get("window_id") for w in ws if isinstance(w, dict)]
+        cap.windows_seen(ids)
+        for wid in ids:
+            self.saw_window(wid)
     def app_name(self, pid):
         """The app of a pid: from what the hub has seen, else from the window list this call reads (named_record). ""
         when its windows have no name; None when the driver doesn't say (no list, or no window of it: one that's still

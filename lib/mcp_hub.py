@@ -973,6 +973,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # What the hub learns from results is capped (the driver could send endless ids): oldest out first.
         self.app_of = collections.OrderedDict()      # guest pid -> app name (results, list_windows)
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
+        self.window_seen = collections.OrderedDict()  # window id -> when an answer last showed it (targets saw_window)
         self.target_pid = collections.OrderedDict()  # browser target id (a bind read's) -> its browser's guest pid
         self.target_win = collections.OrderedDict()  # ... its window id, while that window's pid isn't known yet
         self.listed_apps = collections.OrderedDict()  # window id -> (request number, its record or None): own lists
@@ -1777,11 +1778,12 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def _reset_runtime(self):
         self.app_of.clear()
         self.window_pid.clear()
+        self.window_seen.clear()
         with self.desk_lock:            # (an old connection's reader may still be in mask_secrets: same_gen)
             self.target_pid.clear()     # (a new runtime's target ids are new)
             self.target_win.clear()
             self.listed_apps.clear()
-            self.closed_windows = frozenset()
+            self.closed_windows = {}
         self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None

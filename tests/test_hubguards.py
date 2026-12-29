@@ -1523,16 +1523,20 @@ def chrome_guard_checks():
     check("...one that names another program's window, or only numbers like it, goes on", got == [None] * 3, got)
     # On some computers window ids are as small as any number in a script.
     g = type("G", (chrome_guard.ChromeGuard, site_secrets.SiteSecrets, TargetsHub), {})()
-    g.__dict__.update(env={}, up_gen=1, desk_lock=threading.Lock(), listed_apps=collections.OrderedDict())
+    g.__dict__.update(env={}, up_gen=1, desk_lock=threading.Lock(), listed_apps=collections.OrderedDict(),
+                      window_seen=collections.OrderedDict(), capture=secretmask.CaptureState("t", None, None))
     rows = [(500, 77, "Google Chrome", "Inbox", None, 1), (70000, 77, "Google Chrome", "News", None, 2), (9, 50, "TextEdit", "Notes", None, 3)]
 
-    def lists(seq, named, whole=True):
-        g.learn_apps({"windows": [{"window_id": w, "pid": p, "app_name": a} for w, p, a, *_ in rows if w in named]})
-        g.remember_listed([r for r in rows if r[0] in named], 0, seq, whole=whole, gen=1)
+    def answers(tool, sc):
+        targets.learn(g, hubguards.Result({"tool": tool, "client": None}, {}, {"structuredContent": sc}, None))
+
+    def lists(named, whole=True, keys=0, asked=None):
+        g.remember_listed([r for r in rows if r[0] in named], keys, asked or g.capture.next_seq(), whole=whole, gen=1)
+        answers("list_windows", {"windows": [{"window_id": w, "pid": p, "app_name": a} for w, p, a, *_ in rows if w in named]})
 
     def refused(scripts):
         return [g.chrome_guard("run_script", {"script": s})[0] == chrome_guard.SCRIPT_REFUSED for s in scripts]
-    lists(1, (500, 70000, 9))
+    lists((500, 70000, 9))
     beside = ("const a = await cua.getApp({pid: p, windowId: 500})", 'await cua.call("click", {"window_id":500, x: 1, y: 2})',
               "const window_id = 500; await cua.call('press_key', {window_id, key})", "args.set('windowId', 0x1F4)", "WINDOW_ID=500",
               "a['window_id'] = 500", "if (w.windowId === 500) await w.focus()", "await cua.getApp({windowId: '500'})")
@@ -1545,11 +1549,37 @@ def chrome_guard_checks():
     check("...any other small number is only a number", got == [False] * len(plain), got)
     big = ("const id = 70000; await a.focus(id)", "const a = await cua.getApp({windowId: 70000})")
     got = [refused(big)]
-    for seq, named, whole in ((2, (500, 9), False), (3, (500, 9), True), (4, (500, 70000, 9), True)):
-        lists(seq, named, whole)
+    for named, whole in (((500, 9), False), ((500, 9), True), ((500, 70000, 9), True)):
+        lists(named, whole)
         got.append(refused(big) + refused(beside[:1]))
     check("...a larger one counts anywhere, until a list of every window no longer has it; a list of some says nothing",
           got == [[True] * 2, [True] * 3, [False, False, True], [True] * 3], got)
+    # A window opened later can get a closed one's number.
+    new = {"pid": 78, "app_name": "Google Chrome", "window_id": 70000, "title": "News"}
+    shown = {"a launch's answer": lambda: answers("launch_app", {"pid": 78, "windows": [new]}),
+             "one whose windows give no pid": lambda: answers("launch_app", {"pid": 78, "windows": [{"window_id": 70000}]}),
+             "a read of it": lambda: answers("get_window_state", {**new, "snapshot_id": "s0000000e"}),
+             "a batch's read of it": lambda: answers("run_steps", {"observation": {"state": {"pid": 78, "window_id": 70000}}}),
+             "a list of some windows": lambda: lists((70000,), whole=False),
+             "a list of every window with a key in it": lambda: lists((500, 70000, 9), keys=1),
+             "a list the hub asked for itself": lambda: g.saw_windows({"jsonrpc": "2.0", "id": 1, "result": {
+                 "structuredContent": {"windows": [new]}}})}
+    wrong = []
+    for what, show in shown.items():
+        lists((500, 70000, 9))
+        lists((500, 9))
+        got, before = [refused(big)], g.capture.next_seq()
+        show()
+        got.append(refused(big))
+        lists((500, 9), asked=before)           # (what it lists is from before the window was seen again, or may be)
+        got.append(refused(big))
+        lists((500, 9))
+        if got + [refused(big)] != [[False] * 2, [True] * 2, [True] * 2, [False] * 2]:
+            wrong.append((what, got, refused(big)))
+    check("...or until an answer shows a window with that number again: " + ", ".join(shown) + "; only a list asked for after that "
+          "can say it closed", not wrong, wrong)
+    answers("launch_app", {"pid": 50, "windows": [{"pid": 50, "app_name": "TextEdit", "window_id": 70000}]})
+    check("...and another program's window with that number is that program's", refused(big) == [False] * 2)
     c = call_of("click")
     chrome_guard.check(Stand(chrome_guard=lambda n, a: (None, "metacomputer bridge (x): note")), c)
     check("input it sends in the foreground goes on, with its note", c.notes == ["metacomputer bridge (x): note"])
