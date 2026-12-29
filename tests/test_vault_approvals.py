@@ -21,6 +21,7 @@ import glob
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -695,6 +696,21 @@ def run(td, procs):
           "not confirmed with a shortened text", r.returncode == 2 and "can't be shown whole" in r.stdout + r.stderr
           and not [x for x in lst3 if x.get("project") == deep], (r.stdout, r.stderr, shown_dialogs[-1:]))
     lst = lst + [x for x in lst3 if x not in lst]
+    # The folder a rule is for is checked by the unlock process too: any program of the user's can ask it directly.
+    here, linked = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), os.path.join(os.path.realpath(td), "linked")
+    os.symlink(proj1, linked)
+    refused = {}
+    for folder in ("/", here, os.path.dirname(here), linked, proj1 + "/../proj2", proj1 + "-gone", os.path.realpath(stub)):
+        for what in ({"secret": "web-each"}, {"use": "relay", "from_host": "mail.example.com", "site": SITE}):
+            r = raw({"op": "rule_add", "project": folder, "for_s": 3600, **what})
+            refused[folder, len(what)] = r.get("ok"), "--project" in r.get("reason", "")
+    asked_mac = [l for l in (open(trace_r).read().splitlines() if os.path.exists(trace_r) else []) if l.startswith("local-auth ")][len(shown_dialogs):]
+    r = client("rule", "add", "--secret", "web-each", "--project", os.path.dirname(here), "--for", "1h")
+    wide = [x for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", []) if x["id"] not in {y["id"] for y in lst}]
+    check("a rule for `/`, the home folder or one above it, a link, or a path that's no folder's own: the unlock process refuses it, whoever "
+          "asks, and shows no dialog", set(refused.values()) == {(False, True)} and not asked_mac, (refused, asked_mac[:3]))
+    check("...and so does the command", r.returncode == 64 and "the project's own folder" in r.stderr and not wide, (r.stdout, r.stderr, wide))
+    lst += wide
     p, outs = as_claude(proj1, ["fill", "idp-login", "--vm", "avm", "--field", "password"])
     next_request(u)
     u.send("no\n")

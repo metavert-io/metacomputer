@@ -6496,6 +6496,11 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
+                    r"that itself",
+     lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")
+     and "insideAny(home, [project])" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
                     r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "

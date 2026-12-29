@@ -3690,6 +3690,8 @@ metacomputer secrets rule list | rule remove ID
   save, a load into another VM, or a whole browser profile (only imported sessions,
   whose sites are known, can have one). It decides whether to ask, never where the value
   goes: the fill is bound to the site checked.
+- The folder is one project's: `/`, your home folder and the folders above it are refused.
+  The unlock process checks that itself, since any program of yours can ask it directly.
 - What's confirmed is what's stored. The rule is built, with its absolute expiry, before
   you're asked; macOS's dialog shows its secret, site or session, its project and that
   expiry, and the rule is stored exactly as shown. A rule whose text is too long for the

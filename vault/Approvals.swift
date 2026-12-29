@@ -768,6 +768,17 @@ func cmdDeny(_ paths: Paths, _ argv: [String]) throws -> Int32 {
 
 // MARK: - commands: rules
 
+/// Why no rule may be for the Claude Code sessions in `project`, or nil: it's an existing folder's own path (no link in it), and
+/// one project's, so not a folder that holds everything of yours. The unlock process checks it as the commands do: any program
+/// of yours can ask it directly.
+func ruleFolderProblem(_ project: String) -> String? {
+    var isDir: ObjCBool = false
+    guard clean(project, max: 4096) == project, realPath(project) == project,
+          FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else { return "an existing folder" }
+    let home = realPath(homeDirectory()) ?? homeDirectory()
+    return insideAny(home, [project]) ? "name the project's own folder, not your home folder or one above it" : nil
+}
+
 /// The rule a `rule add` command describes, checked against the vault: (rule, error).
 func buildRule(_ p: Payload, use: String, secret: String?, site: String?, session: String?, project: String, expires exp: Date,
                confirmed: String) -> (UnattendedRule?, String?) {
@@ -837,14 +848,8 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             site = c
         }
         guard let pr = a.last("project") else { throw usageError("rule add: --project DIR (the Claude Code sessions it covers: those working in DIR or below)") }
-        var isDir: ObjCBool = false
         let project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else {
-            throw usageError("--project \(pr): an existing folder")
-        }
-        guard project != "/" && project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): name the project's own folder, not / or your home folder")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
         guard let f = a.last("for") else { throw usageError("rule add: --for DURATION is required (a rule always expires): like 30m, 8h or 7d, at most 30d") }
         guard let seconds = parseDuration(f), seconds <= maxRuleSeconds else { throw usageError("--for: like 30m, 8h or 7d (at most 30d)") }
         let unlocked = (try? request(paths, ["op": "status"], timeout: 10))?["ok"] as? Bool == true
@@ -963,14 +968,8 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     guard linkHosts.count <= 8, linkHosts.allSatisfy(validSiteHost) else { throw usageError("--link-host: a host name like links.example.com (at most 8)") }
     var project = ""
     if let pr = a.last("project") {
-        var isDir: ObjCBool = false
         project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else {
-            throw usageError("--project \(pr): an existing folder")
-        }
-        guard project != "/" && project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): name the project's own folder, not / or your home folder")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
     }
     var seconds = defaultCodeRuleSeconds
     if let e = a.last("expires") {

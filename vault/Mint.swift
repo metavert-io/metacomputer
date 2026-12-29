@@ -1856,12 +1856,8 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     }
     var project = ""
     if let pr = a.last("project") {
-        var isDir: ObjCBool = false
         project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue,
-              project != "/", project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): an existing folder, the project's own (not / or your home folder)")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
     }
     let rotate = a.has("rotate")
     let unchecked = a.has("allow-unchecked")

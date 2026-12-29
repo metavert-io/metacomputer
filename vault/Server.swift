@@ -849,6 +849,7 @@ final class UnlockServer {
               let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture || isMint ? maxCaptureRuleSeconds : maxRuleSeconds) else {
             return failed("bad request")
         }
+        if !project.isEmpty, let why = ruleFolderProblem(project) { return failed("--project \(tildePath(project)): \(why)") }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
         if isMint {
