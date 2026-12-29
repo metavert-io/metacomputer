@@ -988,6 +988,9 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         oprint("Dry run: no cookie was opened and nothing was saved." + (idp ? " (It would reach an identity provider: every load would ask.)" : ""))
         return Exit.ok
     }
+    guard !cookies.isEmpty else {
+        throw VaultError((n == 1 ? "this cookie couldn't" : "none of these \(n) cookies could") + " be opened, so nothing was saved: a session without any signs nobody in")
+    }
     guard let key else { return Exit.failed }
     var payload = Array(jsonLine(["kind": "cookies", "version": 1, "source": "chrome:\(profile)", "sites": sites, "cookies": cookies]).utf8)
     defer { wipe(&payload) }

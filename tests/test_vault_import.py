@@ -149,6 +149,16 @@ def replaced_whole(td):
         got = load()
         check("import-session --replace that can't save the vault: it fails, and the session is the one it was, its cookies too, not an identity "
               "provider's under a record that doesn't ask", rc not in (0, None) and got == old and files() == ["work.sealed"], (rc, got, files(), out[-200:]))
+        other = os.path.join(chrome, "Profile 1", "Network", "Cookies")
+        make_cookies(other, [("localhost", "mc_session", COOKIE_LOCAL + "2"), ("localhost", "mc_more", COOKIE_LOCAL + "3")])
+        db = sqlite3.connect(other)
+        db.execute("UPDATE cookies SET encrypted_value = ?", (b"v11" + bytes(48),))
+        db.commit()
+        db.close()
+        rc, out = put(*local, "--profile", "Profile 1")
+        got = load()
+        check("...one that can open none of the site's cookies: it says so, and saves no session without any", rc == 1 and "none of these 2 cookies" in out
+              and got == old and files() == ["work.sealed"], (rc, got, files(), out[-300:]))
         rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="1")
         got = load()
         check("...stopped just before the vault is saved: the same", rc == 9 and got == old and files() == ["work.sealed"], (rc, got, files()))

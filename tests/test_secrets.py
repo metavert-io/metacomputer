@@ -453,14 +453,16 @@ class OwnVault:
             p.close()
 
     def run(self, *argv, says=None, **env):
-        """A command anyone may run: its result. `says`: the question to wait for at the unlock terminal, and what to type there."""
+        """A command anyone may run: its result. `says`: the question to wait for at the unlock terminal, and what to type there; one that
+        isn't expected is answered no."""
         c = subprocess.Popen([self.bin, *argv], env=dict(self.env, **env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              stdin=subprocess.DEVNULL)
         try:
-            while says and c.poll() is None:            # (a command that ends without asking isn't waited for)
+            want, say = says or (" to allow", "no")
+            while self.unlocked and c.poll() is None:
                 try:
-                    self.unlocked.expect(says[0], timeout=0.2)
-                    self.unlocked.send(says[1] + "\n")
+                    self.unlocked.expect(want, timeout=0.2)
+                    self.unlocked.send(say + "\n")
                     break
                 except AssertionError:
                     pass
