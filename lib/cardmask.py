@@ -572,9 +572,13 @@ def _card_in_number(n):
 
 
 def _json_text(s, active, kinds):
-    """While a purchase is open: text that is a JSON object or list, masked as JSON (its fields' names count, and kinds, the
+    """Text that is a JSON object or list, masked as JSON (while a purchase is open its fields' names count, and kinds, the
     card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
-    its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON."""
+    its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON. With no
+    purchase open it's read as JSON only when a card number is in it, so that it's still JSON without that; None when it
+    has too many values for it (then it's masked as text)."""
+    if not active and (s.lstrip()[:1] not in ("{", "[") or not mask(s, active)[1]):
+        return None
     twice, hidden = [], []
 
     def fields(pairs):
@@ -589,7 +593,12 @@ def _json_text(s, active, kinds):
             hidden.append(True)
             return CARD_MASK                 # (whole: what a mask left of it would be no JSON)
         return value
-    obj = _parsed(s, object_pairs_hook=fields, parse_float=number) if active else None
+    try:
+        obj = _parsed(s, object_pairs_hook=fields, parse_float=number)
+    except Unfinished:
+        if active:
+            raise
+        obj = None
     if obj is None:
         return None
     obj, n = mask_value(obj, active, kinds)
@@ -598,7 +607,9 @@ def _json_text(s, active, kinds):
         return None                         # (JSON keeps one of two fields with one name, the text has both)
     text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
     out, more = mask(_set_aside(text), active, as_json=True)
-    return (out.translate(_BACK), n + more) if n + more else (s, 0)
+    if not n + more:
+        return (s, 0) if active else None       # (with none open the text had one: it's masked as text)
+    return out.translate(_BACK), n + more
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")

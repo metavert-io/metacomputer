@@ -634,6 +634,8 @@ def card_json_text():
         return False
     if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
         return False
+    if json.loads(cardmask.mask_value('{"n": [17.4242424242424242, 4242424242424242]}', ())[0]) != {"n": [M, M]}:
+        return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
     long = json.dumps({"pad": "a" * (4 << 20), "security_code": "123"})
@@ -6764,7 +6766,7 @@ CLAIMS = [
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
                     r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
-                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole\.\s+"
+                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole, with no purchase open too\.\s+"
                     r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "

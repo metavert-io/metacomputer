@@ -856,6 +856,22 @@ def offline_masks(td, cardmask, M):
     finally:
         cardmask.MAX_NODES = old
     check("...and JSON text with more values than the check takes raises Unfinished, whatever holds it", got == ["not passed on", "not passed on", 1, 1], got)
+    left, cvc = [], '"cvc": 123, "s": "17.41"'
+    for n in ("4242424242424242", "17.4242424242424242", "0.4242424242424242", "-0.4242424242424242"):
+        out, k = cardmask.mask_value('{"n": %s, "in": "[%s]", %s}' % (n, n, cvc), ())
+        try:
+            left += [(n, out)] if json.loads(out) != {"n": M, "in": json.dumps([M]), "cvc": 123, "s": "17.41"} or k != 2 else []
+        except ValueError:
+            left.append((n, out))
+    quiet = '{"n":  17.41, "at": 1735401234567, %s}' % cvc
+    try:
+        cardmask.MAX_NODES = 100
+        many = cardmask.mask_value('{"n": [%s4242424242424242]}' % ("1, " * 200), ())
+    finally:
+        cardmask.MAX_NODES = old
+    check("with no purchase open, JSON text with a card number in one of its numbers is still JSON once that's hidden, and text with none stays as it came",
+          not left and cardmask.mask_value(quiet, ()) == (quiet, 0), left)
+    check("...and one with more values than the check takes is masked as plain text, and passed on", "4242" not in many[0] and many[1] == 1, many)
     # The hub holds a lock while it masks a message, with the masks of every purchase it has seen.
     rnd = random.Random(25)
     spaced = " ".join(rnd.choice("0123456789") for _ in range(400_000))
