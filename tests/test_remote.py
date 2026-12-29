@@ -2948,6 +2948,25 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     res = tried(prov)
                     check(f"{label}: ...and it's deleted once it shows", res.get("unresolved_settled") == [op] and not h.servers
                           and not h.fws and not listed(), (res, listed()))
+
+                    # Cut off while the provider's answer to the delete, which it took, is on its way.
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    remote_mod.remember_unresolved(st0, cloud.ADAPTERS[prov](api=api), op)
+                    real_term = api.terminate
+
+                    def taken(iid, real_term=real_term):
+                        real_term(iid)
+                        raise KeyboardInterrupt
+                    api.terminate = taken
+                    cut = tried(prov)
+                    api.terminate = real_term
+                    left = (len(h.servers), len(h.fws), listed())
+                    res = tried(prov)
+                    check(f"{label}: cut off before the provider's answer to the delete, which it took: the next one finishes "
+                          "that too", cut == {"stopped": "KeyboardInterrupt"} and left == (0, 1, [op])
+                          and res.get("unresolved_settled") == [op] and not h.fws and not h.keys and not listed(),
+                          (cut, left, res, listed()))
             finally:
                 remote_mod.unresolved_dir = real_dir
         parts.append(part_teardown_cut_off)

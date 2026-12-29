@@ -795,7 +795,7 @@ def unresolved_launches():
     --checked-provider), and servers let go of there because nothing could tell whether they were gone (let_go):
     [{provider, computer, op, since, look, instance (its id, where one was recorded), made_in (whose account it was
     made in, where its record says), region (at a provider asked one region at a time), ended (the ids of its servers a
-    teardown had deleted, until it's done with the rest)}]. Kept until a teardown finds
+    teardown went on to delete, until it's done with the rest)}]. Kept until a teardown finds
     and deletes what they made, or the person forgets one by its operation (cloud teardown PROVIDER --forget OP)."""
     d = read_state(unresolved_dir(), UNRESOLVED_FILE)
     return [e for e in d.get("launches") or [] if isinstance(e, dict) and OP_RE.fullmatch(str(e.get("op") or ""))]
@@ -1613,11 +1613,11 @@ def cmd_cloud(args):
                     plan.append((e, ea, shown))
             settled = []
             for e, ea, shown in plan:
-                for iid in shown:
-                    ea.api.terminate(iid)
-                if shown:       # a teardown cut off after this is finished by the next, though what it ended shows nowhere
+                if shown:       # first: a teardown cut off from here on is finished by the next, though these show nowhere
                     update_unresolved(lambda entries: [dict(x, ended=[*shown]) if x.get("op") == e["op"] else x
                                                        for x in entries])
+                for iid in shown:
+                    ea.api.terminate(iid)
                 for iid in shown or e.get("ended") or ():
                     ea.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
                 forget_parts(ea, e["computer"], e["op"])
