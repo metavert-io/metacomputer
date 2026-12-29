@@ -1192,7 +1192,8 @@ def sinks_file_known():
 
 def untold_is_kept():
     """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
-    where it is, and a count of held-back events is cleared only once it's told."""
+    where it is, and a count of held-back events is cleared only once it's told. An event counts against its limit once it's
+    recorded, however often it was tried."""
     from types import SimpleNamespace
     real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
     events.emit_dict = lambda *a, **kw: None
@@ -1206,6 +1207,7 @@ def untold_is_kept():
     return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
             and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
             and said_in_turn(function_src("lib/events.py", "_tell_held"), "append_log(ev)", "_clear_held(")
+            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "take=True)")
             and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
                              "break", "if quarantine(dfd, qfd, f):"))
 

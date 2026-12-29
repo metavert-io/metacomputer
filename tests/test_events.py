@@ -1215,13 +1215,33 @@ def told_later():
         w["lifecycle"]["times"] = [t - 2 * events.RATE_WINDOW for t in w["lifecycle"]["times"]]
         events.write_private(events.family_window(), json.dumps(w))
         with no_room("weren't sent"):
-            events.watch_cycle(st, tail, "testvm")
+            for _ in range(events.RATE_CAP + 1):
+                events.watch_cycle(st, tail, "testvm")
             ev = events.emit("lifecycle", "started", "one more", deliver_now=False)
         events.watch_cycle(st, tail, "testvm")
         events.watch_cycle(st, tail, "testvm")
         saw = [d["suppressed"] for d in logged("suppressed")]
         check("how many events a limit held back is still said, once, when that can be recorded; until then it holds up no "
-              "event", held and ev and saw == [held], (held, ev, saw))
+              "event", held and ev and not ev.get("rate_limited") and saw == [held], (held, ev, saw))
+
+        rx = HTTPRx()
+        events.save_config({"version": 1, "sinks": {"web": {"kind": "webhook", "url": rx.url(), "generation": "g1",
+                                                            "hmac_key": base64.b64encode(b"k" * 32).decode()}}})
+        os.unlink(events.family_window())
+        st["netgw_last"] -= 7200
+        block("10.0.0.3")
+        with open(os.path.join(events.spool_dir(), "c.json"), "w") as f:
+            json.dump({"family": "needs_you", "type": "spooled", "message": "spooled c"}, f)
+        with no_room():
+            for _ in range(events.RATE_CAP + 1):
+                events.watch_cycle(st, tail, "testvm")
+        events.watch_cycle(st, tail, "testvm")
+        sent = sorted(e["type"] for e in rx.events())
+        counted = {k: len(b["times"]) for k, b in events.read_json(events.family_window(), {}).items()}
+        check("an event that was tried for a while is sent when it can be recorded, and counts once against its limit",
+              sent == ["blocked_connections", "spooled"] and counted == {"security from testvm": 1, "needs_you": 1},
+              (sent, counted, noted()[-300:]))
+        rx.close()
 
         rx = HTTPRx()
         sinks = {n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "families": ["task"],

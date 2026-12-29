@@ -794,7 +794,7 @@ def appended(name, gen):
 
 def _window(path, key, limits, now, take):
     """A strict sliding window: may another event go in `key`, under every (count, seconds) in `limits`?
-    Records it when `take` and allowed. Returns (allowed, held back before this one). Hold the global lock."""
+    When `take`, counts it there, or as held back. Returns (allowed, held back before this one). Hold the global lock."""
     w = read_json(path, {})
     w = w if isinstance(w, dict) else {}
     b = w.get(key) if isinstance(w.get(key), dict) else {}
@@ -807,9 +807,9 @@ def _window(path, key, limits, now, take):
             times.append(now)
         else:
             b["held"] = held + 1
-    b["times"] = times
-    w[key] = b
-    write_private(path, json.dumps(w))
+        b["times"] = times
+        w[key] = b
+        write_private(path, json.dumps(w))
     return allowed, held
 
 
@@ -891,9 +891,9 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     that: sink tests, the relay's actions events, the limit's own summaries). Hold the global lock.
     Raises before using a number if the event can't be written."""
     dumps(ev).encode("utf-8")                   # fails here, not after a number is taken
-    allowed, held, key = True, 0, limit_key(ev)
+    allowed, held, key, now = True, 0, limit_key(ev), time.time()
     if not exempt:
-        allowed, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
+        allowed, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=False)
     if allowed and held:                        # first say how many were held back since the last one sent
         _tell_held(cfg, key, held, ev.get("origin", "cli"))
     ev["seq"] = next_seq(cfg)
@@ -901,6 +901,8 @@ def record(ev, cfg, only_sinks=None, exempt=False):
         ev["rate_limited"] = True
     if ev["family"] != "actions":               # the signed action log already has those
         append_log(ev)
+    if not exempt:                              # (counted now that it's there: one that had to be tried again counts once)
+        _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
     if allowed:
         _queue(ev, cfg, only_sinks)
     return ev
@@ -908,7 +910,7 @@ def record(ev, cfg, only_sinks=None, exempt=False):
 
 def _tell_held(cfg, key, held, origin):
     """Record how many events a limit held back, then count from none again. When it can't be recorded, that's noted, and
-    they stay counted until it can. Hold the global lock."""
+    they stay counted until it can. Returns whether it was. Hold the global lock."""
     ev = suppressed_event(key, held, origin)
     try:
         ev["seq"] = next_seq(cfg)
@@ -917,6 +919,8 @@ def _tell_held(cfg, key, held, origin):
         _queue(ev, cfg, None)
     except (EventsError, OSError) as e:
         note_error(f"{ev['family']}.{ev['type']}: {e!r}")
+        return False
+    return True
 
 
 def flush_suppressed(cfg):
@@ -924,10 +928,10 @@ def flush_suppressed(cfg):
     w = read_json(family_window(), {})
     for key, b in (w.items() if isinstance(w, dict) else []):
         if key.partition(" from ")[0] in FAMILIES and isinstance(b, dict) and int(b.get("held") or 0) > 0:
-            ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=False)
-            if ok and held:
-                _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
-                _tell_held(cfg, key, held, "watcher")
+            now = time.time()
+            ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=False)
+            if ok and held and _tell_held(cfg, key, held, "watcher"):
+                _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
 
 
 def debounced(key, seconds):
