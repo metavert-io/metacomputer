@@ -1659,12 +1659,12 @@ content"):
 Rows inside a marked row are covered by it. Right after a page opens, rows in plain view
 can lack frames for a moment; the driver doesn't call those off-screen, so they aren't
 marked, while the frames that are there are already right. The driver's own note on a row
-it calls off-screen isn't page text: the row's description when it starts "off-screen:", and
-a label or value that is that note word for word ("off-screen: scroll it into view before a
-pixel action; element actions still reach it", which a row with no text of its own gets as
-its label), with at most 8 characters of whitespace around it and nothing else; a label or
-value that only starts like it, carries an invisible character, or runs on past padding of
-any length still counts. Text hidden with `display:none`,
+it calls off-screen isn't page text: a description, label or value that is that note word for
+word ("off-screen: scroll it into view before a pixel action; element actions still reach
+it"; a row with no text of its own gets it as its label too), with at most 8 characters of
+whitespace around it and nothing else; a description, label or value that only starts like
+it, carries an invisible character, or runs on past padding of any length still counts, since
+a page writes those itself. Text hidden with `display:none`,
 `visibility:hidden` or `aria-hidden` never reached either browser's tree in our
 tests, and Chrome's page snapshots leave out CSS-hidden text themselves, so Claude
 doesn't read it and there is nothing to mark.

@@ -5629,12 +5629,12 @@ CLAIMS = [
      and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
     ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
      lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
-    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+    ("SECURITY.md", r'a description, label or value that is that note word for word \("([^"]+)"',
      lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note(" " + m[1] + "\n")
      and not hidden_text._driver_note("off-screen: " + "x" * 50)
-     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
-    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a label or\s+value that only "
-                    r"starts like it, carries an invisible character, or runs on past padding of\s+any length still counts",
+     and all(f"not _driver_note(e.get(\"{k}\"))" in raw("lib/hidden_text.py") for k in ("label", "value", "description"))),
+    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a description, label or value "
+                    r"that only starts like it, carries an invisible character, or runs on past padding of any length still counts",
      lambda m: int(m[1]) == hidden_text.DRIVER_NOTE_SLACK
      and not hidden_text._driver_note("\u200b" + hidden_text.DRIVER_OFFSCREEN_NOTE)
      and not any(hidden_text._driver_note(hidden_text.DRIVER_OFFSCREEN_NOTE + pad * hidden_text.MAX_UNIT_CHARS + "x")
