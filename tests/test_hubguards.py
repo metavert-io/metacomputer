@@ -1461,6 +1461,24 @@ def chrome_guard_checks():
     check("set_value to the browser is refused, and the user hears of it once the client has its answer",
           out.text == chrome_guard.SET_VALUE_REFUSED and not events and out.after and (out.after() or events)
           == ["chrome_input_refused"])
+    # A script says where it works in its own text: a browser's name, or a number or an id the hub knows is its window's.
+    g = type("G", (chrome_guard.ChromeGuard, TargetsHub), {})()
+    g.learn_apps({"windows": [{"pid": 50, "app_name": "Mousepad", "window_id": 41943043, "snapshot_id": "s0000000a"},
+                              {"pid": 77, "app_name": "Google-chrome", "window_id": 58720262, "snapshot_id": "s0000000b"}]})
+    g.snapshots.update({"s0000000c": (77, None, None), "s0000000d": (None, 58720262, None)})
+    aims = {"its name": 'const a = await cua.getApp("Google-chrome")', "its pid": "await cua.getApp({pid: 77})",
+            "its window id": "const a = await cua.getApp({pid: p, windowId: 58720262}); await a.typeText('hi')",
+            "its window id in hex": "await cua.call('press_key', {window_id: 0x3800006, key: 'a'})",
+            "a token of its read": "await cua.call('click', {element_token: 's0000000b:4'})",
+            "a token of a read that named only its pid": "await a.click('s0000000c:4')",
+            "a token of a read that named only its window": "const s = `s0000000d`; await a.click(s + ':4')"}
+    got = {w: g.chrome_guard("run_script", {"script": s})[0] == chrome_guard.SCRIPT_REFUSED for w, s in aims.items()}
+    check("a run_script that names the browser is refused, by its name, its pid, its window id or an element token of it",
+          all(got.values()), got)
+    others = ("const a = await cua.getApp({pid: 50, windowId: 41943043}); await a.click('s0000000a:3'); await cua.sleep(500)",
+              "await cua.sleep(158720262); const id77 = 5872026; return [177, 770, 'xs0000000b', 's0000000b1']", "")
+    got = [g.chrome_guard("run_script", {"script": s})[0] for s in others]
+    check("...one that names another program's window, or only numbers like it, goes on", got == [None] * 3, got)
     c = call_of("click")
     chrome_guard.check(Stand(chrome_guard=lambda n, a: (None, "metacomputer bridge (x): note")), c)
     check("input it sends in the foreground goes on, with its note", c.notes == ["metacomputer bridge (x): note"])

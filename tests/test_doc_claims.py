@@ -2427,6 +2427,11 @@ CLAIMS = [
      lambda m: '"app": (APP_UNKNOWN, "%s")' % m[1] in hub_src() and "if None in apps.values():" in hub_fn("app_verdict")
      and 'return None, "app"' in hub_fn("app_verdict")
      and 0 < hub_fn("app_name").find('return "" if apps else None') < hub_fn("app_name").find("self._remember(")),
+    ("SECURITY.md", r"A `run_script` is refused when its script names Chrome: by name, or by a pid, a window id or an element "
+                    r"token the hub knows is Chrome's",
+     lambda m: "SCRIPT_REFUSED if self.script_guarded(script) else None" in hub_fn("chrome_guard")
+     and all(t in hub_fn("script_guarded") for t in ("GUARDED_RE.search(script)", "self.app_of.items()",
+                                                     "self.window_pid.items()", "(pids | wids) &", "self.snapshots.get(s)"))),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "

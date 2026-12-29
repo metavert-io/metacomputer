@@ -392,7 +392,8 @@ against 20.2 turns, no refusals; per-task records in
     verdict counting where both could apply;
   - rewrites input tools and `run_steps` aimed at Chrome to
     `delivery_mode: "foreground"`;
-  - refuses `set_value` and `run_script` aimed at Chrome;
+  - refuses `set_value` aimed at Chrome, and a `run_script` whose script names it (its
+    name, or a pid, window id or element token the hub knows is Chrome's);
   - notices virtual-device routes in results (`path=mpx_*`), and before the
     next Chrome keyboard input removes the pairs (the guest's `input-reset`,
     `xinput remove-master`) as every reset is made, noting it in that result.

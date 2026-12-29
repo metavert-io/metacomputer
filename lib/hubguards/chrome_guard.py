@@ -18,9 +18,11 @@ import input_reset
 import owners
 from browserkit import manifests as browsers  # (browsers/<name>/manifest.json: which windows get which guard)
 from hubguards import CLI, MCOMP_CLI, Refusal, fails_closed
+from hubguards.runtime_ids import SID_WORD
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, names_target
 
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
+NUMBER_RE = re.compile(r"\b(?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})\b")      # a whole number in a script (a pid, a window id)
 GUARDED = browsers.guarded()                              # the browsers whose windows get this guard
 GUARDED_RE = re.compile(browsers.apps(GUARDED), re.I)     # their windows, by the driver's app names
 G = browsers.labels(GUARDED)                              # their name in the guard's messages
@@ -125,6 +127,18 @@ class ChromeGuard:
                     "the keyboard. The driver connection starts again before its next background input to another "
                     "app (its old pair is gone); read that window again then, since element tokens from before are stale.")
         return None
+    def script_guarded(self, script):
+        """Does a run_script's script name a guarded browser: by its name, its pid, one of its windows' ids or an element
+        token (or snapshot id) of a read of it? What the hub has learned of them; what a script finds out for itself
+        while it runs can't be seen here."""
+        if GUARDED_RE.search(script):
+            return True
+        pids = {p for p, app in list(self.app_of.items()) if GUARDED_RE.search(app or "")}
+        wids = {w for w, p in list(self.window_pid.items()) if p in pids}
+        if (pids | wids) & {int(n, 16 if n[:2] in ("0x", "0X") else 10) for n in NUMBER_RE.findall(script)}:
+            return True
+        reads = [self.snapshots.get(s) or (None, None, None) for s in set(SID_WORD.findall(script))]
+        return any(p in pids or w in wids or GUARDED_RE.search(app or "") for p, w, app in reads)
     def chrome_guard(self, name, args):
         """Adjust or refuse a call aimed at a window the Chrome guard applies to (GUARDED_RE). Returns (error, note)."""
         if not isinstance(args, dict):
@@ -132,12 +146,9 @@ class ChromeGuard:
         notes, keyboard = [], False
         if name == "run_script":
             script = args.get("script") or ""
-            pids = [p for p, n in self.app_of.items() if GUARDED_RE.search(n or "")]
             if not isinstance(script, str):
                 script = json.dumps(script)
-            if GUARDED_RE.search(script) or any(re.search(rf"\b{p}\b", script) for p in pids):
-                return SCRIPT_REFUSED, None
-            return None, None
+            return (SCRIPT_REFUSED if self.script_guarded(script) else None), None
         if name == "set_value":
             target, why = self.guarded_verdict(args)
             return (UNKNOWN_TARGET[why][0] if target is None else SET_VALUE_REFUSED if target else None), None

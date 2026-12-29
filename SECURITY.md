@@ -535,7 +535,10 @@ the hub, and the hub applies, to each one:
   driver doesn't list (`window_unknown`), a pid whose app it doesn't say
   (`app_unknown`: its window isn't there yet, or no list came; only a name the driver
   gave is remembered, so the next call asks again) and a pid, window id and token that
-  don't all belong to one app (`target_conflict`). A `run_steps` step is judged by
+  don't all belong to one app (`target_conflict`). A `run_script` is refused when its
+  script names Chrome: by name, or by a pid, a window id or an element token the hub
+  knows is Chrome's (what a script finds out for itself while it runs, a window it picks
+  from its own list, say, the hub can't see). A `run_steps` step is judged by
   the window the driver runs it in, by the driver's own rules (`step_targets`): the
   batch's window, then the last window a step's own pid, window_id, app or window
   named, or a `wait_for` named (or an `expect` on a step that is only a check); a read
