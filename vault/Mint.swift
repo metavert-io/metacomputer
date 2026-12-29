@@ -1433,7 +1433,7 @@ func cmdMintInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
            : "Mint rules (keys made without asking):")
     for r in rules {
         let whom = (r["project"] as? String ?? "").isEmpty ? "for any program" : "for agent sessions in \(tildePath(r["project"] as? String ?? "?"))"
-        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), \(whom), until \(r["expires"] ?? "?")", max: 700))
+        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), \(whom), until \(r["expires"] ?? "?")", max: maxRuleLine))
     }
     oprint("Outside the rules: " + ((res["outside_rules"] as? String) == "ask" ? "asks the owner once (never a rotation)." : "refused."))
     oprint("Destinations: " + ((res["dests"] as? [String] ?? []).joined(separator: ", ").isEmpty ? "none" : (res["dests"] as? [String] ?? []).joined(separator: ", ")))
@@ -1894,7 +1894,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
-        oprint(clean("Rule \(rule.id): \(rule.what), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(rule.expires).", max: 900))
+        oprint(clean("Rule \(rule.id): \(rule.what), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(rule.expires).", max: maxRuleLine))
         return Exit.ok
     }
     var req: [String: Any] = ["op": "rule_add", "use": "mint", "mint_kind": kind, "targets": targets, "names": names, "dests": dests,
@@ -1902,7 +1902,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     if let l = lifetime { req["lifetime_s"] = l }
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
-        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(res["expires"] ?? "?").", max: 900))
+        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(res["expires"] ?? "?").", max: maxRuleLine))
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 600))

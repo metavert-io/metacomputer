@@ -836,7 +836,7 @@ func cmdCaptureInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     oprint(rules.isEmpty ? "No capture rules: every capture is refused" + ((res["outside_rules"] as? String) == "ask" ? " unless you allow it when asked." : ".")
            : "Capture rules (keys a site makes, stored without asking):")
     for r in rules {
-        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), until \(r["expires"] ?? "?")", max: 600))
+        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), until \(r["expires"] ?? "?")", max: maxRuleLine))
     }
     oprint("Outside the rules: " + ((res["outside_rules"] as? String) == "ask" ? "asks you once." : "refused."))
     let dests = res["dests"] as? [[String: Any]] ?? []
@@ -969,14 +969,14 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
-        oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: 800))
+        oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: maxRuleLine))
         return Exit.ok
     }
     let req: [String: Any] = ["op": "rule_add", "use": "capture", "site": site, "names": names, "dests": dests, "rotate": rotate,
                               "unchecked": unchecked, "for_s": seconds, "project": ""]
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
-        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: 800))
+        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: maxRuleLine))
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 600))

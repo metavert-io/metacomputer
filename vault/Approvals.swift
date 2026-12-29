@@ -847,7 +847,11 @@ func ruleFolderProblem(_ project: String) -> String? {
 /// The unlock process's answer for a rule that Touch ID or the login password confirms. Stopping the command withdraws it, and a
 /// vault that locks meanwhile makes none.
 func requestRule(_ paths: Paths, _ req: [String: Any]) throws -> [String: Any] {
-    do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {
+    do {
+        var res = try request(paths, req, timeout: 200, cancellable: true)
+        if let whole = res["rule_text"] { res["what"] = whole }
+        return res
+    } catch ClientError.locked {
         return ["ok": false, "status": "locked", "reason": "the vault locked before the rule was made"]
     }
 }
