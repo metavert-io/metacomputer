@@ -459,7 +459,8 @@ def vfs_root():
 def host_holds_read_only(sfd):
     """For a read-only share: try, as root and through the raw virtiofs mount (which is read-write
     in this guest), to create a file. The Mac must refuse it; a guest's own read-only bind mount
-    alone wouldn't stop root in the VM. A read-only file system is that. A denial can come from the
+    alone wouldn't stop root in the VM. A read-only file system is that. Apple's virtiofs answers EPERM
+    for a read-only share, to a new file and to fchmod alike. A denial can also come from the
     folder's own mode instead, on a share whose subfolders can be written: its owner may always
     set its mode, so the Mac must refuse to set the one it has, too. Any other error (a full
     disk, say) tells nothing: Refused."""
