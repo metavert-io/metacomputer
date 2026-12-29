@@ -1613,7 +1613,8 @@ that fails to open is closed at once).
   before it's shown; screenshots are copied only from the VM's own `web-shots` folder,
   only as PNG files, within 60 seconds. Query strings are cut from URLs in `web debug`.
 - **`web page` refuses password and one-time-code fields** (checked again after the field
-  is focused and after it's filled), and a field's name never comes from what's in it.
+  is focused and after it's filled), and a field's name never comes from what's in it. What's
+  typed in such a field isn't in a read's list either: the same check decides.
   That's a guard against mistakes: the check runs in the page, which can disguise a field,
   so values from the vault go only through `metacomputer secrets fill --human` or
   `secrets code`, never through `web page`.

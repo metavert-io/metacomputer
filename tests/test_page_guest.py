@@ -375,6 +375,22 @@ def page_checks(k):
     check("a name that isn't whole text (half an emoji) still names its element", isinstance(out, dict) and out.get("ok") is True
           and k.evaluate("clicked") == ["next"], (r, out))
     fresh()
+    k.evaluate("void document.body.insertAdjacentHTML('beforeend', %s)" % json.dumps(
+        "<input name=otp value=248163><input aria-label='Security code' value=248163><label>Passcode <input value=248163></label>"
+        "<input autocomplete=one-time-code aria-label=Six value=248163><input type=password aria-label=PIN value=248163>"
+        "<textarea placeholder='Verification code'>248163</textarea><input aria-label=Order value=A-17><textarea aria-label=Note>Ring twice</textarea>"
+        "<input type=submit id=send-otp value='Send it again'><input type=checkbox name=2fa value=sms>"
+        "<select aria-label='One-time code by'><option>Text</option><option>Email</option></select>"))
+    out = attempt("page-read", name="t")
+    fields = {e["name"]: e for e in out["elements"]}
+    codes = ["otp", "Security code", "Passcode", "Six", "PIN", "Verification code"]
+    no = [str(attempt("page-fill", name="t", ref=fields[n]["ref"], value="1")) for n in codes]
+    check("a read leaves out what's in a field that a fill refuses as a password or a code; every other field's value is there, and so are "
+          "a button's words and what's chosen, whatever they're called", "248163" not in json.dumps(out)
+          and all(fields[n]["value"] == "" for n in codes) and all("one-time-code field" in w for w in no)
+          and [fields[n]["value"] for n in ("Order", "Note", "", "2fa", "One-time code by")] == ["A-17", "Ring twice", "Send it again", "sms", "Text"],
+          (out["elements"][-11:], no))
+    fresh()
     rec = json.load(open(pg.state_path("t")))
     old = {x: rec[x] for x in ("name", "engine", "port", "pid", "profile", "ctx", "started")}
     json.dump(old, open(pg.state_path("t"), "w"))

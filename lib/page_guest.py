@@ -596,9 +596,9 @@ READ_JS = r"""((max) => {""" + OWN_JS + r"""
           headings: find(document, 'h1,h2,h3').slice(0, 60).map(h => (of(h, 'innerText') || '').trim().slice(0, 200))};
 })"""
 
-# How an element is named and whether it's shown: the same for the read that numbers it and for the action that finds it
-# again. was: what the read's record keeps of it and an action compares (never what's typed in it: a filled field stays
-# the same field), with the words a button or a link shows whatever it's named by.
+# How an element is named, whether it's shown and whether it's for a password or a one-time code: the same for the read that
+# numbers it and for the action that finds it again. was: what the read's record keeps of it and an action compares (never
+# what's typed in it: a filled field stays the same field), with the words a button or a link shows whatever it's named by.
 ELEMENT_JS = OWN_JS + r"""
   const cut = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 200);
   const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag(el));
@@ -611,6 +611,11 @@ ELEMENT_JS = OWN_JS + r"""
   const named = el => ({tag: tag(el).toLowerCase(), type: attr(el, 'type').toLowerCase(), role: attr(el, 'role'), name: cut(label(el))});
   const shown = el => { const r = ask(el, 'getBoundingClientRect'); const st = getComputedStyle(el);
     return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && of(el, 'type') !== 'hidden'; };
+  const secret = el => {
+    const l = of(el, 'labels'), lbl = [of(el, 'autocomplete'), of(el, 'name'), of(el, 'id'), attr(el, 'aria-label'), of(el, 'placeholder'),
+                                       l && l[0] ? of(l[0], 'innerText') : ''].join(' ');
+    return of(el, 'type') === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
+  };
   const was = el => { const {tag: t, type, role, name} = named(el), edited = of(el, 'isContentEditable');
     const words = !field(el) ? edited ? '' : of(el, 'innerText') : tag(el) === 'INPUT' && /^(submit|button|reset|image)$/.test(of(el, 'type')) ? of(el, 'value') : '';
     return [t, type, role, edited ? attr(el, 'aria-label') : name, cut(words)]
@@ -621,13 +626,13 @@ ELEMENT_JS = OWN_JS + r"""
 # the page put away with an old mark and brings back is never taken for the one that has its number now.
 ELEMENTS_JS = r"""((read) => {
   const els = []; let i = 0;""" + ELEMENT_JS + r"""
-  const secretish = el => of(el, 'type') === 'password' || /one-time-code/i.test(of(el, 'autocomplete') || '');
+  const typed = el => tag(el) === 'TEXTAREA' || (tag(el) === 'INPUT' && !/^(submit|button|reset|image|checkbox|radio)$/.test(of(el, 'type')));
   for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');
   for (const el of find(document, 'a[href],button,input,select,textarea,[role=button],[role=link],[contenteditable=true]')) {
     if (!shown(el)) continue;
     const ref = 'e' + (++i); ask(el, 'setAttribute', 'data-mcomp-ref', ref + '-' + read);
     els.push({ref, was: was(el), ...named(el),
-              value: secretish(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
+              value: typed(el) && secret(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
               checked: !!of(el, 'checked'), disabled: !!of(el, 'disabled'),
               options: tag(el) === 'SELECT' ? Array.from(of(el, 'options')).slice(0, 50).map(o => of(o, 'text').slice(0, 80)) : undefined});
     if (els.length >= 400) break;
@@ -800,22 +805,17 @@ SET_JS = r"""((mark, before, ref, kind, value) => {""" + ELEMENT_JS + r"""
   if (!shown(el)) return no(ref + ' is hidden now');
   if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(ref + ' has changed since the page was read');
   if (kind === 'look') return {ok: true};
-  const secret = () => {
-    const l = of(el, 'labels'), lbl = [of(el, 'autocomplete'), of(el, 'name'), of(el, 'id'), attr(el, 'aria-label'), of(el, 'placeholder'),
-                                       l && l[0] ? of(l[0], 'innerText') : ''].join(' ');
-    return of(el, 'type') === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
-  };
   const NO = {ok: false, why: 'a password or one-time-code field: fill it with metacomputer secrets fill --human (or secrets code), never web page fill'};
-  if (kind !== 'click' && secret()) return NO;
+  if (kind !== 'click' && secret(el)) return NO;
   ask(el, 'scrollIntoView', {block: 'center'}); ask(el, 'focus');
-  if (kind !== 'click' && secret()) return NO;          // a page can change a field when it's focused
+  if (kind !== 'click' && secret(el)) return NO;        // a page can change a field when it's focused
   if (kind === 'click') { ask(el, 'click'); return {ok: true}; }
   if (kind === 'select') { const o = Array.from(of(el, 'options') || []).find(o => of(o, 'text').trim() === value || of(o, 'value') === value);
     if (!o) return {ok: false, why: 'no such option'}; put(el, 'value', of(o, 'value')); }
   else if (of(el, 'isContentEditable')) { put(el, 'textContent', value); }
   else { const proto = tag(el) === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const set = Object.getOwnPropertyDescriptor(proto, 'value').set; set.call(el, value); }
-  if (kind !== 'click' && secret()) {                  // ...or while it's filled: take the value back out
+  if (kind !== 'click' && secret(el)) {                // ...or while it's filled: take the value back out
     try { put(el, of(el, 'isContentEditable') ? 'textContent' : 'value', ''); } catch (e) {}
     return NO; }
   for (const what of ['input', 'change']) ask(el, 'dispatchEvent', new Event(what, {bubbles: true}));
