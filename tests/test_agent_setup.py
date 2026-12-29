@@ -1741,6 +1741,40 @@ def cursor_record_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def rule_left_cases():
+    """An uninstall that can't take what the install added to an agent's approvals out again isn't finished: it says which line
+    to take out yourself, and ends with exit 1 until that's gone. The command links go all the same: no server runs them."""
+    print("uninstall: an approval of metacomputer's tools that can't be taken out")
+    for name, label, rel, before, what in (
+            ("antigravity", "Antigravity CLI", ".gemini/antigravity-cli/settings.json", None, "mcp(metacomputer/*)"),
+            ("cursor", "Cursor", ".cursor/cli-config.json", None, "Mcp(metacomputer:*)"),
+            ("cursor", "Cursor's app", ".cursor/permissions.json", '{"mcpAllowlist": ["github:*"]}\n', "metacomputer:*")):
+        b = Box(agents=(name,))
+        try:
+            f = os.path.join(b.home, rel)
+            if before:
+                write(f, before)
+            p = b.install(f"--only-{name}")
+            was = open(f).read()
+            text = "// mine\n" + was                     # a comment since: a rewrite would lose it
+            write(f, text)
+            for how in ("with the server there", "with the server gone already"):
+                p = b.install("--uninstall")
+                lines = [x for x in p.stdout.splitlines() if f'take "{what}" out of' in x and "yourself" in x]
+                check(f"{label}, {how}: a file with comments stays as it is, the line to take out is said, marked !, exit 1, and "
+                      "the command links are gone", f'"{what}"' in was and p.returncode == 1 and open(f).read() == text and len(lines) == 1
+                      and lines[0].startswith("  !") and "the lines marked ! above say what's left" in p.stderr
+                      and not os.path.lexists(b.link) and "kept " not in p.stdout, (p.returncode, p.stdout[-900:], p.stderr[-300:]))
+            write(f, text.replace(f'"{what}"', ""))
+            mine = open(f).read()
+            for how in ("once you took it out, the comment still there, the uninstall finishes", "...and so does the next one"):
+                p = b.install("--uninstall")
+                check(f"{label}, {how}", p.returncode == 0 and open(f).read() == mine and "yourself" not in p.stdout,
+                      (p.returncode, mine, p.stdout[-600:], p.stderr[-300:]))
+        finally:
+            b.close()
+
+
 FULL_DISK = r'''
 import json, os, resource, sys
 sys.path.insert(0, sys.argv[1])
@@ -1847,6 +1881,7 @@ def main():
     cursor_cases()
     cursor_record_cases()
     whole_file_cases()
+    rule_left_cases()
     cursor_check_cases()
     skill_budget_cases()
     link_cases()

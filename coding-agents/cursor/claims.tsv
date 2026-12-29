@@ -6,7 +6,7 @@
 docs/cursor.md	a `metacomputer` command stops at once with exit status 77	cli.sh	         exit 77 ;;
 docs/cursor.md	a `metacomputer` command stops at once with exit status 77	cli.sh	if [ -n "${CURSOR_SANDBOX:-}" ] && [ "${MCOMP_CURSOR_SANDBOX:-}" != allow ]; then
 docs/cursor.md	`metacomputer help` still prints	cli.sh	      help|-h|--help) ;;
-docs/cursor.md	a file with comments or trailing commas isn't rewritten \(that would lose them\)	setup.py	return data, None, "has comments or trailing commas, which a rewrite would lose"
+docs/cursor.md	a file with comments or trailing commas isn't rewritten \(that would lose them\)	setup.py	return data, doc, "has comments or trailing commas, which a rewrite would lose"
 docs/cursor.md	it's read back whole, so every other entry parses the same	setup.py	return "ok" if back == doc else "unconfirmed"
 docs/cursor.md	it's read back whole, so every other entry parses the same	setup.py	got = replace_if_unchanged(path, data, (json.dumps(doc, indent=2, ensure_ascii=False)
 docs/cursor.md	Removal takes out metacomputer's key and nothing else	setup.py	doc["mcpServers"] = {k: v for k, v in servers.items() if k != NAME}
@@ -20,6 +20,9 @@ docs/cursor.md	\*\*only when that list is already there\*\*	setup.py	if not isin
 docs/cursor.md	\*\*only when that list is already there\*\*	setup.py	if data is None and not why:\n            return "none"
 docs/cursor.md	Each one this install added is noted in `~/.local/share/metacomputer/cursor-rules.json`	setup.py	"cursor-rules.json")
 docs/cursor.md	Each one this install added is noted in `~/.local/share/metacomputer/cursor-rules.json`	setup.py	if not (isinstance(mine, dict) and mine.get(word) == what and mine.get("file") == path):
+docs/cursor.md	When it can't take one out \(a file with comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone	setup.py	if known and not add and rule not in perms.get("allow", []):\n            return "there"
+docs/cursor.md	When it can't take one out \(a file with comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone	setup.py	if not add and self._strings(listed) and entry not in listed:\n            return "there"
+docs/cursor.md	When it can't take one out \(a file with comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone	setup.py	            if got is None:\n                done = False
 docs/cursor.md	\*\*Cursor ends each MCP tool call after 60 seconds\*\*	setup.py	note = ("Cursor ends each MCP tool call after 60 seconds
 docs/cursor.md	A program merely named `agent`, the CLI's other name, isn't taken for it	recognition.json	!"agent": "Cursor"
 docs/cursor.md	node running the `index.js` of a `cursor-agent/versions/` folder	recognition.json	"/cursor-agent/versions/": "Cursor"

@@ -77,7 +77,7 @@ class Cursor(Agent):
     def _load(self, path):
         """(bytes, document, why): the file read whole (bytes None: not there; an empty file is an empty document), as
         plain JSON; why says why it can't be rewritten (it couldn't be read, is past 4 MB, isn't text, has comments or
-        trailing commas, or isn't JSON at all), else None."""
+        trailing commas, or isn't JSON at all), else None. The document is None when it can't be read, but not for comments."""
         try:
             with open(path, "rb") as f:
                 data = f.read(SETTINGS_CAP + 1)
@@ -98,8 +98,8 @@ class Cursor(Agent):
         except (ValueError, RecursionError):
             pass
         try:
-            jsonc_loads(text, trailing_commas=True)
-            return data, None, "has comments or trailing commas, which a rewrite would lose"
+            doc = jsonc_loads(text, trailing_commas=True)
+            return data, doc, "has comments or trailing commas, which a rewrite would lose"
         except (ValueError, RecursionError):
             return data, None, "isn't JSON this can read"
 
@@ -284,20 +284,23 @@ class Cursor(Agent):
     def _cli_rule(self, env, out, add):
         """Add (add) or take out the CLI's rule for metacomputer's tools, exactly Mcp(metacomputer:*), in permissions.allow
         of cli-config.json; nothing else in the file changes. A missing file is made (the CLI fills in its other settings
-        when it starts); one with comments, another shape or a link stays as it is (said). A deny rule of yours for them
-        (or for every MCP tool) wins: no allow rule goes next to it. "added", "removed", "there" (already as wanted),
-        "theirs" or None (left, said)."""
-        path, rule = self.cli_config(env), self.allow
+        when it starts); one with comments, another shape or a link stays as it is (said: marked ! when the rule may still be
+        there after an uninstall). A deny rule of yours for them (or for every MCP tool) wins: no allow rule goes next to it.
+        "added", "removed", "there" (already as wanted), "theirs" or None (left, said)."""
+        path, rule, tell = self.cli_config(env), self.allow, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{rule}\" {'to' if add else 'out of'} permissions.allow in "
                    f"{tilde(path, env)} yourself")
         data, doc, why = self._load(path)
-        if why:
-            out("say", f"Cursor's cli-config.json {why}, so it was left as it is; {by_hand}")
-            return None
         perms = doc.get("permissions", {}) if isinstance(doc, dict) else None
-        if (not isinstance(perms, dict) or not self._strings(perms.get("allow", []))
-                or not self._strings(perms.get("deny", []))):
-            out("say", f"Cursor's cli-config.json has permissions of another shape, so it was left as it is; {by_hand}")
+        known = (isinstance(perms, dict) and self._strings(perms.get("allow", []))
+                 and self._strings(perms.get("deny", [])))
+        if known and not add and rule not in perms.get("allow", []):
+            return "there"
+        if why:
+            out(tell, f"Cursor's cli-config.json {why}, so it was left as it is; {by_hand}")
+            return None
+        if not known:
+            out(tell, f"Cursor's cli-config.json has permissions of another shape, so it was left as it is; {by_hand}")
             return None
         allow = list(perms.get("allow", []))
         if add:
@@ -311,14 +314,12 @@ class Cursor(Agent):
                 return "theirs"
             new_allow = allow + [rule]
         else:
-            if data is None or rule not in allow:
-                return "there"
             new_allow = [x for x in allow if x != rule]
         doc = dict(doc)
         doc["permissions"] = dict(perms, allow=new_allow)
         got = self._write(path, data, doc)
         if got != "ok":
-            out("say", f"Cursor's cli-config.json {self._left(got)}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's cli-config.json {self._left(got)}, so it was left as it is; {by_hand}")
             return None
         return "added" if add else "removed"
 
@@ -326,34 +327,34 @@ class Cursor(Agent):
         """Append (add) metacomputer:* to mcpAllowlist in ~/.cursor/permissions.json, only when that list is already
         there (a list of words), or take it out. Never makes the file or the key: defining mcpAllowlist there replaces the
         allowlist kept in Cursor's settings. "added", "removed", "there" (already as wanted), "none" (no list there) or
-        None (left, said)."""
-        path, entry = self.permissions(env), self.listed
+        None (left, said as _cli_rule does)."""
+        path, entry, tell = self.permissions(env), self.listed, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{entry}\" {'to' if add else 'out of'} mcpAllowlist in "
                    "~/.cursor/permissions.json yourself")
         data, doc, why = self._load(path)
         if data is None and not why:
             return "none"
+        listed = doc.get("mcpAllowlist", []) if isinstance(doc, dict) else None
+        if not add and self._strings(listed) and entry not in listed:
+            return "there"
         if why:
-            out("say", f"Cursor's permissions.json {why}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's permissions.json {why}, so it was left as it is; {by_hand}")
             return None
         if not isinstance(doc, dict) or "mcpAllowlist" not in doc:
             return "none"
-        listed = doc["mcpAllowlist"]
         if not self._strings(listed):
-            out("say", f"Cursor's permissions.json has an mcpAllowlist of another shape, so it was left as it is; "
-                       f"{by_hand}")
+            out(tell, f"Cursor's permissions.json has an mcpAllowlist of another shape, so it was left as it is; "
+                      f"{by_hand}")
             return None
         if add:
             if entry in listed or "*:*" in listed:
                 return "there"
             new = listed + [entry]
         else:
-            if entry not in listed:
-                return "there"
             new = [x for x in listed if x != entry]
         got = self._write(path, data, dict(doc, mcpAllowlist=new))
         if got != "ok":
-            out("say", f"Cursor's permissions.json {self._left(got)}, so it was left as it is; {by_hand}")
+            out(tell, f"Cursor's permissions.json {self._left(got)}, so it was left as it is; {by_hand}")
             return None
         return "added" if add else "removed"
 

@@ -458,6 +458,7 @@ metacomputer stop
 
 Run it in the checkout that's installed (the one the `metacomputer` command runs). In any other it takes out only what
 that one set up for itself: the command, the MCP servers, a plugin from GitHub and the vault program stay.
+What it couldn't take out is on the lines marked `!`, with how to do it yourself; it ends with exit status 1 then.
 
 `--uninstall` then prints the commands that remove the rest for the runner you
 use, naming the VM's storage location when it has one of its own (`VM_STORAGE`,

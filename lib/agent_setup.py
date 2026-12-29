@@ -240,7 +240,8 @@ class Agent:
 
     def removed(self, env, out):
         """After an uninstall finds the agent with no MCP server named metacomputer, or removed metacomputer's (under the
-        agent's lock): True when what goes with the server is gone too."""
+        agent's lock): True when what goes with the server is gone too. Else said, marked !, with what to take out by hand,
+        and the uninstall isn't finished."""
         return True
 
 
@@ -630,8 +631,7 @@ def _unregister(agent, prog, root, link, env, out):
     res = agent.read(prog, env)
     own = classify(res, root, link)
     if own == "absent":
-        agent.removed(env, out)         # no server named metacomputer: what went with metacomputer's goes too
-        return True
+        return agent.removed(env, out)  # no server named metacomputer: what went with metacomputer's goes too
     if own == "error":
         out("warn", f"couldn't read {agent.label}'s MCP server {NAME} ({res.get('why')}), so it was left as it is;")
         out("warn", f"run ./install.sh --uninstall again, or remove it yourself: {agent.remove_line()}")
@@ -661,8 +661,7 @@ def _unregister(agent, prog, root, link, env, out):
         agent.run(argv, env)
     if agent.read(prog, env)["kind"] == "absent":
         out("ok", f"removed {agent.label}'s {NAME} MCP server")
-        agent.removed(env, out)
-        return True
+        return agent.removed(env, out)
     out("warn", f"couldn't remove {agent.label}'s {NAME} MCP server (or confirm it's gone); remove it yourself: "
                 f"{agent.remove_line()}")
     out("keep", f"{agent.label}'s")
@@ -681,9 +680,10 @@ def _mentioned_elsewhere(agent, env):
 
 def uninstall(agent, root, link, env, out):
     """Remove what this checkout set up for one agent: its MCP server when it's metacomputer's own and runs this
-    checkout (read again right before, and checked after), and the skill links metacomputer made. An entry that can't be
-    read keeps the command links (keep), and so does any other profile or configuration location of the agent's that
-    may run the command or can't be read, whether or not its CLI is there. True when it finished."""
+    checkout (read again right before, and checked after), what went with it, and the skill links metacomputer made. An
+    entry that can't be read keeps the command links (keep), and so does any other profile or configuration location of the
+    agent's that may run the command or can't be read, whether or not its CLI is there. True when it finished; what else
+    stays (an approval of its tools, a skill link) doesn't run the command, so it doesn't keep it."""
     prog, _ = agents.trusted(agent.prog)
     if prog:
         env, why = agent.pin(prog, env)

@@ -95,7 +95,8 @@ guards. Nothing else in that file changes. The rules for it:
 - `--uninstall` takes out exactly that rule once metacomputer's server is gone (or there's no server named
   `metacomputer`), and only when this install added it: the install notes that it did in
   `~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you (before the install, or after you
-  took it out) stays, and someone else's server of that name keeps it.
+  took it out) stays, and someone else's server of that name keeps it. When it can't take the rule out (a file with
+  comments, a link), it says which line to take out yourself, and ends with exit status 1 until that line is gone.
 
 A running Antigravity CLI may write its settings again from what it loaded: install with it closed, or start it again
 afterwards. The check that a file is still what was read is made right before it's replaced (its content read again,

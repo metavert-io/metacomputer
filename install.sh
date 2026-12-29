@@ -441,10 +441,9 @@ agent_uninstall() { # NAME
          || echo __step_unfinished__)"
   case "$out" in *__step_unfinished__*) rc=1; out="${out%__step_unfinished__}" ;; esac
   agent_lines <<<"$out"
-  if [ "$rc" != 0 ]; then     # unfinished, however it ended: its configuration may still run the command, which stays
+  if [ "$rc" != 0 ]; then     # unfinished: when its configuration may still run the command, which stays, it said so (keep)
     UNINSTALL_FAILED=1
-    if [ -z "${out//[[:space:]]/}" ]; then warn "the uninstall's $label step stopped"; fi
-    keep_cmd_for "$label's"
+    if [ -z "${out//[[:space:]]/}" ]; then warn "the uninstall's $label step stopped"; keep_cmd_for "$label's"; fi
   fi
   return 0
 }

@@ -155,6 +155,15 @@ class Antigravity(Agent):
                 return None
         return perms, allow
 
+    def _without_rule(self, data):
+        """Whether the settings, comments and trailing commas in them, surely don't hold metacomputer's rule."""
+        try:
+            d = jsonc_loads(data.decode("utf-8"), trailing_commas=True) if len(data) <= SETTINGS_CAP else None
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return False
+        got = self._rules(d) if isinstance(d, dict) else None
+        return got is not None and self.allow not in got[1]
+
     def _settings_change(self, env, out, add):
         """Add (add=True) or take out metacomputer's own permission rule, exactly `mcp(metacomputer/*)`, in
         permissions.allow of Antigravity CLI's settings.json; nothing else in the file changes. Only plain JSON is
@@ -162,8 +171,9 @@ class Antigravity(Agent):
         that replaces it only if the file is still exactly what was read, with its mode, and never over a link (a
         settings.json kept elsewhere stays linked, said); then read back. An ask or deny rule of the user's for
         metacomputer's tools (or all MCP tools) wins: no allow rule is added next to it. "added", "removed", "there"
-        (already as wanted: present, or absent), "theirs" (the user's ask or deny rule) or None (left as it is, said)."""
-        path, rule = self.settings(env), self.allow
+        (already as wanted: present, or absent), "theirs" (the user's ask or deny rule) or None (left as it is, said: marked !
+        when the rule may still be there after an uninstall)."""
+        path, rule, tell = self.settings(env), self.allow, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{rule}\" {'to' if add else 'out of'} permissions.allow in "
                    "~/.gemini/antigravity-cli/settings.json yourself")
         try:
@@ -172,7 +182,7 @@ class Antigravity(Agent):
         except (FileNotFoundError, NotADirectoryError):
             data = None
         except OSError:
-            out("say", f"Antigravity CLI's settings.json couldn't be read, so it was left as it is; {by_hand}")
+            out(tell, f"Antigravity CLI's settings.json couldn't be read, so it was left as it is; {by_hand}")
             return None
         if data is None:
             if not add:
@@ -185,8 +195,10 @@ class Antigravity(Agent):
                 d = None
             got = self._rules(d) if isinstance(d, dict) else None
             if got is None:
-                out("say", "Antigravity CLI's settings.json isn't plain JSON this can change (comments, trailing commas, "
-                           f"another shape), so it was left as it is; {by_hand}")
+                if not add and self._without_rule(data):
+                    return "there"
+                out(tell, "Antigravity CLI's settings.json isn't plain JSON this can change (comments, trailing commas, "
+                          f"another shape), so it was left as it is; {by_hand}")
                 return None
         perms, allow = self._rules(d)
         if add:
@@ -208,7 +220,7 @@ class Antigravity(Agent):
         if got != "ok":
             why = {"changed": "changed while it was being changed",
                    "link": "is a link (a file kept elsewhere stays linked)"}.get(got, "couldn't be written")
-            out("say", f"Antigravity CLI's settings.json {why}, so it was left as it is; {by_hand}")
+            out(tell, f"Antigravity CLI's settings.json {why}, so it was left as it is; {by_hand}")
             return None
         try:
             with open(path, "rb") as f:
@@ -218,7 +230,7 @@ class Antigravity(Agent):
         except (OSError, ValueError, KeyError, TypeError, UnicodeDecodeError):
             ok = False
         if not ok:
-            out("say", f"couldn't confirm the change to Antigravity CLI's settings.json; {by_hand}")
+            out(tell, f"couldn't confirm the change to Antigravity CLI's settings.json; {by_hand}")
             return None
         return "added" if add else "removed"
 

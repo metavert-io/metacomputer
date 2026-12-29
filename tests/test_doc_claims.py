@@ -6673,7 +6673,8 @@ CLAIMS = [
                             r"is added next to it.*?Only a run that adds the server adds the rule.*?`--uninstall` takes out exactly "
                             r"that rule once metacomputer's server is gone.*?and only when this install added it: the install notes that "
                             r"it did in\s+`~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you \(before the "
-                            r"install, or after you\s+took it out\) stays",
+                            r"install, or after you\s+took it out\) stays.*?When it can't take the rule out \(a file with "
+                            r"comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone",
      lambda m: 'allow = f"mcp({NAME}/*)"' in raw("coding-agents/antigravity/setup.py")
      and "d = json.loads(data.decode(\"utf-8\"))" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and 'x == "mcp(*)" or x.startswith(f"mcp({NAME}/") or x == f"mcp({NAME})"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
@@ -6685,7 +6686,11 @@ CLAIMS = [
      and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
      < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
-     and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
+     and function_src("lib/agent_setup.py", "_unregister").count("return agent.removed(env, out)") == 2
+     and 'tell = self.settings(env), self.allow, "say" if add else "warn"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and 'if not add and self._without_rule(data):\n                    return "there"'
+     in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and "if got is None:\n            return False" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
      and "if not self._recorded(env):" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and function_src("coding-agents/antigravity/setup.py", "Antigravity.removed").split("if not self._recorded(env):", 1)[1]

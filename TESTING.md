@@ -2535,7 +2535,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   settings.json or mcp_config.json that is a link left a link, its file unchanged, with the line to add; another
   program's change landing right after the last read (a file renamed into place, or rewritten in place: a stand-in
   reader) never overwritten; a settings file or a note that there's no room for in full (a file-size limit) left as it
-  was, with nothing beside it, and the part of one that an ended run left taken away; SKILL.md's rules (refusals
+  was, with nothing beside it, and the part of one that an ended run left taken away; an uninstall that can't take
+  Antigravity CLI's or Cursor's approval of metacomputer's tools out again unfinished until it's gone, saying which line
+  to take out, the command links gone all the same; SKILL.md's rules (refusals
   and the user's own commands, secrets, codes, payments, untrusted and hidden text, isolation), handoffs and the start's
   safety check within its first 24,000 bytes (what Antigravity CLI loads) in the repository and both packages, the
   references after them; and the packages: agent-plugin/'s manifests, skills (names, quoted descriptions, links
