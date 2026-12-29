@@ -9,6 +9,9 @@ accounts in a file and notes every argument it's given. They do as macOS's do wh
 - sysadminctl and dscl read a password given as `-`, or not given, from their standard input (no terminal there);
 - sysadminctl's exit status says nothing: it refuses to delete an account (macOS allows that only in the desktop), to
   make one that's there already, and to set the password of a disabled one, each time with words and exit 0.
+
+change(...) has them do something else: sudo_refuses, keeps_passwords (no password is ever set), deletes (accounts can be
+deleted after all), slow (the seconds it takes to make one).
 """
 import json
 import os
@@ -16,7 +19,7 @@ import subprocess
 import sys
 
 STANDIN = r'''#!%s -ISB
-import json, os, sys
+import json, os, sys, time
 bin_ = os.path.dirname(os.path.abspath(sys.argv[0]))
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 state = os.path.join(bin_, "..", "accounts.json")
@@ -73,15 +76,19 @@ elif me == "sysadminctl":
         end(0, "sysadminctl should be run as root")
     if a[0] == "-addUser":
         pw = password("-password")
+        time.sleep(d.get("slow", 0))
         if a[1] in users:
             end(0, "User %%s already exists" %% a[1])
         users[a[1]] = {"password": pw, "admin": "-admin" in a, "shell": value("-shell"), "hidden": False, "auth": []}
         save()
     elif a[0] == "-resetPasswordFor":
         pw = password("-newPassword")
-        if a[1] not in users or disabled(users[a[1]]):
+        if a[1] not in users or disabled(users[a[1]]) or d.get("keeps_passwords"):
             end(0, "### Error:-14167")
         users[a[1]]["password"] = pw
+        save()
+    elif a[0] == "-deleteUser" and d.get("deletes"):
+        del users[a[1]]
         save()
     elif a[0] == "-deleteUser":
         end(0, "### Error:-14120")

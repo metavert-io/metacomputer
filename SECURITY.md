@@ -2630,7 +2630,7 @@ What doesn't hold:
   signed update keeps them.
 - **Root over SSH can't reach everything:** macOS's privacy protections keep other apps' data, and deleting accounts,
   from SSH sessions, so `inspect` and `get` don't see them and the one-time approval account of `--setup-help none` is
-  deleted in the VM's own Users & Groups (disabled when it isn't).
+  deleted in the VM's own Users & Groups (disabled when it isn't, and when `macos approve` is left early).
 - **The live view is the VM's window on this Mac's screen, and its loopback live view:** whoever is at that screen (or
   your remote desktop to it) can type into the VM, as at any window of yours, and so can any program running as you
   with the live-view password (`127.0.0.1:VNC_PORT`, [above](#a-macos-computers-live-view)).

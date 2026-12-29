@@ -533,12 +533,11 @@ def os_record_checks():
 
 
 
-# guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
-# answers as the VM would (SUDO_FAIL: sudo refuses; ID_PRESENT: the account is there; NO_PW: no Keychain item; GUEST: a
-# stand-in guest's programs, tests/macos_accounts.py, which run the call).
+# guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and runs it
+# in the stand-in guest GUEST (tests/macos_accounts.py). NO_SSH: the VM doesn't answer; NO_PW: no Keychain item.
 MACOS_HARNESS = r"""
 set -u
-LOG="$1"; FN="$2"
+LOG="$1"; FN="$2"; GUEST="$3"
 . guests/macos/cli.sh
 mc_gs_load() { :; }
 gs_macos_password() { echo apple-banana-cherry-delta-42; }
@@ -546,31 +545,28 @@ gs_macos_admin_password() { [ "${NO_PW:-0}" = 1 ] && return 1; echo ADMIN-SECRET
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { echo "SAY: $*"; }; ok() { echo "OK: $*"; }; warn() { echo "WARN: $*"; }
 term_safe() { cat; }
-VM_NAME=mctest-x
+VM_NAME=mctest-x; MC_SETTINGS_LABEL=config/vms/mctest-x.env
 gssh() {
   local input; input="$(cat)"
   printf 'ARGV %s\n' "$*" >> "$LOG"
   printf 'STDIN %s\n' "$(printf '%s' "$input" | tr '\n' '|')" >> "$LOG"
-  if [ -n "${GUEST:-}" ]; then shift; printf '%s\n' "$input" | /usr/bin/env PATH="$GUEST" /bin/zsh -f -c "$*"; return; fi
-  case "$*" in
-    *"sudo -S"*) if [ "${SUDO_FAIL:-0}" = 1 ]; then echo "Sorry, try again."; return 1; fi; return 0 ;;
-    "admin id "*) [ "${ID_PRESENT:-1}" = 1 ]; return ;;
-    *checkmember*) return 1 ;;
-    *) return 0 ;;
-  esac
+  [ "${NO_SSH:-0}" = 0 ] || return 255
+  shift; printf '%s\n' "$input" | /usr/bin/env PATH="$GUEST" /bin/zsh -f -c "$*"
 }
 "$FN" < /dev/null
 """
 
 
-def macos_root_run(fn, **env):
+def macos_root_run(guest, fn, **env):
+    """FN of guests/macos/cli.sh about the stand-in GUEST: its result, and what it asked of the guest, [(words, stdin)].
+    (In a session of its own: no terminal to ask anything of whoever runs the tests.)"""
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
-        e = {k: v for k, v in os.environ.items() if k not in ("SUDO_FAIL", "ID_PRESENT", "NO_PW", "GUEST")}
+        e = {k: v for k, v in os.environ.items() if k not in ("NO_SSH", "NO_PW")}
         e.update({k: str(v) for k, v in env.items()})
-        r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn], cwd=LAB, env=e,
-                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn, guest.bin], cwd=LAB, env=e,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
         lines = open(log).read().splitlines()
     calls = [(a[5:], b[6:]) for a, b in zip(lines[0::2], lines[1::2])]
     return r, calls
@@ -580,45 +576,82 @@ def macos_root_checks():
     print("\nmacOS: root after the build goes through the setup admin's sudo, with its password on stdin")
     src = macos_src()
     check("no `sudo -n` left in guests/macos/cli.sh (finalize.sh's narrowed sudo refuses it)", "sudo -n" not in src)
-    r, calls = macos_root_run("gs_macos_approver_make")
-    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
-    check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
-          "first line on stdin and the account's the second",
-          r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c '")
-          and "sysadminctl -addUser mcapprove" in sudo[0][0]
-          and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
-    check("...neither password is ever in a command's words",
-          not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
-    with tempfile.TemporaryDirectory() as td:
-        g = macos_accounts.Guest(td, "ADMIN-SECRET-PW")
-        r, calls = macos_root_run("gs_macos_approver_make", GUEST=g.bin)
-        made, given = g.account(), g.words()
-    check("...in the guest it's a hidden administrator with a login shell and that password", r.returncode == 0 and made
-          and made["on"] and made["hidden"] and made["password"] == "apple-banana-cherry-delta-42", (made, r.stderr[-300:]))
-    check("...and no program there is given either password as an argument, which ps shows to every account",
-          any(w[:2] == ["sysadminctl", "-addUser"] for w in given) and not any(pw in x for w in given for x in w for pw in
-                                                                          ("ADMIN-SECRET-PW", "apple-banana")), given)
-    r, calls = macos_root_run("gs_macos_approver_make", SUDO_FAIL=1)
-    check("...a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
-          r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,
-          (r.returncode, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_make", NO_PW=1)
-    check("...without the Keychain item it stops before any SSH call, saying so",
-          r.returncode == 3 and "isn't in your login Keychain" in r.stderr and not calls, (r.returncode, calls, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1)
-    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
-    check("removing it: the delete, then (macOS refusing it over SSH) the disable, each through `sudo -S -p ''` with the "
-          "admin's password alone on stdin",
-          r.returncode == 0 and len(sudo) == 2 and "sysadminctl -deleteUser mcapprove" in sudo[0][0]
-          and "dseditgroup -o edit -d mcapprove -t user admin" in sudo[1][0] and all(i == "ADMIN-SECRET-PW" for _a, i in sudo)
-          and "is disabled" in r.stdout, (r.returncode, calls, r.stdout[-300:], r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1, SUDO_FAIL=1)
-    check("...and a disable that fails stops before the baseline, saying the VM's words",
-          r.returncode == 3 and "couldn't disable mcapprove" in r.stderr and "Sorry, try again." in r.stderr
-          and "the baseline wasn't taken" in r.stderr, (r.returncode, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=0)
-    check("...and when the delete worked, nothing more is run", r.returncode == 0 and "is gone" in r.stdout
-          and len([c for c in calls if "sudo" in c[0]]) == 1, (r.returncode, calls))
+    td = tempfile.mkdtemp()
+    g = macos_accounts.Guest(os.path.join(td, "guest"), "ADMIN-SECRET-PW")
+    as_root = lambda calls: [c for c in calls if "sudo -S -p ''" in c[0]]  # noqa: E731
+    try:
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        sudo, made, given = as_root(calls), g.account(), g.words()
+        check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
+              "first line on stdin and the account's the second",
+              r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c '")
+              and "sysadminctl -addUser mcapprove" in sudo[0][0]
+              and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
+        check("...neither password is ever in a command's words",
+              not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
+        check("...in the guest it's a hidden administrator with a login shell and that password", made and made["on"]
+              and made["hidden"] and made["password"] == "apple-banana-cherry-delta-42", (made, r.stderr[-300:]))
+        check("...and no program there is given either password as an argument, which ps shows to every account",
+              any(w[:2] == ["sysadminctl", "-addUser"] for w in given) and not any(
+                  pw in x for w in given for x in w for pw in ("ADMIN-SECRET-PW", "apple-banana")), given)
+
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        sudo, left = as_root(calls), g.account()
+        check("removing it: the delete, then (macOS refusing it over SSH) the disable, each through `sudo -S -p ''` with the "
+              "admin's password alone on stdin",
+              r.returncode == 0 and len(sudo) == 2 and "sysadminctl -deleteUser mcapprove" in sudo[0][0]
+              and "dseditgroup -o edit -d mcapprove -t user admin" in sudo[1][0] and all(i == "ADMIN-SECRET-PW" for _a, i in sudo)
+              and not left["admin"] and left["shell"] == "/usr/bin/false" and left["auth"] == [";DisabledUser;"]
+              and "is disabled" in r.stdout, (r.returncode, calls, left, r.stdout[-300:], r.stderr[-300:]))
+
+        n = len(g.words())
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        again, given = g.account(), g.words()[n:]
+        check("one that an earlier approval left disabled is an administrator again, with the new password (set while it's no "
+              "administrator yet, tried, and no argument either)", r.returncode == 0 and again["on"]
+              and again["password"] == "apple-banana-cherry-delta-42" and [w[1] for w in given if w[0] == "sysadminctl"]
+              == ["-resetPasswordFor"] and given[-2][:4] == ["dseditgroup", "-o", "edit", "-a"]
+              and not any("apple-banana" in x for w in given for x in w), (r.returncode, again, given, r.stderr[-300:]))
+        g.change(users={"mcapprove": {"password": "an-old-one", "admin": False, "shell": "/usr/bin/false", "hidden": True,
+                                      "auth": [";DisabledUser;"]}}, keeps_passwords=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        left = g.account()
+        check("...and when macOS doesn't take the new password (sysadminctl says so with exit 0): no administrator, and it says "
+              "how to go on", r.returncode == 3 and not left["admin"] and "a new password: ### Error" in r.stderr
+              and "Set MACOS_SETUP_HELP=type in config/vms/mctest-x.env" in r.stderr, (r.returncode, left, r.stderr[-500:]))
+
+        g.reset()
+        g.change(sudo_refuses=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        check("a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
+              r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,
+              (r.returncode, r.stderr[-300:]))
+        r, calls = macos_root_run(g, "gs_macos_approver_make", NO_PW=1)
+        check("...without the Keychain item it stops before any SSH call, saying so",
+              r.returncode == 3 and "isn't in your login Keychain" in r.stderr and not calls, (r.returncode, calls, r.stderr[-300:]))
+        r, calls = macos_root_run(g, "gs_macos_approver_make", NO_SSH=1)
+        r2, calls2 = macos_root_run(g, "gs_macos_approver_remove", NO_SSH=1)
+        check("a VM that doesn't say whether the account is there: nothing is made, and no baseline follows",
+              r.returncode == 3 and "didn't say whether" in r.stderr and not as_root(calls) and r2.returncode == 3
+              and "didn't say whether" in r2.stderr and "the baseline wasn't taken" in r2.stderr and "gone" not in r2.stdout,
+              (r.returncode, calls, r.stderr[-300:], r2.returncode, r2.stdout, r2.stderr[-300:]))
+
+        g.reset()
+        macos_root_run(g, "gs_macos_approver_make")
+        g.change(sudo_refuses=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("a disable that fails stops before the baseline, saying the VM's words",
+              r.returncode == 3 and "couldn't disable mcapprove" in r.stderr and "Sorry, try again." in r.stderr
+              and "the baseline wasn't taken" in r.stderr, (r.returncode, r.stderr[-300:]))
+        g.change(sudo_refuses=False, deletes=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("...and when the delete worked, nothing more is run", r.returncode == 0 and "is gone" in r.stdout
+              and g.account() is None and len(as_root(calls)) == 1, (r.returncode, calls))
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("...nor anything at all, or a word, when there's no such account", r.returncode == 0 and not r.stdout
+              and not as_root(calls), (r.returncode, calls, r.stdout))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 # `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting

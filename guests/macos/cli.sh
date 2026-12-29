@@ -24,7 +24,8 @@
 #    reach, and it ends with the setup run.
 #  - "paste": the setup run shares the clipboard (SHARE_CLIPBOARD for that run only), so the person can paste.
 #  - "none": neither; a one-time approval account (an admin with a short password shown only at this terminal)
-#    stands in for the setup admin, and is deleted before the baseline (in Users & Groups: macOS refuses it over SSH).
+#    stands in for the setup admin, and is deleted before the baseline (in Users & Groups: macOS refuses it over SSH);
+#    an approval left early switches it off.
 # After the setup, the defaults every computer has come back (no clipboard), unless MACOS_AFTER_SETUP=keep.
 
 GS_MACOS_KC_SERVICE=metacomputer-macos-admin
@@ -200,12 +201,16 @@ gs_macos_cli_approve() {
     echo "  First, in the VM's window: Setup Assistant asks macOS's Safety Settings once. Answer it (no Apple Account"
     echo "  is needed: skip any sign-in) until it closes; it doesn't come back."
   fi
-  if ! gs_macos_help_has type && ! gs_macos_help_has paste; then
-    gs_macos_approver_make; did_none=1; gs_macos_approver_show
-  fi
+  if ! gs_macos_help_has type && ! gs_macos_help_has paste; then did_none=1; fi
+  # A one-time account that an approval cut short left switched on is this one's to switch off.
+  ! gs_macos_approver_there || GS_MACOS_APPROVER_ON=1
   while :; do
     read -r a r s c <<<"$(gs_macos_consents_now) x"
     now="$a$r$s"
+    # The first two switches ask for an administrator; the third consent, and the baseline, don't.
+    if [ "$did_none" = 1 ] && [ "$a$r" != yesyes ] && [ -z "$GS_MACOS_APPROVER_PW" ]; then
+      gs_macos_approver_make; gs_macos_approver_show
+    fi
     if [ "$now" != "$said" ]; then
       said="$now"
       printf '  %s Accessibility   %s Screen & System Audio Recording   %s direct screen capture\n' \
@@ -250,7 +255,7 @@ gs_macos_cli_approve() {
   line=""
   gs_macos_tty_read "" || line=q        # (Ctrl-D, or a terminal that's gone: nobody pressed Return)
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos approve takes it (the approvals stay on)" ;; esac
-  [ "$did_none" = 0 ] || gs_macos_approver_remove
+  gs_macos_approver_remove      # (one that a killed approval left too, whatever this one's setup help)
   gs_macos_after_setup
 }
 # A VM on a Mac host you control (the header): the approvals from this Mac, through its relayed live view in Screen
@@ -345,7 +350,7 @@ gs_macos_say_switch_hosted() { # PANE
 # as the approval's own baseline does (gs_macos_after_setup); from anywhere else (an agent; a host's agent for its
 # controller) it stops while the user or another session has the computer. Either way before anything is changed.
 gs_macos_cli_baseline() {
-  local a r s c over=0
+  local a r s c over=0 there=0
   if user_tty; then over=1; handoff_hold_unless_user; else handoff_hold; owners_check; fi
   if [ "${PROVIDER:-}" = mac-host ]; then
     "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" || return $?
@@ -358,9 +363,10 @@ gs_macos_cli_baseline() {
   # The one-time approval account (--setup-help none, its password shown on the screen) never goes into a baseline,
   # which every copy and reset would carry: removed first, at the user's own terminal (macOS may need them to delete it
   # in the VM's window); from anywhere else, refused.
-  if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
-    [ "$over" = 1 ] || die "the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
-    gs_macos_approver_remove
+  gs_macos_approver_there || there=$?
+  if [ "$there" != 1 ]; then
+    [ "$there" != 0 ] || [ "$over" = 1 ] || die "the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
+    gs_macos_approver_remove      # (a VM that doesn't say whether it's there stops it)
   fi
   rm -f "$(gs_macos_approved_marker "$RUN_DIR")"
   say "taking $VM_NAME's baseline, with its approvals (a reset or a copy of it doesn't ask again)"
@@ -409,6 +415,7 @@ gs_macos_tty_read() { # SECONDS|""
 # ended), the record holds the computer for as long as that run lasts.
 GS_MACOS_SITTING=""; GS_MACOS_OPENING=""; GS_MACOS_SIGNAL=""      # never from the environment
 GS_MACOS_SELF_START=""; GS_MACOS_RUN_PID=""; GS_MACOS_RUN_START=""
+GS_MACOS_APPROVER_PW=""; GS_MACOS_APPROVER_ON=""                   # the one-time approval account (below), while it's in use
 gs_macos_started_at() { "$PY" -I -B "$LAB_ROOT/lib/procinfo.py" start "$1" 2>/dev/null; }    # PID
 gs_macos_sitting_begin() {
   local p
@@ -455,12 +462,14 @@ gs_macos_setup_open() {
   [ -n "$GS_MACOS_RUN_PID" ] || return 1
   [ "$("$PY" -I -B "$LAB_ROOT/lib/procinfo.py" whether "$GS_MACOS_RUN_PID" "$GS_MACOS_RUN_START" 2>/dev/null)" != gone ]
 }
-# Leaving before the approval's end: the setup run is closed, its typing channel and the clipboard shared for it with
-# it, and only then is the computer let go. One that can't be closed stays held.
+# Leaving before the approval's end: the one-time approval account is switched off, the setup run closed, its typing
+# channel and the clipboard shared for it with it, and only then is the computer let go. A run that can't be closed
+# stays held.
 gs_macos_sitting_leave() {
   [ "$GS_MACOS_SITTING" = 1 ] || return 0         # over already, or being left
   GS_MACOS_SITTING=leaving
   trap ':' HUP INT TERM                           # (a second Ctrl-C doesn't cut this short; its children aren't told to ignore any)
+  gs_macos_approver_leave
   if gs_macos_setup_open; then
     say "closing $VM_NAME's setup run first (its typing channel, the clipboard shared for it): the computer shuts down"
     vm_stop "$VM_NAME"
@@ -530,42 +539,89 @@ gs_macos_sudo_ready() {
 # --setup-help none: a one-time administrator for the prompts (a real login shell: macOS's prompt refuses an account
 # without one), with a short typeable password shown only here. Made as root through the setup admin's sudo (above): its
 # own password is the line after the admin's, which sysadminctl reads for `-password -` (given as an argument, any
-# program in the VM could read it while the account is made: ps shows every account's).
+# program in the VM could read it while the account is made: ps shows every account's). One that an earlier approval
+# left is used again with a new password, since macOS keeps SSH from deleting it and nobody has the old one: switched on,
+# then its password set (a disabled account's can't be) and tried, and only then an administrator.
 gs_macos_approver_make() {
-  local pw out; mc_gs_load; pw="$(gs_macos_password)"
+  local pw out there=0 u="/Users/$GS_MACOS_APPROVER"; mc_gs_load; pw="$(gs_macos_password)"
   gs_macos_sudo_ready "the one-time approval account can't be made"
-  out="$(gs_macos_sudo_input "$pw" | gssh admin "sudo -S -p '' /bin/sh -c 'sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password - && dscl . -create /Users/$GS_MACOS_APPROVER IsHidden 1'" 2>&1)" \
-    || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | term_safe)"
-  gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1 \
-    || die "couldn't make the one-time approval account in $VM_NAME: it isn't there after sysadminctl"
+  gs_macos_approver_there || there=$?
+  [ "$there" -le 1 ] || die "$VM_NAME didn't say whether it has the one-time approval account $GS_MACOS_APPROVER already: nothing was made"
+  GS_MACOS_APPROVER_ON=1                 # from here on every way out switches it off (gs_macos_sitting_leave)
+  if [ "$there" = 0 ]; then
+    { out="$(gs_macos_approver_root "$pw" "dscl . -delete $u AuthenticationAuthority \";DisabledUser;\"; dscl . -create $u UserShell /bin/zsh && sysadminctl -resetPasswordFor $GS_MACOS_APPROVER -newPassword -")" \
+        && printf '%s\n' "$pw" | gssh admin "dscl . -authonly $GS_MACOS_APPROVER" >/dev/null 2>&1 \
+        && out="$(gs_macos_approver_root "" "dseditgroup -o edit -a $GS_MACOS_APPROVER -t user admin; dseditgroup -o checkmember -m $GS_MACOS_APPROVER admin")"; } \
+      || die "couldn't give $GS_MACOS_APPROVER, the one-time approval account that an earlier approval left in $VM_NAME, a new password: $(printf '%s' "$out" | tail -n 3 | term_safe). Set MACOS_SETUP_HELP=type in $MC_SETTINGS_LABEL (metacomputer then types the setup admin's password for you), and run this again"
+  else
+    out="$(gs_macos_approver_root "$pw" "sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password - && dscl . -create $u IsHidden 1")" \
+      || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+    gs_macos_approver_there || die "couldn't make the one-time approval account in $VM_NAME: it isn't there after sysadminctl"
+  fi
   GS_MACOS_APPROVER_PW="$pw"
 }
+# COMMANDS as root in the VM, with LINE for them on standard input; the VM's words are the output. A Ctrl-C or a closed
+# terminal waits until they're done: cut off, they could go on in the VM after the account was looked at.
+gs_macos_approver_root() ( # LINE|"" COMMANDS
+  trap '' HUP INT TERM
+  gs_macos_sudo_input ${1:+"$1"} | gssh admin "sudo -S -p '' /bin/sh -c '$2'" 2>&1
+)
+# Whether the one-time account is in the VM: 0 yes, 1 no; anything else, the VM didn't say.
+gs_macos_approver_there() { gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; }
 gs_macos_approver_show() {
   printf '%s\n' "  The one-time approval account (gone once you're done; it's shown only here):" \
     "    name:     $GS_MACOS_APPROVER" "    password: $GS_MACOS_APPROVER_PW"
 }
+# Switched off: no administrator, no shell, disabled, so it can't sign in or approve anything (macOS keeps SSH from
+# deleting it). 0 only when the VM says it's no administrator any more; else its words are the output.
+gs_macos_approver_off() (
+  u="/Users/$GS_MACOS_APPROVER"
+  trap '' HUP INT TERM
+  gs_macos_approver_root "" "dseditgroup -o edit -d $GS_MACOS_APPROVER -t user admin; dscl . -create $u UserShell /usr/bin/false && dscl . -merge $u AuthenticationAuthority \";DisabledUser;\"" || exit 1
+  is="$(gssh admin "if dseditgroup -o checkmember -m $GS_MACOS_APPROVER admin >/dev/null 2>&1; then echo yes; else echo no; fi" </dev/null 2>/dev/null)" || is=""
+  [ "$is" = no ] || { echo "it's still an administrator, or the VM didn't say"; exit 1; }
+)
+# On a way out before the end (gs_macos_sitting_leave): nobody approves with it until macos approve runs again.
+gs_macos_approver_leave() {
+  local there=0
+  [ -n "$GS_MACOS_APPROVER_ON" ] || return 0
+  GS_MACOS_APPROVER_ON=""; GS_MACOS_APPROVER_PW=""
+  gs_macos_approver_there || there=$?
+  [ "$there" != 1 ] || return 0
+  # (A message that can't be written, to a terminal that's gone, doesn't stop what comes after this.)
+  if gs_macos_approver_off >/dev/null; then
+    ok "the one-time approval account $GS_MACOS_APPROVER is switched off (no administrator, no shell, disabled)" || true
+  else
+    warn "couldn't switch off the one-time approval account $GS_MACOS_APPROVER: it may still be an administrator in $VM_NAME. metacomputer --vm $VM_NAME macos approve tries again when it ends" || true
+  fi
+}
 gs_macos_approver_remove() {
-  local out=""
-  unset GS_MACOS_APPROVER_PW
+  local out="" there=0
+  gs_macos_approver_there || there=$?
+  case "$there" in
+    0) ;;
+    1) GS_MACOS_APPROVER_ON=""; GS_MACOS_APPROVER_PW=""; return 0 ;;
+    *) die "$VM_NAME didn't say whether the one-time approval account $GS_MACOS_APPROVER is still in it; the baseline wasn't taken" ;;
+  esac
   gs_macos_sudo_ready "the one-time approval account $GS_MACOS_APPROVER can't be removed; the baseline wasn't taken"
   out="$(gs_macos_sudo_input | gssh admin "sudo -S -p '' sysadminctl -deleteUser $GS_MACOS_APPROVER" 2>&1)" || true
-  if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
+  there=0; gs_macos_approver_there || there=$?
+  if [ "$there" != 1 ]; then
     # (sysadminctl's own words, when it refused: macOS keeps SSH from deleting accounts)
     [ -z "$out" ] || say "sysadminctl over SSH: $(printf '%s' "$out" | tail -n 1 | term_safe)"
     say "macOS keeps SSH from deleting accounts: delete $GS_MACOS_APPROVER in the VM's window (System Settings > Users & Groups > $GS_MACOS_APPROVER > Delete User), then press Return here"
     gssh ops "open 'x-apple.systempreferences:com.apple.Users-Groups-Settings.extension'" </dev/null >/dev/null 2>&1 || true
     read -r _ </dev/tty || true
+    there=0; gs_macos_approver_there || there=$?
   fi
-  if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
-    # Not deleted: it can't sign in or approve anything from now on (no admin, no shell, disabled).
-    out="$(gs_macos_sudo_input | gssh admin "sudo -S -p '' /bin/sh -c 'dseditgroup -o edit -d $GS_MACOS_APPROVER -t user admin; dscl . -create /Users/$GS_MACOS_APPROVER UserShell /usr/bin/false && dscl . -append /Users/$GS_MACOS_APPROVER AuthenticationAuthority \";DisabledUser;\"'" 2>&1)" \
+  if [ "$there" != 1 ]; then
+    out="$(gs_macos_approver_off)" \
       || die "couldn't disable $GS_MACOS_APPROVER: $(printf '%s' "$out" | tail -n 3 | term_safe); the baseline wasn't taken"
-    ! gssh admin "dseditgroup -o checkmember -m $GS_MACOS_APPROVER admin" </dev/null >/dev/null 2>&1 \
-      || die "$GS_MACOS_APPROVER is still an administrator in $VM_NAME; the baseline wasn't taken"
     warn "$GS_MACOS_APPROVER is disabled (no admin, no shell) but still listed; delete it in Users & Groups when you like"
   else
     ok "the one-time approval account is gone"
   fi
+  GS_MACOS_APPROVER_ON=""; GS_MACOS_APPROVER_PW=""
 }
 # After the approvals: the setup help ends (headless, no clipboard unless MACOS_AFTER_SETUP=keep), and the baseline
 # keeps the approved state, so a reset never asks again.

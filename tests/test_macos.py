@@ -10,6 +10,8 @@
 - `macos approve` left early, at a real terminal (q, Ctrl-C, the terminal closed, a kill): the setup run it opened, with
   its typing channel and the clipboard shared for it, ends before the computer is let go; one that can't be ended, or
   whose command was killed outright, keeps it held.
+- ...and the one-time administrator of `--setup-help none`, its commands run in a stand-in guest (tests/macos_accounts.py):
+  switched off however the approval ends, given a new password by the next one, never in a baseline.
 - `vm create --os macos --from`: an unapproved source, one whose baseline runs or is missing, and a non-macOS source
   are refused before anything is copied; a running source is not (its baseline is what's copied).
 - What else a macOS computer refuses or says without a VM: `view --open` from an agent, `vm create --os macos`'s options
@@ -44,6 +46,7 @@ import time
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import macos_accounts  # noqa: E402
 import runports  # noqa: E402
 import userterm  # noqa: E402
 import test_multi_vm as tmv  # noqa: E402
@@ -495,6 +498,8 @@ SETUP_RUN = r"""elif a[:1] == ["run"] and a[1:2] != ["--help"]:
         time.sleep(float(os.environ.get("FAKE_OFF_S") or 0))
         with open(log, "a") as f:
             f.write("run-ended " + ("held" if os.path.exists(os.environ["FAKE_SITTING"]) else "free") + "\n")
+        if "--setup-typing-socket" in a:
+            os.unlink(a[a.index("--setup-typing-socket") + 1])
         state_is("stopped")
         os._exit(0)
     signal.signal(signal.SIGTERM, end)
@@ -534,6 +539,18 @@ GUEST_OFF = r"""if "metacomputer-admin poweroff" in cmd:
     except (OSError, ValueError):
         pass
     sys.exit(0)
+"""
+# The guest's accounts as they are when the VM is copied to its baseline.
+AT_COPY = """if a[:1] == ["clone"] and a[2:3] == ["mac1-baseline"]:
+    shutil.copy(os.environ["FAKE_ACCOUNTS"], os.environ["FAKE_ACCOUNTS"] + ".copied")
+"""
+# The setup admin's commands about the one-time account run in the stand-in guest (its programs only). A signal at the
+# terminal ends ssh and not what it runs there, as with a VM.
+GUEST_ADMIN = r"""if user != "cua" and "mcapprove" in cmd:
+    import signal, subprocess
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+    sys.exit(subprocess.Popen(json.loads(os.environ["FAKE_GUEST"]) + [cmd], start_new_session=True).wait())
 """
 # (The signals are a terminal's own again: a test started in the background, with &, ignores Ctrl-C, and what it starts
 # would too, for good: bash can't trap a signal that was ignored when it started.)
@@ -596,11 +613,13 @@ class SetupBox(MacBox):
         plain = 'elif a[:1] == ["stop"]:\n'
         check(f"({tag}: the stand-in runner, guest and power-off took this suite's additions)", RUNNER.count(plain) == 1
               and FAKE_SSH.count("ALL = 1") == 0 and FAKE_SSH.count('if "/opt/metacomputer/bin/input-reset" in cmd:') == 1)
-        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"),
-              RUNNER.replace(plain, SETUP_RUN + plain, 1).replace("/usr/bin/env python3", PY), 0o755)
-        write(os.path.join(self.fakebin, "ssh"), FAKE_SSH.replace(
-            'if "/opt/metacomputer/bin/input-reset" in cmd:', GUEST_OFF + 'if "/opt/metacomputer/bin/input-reset" in cmd:',
-            1).replace("/usr/bin/env python3", PY), 0o755)
+        first = 'if os.environ.get("FAKE_LS_FAIL") and a[:1] == ["ls"]:\n'
+        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER.replace(plain, SETUP_RUN + plain, 1)
+              .replace(first, AT_COPY + first, 1).replace("/usr/bin/env python3", PY), 0o755)
+        write(os.path.join(self.fakebin, "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY).replace(
+            'if "/opt/metacomputer/bin/input-reset" in cmd:',
+            GUEST_OFF + GUEST_ADMIN + 'if "/opt/metacomputer/bin/input-reset" in cmd:', 1), 0o755)
+        self.guest = macos_accounts.Guest(os.path.join(self.root, "guest"), "acorn-amber-anchor-arch-07")
         write(os.path.join(self.fakebin, "security"), "#!/bin/sh\nexit 44\n", 0o755)       # never this Mac's Keychain
         write(os.path.join(self.fakebin, "sleep"), '#!/bin/sh\n[ ! -e "$FAKE_STUCK" ] || exec /bin/sleep 0.02\n'
               'exec /bin/sleep "$@"\n', 0o755)                    # (waiting for a run that won't end, without the wait)
@@ -641,6 +660,8 @@ class SetupBox(MacBox):
             e.pop(k, None)
         e.update(FAKE_RUN_PID=getattr(self, "run_pid", ""), FAKE_STUCK=getattr(self, "stuck", ""),
                  FAKE_SITTING=getattr(self, "sitting", ""))
+        if getattr(self, "guest", None):
+            e.update(FAKE_GUEST=json.dumps(self.guest.argv("")[:-1]), FAKE_ACCOUNTS=self.guest.state)
         return e
 
     def runs(self):
@@ -760,6 +781,124 @@ def leaving_checks():
         b.off()
         left = subprocess.run(["/usr/bin/pgrep", "-f", os.path.realpath(b.root)], capture_output=True, text=True).stdout
         check("(and none of the stand-ins is left running)", not left.split(), left)
+        b.close()
+
+
+def approver_checks():
+    print("\nmacos approve, --setup-help none: the one-time administrator can't be used once the command has ended")
+    b, t = SetupBox(TD, "approver"), None
+    said = lambda: (re.findall(r"password: (\S+)", t.text) or [None])[-1]  # noqa: E731
+    try:
+        env = os.path.join(b.co, "config", "vms", "mac1.env")
+        write(env, open(env).read() + "MACOS_SETUP_HELP=none\n")
+        b.set_consents(NONE_ON)
+        for n, (what, leave, rc) in enumerate((("q", lambda t: t.type("q\n"), 1), ("Ctrl-C", lambda t: t.type("\x03"), 130),
+                                               ("its terminal closed", lambda t: t.close(), 129))):
+            b.off()
+            t = b.approve()
+            made = b.guest.account()
+            check(f"({what}: " + ("the account that an earlier approval left is an administrator again, with a new password"
+                                  if n else "it's made, with the password that's shown") + ", for the first switch)",
+                  made and made["on"] and made["password"] == said(), (made, t.text[-500:]))
+            leave(t)
+            got, left = t.finish(), b.guest.account()
+            check(f"left early by {what}: the one-time account is no administrator any more, has no shell and is disabled, "
+                  "then the computer is let go", got == rc and left and not left["admin"]
+                  and left["shell"] == "/usr/bin/false" and left["auth"] == [";DisabledUser;"]
+                  and not os.path.exists(b.sitting), (got, left, os.path.exists(b.sitting), t.text[-500:]))
+            if what == "q":
+                check("...and it says so", "mcapprove is switched off" in t.text, t.text[-500:])
+
+        b.off()
+        t = b.approve()
+        shown = said()
+        t.type("\x03\x03")
+        got, left = t.finish(), b.guest.account()
+        check("...and a second Ctrl-C right after the first doesn't stop that", got == 130 and shown and left
+              and not left["on"] and not left["admin"], (got, left, t.text[-500:]))
+
+        b.off()
+        b.guest.reset()
+        b.guest.change(slow=3)
+        t = Terminal(b, "--vm", "mac1", "macos", "approve")
+        end = time.time() + 60
+        while time.time() < end and not any(w[:2] == ["sysadminctl", "-addUser"] for w in b.guest.words()):
+            t.read(0.1)
+        t.type("\x03")
+        got = t.finish()
+        end = time.time() + 6                   # (longer than the VM still needs to make it)
+        while time.time() < end and not b.guest.account():
+            time.sleep(0.1)
+        left = b.guest.account()
+        check("Ctrl-C while the VM is still making the account: it's switched off once it's there", got == 130 and left
+              and not left["on"] and not left["admin"], (got, left, t.text[-500:]))
+        b.guest.change(slow=0)
+
+        b.off()
+        t = b.approve()
+        b.guest.change(sudo_refuses=True)
+        t.type("q\n")
+        got, left = t.finish(), b.guest.account()
+        check("an account that couldn't be switched off: it says that it may still be an administrator, and what to do",
+              got == 1 and left["on"] and "it may still be an administrator in mac1" in t.text
+              and "metacomputer --vm mac1 macos approve" in t.text.split("may still be an")[-1], (got, left, t.text[-700:]))
+        b.guest.change(sudo_refuses=False)
+
+        b.off()
+        t = b.approve()
+        old = said()
+        os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
+        t.finish()
+        left = b.guest.account()
+        t = b.approve()
+        now = b.guest.account()
+        check("a command killed outright leaves it an administrator, and the next approval changes its password", left["on"]
+              and left["password"] == old and now["on"] and now["password"] == said() != old, (left, now, t.text[-500:]))
+
+        # The switches are on by now, and only the baseline is missing: that needs no administrator.
+        b.set_consents(ALL_ON)
+        t.read(60, "Press Return here to close")
+        t.type("q\n")
+        got, left = t.finish(), b.guest.account()
+        b.off()
+        b.guest.reset()
+        t = Terminal(b, "--vm", "mac1", "macos", "approve")
+        asked = t.read(90, "Press Return here to close")
+        check("stopped before the baseline (q): switched off too; run again with the three on, no account is made at all",
+              got == 1 and not left["on"] and asked and b.guest.account() is None and "one-time" not in t.text,
+              (got, left, asked, b.guest.words(), t.text[-500:]))
+        t.type("q\n")
+        t.finish()
+
+        # Into the baseline goes no account that can be used, whichever approval left it.
+        for help_, note in (("none", "its own"), ("type", "one that a killed approval left, with another setup help")):
+            b.off()
+            b.set_consents(NONE_ON)
+            b.guest.reset()
+            t = b.approve()
+            if help_ != "none":
+                os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
+                t.finish()
+                write(env, open(env).read().replace("MACOS_SETUP_HELP=none", "MACOS_SETUP_HELP=" + help_))
+                b.off()
+                t = b.approve()
+            on = b.guest.account()
+            b.set_consents(ALL_ON)
+            t.read(60, "Press Return here to close")
+            t.type("\n")
+            asked = t.read(60, "then press Return here")
+            t.type("\n")
+            got = t.finish()
+            copy = json.load(open(b.guest.state + ".copied"))["users"].get("mcapprove")
+            os.unlink(b.guest.state + ".copied")
+            check(f"the baseline ({note}): the person is asked to delete the account in the VM's window, and it's switched off "
+                  "when they don't, before the VM is copied", on and on["on"] and asked and got == 0 and copy
+                  and not copy["admin"] and copy["shell"] == "/usr/bin/false" and copy["auth"] == [";DisabledUser;"],
+                  (on, asked, got, copy, t.text[-900:]))
+    finally:
+        if t:
+            t.close()
+        b.off()
         b.close()
 
 
@@ -1320,6 +1459,7 @@ def main():
         live_view_checks()
         approve_checks()
         leaving_checks()
+        approver_checks()
         consents_checks()
         from_checks()
         clone_flow_checks()

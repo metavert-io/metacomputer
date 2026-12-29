@@ -123,7 +123,9 @@ the approvals, and end with them:
 - **none** (`--setup-help none`): neither. A one-time approval account (an administrator with a real login shell and a
   short password shown only at your terminal) stands in for the setup admin, and is removed before the baseline: macOS
   refuses to delete accounts over SSH, so `macos approve` takes you to Users & Groups to delete it (if you don't, it's
-  disabled, out of the admin group and without a shell).
+  disabled, out of the admin group and without a shell). Leaving `macos approve` early disables it right away; the next
+  one uses it again, with a new password, if a switch still needs an administrator. A `macos approve` that was killed
+  outright leaves it on until the next one ends, or `macos baseline`.
 
 At a terminal `vm create --os macos` asks once; agents and scripts pass `--setup-help type,paste|type|paste|none` and
 `--after-setup off|keep` (the defaults: `type,paste` and `off`), and are never asked.

@@ -832,7 +832,11 @@ or Keychain is read or touched.
   first, with the computer still held for an agent, then it's let go, and the command says that it's off and how to go
   on or start it. A setup run that can't be ended keeps it held, the command saying what to do (`stop --force` there
   ends both). So does one left open by a command killed outright: the next `macos approve` goes on in it, and closes it
-  when it's left early too. With no setup help there's nothing to close, and the computer goes on running.
+  when it's left early too. With no setup help there's nothing to close, and the computer goes on running; the one-time
+  approval account that stood in for the help is no administrator any more, disabled and without a shell however the
+  approval was left (one killed outright: when the next one ends), works again with a new password in the next, isn't
+  made when no switch needs an administrator, and is never in a baseline (`tests/macos_accounts.py` stands in for the
+  VM's accounts, answering as macOS does over SSH; what macOS itself accepts at its prompt stays a check by hand).
   (test_guests.py: a signal right as the setup run is started ends that run too.)
 - `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
   `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
