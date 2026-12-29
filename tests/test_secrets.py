@@ -295,9 +295,13 @@ elif rec["user"] == "mcproxy":
     import time
     while True:
         time.sleep(60)
+elif flag("in-use-next"):
+    # A step of a session that finds a Chrome on the profile.
+    rec["kind"] = "session:in-use"
+    log()
+    sys.exit(4)
 elif flag("held-open-next"):
-    # A step of a session whose ssh has ended ("Chrome is using the profile"), while a program it started still holds its stderr (a
-    # tunnel's, say, that takes its time to go).
+    # The same, while a program that ssh started still holds its stderr (a tunnel's, say, that takes its time to go).
     import subprocess
     rec["kind"], rec["pid"] = "session:held", os.getpid()
     subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)

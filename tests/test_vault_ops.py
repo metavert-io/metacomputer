@@ -437,14 +437,18 @@ def cut_short(td):
             f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
         v.unlock()
         saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
-        got = []
+        got, used = [], []
         for argv, asks, op in ((["save", "new", "--profile", "prof1"], "new", "session_save"), (["load", "work"], "work", "session_load")):
             if not v.unlocked:
                 v.unlock()
+            open(os.path.join(v.stubdir, "in-use-next"), "w").close()
+            r = v.run("session", *argv, "--vm", "vm", says=(f"Type {asks} to allow", asks))
+            used.append((r.returncode, "Chrome is using profile prof1" in r.stdout, [x["result"] for x in v.audit() if x["op"] == op][-1]))
             c = held(v, *argv, asks=asks)
             v.unlocked.send("\x03")
             got.append(ended(v, c, op))
             v.lock()
+        check("a session's save and its load while a Chrome is using the profile: refused (exit 2)", used == [(2, True, "denied")] * 2, used)
         check("a session's save and its load, stopped at the unlock terminal after ssh had ended: an error (exit 4), not a refusal",
               saved.returncode == 0 and got == [(4, "interrupted", "error", "interrupted")] * 2, (saved.stderr, got))
         got = ended(late, look, "session_load")
