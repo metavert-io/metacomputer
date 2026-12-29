@@ -57,7 +57,7 @@ import os
 import re
 import uuid
 
-from cloud.adapter import AdapterError, NotSupported, check_name
+from cloud.adapter import AdapterError, LeftAlone, NotSupported, check_name
 from cloud.ubuntu_vm import PRIVATE_V4, check_egress
 from cloud.vps import API, CONTROL, OP, OP_TAG, TAG, TOKEN_SHAPED, UUID, Capacity, LaunchUnknown, ProviderError, VPS
 
@@ -437,7 +437,7 @@ class AWSAPI(API):
         if i["state"] == "TERMINATED":
             return None
         if not i["name"]:
-            raise AdapterError("that instance has no metacomputer tag at Amazon EC2; metacomputer leaves it alone")
+            raise LeftAlone("that instance has no metacomputer tag at Amazon EC2; metacomputer leaves it alone")
         return i
 
     def _shown(self, iid):

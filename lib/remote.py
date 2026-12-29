@@ -78,7 +78,7 @@ import cloud  # noqa: E402
 from cloud import guest as cloud_guest  # noqa: E402
 from cloud import manifests  # noqa: E402
 from cloud import transport  # noqa: E402
-from cloud.adapter import AdapterError  # noqa: E402
+from cloud.adapter import AdapterError, LeftAlone  # noqa: E402
 from guestkit import manifests as guest_manifests, registry as guests  # noqa: E402
 from termsafe import escape_for_terminal  # noqa: E402
 
@@ -886,8 +886,8 @@ def parts_show(a, e):
 def by_its_id(a, e):
     """The id of the server that unresolved launch `e` was answered with, in a list, while that server is there and carries
     the launch's marks: it can be in no listing yet. One marked for something else since isn't this launch's to delete,
-    nor one that the provider's adapter leaves alone: the launch stays listed."""
-    with contextlib.suppress(AdapterError):
+    nor one that the provider's adapter leaves alone: the launch stays listed. A look that fails raises: it says nothing."""
+    with contextlib.suppress(LeftAlone):
         cur = a.api.instance(e["instance"]) if e.get("instance") else None
         if cur is not None and (cur.get("name"), cur.get("op")) == (e["computer"], e["op"]):
             return [e["instance"]]

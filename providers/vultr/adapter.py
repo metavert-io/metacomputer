@@ -26,7 +26,7 @@ Billed by the hour up to the monthly price; a stopped instance is billed in full
 charges."""
 import re
 
-from cloud.adapter import AdapterError, NotSupported
+from cloud.adapter import AdapterError, LeftAlone, NotSupported
 from cloud.vps import API, OP, Capacity, ProviderError, VPS, fw_name, fw_owner
 
 from .manifest import ENV_KEY, MANIFEST, REGIONS, SIZES  # noqa: F401  (its manifest: providers/vultr/manifest.py)
@@ -112,7 +112,7 @@ class VultrAPI(API):
         if d is None:
             return None
         if not INSTANCE.fullmatch(d["instance"].get("label") or ""):
-            raise AdapterError("that instance isn't labelled as metacomputer labels its own; metacomputer leaves it alone")
+            raise LeftAlone("that instance isn't labelled as metacomputer labels its own; metacomputer leaves it alone")
         return d["instance"]
 
     def instance(self, iid):

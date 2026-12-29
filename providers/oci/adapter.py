@@ -36,7 +36,7 @@ import re
 import time
 import uuid
 
-from cloud.adapter import AdapterError, NotSupported, check_name
+from cloud.adapter import AdapterError, LeftAlone, NotSupported, check_name
 from cloud.ubuntu_vm import RemoteVM, check_egress, public_v4
 from cloud.vps import scrub_errors, static_scrub
 
@@ -267,7 +267,7 @@ class SDK:
                 return None
             raise
         if i.compartment_id != self.compartment:
-            raise AdapterError("that instance isn't in the configured compartment; metacomputer leaves it alone")
+            raise LeftAlone("that instance isn't in the configured compartment; metacomputer leaves it alone")
         return {"id": i.id, "state": i.lifecycle_state, "shape": i.shape, "name": (i.freeform_tags or {}).get(TAG),
                 "ad": i.availability_domain, "op": (i.freeform_tags or {}).get(OP_TAG)}
 

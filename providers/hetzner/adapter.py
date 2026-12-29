@@ -19,7 +19,7 @@ primary IPv4 address is deleted with them. Sizes: Arm (CAX, Ampere) cax11 (the d
 cax31; x86 cx23 and cx33. These are in Hetzner's EU locations (fsn1, nbg1, hel1). Billed by the hour, up to the
 size's monthly price; a stopped server is billed in full, and its IPv4 address too: only deleting it stops the
 charges."""
-from cloud.adapter import AdapterError
+from cloud.adapter import AdapterError, LeftAlone
 from cloud.ubuntu_vm import public_v4
 from cloud.vps import API, OP_TAG, TAG, Capacity, ProviderError, VPS, egress_from, fw_name, same_key
 
@@ -121,7 +121,7 @@ class HetznerAPI(API):
             return None
         s = d["server"]
         if not (s.get("labels") or {}).get(TAG):
-            raise AdapterError("that server has no metacomputer label at Hetzner Cloud; metacomputer leaves it alone")
+            raise LeftAlone("that server has no metacomputer label at Hetzner Cloud; metacomputer leaves it alone")
         return s
 
     def instance(self, iid):

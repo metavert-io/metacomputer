@@ -28,7 +28,7 @@ only deleting it stops the charges."""
 import ipaddress
 import re
 
-from cloud.adapter import AdapterError
+from cloud.adapter import AdapterError, LeftAlone
 from cloud.ubuntu_vm import public_v4
 from cloud.ubuntu_vm import check_egress
 from cloud.vps import API, OP, Capacity, ProviderError, VPS, egress_from, fw_name, fw_owner, same_key
@@ -142,7 +142,7 @@ class DigitalOceanAPI(API):
         if d is None:
             return None
         if not DROPLET.fullmatch(d["droplet"].get("name") or ""):
-            raise AdapterError("that Droplet isn't named as metacomputer names its own; metacomputer leaves it alone")
+            raise LeftAlone("that Droplet isn't named as metacomputer names its own; metacomputer leaves it alone")
         return d["droplet"]
 
     def instance(self, iid):

@@ -3059,6 +3059,16 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     check(f"{label}: ...a teardown that doesn't find it either leaves it on the list, with its firewall and key",
                           why and [e["op"] for e in remote_mod.unresolved_launches()] == [op] and left(h) == (1, 1, 1),
                           (why, left(h)))
+                    hidden, unread = api.instance, AdapterError(f"{label}'s API didn't answer")
+
+                    def no_answer(iid, e=unread):
+                        raise e
+                    api.instance = no_answer
+                    why = raises(teardown, prov, op, kind=Exception)
+                    api.instance = hidden
+                    check(f"{label}: ...while it can't be asked for by its id, nothing can tell: --forget keeps it on the list too",
+                          why and "didn't answer" in why and [e["op"] for e in remote_mod.unresolved_launches()] == [op]
+                          and left(h) == (1, 1, 1), (why, left(h)))
                     see["not"] = 0
                     res = raises(teardown, prov) or "done"
                     check(f"{label}: ...and one that finds it by its id, in no listing yet, deletes it with its firewall and key",
@@ -3081,6 +3091,20 @@ remote_py() { printf '%s\\n' "$@" > given; }
                           "tell, and what settles it; a launch that made no server, or one that was seen to end, is absent",
                           got == dict({k: ("unknown", True) for k in ("sent", "no answer", "made")},
                                       **{k: ("absent", False) for k in ("ended", "looked for, then ended", "refused", "not sent")}), got)
+
+                    # What that id names was given another mark at the provider since: it isn't the launch's to delete.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                    for srv in h.servers.values():
+                        srv.update({"name": "web1", "label": "web1", "labels": {}, "tags": []})
+                    see["not"] = 0
+                    why = raises(teardown, prov, kind=remote_mod.Refused)       # (its firewall is there, as above)
+                    check(f"{label}: a server that carries none of the launch's marks any more isn't a teardown's to delete: the launch "
+                          "stays listed, and the teardown goes on", why and [e["op"] for e in remote_mod.unresolved_launches()] == [op]
+                          and left(h) == (1, 1, 1), (why, left(h)))
+                    remote_mod.update_unresolved(lambda entries: [])
 
                     # It shows while the clean-up looks for it, by its id only: the listing lags longer.
                     h, api, st0 = box(prov)
