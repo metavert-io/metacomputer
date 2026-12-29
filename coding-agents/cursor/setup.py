@@ -8,7 +8,7 @@ import tempfile
 
 from agentkit import mcp_entry   # MCP_ARGS: the arguments metacomputer's server is registered with
 from agent_setup import (Agent, manifest_words, NAME, SETTINGS_CAP, home, tilde, _entry_res,  # the framework
-                         jsonc_loads, classify, replace_if_unchanged, _nofollow)
+                         jsonc_loads, classify, put_whole, replace_if_unchanged, _nofollow)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # How Cursor's docs say to name your home folder in mcp.json (${userHome}), and how cursor-plugin/mcp.json names it
@@ -261,38 +261,20 @@ class Cursor(Agent):
 
     def _remember(self, env, key, value):
         """Note (value) or forget (None) one thing this install added, by key ("cli": the CLI's rule, "allowlist": the
-        allowlist's entry); the note is a new file (0600, in a 0700 folder) put in its place, never through a link, and
-        goes when it holds nothing. False when it couldn't be written; the new file never stays behind (one an earlier run
-        left, under the same agent lock this runs under, is taken away first), so a failed note doesn't stop the next."""
+        allowlist's entry); the note is a new file (put_whole: 0600, in a 0700 folder), never written through a link, and
+        goes when it holds nothing. False when it couldn't be written."""
         path = self.record(env)
         d = {k: v for k, v in self._recorded(env).items() if k in ("cli", "allowlist") and k != key}
         if value is not None:
             d[key] = value
-        tmp, made = path + ".metacomputer-new", False
         try:
             if not d:
                 if os.path.lexists(path):
                     os.unlink(path)
                 return True
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            try:
-                os.unlink(tmp)                  # (the name itself: a link there is removed, never followed)
-            except FileNotFoundError:
-                pass
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            made = True
-            try:
-                os.write(fd, (json.dumps(d) + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-            os.replace(tmp, path)
-            return True
+            return put_whole(path, (json.dumps(d) + "\n").encode("utf-8"))
         except OSError:
-            if made:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
             return False
 
     @staticmethod

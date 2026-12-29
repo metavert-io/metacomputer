@@ -1741,6 +1741,56 @@ def cursor_record_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+FULL_DISK = r'''
+import json, os, resource, sys
+sys.path.insert(0, sys.argv[1])
+import agent_setup
+env, path = {"HOME": sys.argv[2]}, sys.argv[3]
+cursor, agy = agent_setup.AGENTS["cursor"], agent_setup.AGENTS["antigravity"]
+old = open(path, "rb").read()
+resource.setrlimit(resource.RLIMIT_FSIZE, (24, resource.RLIM_INFINITY))     # 24 bytes of each file fit: the write that goes past them is cut short
+print(json.dumps([agent_setup.replace_if_unchanged(path, old, old.replace(b"echo", b"true")),
+                  cursor._remember(env, "cli", {"rule": cursor.allow, "file": cursor.cli_config(env)}), agy._remember(env, True)]))
+'''
+
+
+def whole_file_cases():
+    """An agent's settings file, or metacomputer's note of what it added there, is replaced only by a whole new one: when that
+    can't be written, the old one stays and nothing is left beside it. What a run that was ended left there is no hindrance."""
+    print("settings files and notes: written whole or not at all")
+    t = tempfile.mkdtemp(prefix="mcomp-agents-whole-")
+    try:
+        home, f = os.path.join(t, "home"), os.path.join(t, "x", "mcp.json")
+        old = json.dumps({"mcpServers": {"other": {"command": "/bin/echo", "args": ["a", "b"]}}}) + "\n"
+        write(f, old)
+        p = subprocess.run([sys.executable, "-I", "-c", FULL_DISK, os.path.join(LAB, "lib"), home, f], capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        notes = os.path.join(home, ".local", "share", "metacomputer")
+        check("a disk that's full before the new file is whole: the settings file stays byte for byte, no note is made, neither leaves "
+              "a part of one behind, and each says it wasn't written", p.stdout.strip() == '["error", false, false]'
+              and open(f).read() == old and os.listdir(os.path.dirname(f)) == ["mcp.json"] and os.listdir(notes) == [],
+              (p.stdout, p.stderr[-300:], open(f).read(), os.listdir(os.path.dirname(f)), os.listdir(notes) if os.path.isdir(notes) else None))
+        env, agy = {"HOME": home}, agent_setup.AGENTS["antigravity"]
+        write(f, old)
+        write(f + ".metacomputer-new", old[:24])
+        write(agy.record(env) + ".metacomputer-new", "{")
+        new = old.replace("echo", "true")
+        got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode()), agy._remember(env, True)
+        check("the part of one that a run left when it was ended is taken away, and the file and the note are written", got == ("ok", True)
+              and open(f).read() == new and os.listdir(os.path.dirname(f)) == ["mcp.json"] and agy._recorded(env)
+              and os.listdir(notes) == ["antigravity-rule.json"], (got, open(f).read(), os.listdir(os.path.dirname(f)), os.listdir(notes)))
+        os.chmod(f, 0o664)
+        was = os.umask(0o077)
+        try:
+            got = agent_setup.replace_if_unchanged(f, new.encode(), old.encode())
+        finally:
+            os.umask(was)
+        check("the file keeps its mode, whatever the umask", got == "ok" and stat.S_IMODE(os.stat(f).st_mode) == 0o664,
+              (got, oct(os.stat(f).st_mode)))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def cursor_check_cases():
     """`metacomputer agents check` for Cursor: what metacomputer relies on in its CLI, in a throwaway home with a stand-in
     server, each run with the credentials in memory and no browser; a CLI that behaves otherwise fails it."""
@@ -1796,6 +1846,7 @@ def main():
     antigravity_cases()
     cursor_cases()
     cursor_record_cases()
+    whole_file_cases()
     cursor_check_cases()
     skill_budget_cases()
     link_cases()

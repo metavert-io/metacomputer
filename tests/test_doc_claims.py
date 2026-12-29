@@ -1489,16 +1489,17 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (O_EXCL, no
-    link followed, the target's mode), the target read again right before the rename (_still: its content through a
-    descriptor that follows no link, and the same file before, after and at the path now), which comes last."""
-    f = function_src("lib/agent_setup.py", "replace_if_unchanged")
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole:
+    O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
+    last."""
+    f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
-    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in f
+    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
-            and f.index('return "link"') < f.index("os.open(tmp,")
-            and "if not _still(path, data):" in f and f.index("if not _still(path, data):") < f.index("os.replace(tmp, path)")
-            and f[f.index("if not _still(path, data):"):f.index("os.replace(tmp, path)")].count("\n") <= 3
+            and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
+            and "f.write(new)" in put and "os.write(fd" not in put
+            and put.index("f.write(new)") < put.index("        if still():\n            os.replace(tmp, path)")
             and 'with open(path, "rb", opener=_nofollow) as f:' in still
             and "return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)" in still
             and "return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns" in function_src("lib/agent_setup.py", "_identity")

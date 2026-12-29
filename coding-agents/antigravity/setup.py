@@ -6,7 +6,7 @@ import os
 
 from agentkit import mcp_entry   # MCP_ARGS: the arguments metacomputer's server is registered with
 from agent_setup import (Agent, manifest_words, NAME, TOOL_TIMEOUT, SETTINGS_CAP, home, _entry_res,  # the framework
-                         jsonc_loads, classify, replace_if_unchanged, _nofollow)
+                         jsonc_loads, classify, put_whole, replace_if_unchanged, _nofollow)
 
 
 class Antigravity(Agent):
@@ -236,7 +236,7 @@ class Antigravity(Agent):
         return isinstance(d, dict) and d.get("rule") == self.allow and d.get("settings") == self.settings(env)
 
     def _remember(self, env, on):
-        """Write (on) or remove the record: a new file (0600, in a 0700 folder) put in its place, never through a link.
+        """Write (on) or remove the record: a new file (put_whole: 0600, in a 0700 folder), never written through a link.
         False when it couldn't be."""
         path = self.record(env)
         try:
@@ -245,14 +245,7 @@ class Antigravity(Agent):
                     os.unlink(path)
                 return True
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            tmp = path + ".metacomputer-new"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            try:
-                os.write(fd, (json.dumps({"rule": self.allow, "settings": self.settings(env)}) + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-            os.replace(tmp, path)
-            return True
+            return put_whole(path, (json.dumps({"rule": self.allow, "settings": self.settings(env)}) + "\n").encode("utf-8"))
         except OSError:
             return False
 

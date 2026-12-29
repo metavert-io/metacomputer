@@ -461,16 +461,40 @@ def _still(path, data):
     return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)
 
 
+def put_whole(path, new, mode=0o600, still=lambda: True):
+    """Put a new file that holds new, with that mode, in path's place: written beside it to the last byte first, so with
+    no room for all of it path stays as it is. still, asked right before the rename: False leaves path too. True once
+    it's there, False when still said no, an OSError when it couldn't be written; nothing stays beside path then. (What
+    a run that was ended left there goes first: these files are only written under the agent's lock.)"""
+    tmp, done = path + ".metacomputer-new", False
+    try:
+        os.unlink(tmp)                  # (the name itself: a link there is removed, never followed)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with open(fd, "wb") as f:       # (every byte or an error; os.write may stop short and only say so in its count)
+            f.write(new)
+            f.flush()
+            os.fchmod(fd, mode)         # (whatever the umask took off)
+            os.fsync(fd)
+        if still():
+            os.replace(tmp, path)
+            done = True
+        return done
+    finally:
+        if not done:
+            os.unlink(tmp)
+
+
 def replace_if_unchanged(path, data, new):
-    """Write new to a file beside path, then put it in path's place only if path still holds exactly data (None: path
-    must still be missing), with path's mode (a new one: 0600). A path that is a link is never replaced (a dotfile kept
-    elsewhere stays linked): "link", and the caller says what to change by hand. "ok", "changed" (left as it is),
-    "link" or "error".
+    """Put new in path's place (put_whole) only if path still holds exactly data (None: path must still be missing), with
+    path's mode (a new one: 0600). A path that is a link is never replaced (a dotfile kept elsewhere stays linked):
+    "link", and the caller says what to change by hand. "ok", "changed" (left as it is), "link" or "error" (left too).
 
     The check is as close to the replace as a file allows: right before it, path's content is read again and its
     identity compared (_still). A program that writes the file in the very instant between that check and the replace
     can still lose its change: a file can't be compared and swapped against any writer (docs/install.md)."""
-    tmp = path + ".metacomputer-new"
     try:
         try:
             st = os.lstat(path)
@@ -482,25 +506,9 @@ def replace_if_unchanged(path, data, new):
             return "changed"
         if data is None:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            mode = 0o600
-        else:
-            mode = stat.S_IMODE(st.st_mode)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-        try:
-            os.write(fd, new)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if not _still(path, data):
-            os.unlink(tmp)
-            return "changed"
-        os.replace(tmp, path)
-        return "ok"
+        mode = 0o600 if data is None else stat.S_IMODE(st.st_mode)
+        return "ok" if put_whole(path, new, mode, lambda: _still(path, data)) else "changed"
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         return "error"
 
 
