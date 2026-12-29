@@ -254,6 +254,8 @@ def test_c():
             check("the VM refuses a standard driver session while bounded",
                   "driver policy: bounded sessions only" in err and "DRIVER_MODE" not in err, err[-200:])
 
+        # (None is open beforehand, so the window that comes is this launch's.)
+        mcomp(BASE, "ssh", "ops", "pkill -x mousepad; for i in $(seq 50); do pgrep -x mousepad >/dev/null || break; sleep 0.1; done; true")
         c = client(desk)
         c.call("start_session", {"session": "opt"})
         r = c.call("launch_app", {"name": "mousepad", "session": "opt"})

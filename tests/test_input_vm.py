@@ -265,7 +265,7 @@ def user_round(env, v, browser, w, others, label):
     while True:
         got = [e for e in log_lines(env)[n0:] if e.get("b") == browser]
         what = [e.get("what") for e in got]
-        if ({"modal-ok", "banner-accept", "iframe-confirm"} <= set(what) and what.count("key") >= 4) or time.time() > end:
+        if ({"open", "modal-ok", "banner-accept", "iframe-confirm"} <= set(what) and what.count("key") >= 4) or time.time() > end:
             return sorted(got, key=lambda e: e.get("n", 0))
         time.sleep(0.5)
 
