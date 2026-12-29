@@ -5441,6 +5441,24 @@ def test_checkpoint_restore_whole():
     e = step("restore")
     check("...and run again, it rolls both back", e is None and holds() == [b"then", b"then"] and usable() == [None, None],
           (e, holds(), usable()))
+    for n, after, says in ((1, [b"then", b"now!"], ("'rwa'", "'rwb'")), (2, [b"then", b"then"], ("the VM isn't",))):
+        write(b"now!")
+        seen = [0]
+
+        def stopped(src, dst, *args, **kw):
+            real_rename(src, dst, *args, **kw)
+            seen[0] += dst in ("rwa.img", "rwb.img")
+            if seen[0] == n:
+                seen[0] += 1
+                raise KeyboardInterrupt
+        os.rename = stopped
+        try:
+            e = step("restore")
+        finally:
+            os.rename = real_rename
+        check(f"a restore that its user stops right after it put image {n} of 2 in its place: it says what's rolled back and to run it "
+              "again; both can be used", e is not None and "CRASH" not in e and all(w in e for w in says) and "again" in e
+              and holds() == after and not any(map(os.path.exists, copies)) and usable() == [None, None], (e, holds(), usable()))
     killed = ("import os, signal, types\nreal, n = storage.clone_or_copy, [0]\ndef copy(*args, **kw):\n    n[0] += 1\n"
               "    if n[0] == 2:\n        os.kill(os.getpid(), signal.SIGKILL)\n    return real(*args, **kw)\n"
               "storage.clone_or_copy = copy\nstorage.cmd_checkpoint(types.SimpleNamespace(op='restore', name='back'))\nprint('DONE')\n")
@@ -5465,7 +5483,7 @@ def test_checkpoint_restore_recorded():
     put in place, so one killed between the two, or whose last write to the record fails, leaves nothing to put right."""
     rec = make_volume("rrec")
     entry, copy = storage.reg_path("volume", "rrec"), rec["path"] + ".restoring"
-    real_json = storage.atomic_json
+    real_json, real_rename = storage.atomic_json, os.rename
 
     def write(text):
         with open(rec["path"], "r+b") as f:
@@ -5478,6 +5496,8 @@ def test_checkpoint_restore_recorded():
         os.environ["MCOMP_VOLUMES"] = "rrec"
         try:
             return refusal(checkpoint, Args(op=op, name="rec"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
 
@@ -5518,6 +5538,28 @@ def test_checkpoint_restore_recorded():
         now = holds()
         check(f"a restore killed right {when} the image is put in place, twice: the volume can be used", "DONE" not in "".join(said)
               and now == after and usable() == fine, (said, now, usable()))
+    # The same by its user (Ctrl-C), with the program still there to tidy up: what it goes by is the file that's there.
+    def stopped(src, dst, *args, **kw):
+        if when == "after":
+            real_rename(src, dst, *args, **kw)
+        raise KeyboardInterrupt
+    for known in (True, False):
+        for when, after in (("before", b"now!"), ("after", b"then")):
+            write(b"now!")
+            if not known:
+                os.remove(entry)
+            os.rename = stopped
+            try:
+                e = step("restore")
+            finally:
+                os.rename = real_rename
+            there = usable() if os.path.exists(entry) else None
+            check(f"a restore stopped by its user right {when} the image is put in place" + ("" if known else ", its record moved away")
+                  + (": there's still no record" if not known and when == "before" else ": the volume can be used"),
+                  e is not None and "CRASH" not in e and holds() == after and not os.path.exists(copy)
+                  and there == (fine if known or when == "after" else None), (e, holds(), there))
+            if not there:
+                storage.reg_save("volume", rec)
     write(b"now!")
     e = step("restore")
     check("...and a restore after that goes through", e is None and holds() == b"then" and not os.path.exists(copy)

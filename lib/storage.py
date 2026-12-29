@@ -3293,17 +3293,23 @@ def restore_checkpoint(man_path, man):
                                "was rolled back")
         unlink_walked(v["path"], look=True)
         recs.append(settled(rec) if rec else {})
-    copies, done = [restoring_path(v["path"]) for v in vols], []
+    copies, placing = [restoring_path(v["path"]) for v in vols], False
     try:
         for v, copy in zip(vols, copies):
             unlink_walked(copy)                     # (what a restore that was killed left)
             clone_or_copy(v["snapshot"], copy)
         for v, rec, copy in zip(vols, recs, copies):
             expect_image(v, rec, copy)
+        placing = True                              # (all the copies are there: one that isn't any more is an image now)
         for v, copy in zip(vols, copies):
             swap_image(v, copy)
-            done.append(v["name"])
+        for v in vols:
+            settled(reg_load("volume", v["name"]) or {})
+            print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
     except BaseException as e:
+        # The files tell which are in place, since a stop can come before that could be noted. Those keep their record, which
+        # names both files that may be there (expect_image); the others get theirs back.
+        done = [v["name"] for v, copy in zip(vols, copies) if placing and not os.path.lexists(copy)]
         for v, rec, copy in zip(vols, recs, copies):
             if v["name"] in done:
                 continue
@@ -3318,17 +3324,16 @@ def restore_checkpoint(man_path, man):
                     reg_delete("volume", v["name"])
             except OSError:
                 pass                                # (it names a copy that never came, until the volume's next use)
-        why = f" ({e.strerror})" if isinstance(e, OSError) else ""
-        if done and len(done) < len(vols):
-            left = [v["name"] for v in vols[len(done):]]
+        why, left = f" ({e.strerror})" if isinstance(e, OSError) else "", [v["name"] for v in vols if v["name"] not in done]
+        if done and left:
             raise StorageError(f"volume {', '.join(map(repr, left))} couldn't be rolled back{why}, and {', '.join(map(repr, done))} "
                                "already is, so they no longer belong together. Run the restore again") from None
+        if done:
+            raise StorageError(f"this was stopped{why} when {', '.join(map(repr, done))} had been rolled back, and the VM isn't yet. Run "
+                               "the restore again") from None
         if isinstance(e, OSError):
             raise StorageError(f"the volumes couldn't be rolled back{why}; none of them was") from None
         raise
-    for v in vols:
-        settled(reg_load("volume", v["name"]) or {})
-        print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
     return 0
 
 

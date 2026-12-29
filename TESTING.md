@@ -2874,8 +2874,8 @@ And in the same suite:
   save that's stopped, or killed at the second volume, leaves the checkpoint there was whole, and what it left
   goes with the next save, the checkpoint's delete or the volume's. One whose snapshots have changed, or gone, and
   whose VM's copy hasn't yet isn't whole, and is never rolled back to. A restore that's stopped or killed there
-  rolls no volume back; after one killed just before or after an image was put in its place the volume can be
-  used, also on a drive that was connected again since. A delete takes the snapshots while a VM runs with
+  rolls no volume back; after one stopped or killed just before or after an image was put in its place the volume
+  can be used, also on a drive that was connected again since. A delete takes the snapshots while a VM runs with
   the volume.
 - **An S3 volume's delete** asks first and names the older versions of files that go with it. Where the keys,
   the private folder or the volume's record can't go, it says so; while that folder is there the volume is

@@ -124,8 +124,8 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   volume meanwhile; a restore checks
   that each volume is still the one in the checkpoint before it changes anything, and copies
   every snapshot before one replaces an image: while one can't be copied, no volume is
-  rolled back. A restore that's killed part way leaves every volume usable, with the files it
-  had or with the checkpoint's: run it again. A
+  rolled back. A restore that's stopped or killed part way leaves every volume usable, with the
+  files it had or with the checkpoint's: run it again. A
   `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
   that's there and can't be read stops each of them, `restore` before it asks, and every
   `volume delete` (it may name that volume too): it's never taken for a checkpoint without

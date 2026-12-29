@@ -338,10 +338,15 @@ def checkpoint_restored_whole():
 
 def checkpoint_restore_recorded():
     """A restore's last step before an image is replaced is the registry's: each volume's record names the copy that's to be its
-    image (lib/storage.py expect_image), and what a file is known by (by_numbers) takes that one or the one there was."""
+    image (lib/storage.py expect_image), and what a file is known by (by_numbers) takes that one or the one there was. One that's
+    stopped goes by the files that are there for which of the two it is, not by a note it may not have come to."""
     st, numbers = (py_top_fn("lib/storage.py", n) for n in ("restore_checkpoint", "by_numbers"))
     return (0 < st.find('clone_or_copy(v["snapshot"], copy)') < st.find("expect_image(v, rec, copy)") < st.find("swap_image(v, copy)")
             and 'reg_save("volume", {**new, "next": made}' in py_top_fn("lib/storage.py", "expect_image")
+            and st.find("expect_image(v, rec, copy)") < st.find("placing = True ") < st.find("swap_image(v, copy)")
+            and st.count("done = ") == 1 and "done.append(" not in st
+            and st.find("except BaseException as e:") < st.find('done = [v["name"] for v, copy in zip(vols, copies) if placing and '
+                                                                "not os.path.lexists(copy)]") < st.find('reg_save("volume", rec)')
             and 'for r in (dict(rec, next=None), rec["next"])]' in numbers and "return True if True in either" in numbers)
 
 
@@ -7238,7 +7243,8 @@ CLAIMS = [
     ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
                         r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
      lambda m: checkpoint_restored_whole()),
-    ("docs/storage.md", r"A restore that's killed part way leaves every volume usable, with the files it had or with the checkpoint's",
+    ("docs/storage.md", r"A restore that's stopped or killed part way leaves every volume usable, with the files it had or with the "
+                        r"checkpoint's",
      lambda m: checkpoint_restore_recorded()),
     ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
                         r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
