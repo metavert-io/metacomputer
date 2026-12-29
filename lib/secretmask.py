@@ -1183,11 +1183,12 @@ def replace_values(value, values, replace, neutralize=True):
             skip = media_fields(v)
             items = list(v.items())
             v.clear()
+            pairs = {}
             for key, x in items:
                 nk = sub(key) if isinstance(key, str) else key
                 v[nk] = x
-                if key not in skip:
-                    stack.append((v, nk))
+                pairs[nk] = key                 # two keys that end up alike: the last one's value stays, looked at once
+            stack.extend((v, nk) for nk, key in pairs.items() if key not in skip)
         elif isinstance(v, list):
             for i in range(len(v)):
                 stack.append((v, i))

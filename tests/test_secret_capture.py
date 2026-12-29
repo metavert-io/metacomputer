@@ -1215,6 +1215,20 @@ def detector_checks():
     box = ["a page says ⟦secret hfakeid: 40 chars⟧"]
     secretmask.replace_values(box, {}, lambda v: v)
     check("a page can't show something that reads as a handle (its brackets are taken out)", "⟦" not in box[0] and "⟧" not in box[0], box)
+    said, wrong = f"API key: {SHORT22}", []
+    for first, last in (("a⟦", "a["), (f"{AKID}⟧", f"{AKID}]")):
+        for what, held in (("a text", lambda t: t), ("a list in an object", lambda t: {"b": [t]})):
+            box = [{first: held("x"), last: held(said)}]
+            n = secretmask.replace_values(box, {SHORT22}, lambda v: f"<{v}>")
+            st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+            m = {"structuredContent": {first: held("x"), last: held(said)}}
+            with st.lending():
+                st.mask_message(m, 7, 1, None, capture=True)
+                back = [st.unmask(t, strict=True) for t in secretmask._strings(m["structuredContent"])]
+            if (n, box) != (1, [{last: held(f"API key: <{SHORT22}>")}]) or SHORT22 in dumps(m) or (back[0], back[-1]) != (last, said):
+                wrong.append((last, what, n, box, m, back))
+    check("...where two fields' names are the same without them, or with what's in them masked, the last one's value stays, gone over once: "
+          "its handle can be used", not wrong, wrong)
     GWS = "get_window_state"
     check("a site from a page tool's url (the browser's for the tab)",
           secretmask.site_of({"structuredContent": {"url": CONSOLE + "/a?b"}}, "get_browser_state") == CONSOLE
