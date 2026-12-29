@@ -353,6 +353,7 @@ _ROW = re.compile(r'[^\S\n]*((?:[-+~] )?(?:\[[0-9]+\] )?)(?:([A-Za-z][A-Za-z0-9 
 _ROLE = re.compile(r"[a-z][a-z0-9 _.\-]*|AX\w+|[A-Z][a-z]+[A-Z]\w*")           # (one that stands alone; "- Quantity" is a line's own word)
 _DESCRIBED = re.compile(r' \(description "((?:[^"\\\n]|\\[^\n]){1,400})"')
 LINE_MAX, LONGER = 2000, "x" * 2000     # a longer line isn't read: it's a sentence, not a field and no label's
+DATED = "dated"                         # an expiry's month or year, named as one: a number of one digit is it too
 ROWS_AFTER = 4                          # how many rows after a label it still names, as long as they have no name of their own
 LABEL_MAX = 80                          # a longer row is a sentence, not a field's label
 
@@ -376,12 +377,17 @@ def _row(text, start, end):
 
 
 def _named_by(rows):
-    """The card parts that a label in the rows before one (what each says, the nearest last) names for it."""
-    for words in reversed(rows[-ROWS_AFTER:]):
+    """The card parts that a label in the rows before one (what each says, the nearest last) names for it. DATED is an expiry
+    whose "Month" or "Year" stands between the two."""
+    dated = False
+    for words in reversed(rows):
         words = _OWN_MASK.sub("", words) if "[" in words else words
-        if _LETTER.search(words) and not _DATE_PART.fullmatch(words):
+        if _LETTER.search(words):
+            if _DATE_PART.fullmatch(words):
+                dated = True
+                continue
             words = _spaced(words) if len(words) <= LABEL_MAX else ""
-            return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
+            return tuple(DATED if dated and kind == "exp" else kind for kind, _rx, cue in _KINDS if cue.search(words))
     return ()
 
 
@@ -415,7 +421,7 @@ def _row_spans(text, active):
             continue
         own = _LETTER.search(name) and not _DATE_PART.fullmatch(name)
         kinds = _named_by([described]) + (_named_by([name]) if own else ())
-        near = () if own else _named_by(before(start))
+        near = () if own else _named_by([*before(start), name])
         for s, e in shown if kinds or near else ():
             how = _field_mask(kinds, text[s:e], active) or _field_mask(near, text[s:e], active, beside=True)
             spans += [(s, e, how)] if how else []
@@ -536,7 +542,7 @@ def _field_mask(kinds, v, active, beside=False):
             return CVC_MASK
         if kind == "zip" and any(_zip_regex(shape).fullmatch(s) for shape in active.zips):
             return ZIP_MASK
-        if kind == "exp" and active.exp and (_EXP_BESIDE if beside else _EXP_VALUE).fullmatch(s):
+        if kind in ("exp", DATED) and active.exp and (_EXP_BESIDE if beside and kind != DATED else _EXP_VALUE).fullmatch(s):
             return EXP_MASK
     return None
 
@@ -576,7 +582,7 @@ def _around(near, d):
     names = [v for k, v in d.items() if isinstance(v, str) and field_name(k) in ROW_KEYS and _LETTER.search(v)] if near else ()
     if not names:
         return near, ()
-    return (), ("exp",) if "exp" in near and all(_DATE_PART.fullmatch(v) for v in names) else ()
+    return (), (DATED,) if ("exp" in near or DATED in near) and all(_DATE_PART.fullmatch(v) for v in names) else ()
 
 
 # JSON's strings, and the digits outside of them (its numbers). Set aside, digits are characters json.dumps never writes.

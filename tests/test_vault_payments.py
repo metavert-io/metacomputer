@@ -577,6 +577,22 @@ def offline_rows(td, cardmask, M):
     kept += ['- [8] AXTextField = "123" (description "Quantity")', '- [8] entry "Total" = "123"']
     changed = [t for t in kept if mask(t, act) != (t, 0)]
     check("...but not after a row with another name, in whichever form, nor a row's index or its role's number", not changed, changed)
+    # A month of one digit is an expiry where the row, or the node around it, is called Month.
+    month, year = ("combo box", "Month", "2"), ("combo box", "Year (YYYY)", "2030")
+    texts = [rows('label "Expiration date"', 'combo box "Month" value="2"', 'combo box "Year" value="2030"'), rows('label "Expiry"', 'AXPopUpButton "MM" = "2"'),
+             rows('label "Expiry"', 'combo box "Month"', 'text "2"'), rows('label "Expiry"', 'combo box "Month"', 'panel ""', 'text value="2"')]
+    trees = [listed(("label", "Expiration date", ""), month, year), listed(("label", "Expiry", ""), ("combo box", "Month", ""), ("text", "", "2")),
+             {"name": "Expiry", "children": [{"name": "Month", "value": "2"}]}, {"name": "Expiry", "children": [{"name": "Month", "children": [{"value": "2"}]}]},
+             {"name": "Expiry", "children": [{"name": "Month", "children": [{"role": "list", "children": [{"name": "2"}]}]}]},
+             [{"text": "Expiry"}, {"name": "Month", "children": [{"value": "2"}]}]]
+    left = [got for v in texts + trees for got in [json.dumps(mask(v, act)[0])] if re.search(r'"(2|2030)\W*"', got)]
+    check("while a purchase is open, a month of one digit is masked under its label where the row or the node is called Month, in a text, a list and a tree",
+          not left, left)
+    kept = [rows('label "Expiry"', 'text "2"'), rows('label "Arrival"', 'combo box "Month" value="2"'), rows('label "Expiry"', 'combo box "Nights"', 'text "2"'),
+            listed(("label", "Expiry", ""), ("text", "", "2")), {"name": "Stay", "children": [{"name": "Month", "children": [{"value": "2"}]}]},
+            {"name": "Expiry", "children": [{"name": "Month", "children": [{"name": "Nights", "value": "2"}]}]}]
+    changed = [v for v in kept if mask(v, act) != (v, 0)]
+    check("...but not where neither is, or with no expiry named before it", not changed, changed)
 
 
 def offline_masks(td, cardmask, M):
