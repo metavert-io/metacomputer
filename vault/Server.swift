@@ -1471,6 +1471,8 @@ final class UnlockServer {
         let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
+        // What to run stands at the end of these, and is read there whole.
+        for k in ["reason", "note", "sites_untold"] { if let v = obj[k] { safe[k] = cleanAll(v, max: 1200) } }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))
     }
 
