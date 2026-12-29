@@ -61,6 +61,11 @@ All notable changes to metacomputer are recorded here. The format follows
   its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
   does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
   that now. `./install.sh --replace-vm` works as before.
+- **A release's test suites run side by side** (`scripts/release.sh`, `tests/test_release.py`): a third of the processors
+  at once, between two and six. One after the other, they had grown to more than three hours. A suite that fails runs once
+  more on its own at the end; that run decides, and the pull request names a suite that passed only then. When one fails,
+  the logs of both runs are kept. And where a version's list of changes is longer than GitHub takes in a pull request's or a
+  release's text, that text says where to read it; the last step failed there before.
 
 ### Fixed
 
