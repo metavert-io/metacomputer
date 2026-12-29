@@ -1854,7 +1854,7 @@ def audit_fixes():
             blk = rb[at:rb.index('ARCH_SEEN="$(gssh admin', at)]
             check("the build reads the resolver from a new computer once, at its first boot (before the setup's downloads),"
                   " and a computer set up again uses the pinned one, never read from it again",
-                  "/run/systemd/resolve/resolv.conf" in blk and 'remote_py resolvers --vm "$VM_NAME" --first-boot --set $res' in blk
+                  "/run/systemd/resolve/resolv.conf" in blk and 'remote_py resolvers --vm "$VM_NAME" --first-boot --set="$res"' in blk
                   and 'remote_py resolvers --vm "$VM_NAME" --pinned' in blk
                   and blk.index('if [ "$STATE_HAS_INSTANCE" = 0 ]; then') < blk.index("resolv.conf") < blk.index("else")
                   and rb.index("remote_py resolvers") < rb.index('"$(dirname "$0")/fetch-artifacts.sh" remote'), plan.stderr)
@@ -2454,6 +2454,82 @@ PROVIDER=hetzner VM_NAME=box MC_SETTINGS_LABEL=x EGRESS=internet IDLE_STOP=15
                       why and "address" in why and "2J" not in why and why.isprintable() and "host" not in j
                       and rc == 0 and not h.servers, (why, j.get("host"), rc, h.servers))
         parts.append(part_provider_text)
+
+        def part_resolver_named():
+            # A new computer's list of DNS servers, from its file through the build's own lines to lib/remote.py's command
+            # line and the record: its words are words, whatever they are, and an empty list pins nothing empty.
+            rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+            at = rb.index('if [ "$(plan resolvers)" = yes ]; then')
+            blk = rb[at:rb.index('ARCH_SEEN="$(gssh admin', at)]
+            here = os.path.join(rd, "a-folder")
+            os.makedirs(here)
+            with open(os.path.join(here, "a-file-of-yours"), "w"):
+                pass
+            stubs = """set -euo pipefail
+VM_NAME=box WHERE=there STATE_HAS_INSTANCE=0
+plan() { echo yes; }; ok() { :; }; die() { exit 1; }
+gssh() { printf '%s' "$2" | sed 's#/run/systemd/resolve/##' | /bin/bash; }
+remote_py() { printf '%s\\n' "$@" > given; }
+"""
+
+            def build(text, st0):
+                """(exit status, what's printed, the words it was given) of lib/remote.py run by the build's own lines, the
+                new computer's list being TEXT."""
+                with open(os.path.join(here, "resolv.conf"), "w") as f:
+                    f.write(text)
+                subprocess.run(["/bin/bash", "-c", stubs + blk], cwd=here, capture_output=True, check=True)
+                given = open(os.path.join(here, "given")).read().splitlines()
+                return run(given, st0) + (given,)
+
+            def run(words, st0):
+                keep = {k: getattr(remote_mod, k) for k in ("settings_for", "changes_computer", "take_credentials")}
+                remote_mod.settings_for, remote_mod.changes_computer = lambda name: st0, lambda a: False
+                remote_mod.take_credentials = lambda: None
+                try:
+                    rc, out, err = as_main(remote_mod.run, words)
+                except SystemExit as e:             # a usage error, or a request for usage
+                    rc, out, err = e.code, "", ""
+                finally:
+                    for k, v in keep.items():
+                        setattr(remote_mod, k, v)
+                return rc, out + err
+            documented = "10.10.15.254/32"          # the last address but one of the stand-in's VPC, its resolver_ip
+            for word, what in (("*", "a pattern"), ("--pinned", "an option"), ("-h", "a request for usage"),
+                               ("10.10.15.254;", "an address and more")):
+                h, api, st0 = box("digitalocean")
+                remote_mod.cmd_create(st0, args(op="a6" * 16))
+                h.calls.clear()
+                rc, said, given = build(f"# made by the computer\nnameserver {word}\n", st0)
+                check(f"a new computer that names {what} as its DNS server: refused, nothing on this Mac read into it, no "
+                      "rule changed, nothing recorded", rc not in (0, None) and not any("a-file" in x for x in given)
+                      and word not in said and not [c for c in h.calls if c[0] == "PUT"]
+                      and remote_mod.read_state(st0["RUN_DIR"]).get("resolvers") is None, (rc, said, given))
+            for text, want, what in (
+                    ("nameserver 10.10.15.254\nnameserver 203.0.113.53\nsearch .\n", [documented],
+                     "its private resolver and a public one: exactly the private one is let through"),
+                    ("nameserver 203.0.113.53\nnameserver 203.0.113.54\n", [],
+                     "public ones only: nothing more is let through"),
+                    ("# No DNS servers known.\nsearch .\n", [documented],
+                     "none yet: DigitalOcean's documented resolver for its VPC, never an empty list for good")):
+                h, api, st0 = box("digitalocean")
+                remote_mod.cmd_create(st0, args(op="a7" * 16))
+                rc, said, given = build(text, st0)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                dns = {a for x in h.fws[j["nsg"]]["outbound_rules"] if x.get("ports") == "53"
+                       for a in x["destinations"]["addresses"]}
+                check(f"a new computer that names {what}", rc == 0 and j.get("resolvers") == want and dns == set(want),
+                      (rc, said, j.get("resolvers"), dns))
+            # A record an earlier version left with an empty list (the setup then failed at its first download).
+            h, api, st0 = box("digitalocean")
+            remote_mod.cmd_create(st0, args(op="a8" * 16))
+            remote_mod.write_state(st0["RUN_DIR"], dict(remote_mod.read_state(st0["RUN_DIR"]), resolvers=[]))
+            rc, said = run(["resolvers", "--vm", "box", "--pinned"], st0)
+            j = remote_mod.read_state(st0["RUN_DIR"])
+            check("set up again with an empty list in its record: the documented resolver is let through and recorded",
+                  rc == 0 and j.get("resolvers") == [documented] and api.egress_of(api.nsg_rules(j["nsg"]),
+                                                                                   resolvers=[documented]) == "internet"
+                  and [x for x in h.fws[j["nsg"]]["outbound_rules"] if x.get("ports") == "53"], (rc, said, j.get("resolvers")))
+        parts.append(part_resolver_named)
 
         for part in parts:
             if AUDIT_GUARD:

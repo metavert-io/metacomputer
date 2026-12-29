@@ -2789,8 +2789,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly
   DigitalOcean's own resolver for the Droplet's VPC: read once at its first boot, refused unless it's the VPC's
-  `resolver_ip`, pinned, never read from the computer again; nothing else on that network), or nothing; neither is
-  claimed to refuse the metadata
+  `resolver_ip`, pinned, never read from the computer again; a Droplet that names none yet gets the documented one;
+  nothing else on that network), or nothing; neither is claimed to refuse the metadata
   service (both answer it past their firewalls, `EGRESS=off` included: tested live). Vultr's firewall filters only
   what comes in (SSH only): nothing outside a Vultr computer limits what it sends, so its own firewall is the only
   egress layer there. Your own server gets no outside layer from metacomputer. The provider's manifest says which of

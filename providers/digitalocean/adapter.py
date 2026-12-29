@@ -275,7 +275,8 @@ class DigitalOceanAPI(API):
             try:
                 ip = ipaddress.ip_address(str(a).strip())
             except ValueError:
-                raise AdapterError(f"{str(a)[:40]!r} isn't an address") from None
+                raise AdapterError("the Droplet names a DNS server that isn't an address: no DNS exception is made "
+                                   "for it") from None
             if ip.version != 4 or not private(f"{ip}/32"):
                 continue
             if not any(ip in r for r in ranges):
@@ -425,12 +426,11 @@ class DigitalOcean(VPS):
         """Let DNS through the computer's firewall to exactly its resolver. `addresses`: what the Droplet named at its
         first boot (lib/remote.py takes them then, before anything but cloud-init and bootstrap.sh has run in it, and
         only once): each must be DigitalOcean's own resolver for its VPC. None: the pinned ones, never read from the
-        computer again; with none pinned, DigitalOcean's documented resolver for its VPC. Returns them, pinned."""
+        computer again; with none pinned (or an empty list: what an earlier version recorded for a Droplet that named
+        none), DigitalOcean's documented resolver for its VPC. Returns them, pinned."""
         st = self._state(name)
         if addresses is None:
-            hosts = st.get("resolvers")
-            if hosts is None:
-                hosts = self.api.documented_resolvers(st["instance"])
+            hosts = st.get("resolvers") or self.api.documented_resolvers(st["instance"])
         else:
             if st.get("resolvers") is not None:
                 raise AdapterError(f"{name}'s resolver was pinned at its first boot; it's never read from the computer "

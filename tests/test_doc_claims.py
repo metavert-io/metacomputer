@@ -4919,8 +4919,11 @@ CLAIMS = [
     ("SECURITY.md", r"nor an instance that doesn't carry its operation's mark",
      lambda m: 'if cur.get("name") != name or cur.get("op") != op:' in py_top_fn("lib/remote.py", "owned")
      and '"op": (i.freeform_tags or {}).get(OP_TAG)' in raw("providers/oci/adapter.py")),
-    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again",
+    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again;\s+a Droplet that names none yet gets the documented one",
      lambda m: 'if str(ip) not in resolvers:' in raw("providers/digitalocean/adapter.py")
+     and "named if args.first_boot and named else None" in py_top_fn("lib/remote.py", "cmd_resolvers")
+     and 'st.get("resolvers") or self.api.documented_resolvers(' in raw("providers/digitalocean/adapter.py")
+     and '--first-boot --set="$res"' in raw("scripts/remote-build.sh")
      and 'str(v.get("resolver_ip") or net[-2])' in raw("providers/digitalocean/adapter.py")
      and "if args.first_boot and st.get(\"resolvers\") is not None:" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and 'remote_py resolvers --vm "$VM_NAME" --pinned' in raw("scripts/remote-build.sh")

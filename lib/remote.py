@@ -1267,8 +1267,8 @@ def cmd_resolvers(s, args):
     (RESOLVER_EXCEPTION): exactly that, port 53. --first-boot --set ADDRESS...: what the computer named at its first
     boot (the build reads it before anything but its first-boot program and bootstrap has run in it), each checked to
     be the provider's own resolver for its network, and pinned: taken once, never again. --pinned: the pinned ones (a build
-    that sets the computer up again, and `net egress`, never read the computer); with none pinned, the provider's
-    documented resolver. Prints them (or "none")."""
+    that sets the computer up again, and `net egress`, never read the computer). With none pinned, or none named at the
+    first boot (its list is still empty), the provider's documented resolver. Prints them (or "none")."""
     rd = run_dir(s)
     st = read_state(rd)
     a = adapter_for(s, st)
@@ -1281,7 +1281,8 @@ def cmd_resolvers(s, args):
         raise Refused(f"{s['VM_NAME']}'s resolver was pinned at its first boot; it's never read from the computer again "
                       f"(--pinned uses it)")
     check_firewall(s, st, a)
-    hosts = a.set_resolvers(s["VM_NAME"], (args.set or []) if args.first_boot else None)
+    named = " ".join(args.set or []).split()        # (the build gives the computer's whole list as one word)
+    hosts = a.set_resolvers(s["VM_NAME"], named if args.first_boot and named else None)
     write_state(rd, dict(read_state(rd), resolvers=hosts))
     print(" ".join(hosts) or "none")
     return 0

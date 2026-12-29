@@ -328,11 +328,12 @@ elif [ "$KIND" = made ]; then
   if [ "$(plan resolvers)" = yes ]; then
     # A provider whose resolver is on its private network (RESOLVER_EXCEPTION): its firewall lets DNS through to exactly
     # that resolver. A new computer names it now, at its first boot, before anything but its first-boot program and
-    # bootstrap has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it. Never read
-    # from the computer again: a computer set up again uses the pinned one.
+    # bootstrap has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it (the
+    # provider's documented one when it names none yet). Never read from the computer again: a computer set up again uses
+    # the pinned one. What it names is one quoted argument here: never a pattern for this Mac's files, nor an option.
     if [ "$STATE_HAS_INSTANCE" = 0 ]; then
       res="$(gssh admin "awk '\$1 == \"nameserver\" {print \$2}' /run/systemd/resolve/resolv.conf" 2>/dev/null | head -n 4 | tr '\n' ' ')"
-      got="$(remote_py resolvers --vm "$VM_NAME" --first-boot --set $res)" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
+      got="$(remote_py resolvers --vm "$VM_NAME" --first-boot --set="$res")" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
     else
       got="$(remote_py resolvers --vm "$VM_NAME" --pinned)" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
     fi
