@@ -498,7 +498,7 @@ metacomputer claude stop --revoke                  # end it and its token
   proxy inside the VM, and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` keeps telemetry and
   update checks off.
 - **Talking to it goes through tmux, not the screen.** `send` pastes the prompt (so it
-  arrives whole, newlines included) and presses Enter; `--wait` returns once the screen
+  arrives whole, newlines included; other control characters but a tab are left out) and presses Enter; `--wait` returns once the screen
   has held still for a few seconds, with the screen. `read` captures the screen and its
   history. Keystrokes sent to its window through the desktop get lost, so Claude doesn't
   use them.

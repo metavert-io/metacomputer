@@ -169,6 +169,8 @@ ACTION_OPTIONS = {"start": {"--token", "--ttl", "--model", "--skip-permissions",
 COMMON_OPTIONS = {"--session", "--json", "--override", "-h", "--help"}
 VALUE_OPTIONS = {"--session", "--token", "--ttl", "--model", "--cwd", "--file", "--timeout", "--quiet", "--lines"}
 
+PASTE_UNSAFE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")      # control characters but a line break and a tab
+
 
 def parse(argv):
     o = {"action": "start", "session": "claude", "json": False, "override": False, "help": False,
@@ -358,7 +360,12 @@ def read_text(o, stdin=None):
         raise Usage("the text isn't UTF-8")
     if "\0" in text:
         raise Usage("the text holds a NUL character")
-    return text
+    # The end of a paste is itself a control sequence, and what follows it is typed as keys: only a line break and a tab
+    # reach the terminal, and Windows' line breaks as plain ones.
+    shown = PASTE_UNSAFE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    if text and not shown:
+        raise Usage("the text holds nothing but control characters")
+    return shown
 
 
 # --- the secret and its header --------------------------------------------------------------
