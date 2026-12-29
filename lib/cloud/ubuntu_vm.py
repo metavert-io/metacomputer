@@ -131,8 +131,8 @@ class RemoteVM(Adapter):
         can't be written here, or its firewall can't be put on it. The answer is only an id, no proof of whose server that
         is: it's read by it now (again, while it doesn't show yet), and must carry computer `name`'s and operation `op`'s
         marks; that it showed is told to `made` (the journal) before the deletion is sent. Returns "" once its deletion is
-        accepted, else why it was left as it is: the launch's journal is still there then, and the build's clean-up goes
-        by that."""
+        accepted or it shows as ended, else why it was left as it is: the launch's journal is still there then, and the
+        build's clean-up goes by that."""
         label, cur = self.manifest["label"], None
         try:
             for look in range(NEW_SERVER_LOOKS):
@@ -141,6 +141,8 @@ class RemoteVM(Adapter):
                 cur = self.api.instance(iid)
                 if cur is not None:
                     break
+                if hasattr(self.api, "ended") and self.api.ended(iid):
+                    return ""
             if cur is None:
                 return f"{label} doesn't show it"
             if (cur.get("name"), cur.get("op")) != (name, op):

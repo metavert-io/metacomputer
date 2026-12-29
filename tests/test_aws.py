@@ -2080,12 +2080,9 @@ def not_shown_yet(td):
         with contextlib.redirect_stderr(err):
             rc = R.cmd_abort(s, A(op=op, keep=False))
         return rc, err.getvalue()
-    try:
-        h = StandIn()
-        api, _c = api_on(h)
-        R.API_FACTORY = lambda: api
-        s = settings("box", os.path.join(td, "not-shown-box"))
-        os.makedirs(s["RUN_DIR"])
+
+    def hide(h):
+        """EC2 shows no instance until the list this returns holds False."""
         real, hidden = h.a_DescribeInstances, [True]
 
         def describe(p):
@@ -2095,6 +2092,14 @@ def not_shown_yet(td):
                 raise Err("InvalidInstanceID.NotFound")
             return {"reservationSet": []}
         h.a_DescribeInstances = describe
+        return hidden
+    try:
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        s = settings("box", os.path.join(td, "not-shown-box"))
+        os.makedirs(s["RUN_DIR"])
+        hidden = hide(h)
         why = raises(R.cmd_create, s, A(op=OP1))
         iid = next(iter(h.ins))
         rc, err = abort(s, OP1)
@@ -2146,6 +2151,51 @@ def not_shown_yet(td):
                   why and (cut or "terminated at Amazon EC2" in why) and rc == 0 and not h.subnets
                   and "launching" not in R.read_state(s["RUN_DIR"]), (why, rc, err))
             check("...and it doesn't wait for another look, EC2 having said so at the first", not times, times)
+        # Its record can't be written either: nothing is left to delete, and nothing says that it may be running.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "ended-box-full"))
+        os.makedirs(s["RUN_DIR"])
+        run, write = h.a_RunInstances, R.write_state
+
+        def ended_launch(p):
+            d = run(p)
+            h.ins[d["instancesSet"][0]["instanceId"]]["state"] = "terminated"
+            return d
+
+        def disk_full(d, st):
+            if st.get("instance"):
+                raise OSError(28, "No space left on device")
+            write(d, st)
+        h.a_RunInstances, R.write_state = ended_launch, disk_full
+        try:
+            why = raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+        finally:
+            R.write_state = write
+        check("...and that can't be recorded: the build doesn't say that it may be running", why and "No space left" in why
+              and "may be running" not in why and "nothing is left billing" in why, why)
+        # A launch that was let go while EC2 didn't show its instance, which has ended by itself since.
+        for forget in (None, OP3):
+            h = StandIn()
+            api, _c = api_on(h)
+            s = settings("box", os.path.join(td, f"let-go-{bool(forget)}"))
+            os.makedirs(s["RUN_DIR"])
+            hidden = hide(h)
+            raises(R.cmd_create, s, A(op=OP3))
+            with contextlib.redirect_stderr(io.StringIO()):
+                R.cmd_delete(s, A(network_too=False, checked_provider=True))
+            listed, err = [e["op"] for e in R.unresolved_launches()], io.StringIO()
+            hidden[0] = False
+            for i in h.ins.values():
+                i.update(state="terminated", tags={})       # (EC2 can take its tags off meanwhile)
+            with contextlib.redirect_stderr(err):
+                why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=forget))
+            check("a launch that was let go before EC2 showed its instance, which has ended since: cloud teardown"
+                  + (" --forget" if forget else "") + " settles it, with its security group and subnet"
+                  + (", and doesn't say that nothing of it is found" if forget else ""), listed == [OP3] and not why
+                  and not R.unresolved_launches() and not h.subnets and not [g for g in h.sgs.values() if g["groupName"] != "default"]
+                  and "is found" not in err.getvalue(), (listed, why, err.getvalue(), R.unresolved_launches(), h.sgs))
+            R.update_unresolved(lambda entries: [])
     finally:
         R.API_FACTORY = None
         for k, v in saved.items():

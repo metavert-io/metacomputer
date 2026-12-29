@@ -1665,7 +1665,8 @@ def cmd_cloud(args):
                     ea = where_launched(a, e, forget == e["op"])
                     rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])] + by_its_id(ea, e)
                     shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
-                    ended = not shown and e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))
+                    ended = not shown and (e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))
+                                           or e.get("instance") and shown_ended(ea, e["instance"]))
                 except AdapterError as err:
                     if forget == e["op"] or e.get("region") not in regions:
                         raise
@@ -1680,7 +1681,7 @@ def cmd_cloud(args):
                                   f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
                                   f"({', '.join(there)}): it isn't forgotten while one shows. "
                                   f"metacomputer cloud teardown {a.name} (without --forget) deletes it")
-                if forget == e["op"] and not shown and not same_account(a.name, e):
+                if forget == e["op"] and not shown and not ended and not same_account(a.name, e):
                     print(f"metacomputer: warning: nothing of operation {forget} is found at {a.manifest['label']} "
                           f"with these credentials, so it's forgotten, as you asked. If they aren't for the account or "
                           f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "

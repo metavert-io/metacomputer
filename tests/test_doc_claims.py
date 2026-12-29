@@ -4927,7 +4927,7 @@ CLAIMS = [
      and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
     ("docs/remote.md", r"A `cloud teardown` that's cut off while a listed launch's server ends is too,\s+as long as the launch's firewall or key is still found with the same credentials",
      lambda m: "dict(x, ended=[*shown])" in py_top_fn("lib/remote.py", "cmd_cloud")
-     and 'ended = not shown and e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and 'ended = not shown and (e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))' in py_top_fn("lib/remote.py", "cmd_cloud")
      and '("nsgs_of_op", "keys_of_op")' in py_top_fn("lib/remote.py", "parts_show")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
