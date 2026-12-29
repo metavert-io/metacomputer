@@ -880,7 +880,8 @@ def scenario_main():
     change(MP, tree='- [0] document "Inbox" [actions=[]]')
     s.call("A", "get_window_state", {"pid": 50, "window_id": MP, "include_screenshot": False, "query": "inbox"})
     s.call("A", "press_key", {"pid": 50, "window_id": MP, "key": "Return"}, label="A: still marked after a query read")
-    s.call("A", "get_window_state", {"pid": 50, "window_id": MP, "include_screenshot": False})
+    # (the counts the real driver gives with every read, which show it's whole, come with this one's elements here)
+    s.call("A", "get_window_state", {"pid": 50, "window_id": MP, "include_screenshot": False, "tree_format": "both"})
     s.call("A", "press_key", {"pid": 50, "window_id": MP, "key": "Return"}, label="A: a whole read lifted the mark")
     change(MP, tree=None, title="Just a moment...")
     s.call("A", "get_window_state", {"pid": 50, "window_id": MP, "include_screenshot": False})
@@ -1003,8 +1004,9 @@ def scenario_main():
     clear_records()
 
     # the owner's sitting
+    sitting = {"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}
     with open(owners.sitting_path(), "w") as f:
-        json.dump({"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}, f)
+        json.dump(sitting, f)
     s.call("A", "list_windows", label="A: a read during the owner's sitting (refused)")
     s.call("A", "press_key", {"pid": 50, "window_id": MP, "key": "a"}, label="A: acting during the sitting (refused)")
     with open(owners.sitting_path(), "w") as f:
@@ -1109,9 +1111,24 @@ def scenario_main():
     s.act("the trace's records", None)
     s.attach("files", {"trace": trace})
 
-    # the relay's closing reason, and the driver's stderr
-    s.call("A", "closing", {"key": "closing"}, label="A: the relay closes, its reason holding a card number")
+    # the relay's closing notice where there's no relay (the VM's own words: not taken), and the driver's stderr
+    s.call("A", "closing", {"key": "closing"}, label="A: the driver ends, with a closing notice in the relay's name")
     s.call("A", "whoami", label="A: a fresh connection after it")
+
+    # the owner's sitting, begun while a call's guards run
+    real_session = s.hub.session_for
+
+    def sitting_meanwhile(*a, **kw):
+        with open(owners.sitting_path(), "w") as f:
+            json.dump(sitting, f)
+        return real_session(*a, **kw)
+    s.hub.session_for = sitting_meanwhile
+    try:
+        for name, args in (("press_key", {"pid": 50, "window_id": MP, "key": "a"}), ("get_screen_size", {})):
+            s.call("A", name, args, label=f"A: {name} when the owner's sitting begins while the guards run (refused at the send)")
+            os.remove(owners.sitting_path())
+    finally:
+        s.hub.session_for = real_session
     return s.stop()
 
 
@@ -1193,6 +1210,7 @@ def scenario_actionlog():
     change(MP, height=500)
     s.call("A", "click", {"pid": 50, "window_id": MP, "x": 40, "y": 60}, label="A: a coordinate refusal (logged)")
     set_windows(base_windows())
+    s.call("A", "closing", {"key": "closing"}, label="A: the relay closes, its reason holding a card number")
     return s.stop()
 
 

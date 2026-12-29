@@ -1052,7 +1052,7 @@ def web_cleanup_checks():
     import browser_tools
     sent = []
     real_guest = browser_tools.guest
-    browser_tools.guest = lambda cmd: sent.append(cmd) or ""
+    browser_tools.guest = lambda cmd, timeout=None: sent.append(cmd) or ""
     d = object.__new__(browser_tools.Driver)
     d.windows = lambda **kw: []
     now = time.time()

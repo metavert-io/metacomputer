@@ -105,7 +105,9 @@ so on where there's a file of that name: two logs never share one). The file hol
   noted too (`protocol_error`);
 - each result's error flag, a keyed fingerprint (HMAC-SHA256 under a per-install secret, taken after card details
   are masked), image count and timing. It's the answer the call's client got: one the VM gives before the call
-  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`);
+  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`). So is a message
+  from the VM in metacomputer's own name (`notifications/metacomputer/...`), such as the relay's own notice of why it
+  closes the connection; with no action log there's no relay, and the hub takes no such notice;
 - every call the hub refused, and for whom;
 - every answer the hub withheld because the driver connection its call went out on was replaced while it ran (the
   call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new
@@ -540,8 +542,16 @@ the hub, and the hub applies, to each one:
   can't slip background input or `set_value` past it. A token from a read the
   hub doesn't have is refused whatever else the call names (a non-Chrome window or
   app name next to it proves nothing about the token), and so are a window id the
-  driver doesn't list (`window_unknown`) and a pid, window id and token that
-  don't all belong to one app (`target_conflict`). A `run_steps` step is judged by
+  driver doesn't list (`window_unknown`), a pid whose app it doesn't say
+  (`app_unknown`: its window isn't there yet, or no list came; only a name the driver
+  gave is remembered, so the next call asks again) and a pid, window id and token that
+  don't all belong to one app (`target_conflict`). A `run_script` is refused when its
+  script names Chrome: by name, or by a pid, a window id or an element token the hub
+  knows is Chrome's (what a script finds out for itself while it runs, a window it picks
+  from its own list, say, the hub can't see). A number counts as a window's id beside
+  `window_id` or `windowId`, and elsewhere from 65,536 up: a smaller one can be a pause or
+  a size. The id of a window that a whole list no longer has doesn't count, until an answer shows a window with that
+  id again (one opened later can get it). A `run_steps` step is judged by
   the window the driver runs it in, by the driver's own rules (`step_targets`): the
   batch's window, then the last window a step's own pid, window_id, app or window
   named, or a `wait_for` named (or an `expect` on a step that is only a check); a read
@@ -1479,20 +1489,30 @@ page), the result gets a note telling Claude to hand it to you with `metacompute
 handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minutes,
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
-`bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
+`bot_check` until a whole read of it (no `query`, no `since`, nothing cut short) no longer
+shows the check,
 or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
-or a `--why captcha` handoff you handed back). An element token counts for its own read's window
+or a `--why captcha` handoff you handed back). That goes for every tool that isn't a read, a
+menu (`invoke_menu`) and a tool the hub doesn't know included, except the ones that press, type
+and pick nothing in a window: `bring_to_front`, `set_window_frame`, `kill_app`, `launch_app`,
+`move_cursor`, `page` and `browser_prepare`. An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
-`get_browser_state` bound its target to. While any window is marked, `run_script`, a page
-tool whose target the hub didn't see bound and an element token whose read it can't place (one
-out of its memory, or a read that named no window) are refused too: the hub can't place them.
+`get_browser_state` bound its target to. While any window is marked, `run_script`,
+`replay_trajectory`, a page tool whose target the hub didn't see bound, an element token whose
+read it can't place (one out of its memory, or a read that named no window) and an app or title
+it can't look up in the driver's whole window list are refused too: the hub can't place them.
 A call that names only a process reaches that process's marked windows. Which process a marked
 window belongs to comes from the read, from what the hub knew or from the call it was read in, else
 from the driver's window list; when none of them says, such a call is refused whatever process it
 names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
-at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
+at x and y, directly or in a batch): it lands on whatever window is there. So is input that names
+no window (keys and typing on the desktop, a held button moved or let go at a point, a batch's step
+with no window): it lands wherever the focus or the pointer is. For both, the refusal says to name
+the window to work in another one. Letting go of a held button where it is (`mouse_button_up` with
+no point) goes on in every window, so one that was down when the check came up can be let go before
+you do the check. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
 goes with it. While a `--why captcha` handoff that opened within 30 minutes of a mark is open,
 the mark's age counts only until the handoff opened (a read during it ends nothing), and a mark
@@ -1504,10 +1524,18 @@ at in full lifts no mark: a part of it that isn't in a read's shape (content tha
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that
 it couldn't check all of it, and the window stays marked; a check found in what it
-looked at still counts. The
+looked at still counts. A read that stops short of the window (the driver's limit of elements or
+of time, or a cap the call set) can show a check, but not that one is gone: it ends a mark, or
+what you cleared, only when the window's title shows another page than the check's. A title that
+differs only in digits or case, or of which one holds the other ("Sign up" and "Error: Sign up"),
+can be the same page's. Else the
+hub's note says that the window stays marked, and to read it with a larger `max_elements`. The
 check looks at a read as the VM sent it (masked), before any other step on the result
 changes it, so the hidden-text marks and the hub's notes, which put a list where the
-content wasn't one, can't make a read it couldn't look at seem whole. A page
+content wasn't one, can't make a read it couldn't look at seem whole. A read asked for as an
+element list (`tree_format: "elements"`) is looked at row by row, but it lacks the rows that
+can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a mark only
+after a handoff. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
 
@@ -1544,14 +1572,18 @@ page and mustn't be clicked, ticked or typed into, and to hand the computer back
 site needs it ticked again or for the final submit. The rest of the form can then be filled. What
 stays refused there (`bot_check`, with a `reason`): an element token on the check's widget, as
 the whole read that handed the token out showed it (the hub keeps these rows for the last 64
-reads), `set_value` on those rows, pixel input aimed at the window or at the desktop (clicks,
-drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
-with x and y: the hub can't tell where the widget is), `run_script`, page input there by the
-page tools (by ref or at a point: the hub can't tell which of a page's refs is the widget), and
-whatever it can't place (an element token from a read it didn't see whole showing the check, or
+reads), `set_value` on those rows, pixel input aimed at the window, at the desktop or at none
+(clicks,
+drags, `parallel_mouse_drag`, the mouse-button tools except letting go where the button is, a click
+with no point, and typing or keys
+with x and y: the hub can't tell where the widget is), `run_script`, `replay_trajectory`, page
+input there by the page tools (by ref or at a point: the hub can't tell which of a page's refs is
+the widget), and whatever it can't place (an element token from a read it didn't see whole
+showing the check, or
 on a row that read couldn't place; an element named by role, name, index or page ref; a step,
-name or page target it can't resolve). The widget's rows are each row a mark matched and every
-row inside it; every row it sits in, up to and including the page's own document; and, unless
+name or page target it can't resolve; a tool it doesn't know). The widget's rows are each row a
+mark matched and every row inside it; every row it sits in, up to and including the page's own
+document; and, unless
 the matched row is itself a frame or document (the widget's own frame, named for the check: then
 nothing around it is added, so the form it sits in stays usable), every row of the widget's own
 frame when it sits in a frame or document inside the page, or else (a check drawn in the page
@@ -1560,12 +1592,13 @@ document. The page's own fields outside those stay usable. The hub reads a row
 in the driver's role names on either system (`check box`, `heading 2`, `AXCheckBox`), with a
 name, a value or neither; a line it can't read as a row makes only that line and the rows under
 it unplaceable, and so does a row number on two lines, one no line has, or one past the highest.
-Scrolling and moving the cursor stay allowed, and so do a page's scroll, navigating it and
-answering its dialog. The clearance ends, and the next read that shows a check marks the window
-again, when the window's title or site changes, a text the marks match appears that wasn't
+Scrolling and moving the cursor stay allowed, and so do the program's menus (they aren't in the
+page), a page's scroll, navigating it and answering its dialog. The clearance ends, and the next
+read that shows a check marks the window again, when the window's title or site changes, a text
+the marks match appears that wasn't
 there (the image challenge's frame, say), the kind changes, the window goes, a new driver
 runtime starts, 30 minutes have passed since the hand-back, or `BOT_CHECK` changes; a whole read
-without the check ends it too. The hub's own reconnect after an input reset (the handoff's own
+without the check, nothing cut short, ends it too. The hub's own reconnect after an input reset (the handoff's own
 reset, say, before the first background input after it) isn't a new runtime: the same windows
 are there, so their marks and clearances stay, tied to the window, its site and its check;
 tokens from before it are refused as stale, and the widget's rows come from the next whole
@@ -1598,7 +1631,10 @@ that fails to open is closed at once).
   before it's shown; screenshots are copied only from the VM's own `web-shots` folder,
   only as PNG files, within 60 seconds. Query strings are cut from URLs in `web debug`.
 - **`web page` refuses password and one-time-code fields** (checked again after the field
-  is focused and after it's filled), and a field's name never comes from what's in it.
+  is focused and after it's filled), and a field's name never comes from what's in it. What's
+  typed in such a field isn't in a read's list either, and what's typed in an editable element
+  for a code (one that's no input), or in anything inside it, isn't in the list, in the page's
+  text or in its headings: the same check decides. The words around it stay.
   That's a guard against mistakes: the check runs in the page, which can disguise a field,
   so values from the vault go only through `metacomputer secrets fill --human` or
   `secrets code`, never through `web page`.
@@ -1667,12 +1703,12 @@ content"):
 Rows inside a marked row are covered by it. Right after a page opens, rows in plain view
 can lack frames for a moment; the driver doesn't call those off-screen, so they aren't
 marked, while the frames that are there are already right. The driver's own note on a row
-it calls off-screen isn't page text: the row's description when it starts "off-screen:", and
-a label or value that is that note word for word ("off-screen: scroll it into view before a
-pixel action; element actions still reach it", which a row with no text of its own gets as
-its label), with at most 8 characters of whitespace around it and nothing else; a label or
-value that only starts like it, carries an invisible character, or runs on past padding of
-any length still counts. Text hidden with `display:none`,
+it calls off-screen isn't page text: a description, label or value that is that note word for
+word ("off-screen: scroll it into view before a pixel action; element actions still reach
+it"; a row with no text of its own gets it as its label too), with at most 8 characters of
+whitespace around it and nothing else; a description, label or value that only starts like
+it, carries an invisible character, or runs on past padding of any length still counts, since
+a page writes those itself. Text hidden with `display:none`,
 `visibility:hidden` or `aria-hidden` never reached either browser's tree in our
 tests, and Chrome's page snapshots leave out CSS-hidden text themselves, so Claude
 doesn't read it and there is nothing to mark.
@@ -2337,6 +2373,10 @@ done; `task verify` runs them and keeps each verdict
 - **Scoped.** `task show`, `list` and `verify` give an agent only the tasks
   started from its own project's folder; you see every task at your own terminal.
   `task finish` of another project's task with a contract is refused the same way.
+- **One controller.** A check can change files or take the focus like any script, so
+  an agent's or a program's `task verify` is refused while another session is using
+  the computer, and has it to itself while the checks run. At your own terminal it's
+  your decision: yours goes ahead.
 
 ## Storage
 
@@ -2617,12 +2657,15 @@ macOS needs:
   typing socket (owner-only, in the VM's folder, gone when the run ends), and metacomputer types the setup admin's
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
   under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
-  the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
-  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends. Left
-  early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing
-  channel and the shared clipboard with it, and only then lets go. A setup run that can't be shut down, or whose
-  `macos approve` was killed outright, keeps the computer held for as long as it runs: `metacomputer stop --force` in
-  your own terminal ends it. Nothing checks that the frontmost window is macOS's password
+  the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the driver
+  (its lists come from what it has) and lets none claim the computer; the relay refuses the same, and bin/metacomputer
+  refuses an agent's commands, reads included (and `mcp` without the hub, which would reach the driver itself), until
+  `macos approve` ends. The hub and the relay look first of all at a call, and again right before it's sent, so one that
+  waited on a guard or on its signed record while the sitting began isn't sent. Left early in any way (`q`, an error,
+  Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing channel and the shared clipboard
+  with it, and only then lets go. A setup run that can't be shut down, or whose `macos approve` was killed outright,
+  keeps the computer held for as long as it runs: `metacomputer stop --force` in your own terminal ends it. Nothing
+  checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
@@ -4428,7 +4471,9 @@ What is out of scope, and isn't engineered around:
    `⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`, in accessibility text,
    page reads, browser states, script results and clipboard reads alike. Once found, a value is masked wherever it
    shows in that message and in every later one from that computer while its handle lives, so the hub's notes and a
-   later read in another form can't hand it back. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
+   later read in another form can't hand it back. Where one value starts inside another, the second one's handle says
+   how much of its end is left there (`the last 14 of 57 chars`), so a `--from` capture of such a text stores each
+   character once. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
    out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
    masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
    image or a sound whose bytes are one (checked) is, and a guess is never made of a value with the exact shape of one
@@ -4623,8 +4668,9 @@ read that isn't whole leaves a window read whole before as it was, unless it sho
 `inspect` included, and the hub's own words (a closing notice it logs: strongly, runs of words too, while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured; another form of a value a `--from`
 capture took gets none in that shield: a `--from` capture still takes it), and a hash, a UUID or a
-file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
-control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
+file's name in a window doesn't keep it on. One longer than 64 KiB characters that is a single run of letters, digits and
+`+/=_-`, as every guess is, is looked for by its first 8,192 characters and masked to its end. A value shorter than 8 or
+any other longer than 64 KiB characters, one holding a control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
 more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
 are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one
 that can't be searched for counts its characters too). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
@@ -4823,7 +4869,15 @@ running meanwhile.)
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A
+  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). One
+  counts at any length: past 8,192 characters it's judged by its first 8,192 and hidden whole, without a handle (the
+  vault stores none that long), unless it's a picture's or a sound's own bytes in base64. What's found is hidden
+  everywhere in its message, and one where looking for it all takes more than about a second (past 512 Mi characters,
+  each counted once for every different start of a value, 64 at most, with the places checked) isn't passed on. A label
+  counts for what follows it on its line and the next two (up to 160 characters), and in a result's fields for the value
+  beside it and the next two rows of its list (an element's value, text, label or name, or a plain string). In such a
+  row's label or name, or in a string that is one, what reads as a name is left: parts that are words or numbers, as in
+  `settings/page-2` or a file's name, while a key's digits and capitals can stand anywhere in it. A
   guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
   or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,
   and so is all that comes before an `@` in it, a user's name) or from the number in a `name=number`

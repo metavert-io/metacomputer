@@ -16,7 +16,7 @@ import time
 
 import pacing
 from hubguards import Refusal, clean, title_digests
-from hubguards.targets import TOKEN_RE, _num
+from hubguards.targets import TOKEN_RE, _int, _num
 
 LAYOUT_WAIT_S = 5                   # the coordinate guard waits this long for a screenshot's window layout
 LIVE_WINDOWS_TTL_S = 1.0            # list_windows reused within one batch, never across an action
@@ -532,7 +532,7 @@ class Coordinate:
         has_image = any(isinstance(c, dict) and c.get("type") == "image" for c in content)
         if tool == "get_window_state" and rec is not None:
             wid = sc.get("window_id")
-            if (res.get("isError") or not (has_image or sc.get("screenshot_file_path")) or not isinstance(wid, int)
+            if (res.get("isError") or not (has_image or sc.get("screenshot_file_path")) or not _int(wid)
                     or sc.get("screenshot_frame_valid") is False):
                 return None
             rec.update(bounds=geometry(sc.get("window_bounds")),
@@ -553,14 +553,14 @@ class Coordinate:
             state = obs.get("state") if isinstance(obs.get("state"), dict) else {}
             wid = state.get("window_id")
             bounds = geometry(state.get("window_bounds"))
-            if has_image and isinstance(wid, int) and state.get("screenshot_frame_valid") and bounds:
+            if has_image and _int(wid) and state.get("screenshot_frame_valid") and bounds:
                 r = {"ready": threading.Event(), "windows": None, "t": time.time(), "bounds": bounds,
                      "shot": shot_size(state.get("screenshot_width"), state.get("screenshot_height"))}
                 self._remember(self.layouts, (sess, "w", wid), r, MAX_LAYOUTS)
                 self.zooms.pop((sess, wid), None)
                 self.capture_after(r)
                 return r
-        elif tool == "zoom" and not res.get("isError") and isinstance(args.get("window_id"), int):
+        elif tool == "zoom" and not res.get("isError") and _int(args.get("window_id")):
             region = zoom_region(args)
             if region:
                 self._remember(self.zooms, (sess, args["window_id"]), region, MAX_LAYOUTS)

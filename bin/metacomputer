@@ -3205,8 +3205,8 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       [ -z "$said" ] || printf '%s\n' "$said" ;;
     verify)
       # The contract's checks run in the guest only (the ops SSH role), each in a fresh private folder there
-      # (lib/check.py). Every run writes a new verdict; with the computer off, a not-run one. It doesn't wait for the
-      # agent's claim: the agent that asks holds it.
+      # (lib/check.py). Every run writes a new verdict; with the computer off, a not-run one. While another session is
+      # using the computer it's refused, and it has it to itself while the checks run (lib/tasks.py holding_computer).
       local name="" json="" a
       for a in "$@"; do case "$a" in --json) json=--json ;; *) name="$a" ;; esac; done
       case "$(vm_state_word)" in

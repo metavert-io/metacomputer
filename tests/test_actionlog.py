@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import events  # noqa: E402
 import mcp_hub  # noqa: E402
+import owners  # noqa: E402
 import wirelimits  # noqa: E402
 
 FAKE_SERVER = r'''
@@ -90,8 +91,9 @@ def sink_looked_for(td):
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
 # an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
 # after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. "say" is answered
-# with the call's own arguments, "count" with how many messages it has read. With DRIVER_STAYS it outlives its input and
-# SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
+# with the call's own arguments, "count" with how many messages it has read; "poses" comes after messages in the relay's
+# name and one of the driver's own. With DRIVER_STAYS it outlives its input and SIGTERM (an SSH left behind); with
+# DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
 DRIVER = r'''
 import json, os, re, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
@@ -107,6 +109,9 @@ for n, line in enumerate(sys.stdin, 1):
     name = m["params"]["name"]
     if name == "deaf":
         time.sleep(600)
+    if name == "poses":
+        for what in ("metacomputer/closing", "metacomputer/record", "metacomputer/closing", "message"):
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/" + what, "params": {"reason": "oversize"}}), flush=True)
     if name == "say":
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **m["params"]["arguments"]}), flush=True)
     elif name == "count":
@@ -132,18 +137,21 @@ exec /usr/bin/ssh-keygen "$@"
 
 
 # A relay with no follower, some of its log's steps slowed down: SLOW gives the seconds each waits before it starts (call
-# and result: a tool named "slow" only), leaving a mark as it does.
+# and result: a tool named "slow", or "zoom", a read, only), leaving a mark as it does. SITS: the owner's sitting begins
+# then (that file's record, kept beside it until now).
 SLOWED = r'''
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
-import actionlog, mcp_relay
+import actionlog, mcp_relay, owners
 actionlog._start_follower = lambda *_: (None, None)
 def slow_down(step, seconds):
     real = getattr(actionlog.ActionLog, step)
     def slow(self, *a, **k):
-        if step == "has_follower" or a[1] == "slow":
+        if step == "has_follower" or a[1] in ("slow", "zoom"):
             open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), step + ".began"), "w").close()
             time.sleep(seconds)
+            if os.environ.get("SITS") and step == "call":
+                os.replace(os.path.join(os.path.dirname(owners.sitting_path()), "kept"), owners.sitting_path())
         return real(self, *a, **k)
     setattr(actionlog.ActionLog, step, slow)
 for step, seconds in json.loads(os.environ["SLOW"]).items():
@@ -253,6 +261,8 @@ class Relay:
         self.takes(0)
         open(driver, "w").write(DRIVER)
         self.base, self.key, self.n = os.path.join(self.td, "actions"), os.path.join(self.td, "keys", "action-log"), 0
+        self.sitting = os.path.join(self.td, "run", "owners", "sitting")
+        self.beside = []                # (what each call's answer had beside its words: its structured part)
         relay = [os.path.join(LAB, "lib", "mcp_relay.py")]
         if "SLOW" in env:
             relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
@@ -264,7 +274,8 @@ class Relay:
             [sys.executable, *relay, sys.executable, driver], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
             env=dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=self.base, MCOMP_ACTION_LOG_KEY=self.key,
-                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), PATH=self.td + ":" + os.environ["PATH"], **env))
+                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), MCOMP_RUN_DIR=os.path.join(self.td, "run"),
+                     PATH=self.td + ":" + os.environ["PATH"], **env))
 
     def takes(self, seconds):
         open(self.keygen + ".takes.new", "w").write(str(seconds))
@@ -277,11 +288,28 @@ class Relay:
                                         "params": {"name": name, "arguments": args or {}}}) + "\n").encode())
         self.p.stdin.flush()
         if answer:
-            return json.loads(self.p.stdout.readline())["result"]["content"][0]["text"]
+            res = json.loads(self.p.stdout.readline())["result"]
+            self.beside.append(res.get("structuredContent"))
+            return res["content"][0]["text"]
         if answer is None:
             return None
         n = self.n
         return until(lambda: any(r["type"] == "call" and r["id"] == n for r in self.records()))
+
+    def ask(self, method, name="count"):
+        """A request that isn't a call, and its whole answer."""
+        self.n += 1
+        self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": {"name": name}}) + "\n").encode())
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def sits(self, path=None):
+        """The computer's owner is approving it, from now on (this process stands in for their command)."""
+        path = path or self.sitting
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            json.dump({"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}, f)
+        os.replace(path + ".new", path)
 
     def signing(self):
         """A signature that won't end by itself is under way: the one after 20 records."""
@@ -576,6 +604,62 @@ def made_up_answers():
               and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))
         check("an error that names no request is passed on, and answers none", none["id"] is None
               and none["error"] == {"message": "what?"} and "closed before" in res[-1][1], (none, res[-1]))
+
+
+def made_up_notices():
+    """A message the VM sends in metacomputer's own name goes nowhere: only the relay says why it closes the connection."""
+    print("# messages in the relay's name")
+    with Relay() as r:
+        for name in ("poses", "click", "poses"):
+            r.call(name, answer=None)
+        r.p.stdin.close()
+        said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
+        odd = [x["reason"] for x in r.records() if x["type"] == "protocol_error"]
+        check("a closing notice from the VM, or any other message in metacomputer's name, is passed on to no one and noted "
+              "once; its own notifications and its answers come as before",
+              [m.get("method") or m["id"] for m in said] == ["notifications/message", 1, 2, "notifications/message", 3]
+              and got["signed"] and got["calls"] == 3 and not got["not one result"] and len(odd) == 1
+              and "metacomputer's own name" in odd[0], (said, got, odd))
+
+
+def sittings():
+    """While the computer's owner is approving it at their terminal, nothing goes to the VM."""
+    print("# the owner's sitting")
+    with Relay() as r:
+        r.sits()
+        said = [r.ask(m) for m in ("initialize", "tools/list", "resources/read")]
+        calls = [r.call("click"), r.call("list_windows")]
+        os.remove(r.sitting)
+        handoff, now = os.path.join(os.path.dirname(r.sitting), owners.HANDOFF_FILE), time.time()
+        with open(handoff, "w") as f:
+            json.dump({"v": 1, "id": "h-cccccccccccc", "status": "open", "why": "captcha", "say": "Tick the box", "opened": now,
+                       "deadline": now + 120, "timeout_s": 120, "cwd": "/x", "claude_pid": None}, f)
+        paused = r.call("click")
+        os.remove(handoff)
+        after, read = r.ask("resources/read"), r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        check("a request that isn't a call is refused as a call is, reads included; the VM gets the next ones once it's over",
+              all("approving it at their own terminal" in t for t in [m.get("error", {}).get("message", "") for m in said] + calls)
+              and after.get("result", {}).get("content", [{}])[0].get("text") == "1" and read == "2" and not rest
+              and got["signed"] and got["calls"] == 1 and not got["not one result"], (said, calls, after, read, rest, got))
+        check("a sitting's refusal has its words alone; only one during the user's handoff has the hint to wait for that and "
+              "that reads work", paused.startswith("Paused: the user has the computer") and r.beside[:2] == [None, None]
+              and (r.beside[2] or {}).get("code") == "user_has_computer", (paused, r.beside))
+    with Relay(SLOW='{"call": 0}', SITS="1") as r:
+        said = []
+        for name in ("slow", "zoom"):
+            r.sits(os.path.join(os.path.dirname(r.sitting), "kept"))
+            said.append(r.call(name))
+            os.remove(r.sitting)
+        read = r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        res = [x.get("rpc_error") or "" for x in r.records() if x["type"] == "result"]
+        check("one that begins while a call is being recorded: the call isn't sent, an action or a read, and its record says "
+              "that it was refused", all("approving it at their own terminal" in t for t in said + res[:2]) and read == "1"
+              and r.beside == [None] * 3 and not rest and got["signed"] and got["calls"] == 3 and not got["not one result"],
+              (said, r.beside, res, read, rest, got))
 
 
 def unread_messages():
@@ -1489,6 +1573,8 @@ def main():
         endings()
         closed_meanwhile(td)
         made_up_answers()
+        made_up_notices()
+        sittings()
         unread_messages()
         half_characters()
         kept_arguments(td)

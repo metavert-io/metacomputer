@@ -125,6 +125,15 @@ All notable changes to metacomputer are recorded here. The format follows
   when only its result can't be logged, the output is shown and the run is said to be unlogged (exit 255).
 - **The version that a collector gets is your metacomputer's**, also when it runs in a git hook or in a shell with
   `GIT_DIR` set.
+- **A VM that doesn't answer `metacomputer web` no longer keeps you from taking over.** The command waits at most 35
+  seconds for the VM, 20 for closing its windows, and reads at most 1 MB of an answer; then it ends and says so, and
+  `metacomputer handoff` opens. A file name in the VM that isn't UTF-8 no longer stops `web open-untrusted`.
+- **Input for a program that has only just started waits until the hub knows which program it is** (`app_unknown`): sent
+  too early, it could go to Chrome in a way that stops its keyboard. The refusal says what to do: list the windows, then
+  send it again.
+- **A `run_script` that names Chrome's window by its id, or an element in it, is refused like one that names Chrome**, for
+  the same reason. A number below 65,536 counts as an id only beside `window_id`: a pause of 500 stays a pause. Chrome is
+  driven with single calls or `run_steps`.
 
 ### Security
 
@@ -158,6 +167,38 @@ All notable changes to metacomputer are recorded here. The format follows
   from the others.** It's left as it is, and named in the announcement of the edit, by `metacomputer events status` and by
   `events sink list`: correct it or take it out. A name with a `/` may be a sink's address, so it's said to be there, not
   shown. If you added a sink by hand under such a name, give it another one: it gets no events until then.
+- **A window that shows a CAPTCHA is off limits for every tool that acts in it** (`BOT_CHECK=on`, the default): its
+  program's menus, replayed recordings and tools a newer driver adds too, until you've done the check. Showing or
+  moving the window, opening or ending a program and reading a page still work.
+- **Keys, typing and dragging that name no window wait while a window shows a CAPTCHA**, since they go wherever the focus
+  is. An agent that works in another window meanwhile names that window (`window_id`); the refusal says so. A mouse button
+  that's down can still be let go where it is. A program or a title counts as the window with the CAPTCHA while the window
+  list can't tell which window it is.
+- **A CAPTCHA counts as gone only when a read shows all of the window without it, or the window has gone on to another
+  page.** "Error: Sign up" is still the page "Sign up", and "Step 3 of 3" the page "Step 2 of 3". When the driver left a
+  part out, the hub's note says to read the window again with a larger `max_elements`. A window read as a list of elements
+  is looked at for CAPTCHAs too.
+- **An element's description is checked for hidden instructions as closely as its label and its value.**
+- **Keys a site makes: a random string of any length is hidden**, a credentials file in base64 say. One of more than
+  8,192 characters gets no handle, since the vault stores nothing that long: copy it out of the window yourself. An answer
+  of many megabytes with dozens of such strings in it isn't passed on, since hiding them all would hold everything up: ask
+  for less of it at a time. Where two hidden values run into each other, the second one's handle says how much of it is
+  left there (`the last 14 of 57 chars`); it still stands for all of that value.
+- **Keys a site makes: a label such as "Secret key" counts for the next two rows' own words too**, not only for their
+  values: a cell of a table, say. What reads as a name stays: a button, a link or a file called `open-settings-page-2`.
+- **`metacomputer web page read` leaves out what's typed in every field that `web page fill` refuses**: a one-time code's
+  by its name or label too, and one typed in a part of the page that can be edited without being a field, also where that
+  part stands in a heading, a link or a label. `web page fill` refuses a field inside such a part as well.
+- **`metacomputer web --task NAME` takes the name of a folder in `results/` only.** If a script of yours gave it a path
+  somewhere else, give it a name and copy the report from there.
+- **With `ACTION_LOG=on`, a message that the VM sends in metacomputer's own name goes nowhere**; the first on a connection
+  is noted in the log (`protocol_error`).
+- **While you approve a computer (`metacomputer macos approve`), everything an agent asks of it waits**, not only its
+  calls, and a call that was on its way when you began isn't sent. With `ACTION_LOG=on` the agent is no longer told to wait
+  for a handoff then.
+- **An agent's or a program's `metacomputer task verify` waits its turn.** It's refused (exit 6, no verdict) while another
+  session is using the computer, and holds the computer while its checks run. Verify when that session is done, or run
+  `metacomputer release` first. The session that did the work goes ahead as before, and so do you at your own terminal.
 
 ## [0.11.0] - 2026-12-28
 

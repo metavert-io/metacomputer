@@ -2120,7 +2120,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   U+2028, backticks, `${}`, `*/`) stays inside escaped literals (the output parses with `node --check` when node is here).
 - `python3 tests/test_page_guest.py`: the page helper's WebSocket client against a stand-in server (masking, long
   frames, ping, close, a wrong handshake key, loopback only), its cutting of page text and query strings, the Mac's
-  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder), and
+  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder; a command
+  in the VM that prints without end or never finishes is ended, and a handoff can open), and
   `metacomputer each` (in parallel, the highest exit status, its refusals). What `web page` keeps of a read and acts on: an
   upload goes to the one element that has the ref, and to none when two or none have it, when the page's own look at it
   says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
@@ -3357,7 +3358,8 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   also when the call names a non-Chrome window or app, a token with another app's
   pid refused (`target_conflict`), and so are a token that matches only one of a
   pid and a window_id and a pid with another app's window; a window the driver
-  doesn't list refused (`window_unknown`); in a batch, `set_value` in a step that
+  doesn't list refused (`window_unknown`), and a pid it lists no window of
+  (`app_unknown`) until its window is there; in a batch, `set_value` in a step that
   inherits Chrome from an earlier step refused, typing there sent in the foreground;
   what the hub remembers from results is capped; progress tokens are forgotten;
 - the coordinate guard in a batch: a pixel step after Super+Up, F11, Ctrl+S, a

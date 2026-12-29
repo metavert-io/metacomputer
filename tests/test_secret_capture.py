@@ -28,11 +28,13 @@ value is a dummy, made here by joining pieces (so no file holds one whole). Cove
 Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
+import base64
 import collections
 import concurrent.futures
 import contextlib
 import copy
 import glob
+import hashlib
 import http.server
 import io
 import json
@@ -431,6 +433,10 @@ DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of 
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+BASE32 = "KRUGS4ZA" + "NF2WY3DP"
+GROUPS = "7QK2-M9XD" + "-4RTB-W8LP"
+SYLLABLES = "rofJyd-" + "xuwvy7-pibjaz"
+WORDS = "red-fox-" + "94-jumping"
 SLASHES = "dQm7Zx2" + "//Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0"            # base64 with two slashes in a row
 SLASHES_FIRST = "//" + "Kp9Rt4Lw8Vb5Nc3Hs6Jf1Ga0dQm7"       # ...that starts with them
 MUST_MASK_GUESSES = [
@@ -468,6 +474,21 @@ MUST_MASK_GUESSES = [
      {"next_call": {"arguments": {"content": {"label": "Secret access key", "value": SHORT22}}}}, SHORT22, ("normal",)),
     ("...and in a hint, a follow-up", {"hint": f"Secret access key {SHORT22}", "follow_up": f"API key {SHORT22}"},
      SHORT22, ("normal",)),
+    ("a key in the row after its label, both as elements' labels (a list of elements with no tree)",
+     {"elements": [{"role": "static", "label": "Secret access key"}, {"role": "static", "label": SHORT22}]}, SHORT22, ("normal",)),
+    ("...as names, a row between them", {"refs": [{"ref": "p1:2", "role": "text", "name": "API token"}, {"role": "button", "name": "Copy"},
+                                                  {"role": "text", "name": SHORT22}]}, SHORT22, ("normal",)),
+    ("...as plain strings in a list (a script's answer)", {"value": ["Secret access key", SHORT22]}, SHORT22, ("normal",)),
+    ("...in any list, a string between them", {"found": ["API key", "shown once", f"id {SHORT22}"]}, SHORT22, ("normal",)),
+    ("...a string after an element's row", [{"label": "Client secret"}, SHORT22], SHORT22, ("normal",)),
+    ("...an element's label after a string", ["Client secret", {"label": SHORT22}], SHORT22, ("normal",)),
+    ("...a table's row below its header", {"table": [["Name", "Secret key"], ["prod", SHORT22]]}, SHORT22, ("normal",)),
+    ("...a setup key for codes, all capitals", {"elements": [{"label": "Setup key"}, {"label": BASE32}]}, BASE32, ("normal",)),
+    ("...a code in groups", {"refs": [{"name": "Secret"}, {"name": f"Copy {GROUPS}"}]}, GROUPS, ("normal",)),
+    ("...a password of made-up syllables", ["Password", SYLLABLES], SYLLABLES, ("normal",)),
+    ("...after a prefix of words", ["API key", {"label": "my-app_live_" + R20}], R20, ("normal",)),
+    ("a value made of words in a labelled object, after another that is a label", {"label": "API keys", "value": ["Token", WORDS]}, WORDS,
+     ("normal",)),
     ("a known format in an id field", {"window_id": AKID}, AKID, ("normal", "strong")),
     ("an unlabelled random string", f"x {UNLABELLED} y", UNLABELLED, ("strong",)),
     ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
@@ -529,6 +550,14 @@ DRIVER_IDS = {"snapshot_id": "s0000001a", "element_token": "s0000001a:24", "ref"
               "target_id": f"bt-{UUID}", "continuation": f"bc-{UUID}",
               "capture_id": "capture_4ce86a3b9f664f668bfc78e0bf9796e5_000000000000001f"}
 HOST_ID = "preview-7f3a9c2e41-build-2026"         # a host's name that looks random
+# What a settings page's buttons, links and menu entries are called, two after each heading that names a key.
+SETTINGS = [x for heading, *names in (
+    ("API keys", "open-settings-page-2", "documentation/v2/getting-started"),
+    ("Reset your password", "/help/articles/360012345678-Reset-your-password", "/settings/organizations/42/members"),
+    ("Access tokens", "Rotate now: guides/rotate-every-90-days", "workspace-subscriptions-3"),
+    ("Secret keys", "ListItemLinkSettings2", "next=/account/settings/api-keys-2"),
+    ("Credentials", "projects/my-project-471123/serviceAccounts/ci-bot", "quickstart-python-3-11"),
+    ("API key", "gpt-4-turbo-2024-04-09", "Screenshot_2026-12-28_at_14")) for x in (heading, *names)]
 # What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
 # names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
 MUST_NOT_MASK = [
@@ -582,6 +611,20 @@ MUST_NOT_MASK = [
     ("...in its words, below a label", "Secret key\n" + " ".join(f"{k}={v}" for k, v in DRIVER_IDS.items() if "token" not in k),
      ("normal", "strong", "output")),
     ("...under any other name", {"note": list(DRIVER_IDS.values())}, ("normal", "strong", "output")),
+    ("a commit three rows below a label's, in a list of elements or of strings",
+     {"elements": [{"label": "Secret access key"}, {"label": "Copy"}, {"label": "Done"}, {"label": f"commit {HEX40}"}],
+      "lines": ["Secret access key", "Copy", "Done", f"commit {HEX40}"]}, ("normal",)),
+    ("...beside its label in a row's other fields, or in a list in a field of the row after", {"elements": [
+        {"label": "Secret access key", "id": HEX40}, {"label": "Copy", "help": HEX40, "at": {"commit": HEX40}, "states": [HEX40]}]},
+     ("normal",)),
+    ("a settings page's buttons, links and menu entries in the two rows after a heading that names a key, in a list of elements",
+     {"elements": [{"role": "link", "label": x} for x in SETTINGS]}, ("normal",)),
+    ("...in a page tool's refs", {"refs": [{"ref": f"p1:{i}", "role": "button", "name": x} for i, x in enumerate(SETTINGS)]}, ("normal",)),
+    ("...as strings (a script's answer) and in a table", {"value": SETTINGS, "table": [[x, "Open"] for x in SETTINGS]}, ("normal",)),
+    ("a file's name in a window's or a tab's title, in a list where another is on a page of keys", {"windows": [
+        {"app_name": "Firefox", "title": "API keys - Console", "window_id": 11},
+        {"app_name": "Files", "title": "erdos-504-FG-TASK3-claude.zip", "window_id": 12}], "tabs": [
+            {"title": "Passwords", "tab_id": f"tab-{UUID}"}, {"title": "consult5-cliff1-distance-three.zip"}]}, ("normal",)),
     ("a commit three lines below a line that starts with a label, in JSON text as in plain text",
      json.dumps({"a": f"Notes\nKeys are kept here\none\ntwo\ncommit {HEX40}"}), ("normal",)),
     ("...each on a line of its own in JSON text", json.dumps({"note": "Ids:\n" + "\n".join(DRIVER_IDS.values())}),
@@ -656,6 +699,225 @@ def after_code_checks():
     secretmask.mask_value(box)
     check("...after a log's lines with numbers in brackets, too", box == [log + json.dumps({"a": f"API key: x\n{secretmask.MASK}"})],
           box[0][-120:])
+
+
+def blob(name, n):
+    """n characters of base64 that look random and are the same in every run (a key made of nothing: a counter's hashes)."""
+    raw = b"".join(hashlib.sha256(f"{name}-{i}".encode()).digest() for i in range(n // 40 + 1))
+    return base64.b64encode(raw).decode().rstrip("=")[:n]
+
+
+def long_value_checks():
+    """A key longer than any handle's (MAX_VALUE: a credentials file in base64) is masked whole, and never cut to one."""
+    top = secretmask.MAX_VALUE
+    keys = {"one more than a handle takes": blob("a", top + 1), "a credentials file": blob("b", 9300),
+            "...with padding": blob("c", 9302) + "==", "a large one": blob("d", 200_000)}
+    wrong = []
+    for what, key in keys.items():
+        for mode, strong, before in (("labelled", False, "Secret key:"), ("on a rule's site", True, "look:"),
+                                     ("name=value", True, "blob_data=")):
+            box = [f"{before} {key}\nnext".replace("= ", "=")]
+            secretmask.mask_value(box, strong=strong)
+            if key[:40] in box[0] or key[-40:] in box[0] or not box[0].endswith(secretmask.MASK + "\nnext"):
+                wrong.append((what, mode, box[0][:80]))
+    check(f"a random string of more than {top:,} characters is masked whole: labelled, on a rule's site, after a name=",
+          not wrong, wrong)
+    key = keys["a credentials file"]
+    check("...and passed over where a shorter one is: with no label, on no rule's site", not secretmask.find_values([f"x {key} y"]))
+    conn = "postgres://app:" + BR9 + "@db.example.com/app"
+    box = [f"{key}={conn} {AKID}{key} {key[:5000]}{AKID}{key[5000:]}"]
+    secretmask.mask_value(box, strong=True)
+    left = [w for w in (key[:40], key[-40:], key[4960:5000], key[5000:5040], AKID, BR9) if w in box[0]]
+    check("...beside or around a key in a known format, too: nothing of either stays", not left, (left, box[0][:300]))
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    m = {"result": {"content": [{"type": "text", "text": f"Secret key: {key}"}], "structuredContent": {"value": key}}}
+    n, made, _newly = st.mask_message(m, 7, 1, CONSOLE)
+    on = st.shielded(7)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "the list of keys"}]}}, 7, 1, CONSOLE, whole=True)
+    check("...in a read it's hidden with no handle (the vault stores none that long, and a part of it is no key); its window "
+          "is on display until a whole read shows none", n == 2 and not made and not st.handles and key[:40] not in dumps(m)
+          and on and not st.shielded(7), (n, made, len(st.handles), on, st.status()))
+    # One in a script's answer withholds every window's pictures until reads show that it's gone, however long it is.
+    def say(text, window=None):
+        m = {"result": {"content": [{"type": "text", "text": text}]}}
+        st.mask_message(m, window, 1 if window else None, None, whole=window is not None)
+        return m["result"]["content"][0]["text"]
+    wrong = []
+    for size in (top + 1, secretmask.MAX_DIGEST_VALUE, secretmask.MAX_DIGEST_VALUE + 1, 3_000_000):
+        st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), blob(f"s{size}", size)
+        first = say(f"API key: {key}")
+        st.windows_listed({7, 8})
+        got = [say("Overview", 7), say(f"src=data:font/x;base64,{key}; next", 8)]
+        st.windows_listed({7, 8})
+        on = [st.shielded(7), st.shielded(8)]
+        say("Overview", 8)
+        st.windows_listed({7, 8})
+        if (first, got[1], on, st.shielded(7), st.shielded(8)) != (f"API key: {secretmask.MASK}", f"src=data:font/x;base64,{secretmask.MASK}; next",
+                                                                   [True, True], False, False):
+            wrong.append((size, first[:60], got[1][:60], got[1][-60:], on, st.shielded(7), st.shielded(8), st.every_window_words()))
+    check("...one from no window keeps every window's pictures back until each window was read whole without it, however long it "
+          "is; a read that shows it again, with no label, has it masked whole and keeps them back", not wrong, wrong)
+    st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), "abcdefg1" * 1_000_000
+    say(f"API key: {key}")
+    t0_ = time.process_time()
+    again = say(f"x {key} y", 7)
+    took = time.process_time() - t0_
+    print(f"MEASURE: a string of {len(key):,} characters that repeats itself, seen before, searched for again: {took:.2f} s")
+    check("...one that repeats itself is found again in time", again == f"x {secretmask.MASK} y" and took < 5, (again[:80], took))
+    # One of exactly as many characters as a handle takes, with more of a token right behind it, is that value and no more.
+    wrong, line = [], blob("l", top - 2)
+    for what, value, shown in (("as it is", key8 := blob("k", top), key8), ("in JSON", line + "\n", line + "\\n")):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        h, got = st.register(value, 7, 1, None, "a value from the field"), []
+        text = h.text()
+        try:
+            got.append(say(f"x {shown}abc", 8))
+            st.release(h.hid)
+            got += [say(f"x {shown}abc", 7), st.shielded(7)]
+        except KeyError as e:
+            got.append(type(e).__name__)
+        if got != [f"x {text}abc", f"x {secretmask.MASK}abc", False]:
+            wrong.append((what, [str(g)[:60] + "..." + str(g)[-60:] for g in got]))
+    check(f"a captured value that comes to {top:,} characters, as it is or in JSON, is found with more of a token right behind it: "
+          "it alone is masked, and once released it puts no window back on display", not wrong, wrong)
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    first, again = say(f"API key: {key8}"), say(f"x {key8}abc", 7)
+    check("...one every window's display saw, too: its own handle, and the text behind it stays", secretmask.HANDLE_RE.search(first)
+          and again == f"x {first[len('API key: '):]}abc", (first, again[:60], again[-60:]))
+    t, key, rest = [0.0], blob("e", 70_000), "!7hJ9kL2m"
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t[0])
+    first = say(f"API key: {key}\npassword={key[-8:]}{rest}")
+    t[0] = 1000.0                           # (its handle is gone: only every window's display looks for it)
+    again = say(f"x {key}{rest} y", 7)
+    check("...and a value that starts inside the end of a longer one goes whole", rest[:4] not in first and not st.held()
+          and again == f"x {secretmask.MASK}{secretmask.MASK} y", (first, again))
+    picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest()
+                                                                 for i in range(400))).decode()
+    found = secretmask.find_values([f"<img src='data:image/png;base64,{picture}'>"], strong=True)
+    check("...a picture's own bytes in a page's text aren't a key (checked, as in a field of their own)", len(picture) > top
+          and not found, [len(k) for k in found])
+    many = {"rows": [blob(f"r{i}", top + 100) for i in range(300)], "text": " ".join(blob(f"t{i}", top + 100) for i in range(100))}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(many, strong=True)
+    took = time.process_time() - t0_
+    check("400 of them in one message are masked in time", n == 400 and took < 20, (n, took))
+
+
+def many_value_checks():
+    """What was found is looked for in the whole message in about a second, however much was found; more isn't passed on."""
+    def replaced(text, values):
+        box, t = [text], time.process_time()
+        try:
+            n = secretmask.replace_values(box, values, lambda _v: "\0")
+        except secretmask.Unfinished:
+            n = None
+        return n, box[0], round(time.process_time() - t, 2)
+    prose = "the settings page of this console lists every key it made and who asked for each one, by day " * 11_000
+    short, mid, long = ([blob(f"m{n}-{i}", n) for i in range(m)] for n, m in ((24, 3000), (8000, 300), (9000, 1000)))
+    links = [f"https://cdn.example.com/{i}?sig={blob(f'l{i}', 40 + i % 300)}" for i in range(3000)]
+    wrong, said = [], {}
+    for what, values, text, want in (
+            ("50 values, 2 MB of text", short[:50], prose, 50), ("1,000 values, 2 MB", short[:1000], prose, 1000),
+            ("3,000 values, 3 MB", short, prose * 2, 3000), ("3,000 that start alike, 3 MB", links, prose, 3000),
+            ("300 of 8,000 characters, 4 MB", mid, prose, 300), ("one value, 40 MB", short[:1], prose * 40, 1),
+            ("100 values, 10 MB", short[:100], prose * 9, None), ("1,000 of 9,000 characters, 20 MB", long, prose * 10, None),
+            ("100 that start alike, a text of such starts", ["abcdefg1" * n + "x" for n in range(1, 101)], "abcdefg1" * 12_000, None)):
+        n, out, took = replaced(prose + " ".join(values) + text, values)
+        said[what] = (n, took)
+        if n != want or took > 4 or (n and any(v[:12] in out for v in values)):
+            wrong.append((what, n, took))
+    print(f"MEASURE: values looked for in one message (how many replaced, seconds): {said}")
+    check("thousands of values in megabytes of text are all replaced in time; what would take longer isn't looked through "
+          "(the message isn't passed on)", not wrong, wrong)
+    # The same as looking for each value at every place, wherever they stand in one another.
+    rng, wrong = random.Random(5), []
+    for _ in range(3000):
+        text = "".join(rng.choices("ab1", k=rng.randrange(8, 60)))
+        values = {text[i:i + 8 + n] for i, n in ((rng.randrange(len(text)), rng.randrange(12)) for _ in range(4)) if i + 8 + n <= len(text)}
+        values |= {"".join(rng.choices("ab1", k=9)) for _ in range(rng.choice((0, 2, 90)))}
+        hide = {k for v in values for i in range(len(text)) if text.startswith(v, i) for k in range(i, i + len(v))}
+        _n, out, _took = replaced(text, values)
+        if re.sub("\0+", "\0", out) != re.sub("\0+", "\0", "".join("\0" if k in hide else c for k, c in enumerate(text))):
+            wrong.append((text, values, out))
+    check("...nothing of a value stays, also where one runs into another, and nothing else goes", not wrong, wrong[:2])
+    # A message that isn't passed on, however far it was looked through, leaves what the hub holds as it was.
+    def rows(*texts):
+        return {"result": {"content": [{"type": "text", "text": t} for t in texts]}}
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    for i in range(secretmask.MAX_HANDLES):
+        st.mask_message(rows(f"API key: {blob(f'o{i}', 40)}"), 7, 1, None)
+    held, shown = list(st.handles), {w: sorted(d["saw"]) for w, d in st.displays.items()}
+    new = blob("new", 40)
+    m = rows(f"API key: {new}", *(f"{new} {i}" for i in range(700)))
+    top, secretmask.LOOK_MAX = secretmask.LOOK_MAX, sum(map(len, secretmask._strings(m))) * secretmask.FEW_VALUES + 100 * (256 + 40)
+    try:
+        n = st.mask_message(m, 8, 1, None)[0]       # (looked through for as many as 100 places of the 701)
+    except secretmask.Unfinished:
+        n = None
+    finally:
+        secretmask.LOOK_MAX = top
+    check("...one that isn't passed on makes no handle, pushes none out and puts no window on display", n is None
+          and list(st.handles) == held and {w: sorted(d["saw"]) for w, d in st.displays.items()} == shown,
+          (n, len(set(held) - set(st.handles)), list(st.displays)))
+
+
+def overlap_checks():
+    """Where one found value starts inside another: nothing of either shows, and a capture gets the text back to the character."""
+    print("# values that run into each other")
+    mail, jwt = (next(v for v, kind in MUST_MASK if kind == k) for k in ("a mail API key", "a signed token (JWT)"))
+    words, quoted = "my words " + AKID[:10], 'my "own" words ' + AKID[:10]
+    first, second = "correct horse battery", "battery staple"
+    texts = {"a key in a known format and a random string": mail + "_extra12345678", "a signed token and a path": jwt + "/" + TAIL20,
+             "a captured value and a key": words + AKID[10:], "a captured value in JSON and a key": quoted.replace('"', '\\"') + AKID[10:],
+             "two captured values": f"{first}{second[7:]}", "three values": f"{words}{AKID[10:]}-{TAIL20}"}
+    wrong = []
+    for what, text in texts.items():
+        for mode in ("plain", "in a shield", "released"):
+            for capture in (False, True):
+                st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+                for v in (words, quoted, first, second):
+                    st.register(v, 8, 1, None, "a value from the field")
+                m = {"result": {"content": [{"type": "text", "text": f"Secret: {text}"}]}}
+                if mode == "in a shield":
+                    st.begin(8, None, 600)
+                elif mode == "released":
+                    st.mask_message(copy.deepcopy(m), 8, 1, None)
+                    st.release(None)
+                with st.lending():
+                    st.mask_message(m, 9 if mode == "plain" else 8, 1, None, capture=capture)
+                    said = m["result"]["content"][0]["text"]
+                    back = st.unmask(said, strict=True)
+                hid = len(re.findall(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), said))
+                # (what an agent reads can have a value's handle for its form in JSON, or the mask; a capture's own read never)
+                exact = capture or (mode != "released" and "in JSON" not in what)
+                if hid < 2 or re.sub(r"\u27e6[^\u27e7]*\u27e7|" + re.escape(secretmask.MASK), "", said) != "Secret: " or (
+                        exact and back != f"Secret: {text}"):
+                    wrong.append((what, mode, capture, said, back))
+    check("nothing of either shows, and what the hub puts back for a capture is the text itself, to the character: "
+          + "; ".join(texts), not wrong, wrong[:2])
+    rng, wrong = random.Random(9), []
+    for _ in range(400):
+        text = "".join(rng.choices("ab1", k=rng.randrange(12, 60)))
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for i, n in ((rng.randrange(len(text)), rng.randrange(8, 20)) for _ in range(5)):
+            if len(text[i:i + n]) >= 8:
+                st.register(text[i:i + n], 7, 1, None, "a value from the field")
+        m = {"structuredContent": {"value": text}}
+        with st.lending():
+            st.mask_message(m, 9, 1, None, capture=True)
+            back = st.unmask(m["structuredContent"]["value"], strict=True)
+        if back != text:
+            wrong.append((text, [h.value for h in st.handles.values()], m, back))
+    check("...wherever they stand in one another, however many", not wrong, wrong[:2])
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.begin(8, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"{mail}_extra12345678"}]}}
+    st.mask_message(m, 8, 1, None)
+    a, b = (h.value for h in st.handles.values())
+    check("...the second one's handle says how much of it is left there, and holds all of it", (a, b) == (
+        mail, mail[26:] + "_extra12345678") and f": {len(mail)} chars, looks like a mail API key" in m["result"]["content"][0]["text"]
+        and f": the last 14 of {len(b)} chars, looks like a long random string" in m["result"]["content"][0]["text"],
+        (a, b, m["result"]["content"][0]["text"]))
 
 
 def false_positive_checks():
@@ -789,15 +1051,19 @@ def false_positive_checks():
     check("spans of 1,000,000 distinct name=value tokens (17 MB) in one string: what it remembers is bounded (peak "
           "under 48 MB above the text; unbounded it was about 500 MB) and it finishes", peak < 48 << 20,
           (peak >> 20, round(took, 1)))
-    padded = "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000
-    found = secretmask.find_values({"text": padded})
+    padded = {"text": "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000 + " end"}
+    t0_ = time.process_time()
+    _v, n = secretmask.mask_value(padded)
+    took = time.process_time() - t0_
+    check("a 60 MB token of a key and '=' padding is masked whole, in a few seconds (no pattern is made of it)",
+          padded["text"] == f"Secret: {secretmask.MASK} end" and n == 1 and took < 20, (len(padded["text"]), n, took))
     del padded
-    check("a 60 MB token of a key and '=' padding is not a found value (never one longer than MAX_VALUE, padding "
-          "included)", not found, [len(k) for k in found])
+    long_value_checks()
+    many_value_checks()
     kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
              + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
     longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"
-    longest = max(len(f"{10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
+    longest = max(len(f"the last {10 ** 8 - 1} of {10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
                   for s in (longest_site, secretmask.SITE_HIDDEN, "no site"))
     host245 = ".".join(["long-host-name-" + "x" * 45] * 3 + ["long-host-name-" + "x" * 43]) + ".com"
     st33 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
@@ -949,6 +1215,20 @@ def detector_checks():
     box = ["a page says ⟦secret hfakeid: 40 chars⟧"]
     secretmask.replace_values(box, {}, lambda v: v)
     check("a page can't show something that reads as a handle (its brackets are taken out)", "⟦" not in box[0] and "⟧" not in box[0], box)
+    said, wrong = f"API key: {SHORT22}", []
+    for first, last in (("a⟦", "a["), (f"{AKID}⟧", f"{AKID}]")):
+        for what, held in (("a text", lambda t: t), ("a list in an object", lambda t: {"b": [t]})):
+            box = [{first: held("x"), last: held(said)}]
+            n = secretmask.replace_values(box, {SHORT22}, lambda v: f"<{v}>")
+            st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+            m = {"structuredContent": {first: held("x"), last: held(said)}}
+            with st.lending():
+                st.mask_message(m, 7, 1, None, capture=True)
+                back = [st.unmask(t, strict=True) for t in secretmask._strings(m["structuredContent"])]
+            if (n, box) != (1, [{last: held(f"API key: <{SHORT22}>")}]) or SHORT22 in dumps(m) or (back[0], back[-1]) != (last, said):
+                wrong.append((last, what, n, box, m, back))
+    check("...where two fields' names are the same without them, or with what's in them masked, the last one's value stays, gone over once: "
+          "its handle can be used", not wrong, wrong)
     GWS = "get_window_state"
     check("a site from a page tool's url (the browser's for the tab)",
           secretmask.site_of({"structuredContent": {"url": CONSOLE + "/a?b"}}, "get_browser_state") == CONSOLE
@@ -3527,7 +3807,7 @@ def fix11_checks():
                                    None, m2)
     hubx = types.SimpleNamespace(window_pid=collections.OrderedDict(), app_of=collections.OrderedDict(),
                                  snapshots=collections.OrderedDict(), window_title=collections.OrderedDict(),
-                                 saw_windows=lambda r: None)
+                                 saw_windows=lambda r: None, saw_window=lambda wid: None)
     hubx.learn_apps = types.MethodType(targets.Targets.learn_apps, hubx)
     hubx._remember = targets.Targets._remember
     hubx.browser_targets = collections.OrderedDict()
@@ -6640,8 +6920,11 @@ def capture_checks(v, store, deploy):
         check("--from field: the field's value read by the hub (never returned), stored under the rule",
               res.returncode == 0 and open(os.path.join(store, "proj__API_FIELD")).read() == SECRET2, res.stdout)
         ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+        # (a key in a known format with more behind it: on this site a random string of its own, which starts inside the key)
+        run_on = next(v for v, kind in MUST_MASK if kind == "a mail API key") + "_extra12345678"
         world(windows={**ws, "61": {"pid": 61, "app": "browser", "title": "Phrases", "url": CONSOLE + "/phrases",
                                     "selection": None, "rows": [("text", "Phrase", PHRASE), ("text", "As JSON", PHRASE_ESC),
+                                                                ("text", "Run together", run_on),
                                                                 ("text", "Too long", "\u00e9 " * 2731)]}})
         # (--to keys: the other destination takes one line)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Phrase", "--window-id", "61", "--pid", "61",
@@ -6655,6 +6938,10 @@ def capture_checks(v, store, deploy):
                   "--as", "proj/SEL_PHRASE_JSON", "--to", "keys", "--json")
         check("...and a field that holds it escaped is stored as that field shows it", res.returncode == 0
               and open(os.path.join(store, "proj__SEL_PHRASE_JSON")).read() == PHRASE_ESC, res.stdout)
+        res = cli(env, "--from", "field", "--role", "text", "--name", "Run together", "--window-id", "61", "--pid", "61",
+                  "--as", "proj/SEL_RUN_ON", "--to", "keys", "--json")
+        check("...and one in which a found value starts inside another is stored to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__SEL_RUN_ON")).read() == run_on, res.stdout)
         held_ = len(r.hub.capture.handles)
         res = cli(env, "--from", "field", "--role", "text", "--name", "Too long", "--window-id", "61", "--pid", "61",
                   "--as", "proj/SEL_PHRASE_LONG", "--to", "keys", "--json")
@@ -6688,6 +6975,10 @@ def capture_checks(v, store, deploy):
         check("--from clipboard inside it: stored (its site the window's), and the VM's clipboard cleared", res.returncode == 0
               and open(os.path.join(store, "proj__API_CLIP")).read() == CLIP
               and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
+        open(os.path.join(STATE, "clipboard"), "w").write(run_on)
+        res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP_RUN_ON", "--json")
+        check("...also one in which a found value starts inside another, to the character", res.returncode == 0
+              and open(os.path.join(store, "proj__API_CLIP_RUN_ON")).read() == run_on, res.stdout)
         cli(env, "--end", "--json")
         n0 = len(calls("hotkey"))
         res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
@@ -8415,6 +8706,7 @@ def main():
         detector_checks()
         safe("what must be masked and what must not", false_positive_checks)
         safe("a key after a backslash or a code", after_code_checks)
+        safe("one value that starts inside another", overlap_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")

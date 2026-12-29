@@ -2681,6 +2681,26 @@ CLAIMS = [
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
      and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
                    hub_src(), re.S) is not None),
+    ("SECURITY.md", r"a pid whose app it doesn't say \(`(app_unknown)`: its window isn't there yet, or no list came; only a "
+                    r"name the driver gave is remembered, so the next call asks again\)",
+     lambda m: '"app": (APP_UNKNOWN, "%s")' % m[1] in hub_src() and "if None in apps.values():" in hub_fn("app_verdict")
+     and 'return None, "app"' in hub_fn("app_verdict")
+     and 0 < hub_fn("app_name").find('return "" if apps else None') < hub_fn("app_name").find("self._remember(")),
+    ("SECURITY.md", r"A `run_script` is refused when its script names Chrome: by name, or by a pid, a window id or an element "
+                    r"token the hub knows is Chrome's",
+     lambda m: "SCRIPT_REFUSED if self.script_guarded(script) else None" in hub_fn("chrome_guard")
+     and all(t in hub_fn("script_guarded") for t in ("GUARDED_RE.search(script)", "self.app_of.items()",
+                                                     "self.window_pid.items()", "w in wids and w >= least", "self.snapshots.get(s)"))),
+    ("SECURITY.md", r"A number counts as a window's id beside `window_id` or `windowId`, and elsewhere from ([\d,]+) up: a smaller one "
+                    r"can be a pause or a size\. The id of a window that a whole list no longer has doesn't count, until an answer shows a "
+                    r"window with that id again \(one opened later can get it\)",
+     lambda m: "LOOSE_WINDOW_ID = 1 << 16\n" in raw("lib/hubguards/chrome_guard.py") and int(m[1].replace(",", "")) == 1 << 16
+     and "[(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "[(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "if p in pids and not self.window_closed(w)}" in hub_fn("script_guarded")
+     and ".get(wid, float(\"inf\")) < self.closed_windows.get(wid, 0)" in hub_fn("window_closed")
+     and "if whole and not n:\n                self.closed_windows = {w: seq for w, " in hub_fn("remember_listed")
+     and "self.saw_window(wid)" in hub_fn("learn_apps") and "self.saw_window(wid)" in hub_fn("saw_windows")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -3266,12 +3286,21 @@ CLAIMS = [
      and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
      and raw("lib/mcp_relay.py").count("pending[") == 1
      and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"\(`protocol_error`\)\. So is a message\s+from the VM in metacomputer's own name \(`(notifications/metacomputer/)\.\.\.`\), "
+     r"such as the relay's own notice of why it\s+closes the connection; with no action log there's no relay, and the hub takes no such notice",
+     lambda m: f'OURS = "{m[1]}"' in raw("lib/mcp_relay.py") and f'CLOSING = "{m[1]}closing"' in raw("lib/mcp_relay.py")
+     and '                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):\n'
+     "                    if not posed:                    # (said once for a connection)\n                        posed = True\n"
+     '                        log.event("protocol_error", reason=POSED)\n                    continue' in raw("lib/mcp_relay.py")
+     and f'if self.action_log and isinstance(msg, dict) and msg.get("method") == "{m[1]}closing":' in raw("lib/mcp_hub.py")
+     and raw("lib/mcp_hub.py").count(f'"{m[1]}closing"') == 1),
     ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
      r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
      lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
      and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
-                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
-                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
+                                       "\"id\" in msg:\n") == 1
+     and raw("lib/mcp_relay.py").count("                going(msg[\"id\"])\n        else:\n            unread(line)\n"
+                                       "            continue\n        if not to_vm(line):\n") == 1),
     ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
@@ -4081,7 +4110,7 @@ CLAIMS = [
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
      lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
-     in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
+     in raw("lib/mcp_relay.py") and "text = held or STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
      lambda m: re.search(r'case "\$rc" in\n\s+0\|1\|2\|3\|4\|6\|7\|64\) rm -f "\$inflight" ;;\n\s+\*\) "\$VAULT_BIN" settle ',
@@ -4093,8 +4122,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
-     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: re.search(r"with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n"
+                         r" +going\(msg\[\"id\"\], \(name,\)\)\n +sent = to_vm\(line, answers=True\)", raw("lib/mcp_relay.py"))
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -4611,6 +4640,22 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the "
+                    r"driver \(its lists come from what it has\) and lets none claim the computer; the relay refuses the same",
+     lambda m: "not self.live_init and not held_by_owner():\n                self.connect()" in hub_fn("handle")
+     and "if self.connected() and not held_by_owner():\n                self.forward(client, msg)" in hub_fn("handle")
+     and "why = BOUNDED_END if client.expired else held_by_owner()\n"
+         "            busy = self.check_and_claim(client, tool) if not why else None" in hub_fn("handle")
+     and "err = held_by_owner() or self.connect() or held_by_owner()" in hub_fn("handle")
+     and hub_fn("handle").count("self.connect()") == 2 and hub_fn("handle").count("self.forward(") == 2
+     and pipeline("CALL")[0] == "controller.sitting" and "held = held_by_owner()" in step_src("controller.sitting")
+     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 4),
+    ("SECURITY.md", r"The hub and the relay look first of all at a call, and again right before it's sent, so one that\s+waited on a "
+                    r"guard or on its signed record while the sitting began isn't sent",
+     lambda m: all(pipeline(p)[0] == "controller.sitting" for p in ("CALL", "SEND", "SEND_READ"))
+     and re.search(r"log\.call\(msg.*with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n.*"
+                   r"sent = to_vm\(line, answers=True\).*held = mcp_hub\.held_by_owner\(\)\n +if held:\n +log\.result\(.*"
+                   r"going\(msg\[\"id\"\], \(name,\)\)\n", raw("lib/mcp_relay.py"), re.S)),
     ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
                     r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
                     r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
@@ -5834,23 +5879,28 @@ CLAIMS = [
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
      lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
      and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
-     and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any "
+     and "self.resolve_named(spec, every=True, rec=rec)" in hub_fn("bot_target") and '"code": "bot_check"' in hub_src()),
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`, nothing cut short\) no longer shows the check, or any "
                     r"`get_window_state` of it does after a handoff opened \(one a call met while it was open, or a "
                     r"`--why captcha` handoff you handed back\)",
      lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
-     and "res, whole_read(args, res), not res.get(\"isError\"))]" in hc_fn("window_reads")
+     and "res, whole_read(args, res), not res.get(\"isError\"),\n" in hc_fn("window_reads")
      and "whole = read.whole and not r.withheld" in hub_fn("mark_bot_check")
+     and "gone = whole and (read.full or self.moved_on(read, clear))" in hub_fn("mark_bot_check")
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
      and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
      and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
      < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
+    ("SECURITY.md", r"That goes for every tool that isn't a read, a menu \(`invoke_menu`\) and a tool the hub doesn't know "
+                    r"included, except the ones that press, type and pick nothing in a window: `([^.]+)`\. An element token",
+     lambda m: tuple(re.split(r"`, `|` and `", m[1])) == human_checks_mod().NOT_LOOKED_AT
+     and "if name in READ_ONLY or name in NOT_LOOKED_AT:" in hub_fn("bot_snapshot")),
     ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
-                    r"any window is marked, `run_script`, a page tool whose target the hub didn't see bound and an "
-                    r"element token whose read it can't place \(one out of its memory, or a read that named no window\) "
-                    r"are refused too",
+                    r"any window is marked, `run_script`, `replay_trajectory`, a page tool whose target the hub didn't see "
+                    r"bound, an element token whose read it can't place \(one out of its memory, or a read that named no "
+                    r"window\) and an app or title it can't look up in the driver's whole window list are refused too",
      lambda m: bot_routes_placed()),
     ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
                     r"and y, directly or in a batch\): it lands on whatever window is there",
@@ -5860,6 +5910,23 @@ CLAIMS = [
      and all(human_checks_mod().desktop_pixels(t, {"scope": "desktop"}) for t in human_checks_mod().CLICK_TOOLS)
      and human_checks_mod().desktop_pixels("type_text", {"scope": "desktop", "x": 1, "y": 1})
      and human_checks_mod().desktop_pixels("click", {"x": 1, "y": 1}, {"scope": "desktop"})),
+    ("SECURITY.md", r"So is input that names\s+no window \(keys and typing on the desktop, a held button moved or let go at a "
+                    r"point, a batch's step with no window\): it lands wherever the focus or the pointer is\. For both, the "
+                    r"refusal says to name the window to work in another one",
+     lambda m: all(human_checks_mod().placed(t, a, s) == [human_checks_mod().UNPLACED] for t, a, s in (
+         ("press_key", {"scope": "desktop"}, [{"scope": "desktop"}]), ("type_text", {"target": {"kind": "desktop"}}, [{"pid": 5}]),
+         ("mouse_drag", {"x": 1, "y": 1}, [{"x": 1, "y": 1}]), ("mouse_button_up", {"x": 1, "y": 1}, [{}]), ("hotkey", {}, [])))
+     and human_checks_mod().placed("press_key", {}, [{"window_id": 8}]) == [{"window_id": 8}]
+     and "return placed(name, args, [window_keys(args)])" in hub_fn("call_specs")
+     and "placed(t, a, wins)" in hub_fn("call_parts")
+     and "unaimed=unaimed(hub, name, args)" in step_src("human_checks.gate")
+     and "to work in another one, name it" in botcheck_mod().refusal("recaptcha", 7, unaimed=True)),
+    ("SECURITY.md", r"Letting go of a held button where it is \(`(\w+)` with no point\) goes on in every window",
+     lambda m: human_checks_mod().lets_go(m[1], {"window_id": 7}) and not human_checks_mod().lets_go(m[1], {"x": 1, "y": 1})
+     and human_checks_mod().placed(m[1], {"window_id": 7}, [{"window_id": 7}]) == []
+     and not human_checks_mod().desktop_pixels(m[1], {"coordinate_frame": "desktop"})),
+    ("docs/commands.md", r"pixel input on the desktop, and input that names no window, anywhere",
+     lambda m: "placed(t, a, wins)" in hub_fn("call_parts")),
     ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
                     r"goes with it\. While a `--why captcha` handoff that opened within (\d+) minutes of a mark is "
                     r"open, the mark's age counts only until the handoff opened \(a read during it ends nothing\), and "
@@ -5876,6 +5943,10 @@ CLAIMS = [
      and 'reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),' in step_src("human_checks.look")
      and "kind, checked, matches = read.scan if read.scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read asked for as an element list \(`tree_format: \"elements\"`\) is looked at row by row, but it "
+                    r"lacks the rows that can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a "
+                    r"mark only after a handoff",
+     lambda m: element_list_reads()),
     ("SECURITY.md", r"What a `run_steps` batch observes is a read of that window too \(its `observe`, and the read\s+the "
                     r"driver makes by itself after a step that failed\), and so is a window's state that a\s+`run_script` "
                     r"returns \(the first (\d+), as what it returned or right inside that; one more counts as\s+a read the "
@@ -5907,6 +5978,19 @@ CLAIMS = [
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
                     r"\(it doesn't look past those\), no text at all, or the check failing",
      lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"A read that stops short of the window \(the driver's limit of elements or of time, or a cap the call "
+                    r"set\) can show a check, but not that one is gone: it ends a mark, or what you cleared, only when the "
+                    r"window's title shows another page than the check's\. A title that differs only in digits or case, or of "
+                    r"which one holds the other \(\"(.+?)\" and \"(.+?)\"\), can be the same page's\. Else the hub's note says that "
+                    r"the window stays marked, and to read it with a larger `max_elements`",
+     lambda m: "secretmask.read_problem(args, res) is None" in hc_fn("full_read")
+     and "full=full_read(args, res))]" in hc_fn("window_reads")
+     and all(x in hub_fn("mark_bot_check") for x in ("if gone or (self.handoff_seen", "elif clear is not None and gone:",
+                                                     "elif gone and checked:"))
+     and "return was not in now and now not in was" in hub_fn("moved_on")
+     and human_checks_mod().title_words(m[1]) in human_checks_mod().title_words(m[2])
+     and human_checks_mod().title_words("Step 1 of 3") == human_checks_mod().title_words("STEP 2 of 3")
+     and "larger max_elements" in botcheck_mod().cut_note(7, "recaptcha")),
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
@@ -5967,8 +6051,9 @@ CLAIMS = [
     ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
      lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
      and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
-    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
-     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed, and so do the program's menus",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")
+     and 'return None if tool == "invoke_menu" else "unclear"' in hub_fn("cleared_why")),
     ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
      lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
      and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
@@ -5976,12 +6061,12 @@ CLAIMS = [
      and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
     ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
      lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
-    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+    ("SECURITY.md", r'a description, label or value that is that note word for word \("([^"]+)"',
      lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note(" " + m[1] + "\n")
      and not hidden_text._driver_note("off-screen: " + "x" * 50)
-     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
-    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a label or\s+value that only "
-                    r"starts like it, carries an invisible character, or runs on past padding of\s+any length still counts",
+     and all(f"not _driver_note(e.get(\"{k}\"))" in raw("lib/hidden_text.py") for k in ("label", "value", "description"))),
+    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a description, label or value "
+                    r"that only starts like it, carries an invisible character, or runs on past padding of any length still counts",
      lambda m: int(m[1]) == hidden_text.DRIVER_NOTE_SLACK
      and not hidden_text._driver_note("\u200b" + hidden_text.DRIVER_OFFSCREEN_NOTE)
      and not any(hidden_text._driver_note(hidden_text.DRIVER_OFFSCREEN_NOTE + pad * hidden_text.MAX_UNIT_CHARS + "x")
@@ -6007,12 +6092,23 @@ CLAIMS = [
     ("SECURITY.md", r"only as PNG files, within 60 seconds",
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
-     lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
+     lambda m: raw("lib/page_guest.py").count("if (kind !== 'click' && secret(el))") == 3
+     and "return a || field(el) ? a : inner(el);" in raw("lib/page_guest.py")),
+    ("SECURITY.md", r"What's\s+typed in such a field isn't in a read's list either, and what's typed in an editable element\s+"
+     r"for a code \(one that's no input\), or in anything inside it, isn't in the list, in the page's\s+text or in its headings: the same "
+     r"check decides\. The words around it stay\.",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "value: entered(el) || typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
+         "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
+         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (entered(el)) return;",
+         "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",
+         ".filter(h => !entered(h)).slice(0, 60).map(h => inner(h)."))
+     and raw("lib/page_guest.py").count("'innerText'") == 5),        # (the other four only measure it or look for a word in it)
     ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
      r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
-         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
+         "const words = !field(el) ? edited ? '' : inner(el) :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
@@ -7678,6 +7774,14 @@ CLAIMS = [
      lambda m: "if need_scope and not in_scope(task, me):" in function_src("lib/tasks.py", "load_task")
      and "task is None or not in_scope(task, me)" in function_src("lib/tasks.py", "cmd_list")
      and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
+    ("SECURITY.md", r"an agent's or a program's `task verify` is refused while another session is using\s+the computer, and has it "
+                    r"to itself while the checks run\. At your own terminal it's\s+your decision: yours goes ahead",
+     lambda m: "    with holding_computer(me) as renew:\n        results, intact, problems = run_checks("
+     in function_src("lib/tasks.py", "cmd_verify")
+     and "        with owners.lock():\n            busy = [o for o in owners.others() if o[\"active\"]]\n            if not busy:\n"
+         "                claim()\n" in function_src("lib/tasks.py", "holding_computer")
+     and 'if me.get("kind") == "person":\n        yield lambda: None\n        return' in function_src("lib/tasks.py", "holding_computer")
+     and "        before()" in function_src("lib/tasks.py", "run_checks").split("check.run(")[0]),
     ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
      lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
      and 'items["action_log"] = tasks.action_log_refs(' in fn_src("bin/metacomputer", "do_task")),
@@ -8090,19 +8194,19 @@ def hc_fn(name):
 def bot_routes_placed():
     """The bot check places every route to a window: an element token by its own read's window beside window_id
     (spec_windows, read by bot_target and cleared_reach), parallel_mouse_drag by its drags, a page tool by the window its
-    target was bound to (learn_target from get_browser_state), and run_script or a page target it can't place reach
-    every marked or cleared window."""
+    target was bound to (learn_target from get_browser_state), and a script, a replay or a page target it can't place
+    reach every marked or cleared window."""
     hc = human_checks_mod()
-    return (all(t in hc.ACTING for t in ("run_script", "parallel_mouse_drag", "browser_click", "browser_type",
-                                         "browser_navigate", "browser_pointer", "browser_select"))
+    return (hc.SCRIPT_TOOLS == ("run_script", "replay_trajectory")
             and "out.append(snap[1])" in hub_fn("spec_windows") and "self.spec_windows(spec)" in hub_fn("bot_target")
             and "self.spec_windows(spec)" in hub_fn("cleared_reach")
             and "return drag_specs(args)" in hub_fn("call_specs")
             and 'return [{"window_id": w} if _int(w) else UNPLACED]' in hub_fn("call_specs")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
+            and all("if found is None or not rec.complete:" in hub_fn(f) for f in ("bot_target", "cleared_reach"))
             and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
-            and 'if name == "run_script":' in hub_fn("bot_target") and 'if name == "run_script":' in hub_fn("bot_cleared_target")
+            and "if name in SCRIPT_TOOLS:" in hub_fn("bot_target") and "if name in SCRIPT_TOOLS:" in hub_fn("bot_cleared_target")
             and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")
             and hc.drag_specs({"drags": [{"window_id": 7}, {}]}) == [{"window_id": 7}, hc.UNPLACED]
             and all(hc.desktop_pixels(t, {"scope": "desktop"}) for t in hc.CLICK_TOOLS))
@@ -8210,11 +8314,11 @@ def handed_back_only_by_the_person():
 
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
-    ended), the hidden-text check after apply() and after its failure note."""
+    check in each of its six branches (unchecked, a check the person handled, a check, a mark lifted, a mark that stays
+    after a read cut short, a clearance ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 6 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
@@ -8367,6 +8471,17 @@ def other_window_reads():
             and "reads = window_reads(r)" in step_src("human_checks.look")
             and "for read in window_reads(r) if r.bot_reads is None else r.bot_reads:" in step_src("human_checks.mark")
             and "read.lifts and not r.withheld" in hub_fn("mark_bot_check"))
+
+
+def element_list_reads():
+    """A get_window_state answer whose rows are an element list: the bot check finds a check in it, and it's a read that
+    isn't of the whole window (it lacks the tree) but lifts a mark after a handoff."""
+    import hubguards
+    rows = [{"role": "check box", "label": "I'm not a robot"}]
+    res = {"content": [{"type": "text", "text": "window_id=7"}], "structuredContent": {"window_id": 7, "elements": rows}}
+    r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {}, res, None)
+    return ([(x.whole, x.lifts) for x in human_checks_mod().window_reads(r)] == [(False, True)]
+            and botcheck_mod().scan(res)[:2] == ("recaptcha", True))
 
 
 def each_read_on_its_own():
@@ -9191,7 +9306,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline("SEND") == ["controller.sitting", STEP["claim_again"], STEP["before_send"],
+                                     "replay.inflight"]                    # (the owner's sitting first, its marker last)
             and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
@@ -9739,6 +9855,20 @@ def codes_left_out():
     return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
 
 
+def run_together():
+    """(how many of its characters are left, its length) as the handle of a value that starts inside another says them, when
+    what the hub puts back for a capture is the text to the character; else None."""
+    import secretmask
+    text = "S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi" + "_extra12345678"
+    st, box = secretmask.CaptureState("t", None, None), {"value": text}
+    st.begin(7, None, 600)
+    with st.lending():
+        st.mask_message(box, 7, 1, None, capture=True)
+        back = st.unmask(box["value"], strict=True)
+    last = re.search(r"\u27e7\u27e6secret \w+: the last (\d+) of (\d+) chars, ", box["value"])
+    return (int(last[1]), int(last[2])) if last and back == text else None
+
+
 def own_labels_kept():
     """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
     import secretmask
@@ -10068,7 +10198,14 @@ def capture_claims():
          and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm and "mine = ({home} | named) - {None}" in sm
          and "if of and own is None and h is None and v not in found:" in sm
          and "self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held(), words_ok=False)" in hub),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
+        ("SECURITY.md", r"One longer than (\d+) KiB characters that is a single run of letters, digits and\s+`\+/=_-`, as every guess is, "
+                        r"is looked for by its first ([\d,]+) characters and masked to its end",
+         lambda m: secretmask.MAX_DIGEST_VALUE == int(m[1]) * 1024 and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
+         and secretmask._TOKEN.pattern == "[A-Za-z0-9+/=_-]{16,}"
+         and "if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):\n            return [(hash(value[:DIGEST_Q]), FIRST_PART, _digest(self._salt, value[:MAX_VALUE] + " in sm
+         and secretmask.FIRST_PART == -secretmask.MAX_VALUE
+         and "end = i + n\n                    if first:\n                        end = past = _TOKEN_REST.match(s, end).end()\n                    found.add(s[i:end])" in sm),
+        ("SECURITY.md", r"A value shorter than (\d+) or\s+any other longer than (\d+) KiB characters, one holding a control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.FORMS_BUDGET == int(m[4]) << 20
          and secretmask.SCAN_MAX == int(m[5]) << 20
@@ -10156,6 +10293,26 @@ def capture_claims():
          and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(own)" in sm and "self._make_room(True)" in sm
          and "if bool(x.sticky) == bool(sticky) and hid != keep]" in sm
          and "self.handles.popitem" not in sm),
+        ("SECURITY.md", r"One\s+counts at any length: past ([\d,]+) characters it's judged by its first ([\d,]+) and hidden whole, without a handle "
+                        r"\(the\s+vault stores none that long\), unless it's a picture's or a sound's own bytes in base64",
+         lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
+         and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
+         and "for n in heads[s[i:i + q]]:" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
+        ("SECURITY.md", r"What's found is hidden\s+everywhere in its message, and one where looking for it all takes more than about a "
+                        r"second \(past (\d+) Mi characters,\s+each counted once for every different start of a value, (\d+) at "
+                        r"most, with the places checked\) isn't passed on",
+         lambda m: secretmask.LOOK_MAX == int(m[1]) << 20 and secretmask.FEW_VALUES == int(m[2])
+         and "spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))" in sm
+         and "if left[0] < 0:\n            raise Unfinished(" in sm and "spend(256) " in sm and "spend(n)\n" in sm),
+        ("SECURITY.md", r"A label\s+counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
+                        r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
+                        r"name, or a plain string\)\. In such a row's label or\s+name, or in a string that is one, what reads as a name "
+                        r"is left: parts that are words or numbers, as in\s+`([^`]+)` or a file's name",
+         lambda m: f"w = text[max(0, s - {m[1]}):s]" in sm and 'return "\\n".join(text.rsplit("\\n", 3)[-3:])' in sm
+         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == {"label", "name"}
+         and {"value", "text"} <= secretmask.VALUE_KEYS and secretmask.reads_as_name(m[2])
+         and "cue = ROW if field is None or field_name(field) in ROW_KEYS else False" in sm
+         and "if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
@@ -10179,6 +10336,11 @@ def capture_claims():
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"Where one value starts inside another, the second one's handle says\s+how much of its end is left there "
+                        r"\(`the last (\d+) of (\d+) chars`\), so a `--from` capture of such a text stores each\s+character once",
+         lambda m: run_together() == (int(m[1]), int(m[2]))
+         and "out += s[at:i], text if i >= at else last_of(text, end - at)" in sm
+         and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
          lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub
          and "OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,\n             cardmask.NAME_MASK, CLIPBOARD_CLEARED)" in hub
