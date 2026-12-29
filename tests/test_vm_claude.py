@@ -389,6 +389,14 @@ def unit_checks():
     bad(["--cwd", "relative"], "a relative --cwd")
     bad(["--cwd", "~/../etc"], "a --cwd that climbs out with ..")
     bad(["--cwd", "/tmp/$(id)"], "a --cwd with shell characters")
+    for f in ("--skip-permissions", "--override", "--show", "--no-install", "--json"):
+        for v in ("false", "true", ""):
+            bad([f"{f}={v}"], f"{f} takes no value ({f}={v})")
+    bad(["read", "--all=no"], "--all takes no value")
+    bad(["stop", "--revoke=no"], "--revoke takes no value")
+    bad(["show", "--again=no"], "--again takes no value")
+    bad(["send", "--wait=no", "x"], "--wait takes no value")
+    bad(["send", "--no-enter=false", "x"], "--no-enter takes no value")
     bad(["start", "extra"], "start takes no positional arguments")
     bad(["read", "--token", "x"], "an option of another action")
     bad(["read", "--lines", "0"], "--lines below 1")

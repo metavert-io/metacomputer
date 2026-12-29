@@ -210,6 +210,8 @@ def parse(argv):
             return v
 
         def flag():
+            if eq:                              # (--skip-permissions=false would have turned it on)
+                raise Usage(f"{opt} takes no value")
             if a in given:                      # a flag once: a second is refused, as a second value is
                 raise Usage(f"{a} given twice")
             given.add(a)
