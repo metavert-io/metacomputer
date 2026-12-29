@@ -25,6 +25,7 @@
 """
 import base64
 import gzip
+import ipaddress
 import json
 import os
 import shutil
@@ -86,6 +87,26 @@ def transports():
                 "0.0.0.0", "224.0.0.1", "1.2.3", "x" * 300, "203.0.113.5:22"):
         why = raises(transport.endpoint, {"VM_NAME": "box", "SSH_HOST": bad}, kind=transport.TransportError)
         check(f"SSH_HOST {bad[:20]!r} refused", why is not None and not why.startswith("WRONG"), why)
+    # A provider's record names the address too: a %zone may hold any character, a NUL that starts another ssh option
+    # included, and what's refused is said without them.
+    for bad in ("2001:db8::1%en0", "2001:db8::1%a\0-oProxyCommand=sh\0cua@2001:db8::1", "2001:db8::1%a\nb",
+                "fe80::1%\x1b[2J"):
+        why = raises(transport.endpoint, s, {"host": bad}, kind=transport.TransportError)
+        check(f"an address with a %zone refused ({bad!r})", why and not why.startswith("WRONG") and why.isprintable(), why)
+    # An IPv4 address inside an IPv6 one is judged as itself, also by a Python (before 3.13) that calls none of these
+    # loopback or link-local.
+    class Before313(ipaddress.IPv6Address):
+        is_loopback = is_unspecified = is_multicast = is_link_local = False
+    orig = ipaddress.ip_address
+    ipaddress.ip_address = lambda a: Before313(a) if ":" in str(a) else orig(a)
+    try:
+        for bad in ("::ffff:127.0.0.1", "::ffff:0.0.0.0", "::ffff:169.254.169.254", "::ffff:e000:1"):
+            why = raises(transport.endpoint, dict(s, SSH_HOST=bad), kind=transport.TransportError)
+            check(f"SSH_HOST {bad!r} refused", why is not None and not why.startswith("WRONG"), why)
+        got = transport.endpoint(dict(s, SSH_HOST="::ffff:203.0.113.5"))["host"]
+        check("...and a computer's own address given that way is used as the IPv4 address it is", got == "203.0.113.5", got)
+    finally:
+        ipaddress.ip_address = orig
     for port in ("0", "70000", "x", "-1"):
         check(f"SSH_HOST_PORT {port!r} refused", raises(transport.endpoint, dict(s, SSH_HOST_PORT=port),
                                                          kind=transport.TransportError) is not None)
