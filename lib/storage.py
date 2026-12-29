@@ -2485,6 +2485,16 @@ def kept_versions(name):
     return f"{n} older version{'' if n == 1 else 's'} of files that its syncs kept ({human(size)})" if n else ""
 
 
+def open_sync_lock(name):
+    """The file in an S3 volume's private folder that its syncs and its delete take turns by, open; the caller locks it."""
+    d = s3_dir(name)
+    try:
+        return os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        raise StorageError(f"the sync.lock in its private folder {d} can't be opened ({e.strerror}). If that file or the folder is "
+                           f"locked, this unlocks them: chflags -R nouchg {shlex.quote(d)}. Then try again") from None
+
+
 def cmd_volume_delete(a):
     rec = reg_load("volume", check_name(a.name))
     if not rec:
@@ -2526,8 +2536,10 @@ def cmd_volume_delete(a):
                     raise StorageError(f"not deleting volume '{a.name}': {e}")
             lockf, keys_kept = None, 0
             if os.path.isdir(d):
-                lockf = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-                                0o600)
+                try:
+                    lockf = open_sync_lock(a.name)
+                except StorageError as e:
+                    raise StorageError(f"not deleting volume '{a.name}': {e}") from None
                 try:
                     fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:
@@ -4523,17 +4535,18 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
       shared copy; HoldersUnknown from it stops the sync there, before that exchange writes anything ("refused")."""
     name, b = rec["name"], rec.get("s3") or {}
     d = s3_dir(name)
-    os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
     out = {"ok": False, "at": now(), "reason": reason, "conflicts": [], "resynced": False, "forced": False}
-    lockf = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    root1 = root2 = stage1 = None
+    lockf = root1 = root2 = stage1 = None
     try:
-        fcntl.flock(lockf, fcntl.LOCK_EX)
         keys = None
-        base = read_json(stage_base_path(name)) or {}
-        if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
-            base = {}                     # unreadable: every file counts as changed on both sides (kept, not lost)
         try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            lockf = open_sync_lock(name)
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
+            base = read_json(stage_base_path(name)) or {}
+            if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
+                base = {}                 # unreadable: every file counts as changed on both sides (kept, not lost)
             path = rec.get("path", "")
             copy_item = {"kind": "s3", "name": name, "path": path, "rw": False, "exclusive": False,
                          "lock": lock_key("s3copy", path)}
@@ -4683,8 +4696,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
         for fd in (root1, root2, stage1):
             if fd is not None:
                 os.close(fd)
-        fcntl.flock(lockf, fcntl.LOCK_UN)
-        os.close(lockf)
+        if lockf is not None:
+            fcntl.flock(lockf, fcntl.LOCK_UN)
+            os.close(lockf)
 
 
 def conflicts_in(text):

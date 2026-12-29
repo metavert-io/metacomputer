@@ -44,6 +44,7 @@ import io
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -3457,6 +3458,56 @@ def test_s3_deleted_whole():
     delete("sdelleft")
 
 
+def test_s3_turns_file():
+    """An S3 volume's syncs and its delete take turns by a file in its private folder. Where that can't be opened (it's locked, or
+    not there yet in a folder that is), each says so, and what unlocks it, and changes nothing. A sync only fails then, and a
+    computer that stops lets go of its storage all the same."""
+    asked, none, emit = os.path.join(TMP, "security-asked"), storage.SECURITY, storage.emit
+    for name, what in (("sturn", "is locked"), ("sturnnew", "isn't there yet, in a folder that's locked")):
+        rec, shared, _ = s3_stage(name)
+        d = locked = storage.s3_dir(name)
+        open(os.path.join(shared, "mine.txt"), "w").write("a\n")
+        if name == "sturn":
+            r, _ = sync_with(rec, "exit 0\n")
+            check("(the volume has synced)", r["ok"], r.get("summary"))
+            locked = os.path.join(d, "sync.lock")
+        rcl, _ = fake_rclone(name, "exit 0\n")
+        there, told = sorted(os.listdir(d)), []
+        storage.SECURITY = os.path.join(TMP, "security-asks")
+        with open(storage.SECURITY, "w") as f:
+            f.write(f'#!/bin/sh\necho "$1" >> {asked}\nexit 44\n')
+        os.chmod(storage.SECURITY, 0o755)
+        storage.emit = lambda family, type_, *a, **k: told.append(type_)
+        os.chflags(locked, stat.UF_IMMUTABLE)
+        try:
+            e = str(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
+            unlock = f"chflags -R nouchg {shlex.quote(d)}"
+            check(f"volume delete of an S3 volume whose sync.lock {what}: refused, with what unlocks it, and nothing has gone",
+                  "CRASH" not in e and unlock in e and storage.reg_load("volume", name) and not os.path.exists(asked)
+                  and os.path.isdir(storage.stage_folder(rec)) and sorted(os.listdir(d)) == there, (e, os.path.exists(asked)))
+            try:
+                r = storage.s3_sync(rec, reason="stop", rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
+            except Exception as x:      # noqa: BLE001  (it ended the stop there, and the watcher's syncs for good)
+                r = {"ok": None, "summary": f"CRASH {type(x).__name__}"}
+            check("...and a sync says the same, as one that failed", r["ok"] is False and unlock in r["summary"]
+                  and told == ["s3_sync_failed"], (r.get("summary"), told))
+            it = {"kind": "s3", "name": name, "path": shared, "rw": True, "sync": True}
+            held = storage.take_sync_lock(it, storage.vm_name(), storage.lab_root(), os.getpid())
+            storage.atomic_json(storage.state_files()["state"], {"vm": storage.vm_name(), "items": [it]})
+            e = refusal(storage.cmd_release, Args(quiet=False))
+            check("...and a computer that stops with the volume attached lets go of it", held and e is None
+                  and not storage.holder_of(shared, "s3sync") and not storage.load_state(), (held, e, storage.load_state()))
+        finally:
+            storage.SECURITY, storage.emit = none, emit
+            os.chflags(locked, 0)
+        os.chflags(locked, stat.UF_IMMUTABLE)
+        subprocess.run(shlex.split(unlock), check=True)
+        r, _ = sync_with(rec, "exit 0\n")
+        e = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+        check("...and once that has run, it syncs, and can be deleted", r["ok"] and e is None and not os.path.exists(d),
+              (r.get("summary"), e))
+
+
 def test_s3_delete_asks():
     """An S3 volume's delete asks first, like a disk volume's: the older versions of files that its syncs kept go with it, and may
     be nowhere else. It says how many, before and after."""
@@ -5912,6 +5963,7 @@ def main():
         test_start_cant_look()
         test_guest_mounts()
         test_s3_deleted_whole()
+        test_s3_turns_file()
         test_s3_delete_asks()
         test_s3_two_stages()
         test_s3_exchange()
