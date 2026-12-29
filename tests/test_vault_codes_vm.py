@@ -315,20 +315,24 @@ def run(td, procs):
     fpid = wins[0]["pid"] if wins else (la.structured.get("pid") if la else None)
     check("Firefox (human mode) on the site page", bool(fpid) and fwin, (la.text[-200:], wins))
 
+    # (timeout_ms: the driver gives a read a second by default, and on a busy Mac hands back the part it has by then.)
     def focus(label, role="entry"):
-        s_ = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False})
-        snap = re.search(r"snapshot_id=(s[0-9a-f]+)", s_.text)
-        rows = re.findall(r"\[(\d+)\] " + re.escape(role) + r' "' + re.escape(label) + '"', s_.text)
-        if snap and rows:
-            call("click", {"pid": fpid, "window_id": fwin, "element_token": f"{snap.group(1)}:{rows[-1]}", "delivery_mode": "foreground"})
+        for _ in range(20):
+            s_ = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False, "timeout_ms": 15000})
+            snap = re.search(r"snapshot_id=(s[0-9a-f]+)", s_.text)
+            rows = re.findall(r"\[(\d+)\] " + re.escape(role) + r' "' + re.escape(label) + '"', s_.text)
+            if snap and rows:
+                call("click", {"pid": fpid, "window_id": fwin, "element_token": f"{snap.group(1)}:{rows[-1]}", "delivery_mode": "foreground"})
+                time.sleep(0.5)
+                return True
             time.sleep(0.5)
-            return True
         return False
 
     def read_window(want):
         text = ""
         for _ in range(10):
-            text = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False, "query": want}).text
+            text = call("get_window_state", {"pid": fpid, "window_id": fwin, "include_screenshot": False, "query": want,
+                                             "timeout_ms": 15000}).text
             if want in text:
                 break
             time.sleep(0.5)

@@ -170,7 +170,7 @@ def trace_and_botcheck():
                 break
             time.sleep(1)
         pid, wid = w["pid"], w["window_id"]
-        r = c.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False,
+        r = c.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False, "timeout_ms": 15000,
                                         "query": "robot|Continue"})
         check("a human check on screen: the hub's note", "bot check" in (r.text or ""), (r.text or "")[:300])
         r2 = c.call("press_key", {"pid": pid, "window_id": wid, "key": "Tab"})
