@@ -1604,9 +1604,12 @@ if v and v["approvals"]:
 EOF
 }
 
-remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none: the last line it said, after any warning
-  local said rc=0; said="$(remote_py "$@" 2>&1)" || rc=1
-  said="${said##*$'\n'}"; printf '%s' "${said#metacomputer: }"; return "$rc"
+remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none; never a warning its Python printed
+  local e said rc=0; e="$(mktemp "${TMPDIR:-/tmp}/mcomp-said.XXXXXX")" || { remote_py "$@" 2>/dev/null; return; }
+  if ! said="$(remote_py "$@" 2>"$e")"; then
+    rc=1; said="$(grep '^metacomputer: ' "$e" || cat "$e")"; said="${said##*$'\n'}"; said="${said#metacomputer: }"
+  fi
+  rm -f "$e"; printf '%s' "$said"; return "$rc"
 }
 remote_status() { # what its provider says of a computer elsewhere (JSON), or where it is and why that can't be had
   local off=--offline said; ! remote_can_ask || off=""

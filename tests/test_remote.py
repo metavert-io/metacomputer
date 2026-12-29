@@ -6339,18 +6339,24 @@ def cli(td):
             line = next((ln for ln in r.stdout.splitlines() if "Oracle Cloud" in ln), "")
             check(f"{' '.join(argv)} with credentials for another region than the computer's: it says why its provider isn't "
                   "asked, and what to set", "us-ashburn-1" in line and "OCI_REGION" in line, (r.stdout[-900:], r.stderr[-300:]))
-        # One that is asked, by a Python that has a warning of its own to print first (an SDK's, say): only the answer is shown.
+        # One that is asked, by a Python that has warnings of its own to print around the answer (an SDK's, say), and around
+        # its reason when there's no answer: only the answer, or the reason, is shown.
         warns = os.path.join(td, "warns-python")
         with open(warns, "w") as fh:
-            fh.write("#!/bin/bash\necho 'sdk.py:1: DeprecationWarning: this Python is old' >&2\n"
+            fh.write("#!/bin/bash\necho 'sdk.py:1: DeprecationWarning: this Python is old' >&2; rc=0\n"
+                     "[ -z \"${OCI_FINGERPRINT#f1}\" ] || { echo 'metacomputer: no such key' >&2; rc=1; set -- \"$1\" none; }\n"
                      "case \"$2\" in egress) echo internet ;; status) echo '{\"state\": \"stopped\", \"where\": \"Oracle Cloud\"}' ;; "
-                     "esac\n")
+                     "esac\necho 'sdk.py:2: ResourceWarning: a connection was left open' >&2; exit \"$rc\"\n")
         os.chmod(warns, 0o755)
-        got = {argv: b.run("--vm", "arm1", *argv, env=dict(env, OCI_PYTHON=warns)) for argv in (("net", "status"), ("status",))}
-        check("net status and status, the provider's Python printing a warning before its answer: only the answer is shown",
-              "  outside the computer (Oracle Cloud)  internet" in got["net", "status"].stdout.splitlines()
-              and "stopped" in got["status",].stdout and not any("DeprecationWarning" in r.stdout for r in got.values()),
-              [r.stdout[-600:] for r in got.values()])
+        got = {(argv, fp): b.run("--vm", "arm1", *argv, env=dict(env, OCI_PYTHON=warns, OCI_FINGERPRINT=fp)).stdout
+               for argv in (("net", "status"), ("status",)) for fp in ("f1", "f2")}
+        check("net status and status, the provider's Python printing warnings before and after its answer: only the answer is shown",
+              "  outside the computer (Oracle Cloud)  internet" in got[("net", "status"), "f1"].splitlines()
+              and "stopped" in got[("status",), "f1"] and not any("Warning" in got[a, "f1"] for a in (("net", "status"), ("status",))),
+              [v[-600:] for (_a, fp), v in got.items() if fp == "f1"])
+        check("...and when it has none, only its reason is",
+              all("no such key" in got[a, "f2"] and "Warning" not in got[a, "f2"] for a in (("net", "status"), ("status",))),
+              [v[-600:] for (_a, fp), v in got.items() if fp == "f2"])
         os.remove(os.path.join(b.co, ".run-vms", "arm1", "remote.json"))
         r = b.run("default", "hz1")
         rj = b.run("default", "hz1", "--json")
