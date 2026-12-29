@@ -7486,7 +7486,7 @@ CLAIMS = [
      lambda m: 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" "$(vm_move_recorded "$n")" --partial' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
      and 'out="$(MC_LOC="$in" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'safe-rmtree.sh" "$p" 2>&1)"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
-     and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and 'mv -f "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
      and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 8),
     # Round 1 of the review (PR #159): the location never another one under a second name; every copy's state, in its
     # own location; a hosted VM; the default location checked; deletes only of folders apart; an interrupted or killed
@@ -7535,7 +7535,14 @@ CLAIMS = [
                 < f.index("vm_move_set_storage ||") < f.index("trap - INT TERM HUP"))(fn_src("scripts/vm-commands.sh", "vm_move"))
      and (lambda f: f.index('if [ "${MV_SET:-0}" = 1 ]') < f.index("MV_UNDO_RC=$((128 + $2)) vm_move_undo"))(
          fn_src("scripts/vm-commands.sh", "vm_move_interrupted"))
-     and (lambda f: f.index('! mv "$tmp" "$f"') < f.index("MV_SET=1"))(fn_src("scripts/vm-commands.sh", "vm_move_set_storage"))),
+     and (lambda f: f.index("trap 'MV_PENDING=\"INT 2\"' INT", f.index("vm_move_guard_copies ||")) < f.index("vm_move_set_storage ||")
+          < f.index('[ -z "$MV_PENDING" ] || vm_move_interrupted $MV_PENDING', f.index("vm_move_set_storage ||")))(
+         fn_src("scripts/vm-commands.sh", "vm_move"))
+     and '[ "$got" = "$VM_NAME:$loc" ]; then MV_SET=1' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")),
+    ("docs/storage.md", r"While\s+the\s+setting\s+is\s+being\s+written,\s+the\s+signal\s+waits\s+until\s+it's\s+known\s+which",
+     lambda m: "trap - INT TERM HUP" not in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "MV_SET=1" in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "signal.signal(s, signal.SIG_IGN)" in fn_src("scripts/lib.sh", "settings_set")),
     ("docs/storage.md", r"asks\s+which,\s+changing\s+nothing\s+until\s+told",
      lambda m: '"left" if setting == dest else "match"' in py_top_fn("lib/vms.py", "move_plan")
      and "if not same_copy(here, there):" in py_top_fn("lib/vms.py", "move_plan")

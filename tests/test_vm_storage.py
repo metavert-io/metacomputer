@@ -1284,6 +1284,58 @@ def interrupt_checks(td):
         r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
         check("...run again: the originals left are deleted", r.returncode == 0
               and set(b.vms_at()) == {(n, "ext") for n, _ in FULL}, (r.stderr[-300:], b.vms_at()))
+        # As the settings file is replaced: a stand-in for each program that could do it (Python, mv) does its work and
+        # then, once the file says ext, sends the signal: to the command alone, or to every program of it as a Ctrl-C
+        # does (the one that did the work then says it failed).
+        tools = os.path.join(b.root, "tools")
+        os.makedirs(tools)
+        for tool, real in (("python3", PY), ("mv", "/bin/mv")):
+            write(os.path.join(tools, tool), f"""#!/bin/bash
+{shlex.quote(real)} "$@"; rc=$?
+if [ ! -e "$SIG_MARK" ] && grep -q '^VM_STORAGE=ext' "$FAKE_WATCH"; then
+  : > "$SIG_MARK"
+  g="$(ps -o pgid= $$ | tr -d ' ')"
+  if [ "$SIG_TO" = all ]; then kill -s INT -- "-$g"; else kill -s "$SIG_TO" "$g"; fi
+fi
+exit $rc
+""", 0o755)
+        for to, code in (("all", 130), ("TERM", 143), ("HUP", 129)):
+            move_setup(b)
+            mark = os.path.join(b.root, "sent-" + to)
+            r = b.run_alone("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(
+                PATH=tools + os.pathsep + b.env()["PATH"], PY=os.path.join(tools, "python3"), SIG_MARK=mark, SIG_TO=to,
+                FAKE_WATCH=os.path.join(b.co, rel)))
+            at, says = b.vms_at(), "VM_STORAGE=ext" in b.setting(rel)
+            whole = all((n, "ext" if says else "home") in at for n, _ in FULL)
+            left = [f for f in os.listdir(os.path.dirname(os.path.join(b.co, rel))) if f.startswith((".settings-", "demo.env."))]
+            check(f"{'Ctrl-C' if to == 'all' else to} right as the settings file is replaced: exit {code}, everything of "
+                  "the VM is where its settings say, nothing left beside them", os.path.exists(mark)
+                  and r.returncode == code and "interrupted" in r.stderr and whole and not left,
+                  (r.returncode, says, at, left, r.stderr[-400:]))
+        # The setting neither read back nor put back: nothing deleted, and the file as it was is named.
+        write(os.path.join(tools, "mv"), """#!/bin/bash
+case "$*" in *.move-backup.*) exit 1 ;; esac
+exec /bin/mv "$@"
+""", 0o755)
+        vm = os.path.join(b.co, "scripts/vm-commands.sh")
+        code_was = open(vm).read()
+        write(vm, code_was + '\neval "real_$(declare -f mc_load_settings)"\n'
+              'mc_load_settings() { ! grep -q "^VM_STORAGE=ext" "$LOCAL_CONFIG" && real_mc_load_settings "$@"; }\n', 0o755)
+        try:
+            move_setup(b)
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo",
+                      env=b.env(PATH=tools + os.pathsep + b.env()["PATH"]))
+        finally:
+            write(vm, code_was, 0o755)
+        d = os.path.dirname(os.path.join(b.co, rel))
+        back = [f for f in os.listdir(d) if ".move-backup." in f]
+        at = b.vms_at()
+        check("the setting neither read back nor put back: no original and no copy deleted, the file as it was named",
+              r.returncode == 1 and len(back) == 1 and os.path.join(d, back[0]) in r.stderr
+              and open(os.path.join(d, back[0])).read() == text and all((n, x) in at for n, _ in FULL for x in ("home", "ext")),
+              (r.returncode, back, at, r.stderr[-500:]))
+        for f in back:
+            os.remove(os.path.join(d, f))
         # A move killed outright (no trap ran): copies in ext that check out, the settings not yet changed.
         for mode in ("refused", "--finish", "--undo"):
             move_setup(b)
