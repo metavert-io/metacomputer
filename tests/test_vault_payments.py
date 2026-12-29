@@ -263,7 +263,9 @@ if (a[0] === "spend-request" && a[1] === "get") {
     credential: { type: "pan", number: __NUMBER__, expiry_month: "11", expiry_year: "2030", cvv: "731", name: __HOLDER__ },
     billing_address: { postal_code: __ZIP__ } } }));
   fs.closeSync(fd);
-  const data = { status: "consumed", credential_output_file: out, business_name: "Stand-in Store", currency: "USD", approval_limit: 2500 };
+  // (the file by the folder's physical path, or whatever file "names-file" says)
+  const named = has("names-physical") ? path.join(process.cwd(), "card.json") : has("names-file") ? val("names-file") : out;
+  const data = { status: "consumed", credential_output_file: named, business_name: "Stand-in Store", currency: "USD", approval_limit: 2500 };
   if (!has("no-business-url")) data.business_url = val("business-url");
   say({ ok: true, v: 1, data });
 }
@@ -2523,6 +2525,19 @@ def run(td, procs):
         shopflag("wrong-id", on=False)
         check("F13: a card file for another spend request isn't imported", r.returncode != 0 and "isn't for this spend request" in js(r.stdout).get("reason", ""),
               r.stdout[-300:])
+        got = {}
+        for named in ("/nonexistent/other.json", "", "card.json", "names-physical"):
+            shopflag(*(["names-physical"] if named == "names-physical" else ["names-file", True, named]))
+            r = client("shop-card", "named" + str(len(got)), "--spend-request", "0198e63b-1234-7abc", "--wait", "1")
+            shopflag("names-physical", on=False)
+            shopflag("names-file", on=False)
+            got[named] = (r.returncode, js(r.stdout).get("reason", ""))
+        kept = [s_["name"] for s_ in json.loads(client("list", "--json").stdout or "{}").get("secrets", []) if s_["name"].startswith("named")]
+        check("shop-card: an answer that names another file than the run's own (one that isn't there, too) gives no card; the same file "
+              "by its folder's physical path does", got.pop("names-physical", [1])[0] == 0 and kept == ["named3"]
+              and all(rc_ != 0 and "gave no card" in why_ for rc_, why_ in got.values()), (got, kept))
+        for name_ in kept:
+            tty([BIN, "delete", name_], [("Vault passphrase", PASS + "\n")])
         r = client("shop-card", "shopcard", "--spend-request", "0198e63b-1234-7abc", "--wait", "1")
         j = js(r.stdout)
         check("shop-card: the unlock process runs the pinned CLI with --output-file into the CLI's own folder, stores the single-use card "
