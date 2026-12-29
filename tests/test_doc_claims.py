@@ -5885,7 +5885,7 @@ CLAIMS = [
      and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
                   "if peer_uid(c) != os.getuid():", "c.sendall(")
      and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
-                      "c, why = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+                      "c, why, step = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
     ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
                            r"there only for computers made from then on", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
