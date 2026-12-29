@@ -3886,6 +3886,7 @@ class Exchange:
                 self.skipped.append(rel)
                 return None
             if _lstat_sig(ddir, name) != (list(expect) if expect else None):
+                self.skipped.append(rel)
                 return None
             tdir = self.stage if to_vm else ddir
             tmp = self.prefix + uuid.uuid4().hex[:12]
@@ -4001,13 +4002,67 @@ class Exchange:
             finally:
                 os.close(d)
 
+    def respell(self, files, dirs):
+        """Give each name one spelling on both sides. Names that differ only in capitals, or in how an accent is encoded, are
+        one name to a Mac's disk (fold), so a file or a folder that the two sides spell differently was renamed on one: the
+        side that still has the name of the last exchange gets the new one (the sync copy's, when neither has it). Taken as
+        they are, a rename would be a new file that the old one is in the way of, and a deleted one."""
+        lone = {1: {}, 2: {}}
+        for k, other in ((1, 2), (2, 1)):
+            for rel in {*files[k], *dirs[k]} - {*files[other], *dirs[other]}:
+                lone[k].setdefault(fold(rel), []).append(rel)
+        pairs = sorted(((rels[0], lone[2][f][0]) for f, rels in lone[1].items() if len(rels) == len(lone[2].get(f, ())) == 1),
+                       key=lambda p: p[0].count("/"))                 # (a folder before what's in it)
+        if not pairs:
+            return
+        had, now_ = set(), {1: {}, 2: {}}       # the last exchange's names by folder; {path as scanned: as it's spelled now}
+        for rel in {*self.base[1], *self.base[2]}:
+            while rel:
+                rel, name = os.path.split(rel)
+                had.add((fold(rel), name))
+
+        def now_at(k, rel):
+            if rel and rel not in now_[k]:
+                folder, name = os.path.split(rel)
+                return os.path.join(now_at(k, folder), name)
+            return now_[k].get(rel, "")
+        for one, two in pairs:
+            rel = {1: one, 2: two}
+            name = {k: os.path.basename(r) for k, r in rel.items()}
+            if name[1] == name[2] or (one in dirs[1]) != (two in dirs[2]):
+                continue
+            folder = fold(os.path.dirname(one))
+            accent = unicodedata.normalize("NFD", name[1]) == unicodedata.normalize("NFD", name[2])
+            new = 1 if not accent and (folder, name[2]) in had and (folder, name[1]) not in had else 2
+            old = 3 - new
+            at = now_at(old, os.path.dirname(rel[old]))
+            if not accent:                      # (two encodings of an accent both lead to the file; some disks keep only one)
+                d = _dir_at(self.root[old], at.split("/") if at else [])
+                try:
+                    if d is not None:
+                        rename_excl(d, name[old], d, name[new])
+                except OSError:
+                    self.skipped.append(rel[old])
+                finally:
+                    if d is not None:
+                        os.close(d)
+            now_[old][rel[old]] = os.path.join(at, name[new])
+        for k in (1, 2):
+            files[k] = {now_at(k, rel): sig for rel, sig in files[k].items()}
+            dirs[k] = {now_at(k, rel) for rel in dirs[k]}
+        here = {fold(rel): rel for rel in (*files[1], *files[2])}
+        for b in self.base.values():            # what both had goes on under the new name
+            for rel in [r for r in b if r not in files[1] and r not in files[2] and here.get(fold(r), r) not in b]:
+                b[here[fold(rel)]] = b.pop(rel)
+
     def run(self):
         f1, d1 = stage_scan(self.root[1], self.deadline)
         f2, d2 = stage_scan(self.root[2], self.deadline, cleanup=self.cleanup)
         self.scanned = True
         scan, dirs = {1: f1, 2: f2}, {1: d1, 2: d2}
+        self.respell(scan, dirs)
         B = self.base
-        taken = set(f1) | set(f2) | set(B[1]) | set(B[2])
+        taken = set(scan[1]) | set(scan[2]) | set(B[1]) | set(B[2])
         emptied = {1: set(), 2: set()}
         for rel in sorted(taken, key=lambda r: (r.count("/"), r)):
             if time.monotonic() > self.deadline:
@@ -4349,7 +4404,8 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                                  "--conflict-resolve", "newer", "--conflict-loser", "num", "--conflict-suffix", "conflict",
                                  "--suffix-keep-extension", "--resilient", "--recover", "--max-lock", "2m",
                                  "--backup-dir1", os.path.join(d, "backup"), "--max-transfer", f"{cap}B",
-                                 "--partial-suffix", PARTIAL, "--exclude", ".DS_Store", "--exclude", "._*",
+                                 "--partial-suffix", PARTIAL, "--fix-case",    # (else a rename by case in the bucket stops it)
+                                 "--exclude", ".DS_Store", "--exclude", "._*",
                                  "--exclude", "*.link-removed.txt", "--exclude", ".metacomputer-*",
                                  "--exclude", "*" + PARTIAL, "-v"]
                     extra = []
@@ -4404,8 +4460,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     out["quarantined"] = after["to_vm"]
                     out["conflicts"] += [c for c in out["before"]["conflicts"] + after["conflicts"]
                                          if c not in out["conflicts"]]
+                    out["skipped"] = after["skipped"]
                     if out["ok"] and out["conflicts"]:
                         out["summary"] += f"; {len(out['conflicts'])} conflict(s): both copies kept"
+                    if out["ok"] and out["skipped"]:
+                        out["summary"] += f"; {len(out['skipped'])} file(s) not synced"
         except (StorageError, ProtectionFailure) as e:
             out["ok"] = False
             out["error"] = str(e)
@@ -4690,6 +4749,9 @@ def cmd_volume_sync(a):
     print(("  ✓ " if r["ok"] else "  ! ") + esc(r["summary"]))
     for c in r["conflicts"][:20]:
         print(f"    conflict: {esc(c)} (both copies kept)")
+    for c in r.get("skipped", []):
+        print(f"    not synced: {esc(c)} (it's being changed, or something else has its name on the other side; the next sync "
+              "tries again)")
     return 0 if r["ok"] else 1
 
 

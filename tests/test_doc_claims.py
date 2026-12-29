@@ -7103,6 +7103,14 @@ CLAIMS = [
                                      "                self.skipped.append(rel)")
                 < f.find("src = 2 if s[1] is None else 1") < f.find("if self.delete(dst, rel, s[dst]):"))(
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
+    ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
+                        r"What can't go across \([^)]*\) is left as it is, and `volume sync` names it",
+     lambda m: (lambda f: 0 < f.find("self.respell(scan, dirs)") < f.find("for rel in sorted(taken,")
+                and "rename_excl(d, name[old], d, name[new])" in f and f.count("self.skipped.append(rel)\n                return None") >= 2)(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
+     and '"--fix-case"' in py_top_fn("lib/storage.py", "s3_sync")
+     and 'out["skipped"] = after["skipped"]' in py_top_fn("lib/storage.py", "s3_sync")
+     and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
     ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
                         r"whether it is\): the message that asks for a resync says which of the two it is",
      lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")

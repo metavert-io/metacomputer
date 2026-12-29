@@ -53,6 +53,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import uuid
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3624,6 +3625,130 @@ def test_s3_replaced_while_read():
         "build/a.txt": "a2\n", "build/sub/b.txt": "b1\n", "notes.txt": "n1\n", "gone.txt": None, "old/gone.txt": None}, now_)
 
 
+def test_s3_renamed_by_case():
+    """A name in other capitals is the same file to a Mac's disk. A rename like that, of a file or of a folder, goes across as one,
+    from either side: neither copy is without the file meanwhile, and no second one is made of it."""
+    def put(root, files):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            open(os.path.join(root, rel), "w").write(text)
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+
+    def volume(name, files):
+        rec, shared, sync = s3_stage(name)
+        put(shared, files)
+        r, _ = sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir(name), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        check(f"({name}: both copies hold the files)", r["ok"] and tree(shared) == tree(sync) == files, (r, tree(sync)))
+        return rec, shared, sync, os.path.join(storage.s3_dir(name), "seen")
+
+    def look(seen, sync):                  # what rclone found in the sync copy
+        return {os.path.relpath(l, os.path.realpath(sync)) for l in open(seen).read().splitlines()}
+    old = {"report.txt": "r\n", "docs/a.txt": "a\n", "docs/sub/b.txt": "b\n", "other.txt": "o\n"}
+    new = {"Report.txt": "r\n", "Docs/a.txt": "a\n", "Docs/sub/b.txt": "b\n", "other.txt": "o\n"}
+    rec, shared, sync, seen = volume("casevm", old)
+    for a, b in (("report.txt", "Report.txt"), ("docs", "Docs")):
+        os.rename(os.path.join(shared, a), os.path.join(shared, b))
+    r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    check("a file and a folder renamed by case in the VM: the bucket gets them under their new names in that sync, and loses none",
+          r["ok"] and look(seen, sync) == set(new), (look(seen, sync), r))
+    check("...and both copies are in step after it", tree(shared) == tree(sync) == new, (tree(shared), tree(sync)))
+    rec, shared, sync, _ = volume("casebucket", old)
+    r, _ = sync_with(rec, 'case "$1" in bisync) mv "$2/report.txt" "$2/Report.txt"; mv "$2/docs" "$2/Docs" ;; esac\nexit 0\n', resync=False)
+    check("...renamed so in the bucket: the VM's copy has them under their new names after that sync, and loses none",
+          r["ok"] and tree(shared) == tree(sync) == new, (tree(shared), tree(sync), r))
+    rec, shared, sync, seen = volume("caseedit", {"notes.txt": "one\n", "docs/a.txt": "a\n"})
+    os.rename(os.path.join(shared, "notes.txt"), os.path.join(shared, "Notes.txt"))
+    put(shared, {"Notes.txt": "one, and more\n"})
+    r, _ = sync_with(rec, f'case "$1" in bisync) mv "$2/docs/a.txt" "$2/docs/A.txt"; echo changed > "$2/docs/A.txt" ;; esac\n'
+                          f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    want = {"Notes.txt": "one, and more\n", "docs/A.txt": "changed\n"}
+    check("...renamed and changed at once, on either side: the change goes with it, and it's no conflict",
+          r["ok"] and tree(shared) == tree(sync) == want and look(seen, sync) == set(want) and not r["conflicts"],
+          (tree(shared), tree(sync), r))
+    rec, shared, sync, _ = volume("casenew", {"keep.txt": "k\n"})
+    real_run = storage.run_rclone
+
+    def run_and_vm_writes(*a, **k):
+        out = real_run(*a, **k)
+        put(shared, {"todo.txt": "the VM's\n", "same.txt": "same\n"})
+        shutil.copystat(os.path.join(sync, "Same.txt"), os.path.join(shared, "same.txt"))
+        return out
+    storage.run_rclone = run_and_vm_writes
+    try:
+        r, _ = sync_with(rec, 'case "$1" in bisync) echo "the bucket" > "$2/TODO.txt"; echo same > "$2/Same.txt"\n'
+                              'touch -t 200001010000 "$2/TODO.txt" ;; esac\nexit 0\n', resync=False)
+    finally:
+        storage.run_rclone = real_run
+    check("(they came at the same time, and the conflict is said)", r["conflicts"] == ["TODO.txt"], r)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    for what, root in (("the VM's", shared), ("the sync copy", sync)):
+        got = {k.lower(): v for k, v in tree(root).items()}
+        check(f"new files whose names differ only by case, one on each side ({what}): the same contents are one file, others a "
+              "conflict that keeps both", got == {"keep.txt": "k\n", "same.txt": "same\n", "todo.txt": "the VM's\n",
+                                                  "todo.conflict1.txt": "the bucket\n"}, tree(root))
+    one, two = "caf\u00e9/r\u00e9sum\u00e9.txt", unicodedata.normalize("NFD", "caf\u00e9/r\u00e9sum\u00e9.txt")
+    rec, shared, sync, seen = volume("caseaccent", {one: "cv\n"})
+    for d in (os.path.dirname(one), one):
+        os.rename(os.path.join(shared, d), os.path.join(shared, unicodedata.normalize("NFD", d)))
+    os.utime(os.path.join(shared, two), (1e9, 1e9))
+    r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    check("...an accent that's written the other way isn't another name either", r["ok"] and look(seen, sync) == {one}
+          and list(tree(shared).values()) == list(tree(sync).values()) == ["cv\n"] and not r["conflicts"], (look(seen, sync), tree(shared), r))
+    done = [storage.s3_sync(rec, reason="manual", rclone="/usr/bin/false", security=FAKE_SEC_PATH[0], sandbox=False)["before"] for _ in "12"]
+    check("...and is no change at the next sync", all(not d[k] for d in done for k in (
+        "to_vm", "from_vm", "deleted_in_vm", "deleted_from_vm", "conflicts", "skipped")), done)
+
+
+def test_s3_names_apart():
+    """A shared copy on a disk that keeps a.txt and A.txt apart, when the sync copy's doesn't: one of the two is synced, and the other
+    is named, never written over or lost. Once only that one is left, it's the file."""
+    base = os.path.join(TMP, "apart")
+    mnt, dmg = os.path.join(base, "mnt"), os.path.join(base, "drive.dmg")
+    os.makedirs(mnt)
+    for args in (("create", "-quiet", "-size", "64m", "-fs", "Case-sensitive APFS", "-volname", "mcapart", dmg),
+                 ("attach", "-quiet", "-nobrowse", "-mountpoint", mnt, dmg)):
+        r = subprocess.run(["hdiutil", *args], capture_output=True, text=True)
+        if r.returncode:
+            print(f"SKIP a disk that keeps names apart by case (hdiutil: {r.stderr.strip()[:200]})")
+            return
+    os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
+    try:
+        os.makedirs(os.path.join(mnt, "copies"))
+        quiet(storage.cmd_volume_create, Args(name="apart", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=os.path.join(mnt, "copies"), size=None, folder=None))
+        rec = storage.reg_load("volume", "apart")
+        shared, sync = rec["path"], os.path.join(storage.s3_dir("apart"), "sync")
+
+        def held(root):
+            return {n: open(os.path.join(root, n)).read() for n in os.listdir(root)}
+        open(os.path.join(shared, "a.txt"), "w").write("small\n")
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir("apart"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        open(os.path.join(shared, "A.txt"), "w").write("capital\n")
+        for _ in "12":
+            r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("two names that only the VM's disk keeps apart: neither file is written over or lost",
+              held(shared) == {"a.txt": "small\n", "A.txt": "capital\n"} and held(sync) == {"a.txt": "small\n"}, (held(shared), held(sync), r))
+        real = storage.s3_sync
+        storage.s3_sync = lambda *a, **k: r
+        try:
+            _, said = said_by(storage.cmd_volume_sync, Args(name="apart", force=False, resync=False))
+        finally:
+            storage.s3_sync = real
+        check("...and volume sync names the one that isn't synced", r.get("skipped") == ["A.txt"] and "A.txt" in said
+              and "1 file(s) not synced" in said, said)
+        os.unlink(os.path.join(shared, "a.txt"))
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("...once it's the only one, it's synced", held(shared) == held(sync) == {"A.txt": "capital\n"} and not r.get("skipped"),
+              (held(shared), held(sync), r))
+    finally:
+        os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", mnt], capture_output=True)
+
+
 def test_s3_space_claims():
     """Recheck #9 (F10): concurrent operations can't spend the same free space; backups are pruned before rclone
     runs; rclone is stopped when the disk falls below the reserve during its run."""
@@ -3733,6 +3858,78 @@ def test_s3_real_rclone():
               r["ok"] and os.path.exists(p) and open(p).read() == "changed in the VM\n", (r.get("summary"), r.get("error")))
     finally:
         storage.s3_remote = real_remote
+
+
+@contextlib.contextmanager
+def real_store(name):
+    """The pinned rclone with its own S3 server on this Mac (127.0.0.1, in memory), a store that keeps names apart by case as buckets
+    do and a Mac's disk doesn't: yields (sync, put, drop, held) for an S3 volume on it. None without the pinned rclone."""
+    rclone = os.path.join(LAB, ".cache", f"rclone-v{storage.env('RCLONE_VERSION', '')}", "rclone")
+    if not os.path.isfile(rclone):
+        print("SKIP the real rclone with an S3 store (needs the pinned rclone: scripts/fetch-artifacts.sh rclone)")
+        yield None
+        return
+    said = os.path.join(TMP, f"store-{name}.log")
+    mine = {"PATH": "/usr/bin:/bin", "HOME": TMP, "RCLONE_CONFIG": "/dev/null", "RCLONE_CONFIG_B_TYPE": "s3", "RCLONE_CONFIG_B_PROVIDER": "Rclone",
+            "RCLONE_CONFIG_B_ACCESS_KEY_ID": "k", "RCLONE_CONFIG_B_SECRET_ACCESS_KEY": "s"}
+    with open(said, "w") as f:
+        server = subprocess.Popen([rclone, "serve", "s3", "--addr", "127.0.0.1:0", "--vfs-case-insensitive=false", ":memory:"], env=mine,
+                                  stdout=f, stderr=f)
+    try:
+        if not until(lambda: "http://127.0.0.1:" in open(said).read()):
+            raise AssertionError(f"rclone's S3 server didn't start: {open(said).read()[-300:]}")
+        mine["RCLONE_CONFIG_B_ENDPOINT"] = "http://127.0.0.1:" + open(said).read().split("http://127.0.0.1:")[1].split("/")[0]
+
+        def bucket(*args, text=None):
+            r = subprocess.run([rclone, *args], env=mine, input=text, capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                raise AssertionError(f"{args}: {r.stderr[-300:]}")
+            return r.stdout
+        bucket("mkdir", "b:my-bucket")
+        quiet(storage.cmd_volume_create, Args(name=name, s3=True, bucket="my-bucket", endpoint=mine["RCLONE_CONFIG_B_ENDPOINT"], region=None,
+                                              prefix="team", dir=None, size=None, folder=None))
+        rec = storage.reg_load("volume", name)
+        copies = {"shared": rec["path"], "sync": os.path.join(storage.s3_dir(name), "sync")}
+
+        def held():
+            """{the shared copy, the sync copy, the bucket: {name: contents}}"""
+            out = {k: {os.path.relpath(os.path.join(d, f), p): open(os.path.join(d, f)).read() for d, _, fs in os.walk(p) for f in fs}
+                   for k, p in copies.items()}
+            out["bucket"] = {n: bucket("cat", f"b:my-bucket/team/{n}") for n in bucket("lsf", "-R", "--files-only", "b:my-bucket/team").splitlines()}
+            return out
+        yield (lambda **kw: storage.s3_sync(rec, reason="manual", rclone=rclone, security=FAKE_SEC_PATH[0], **kw),
+               lambda n, text: bucket("rcat", f"b:my-bucket/team/{n}", text=text), lambda n: bucket("deletefile", f"b:my-bucket/team/{n}"), held)
+    finally:
+        server.kill()
+        server.wait()
+
+
+def test_s3_real_renamed_by_case():
+    """With the real rclone, a file and a folder renamed by case in the bucket, then in the VM, each time in one sync."""
+    with real_store("rcase") as store:
+        if store is None:
+            return
+        sync, put, drop, held = store
+        rest = {f"other{n}.txt": "o\n" for n in range(4)}        # (rclone stops at a sync that would delete half of the files)
+        for n, text in {"report.txt": "r\n", "docs/a.txt": "a\n", **rest}.items():
+            put(n, text)
+
+        def has(files):
+            return all(v == {**files, **rest} for v in held().values())
+        r = sync(resync=True)
+        check("(the bucket's files are here after a first sync)", r["ok"] and has({"report.txt": "r\n", "docs/a.txt": "a\n"}), (held(), r))
+        for old, new, text in (("report.txt", "Report.txt", "r\n"), ("docs/a.txt", "Docs/a.txt", "a\n")):
+            put(new, text)
+            drop(old)
+        r = sync()
+        check("the real rclone takes a file and a folder renamed by case in the bucket, and both copies have them so after it",
+              r["ok"] and has({"Report.txt": "r\n", "Docs/a.txt": "a\n"}), (held(), r))
+        shared = storage.reg_load("volume", "rcase")["path"]
+        for old, new in (("Report.txt", "REPORT.txt"), ("Docs", "DOCS")):
+            os.rename(os.path.join(shared, old), os.path.join(shared, new))
+        r = sync()
+        check("...and renamed so in the VM, the bucket has them so after one sync",
+              r["ok"] and has({"REPORT.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
 
 
 def test_s3_sandbox():
@@ -5238,9 +5435,12 @@ def main():
         test_s3_two_stages()
         test_s3_exchange()
         test_s3_replaced_while_read()
+        test_s3_renamed_by_case()
+        test_s3_names_apart()
         test_s3_space_claims()
         test_rclone_planted()
         test_s3_real_rclone()
+        test_s3_real_renamed_by_case()
         test_image_paths()
         test_reconnected_drive()
         test_drive_not_connected()
