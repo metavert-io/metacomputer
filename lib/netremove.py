@@ -9,17 +9,19 @@ import netpolicy
 
 def left(have, named, cmd):
     """The allowlist `have` without each name in `named` (a name: its patterns, itself first), and why nothing may change:
-    "" when every name was on it and no pattern left on it covers one. cmd: how a command for this computer begins."""
+    "" when every name was on it and no pattern left on it covers one. For one that stays covered, the command to run takes off
+    all that lets it out, its own entries too. cmd: how a command for this computer begins."""
     rest = [p for p in have if not any(p in patterns for patterns in named)]
     missing, why = [], []
     for patterns in named:
-        over = [p for p in rest if any(netpolicy.covered(x, [p]) for x in patterns)]
-        if over:
-            one, bases = len(over) == 1, [p[2:] for p in over]
-            on, take = ("is on the list and covers", "that") if one else ("are on the list and cover", "them")
-            why.append(f"{patterns[0]} can still be reached: {' and '.join(over)} {on} it. To close it, take {take} off: "
-                       f"{cmd} net remove {' '.join(bases)} ({' and '.join(bases)} with {'its' if one else 'their'} "
-                       "subdomains).")
+        lets = [p for p in have if any(netpolicy.covered(x, [p]) for x in patterns)]      # all that let it out now
+        if any(p in rest for p in lets):
+            over, own = [p for p in lets if p not in patterns], [p for p in lets if p in patterns]
+            off = list(dict.fromkeys(p[2:] if p.startswith("*.") else p for p in over + own))
+            on, take = ("is on the list and covers", "that") if len(over) == 1 else ("are on the list and cover", "them")
+            why.append(f"{patterns[0]} can still be reached: {' and '.join(over)} {on} it. To close it, take {take} off"
+                       f"{' too' if own else ''}: {cmd} net remove {' '.join(off)} ({' and '.join(off)} with "
+                       f"{'its' if len(off) == 1 else 'their'} subdomains).")
         elif not any(x in have for x in patterns):
             missing.append(patterns[0])
     if missing:

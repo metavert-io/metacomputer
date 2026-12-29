@@ -12,8 +12,10 @@ And hook(provider, "net_egress off"): the provider's shell step of such a comman
 shared scripts give it; hints(check, provider): the commands that its other steps tell someone to run."""
 import contextlib
 import io
+import itertools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -156,6 +158,9 @@ def hints(check, provider):
 def removals(check, run, remote, in_force, cmd, wildcards):
     """What `net remove` answers for a name that isn't on the list, for one that a wildcard left on it covers, and for one
     that's taken off. Only the last changes anything."""
+    import netpolicy
+    import netremove
+
     def remove(had, *names, exact=False):
         """From the list `had`: (what it's refused with, or "", its events, the list it leaves)"""
         run("clear")
@@ -183,13 +188,19 @@ def removals(check, run, remote, in_force, cmd, wildcards):
     check("...one that is: taken off, however it's written", not said and len(sent) == 1 and left == ["example.com"], (said, left))
     if not wildcards:
         return
+    def advised(said):
+        """Each name that an answer says is still open, and the names of the `net remove` that's to close it."""
+        return [(name, names.split()) for name, names in re.findall(r"(\S+) can still be reached: .*? net remove ([^()]+) \(", said)]
     more = ("*.a.org", "*.example.com", "a.org", "example.com", "www.example.com")
-    for name, how in (("shop.example.com", ""), ("www.example.com", ", on the list itself too")):
+    for name, how, close in (("shop.example.com", "", f"that off: {cmd} net remove example.com (example.com with its subdomains)"),
+                             ("www.example.com", ", on the list itself too", f"that off too: {cmd} net remove example.com "
+                              "www.example.com (example.com and www.example.com with their subdomains)")):
         said, sent, left = remove(more, name)
         check(f"net remove {name} (*.example.com covers it{how}): refused, saying what still lets it out and how to close it",
-              said == f"{name} can still be reached: *.example.com is on the list and covers it. To close it, take that off: "
-              f"{cmd} net remove example.com (example.com with its subdomains). Nothing changed" and not sent
-              and left == list(more), (said, sent, left))
+              said == f"{name} can still be reached: *.example.com is on the list and covers it. To close it, take {close}. "
+              "Nothing changed" and not sent and left == list(more), (said, sent, left))
+        said, sent, left = remove(more, *advised(said)[0][1])
+        check("...and doing that closes it", not said and not netpolicy.covered(name, left), (said, left))
     said, sent, left = remove(more, "example.com", exact=True)
     check("...--exact takes off the name alone, not its subdomains", not said
           and left == ["*.a.org", "*.example.com", "a.org", "www.example.com"], (said, left))
@@ -202,6 +213,20 @@ def removals(check, run, remote, in_force, cmd, wildcards):
           f"close it, take them off: {cmd} net remove example.com shop.example.com (" in said, said)
     said, sent, left = remove(deep, "example.com", "shop.example.com")
     check("...and doing that closes it", not said and in_force()["outside"] == "off", (said, left))
+    # Every list that these make, and every one or two of the names taken off it
+    names, wrong, refused = ("example.com", "shop.example.com", "eu.shop.example.com", "*.shop.example.com"), [], 0
+    pool = [p for n in names[:3] for p in (n, "*." + n)]
+    for had in ([p for p in pool if bits >> pool.index(p) & 1] for bits in range(1 << len(pool))):
+        for asked, exact in itertools.product([*itertools.permutations(names, 1), *itertools.permutations(names, 2)], (False, True)):
+            def patterns(n):
+                return [n] if exact or n.startswith("*.") else [n, "*." + n]
+            for name, close in advised(netremove.left(had, [patterns(n) for n in asked], cmd)[1]):
+                left, why = netremove.left(had, [[n, "*." + n] for n in close], cmd)
+                refused += 1
+                wrong += [(had, asked, exact, name, close, why, left)] if why or any(
+                    netpolicy.covered(p, left) for p in patterns(name)) else []
+    check("...whatever is on the list, and whatever else is taken off with it", refused > 500 and not wrong,
+          (refused, len(wrong), wrong[:3]))
 
 
 class CutOff(BaseException):
