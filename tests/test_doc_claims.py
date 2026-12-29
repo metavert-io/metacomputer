@@ -1757,18 +1757,33 @@ def codex_config_kept():
 def shop_waits_for_required_sinks():
     """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
     reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
-    and an AP2 signature as before."""
+    before its approval and again for each part, before that's counted as a try, checked or reserved; an AP2 signature."""
     s = raw("payments/shop/vault/ShopServer.swift")
     first = 'if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }'
     again = 'if let why = requiredSinkProblem("shop_complete", fields, who) {\n            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)'
     card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
+    core = raw("vault/PaymentServer.swift")
+    fill = core[core.index("func payPartFill("):core.index("func hubAckProblem(")]
     return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
             and s.index(first) < s.index("let auth = authorizePurchase(")
             and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
             < s.index('runShop(["checkout", "complete", checkout')
             and s.index(card) < s.index('runShop(["spend-request", "get", sr')
             and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
-            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
+            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift")
+            and 0 < fill.find('if let why = requiredSinkProblem("pay_fill", fields, who) {') < fill.index("pu.tries[part, default: 0] += 1")
+            < fill.index("if let why = reserveSpend(pu) {") and " (filled before: " in fill)
+
+
+def payment_events_listed():
+    """docs/payments.md's table names every audit event of a purchase the vault's code can record, and no other; a Shop checkout that was
+    completed, or may have been, ends with payment.end and its outcome."""
+    code = {e for d in ("vault", *(os.path.relpath(x, LAB) for x in glob.glob(os.path.join(LAB, "payments", "*", "vault"))))
+            for f in glob.glob(os.path.join(LAB, d, "*.swift")) for e in re.findall(r'"(payment\.[a-z_]+)"', raw(os.path.relpath(f, LAB)))}
+    s = raw("payments/shop/vault/ShopServer.swift")
+    done = 'return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID, event: "payment.end")'
+    return (code == set(re.findall(r"^\| `(payment\.[a-z_]+)` \|", raw("docs/payments.md"), re.M)) and s.count('"payment.end"') == 1
+            and 0 < s.find('fields["outcome"] = outcome') < s.find(done))
 
 
 def shop_ends_with_the_unlock():
@@ -2067,19 +2082,54 @@ def single_use_per_number():
 
 
 def audit_numbers():
-    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the number before it in the log, or
-    under a right creation MAC. --verify and the sinks go through the log in order; lastAuditEvent goes back to the last number that
-    counts by itself and on from there, and audit() asks it with the key it writes with."""
+    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the highest before it in the log, or
+    under a right creation MAC. --verify, the sinks and lastAuditEvent go through the log (its end) in order, and audit() asks that
+    with the key it writes with."""
     u = raw("vault/Util.swift")
     f, g = u[u.index("func auditSeq("):u.index("/// Whether a log line's bytes are exactly")], u[u.index("func lastAuditEvent("):u.index("/// The audit log is read whole")]
     return ("n.doubleValue >= 1," in f and "let seq = n.intValue" in f and "if seq <= 1 << 52 { return seq }" in f
             and f.index("guard seq <= 1 << 53 else { return nil }") < f.index("if seq == following + 1 { return seq }")
             and 'guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }' in f
-            and "var seq = auditSeq(e, macKey: macKey) else { continue }" in g and "n = auditSeq(e, macKey: macKey, following: seq)" in g
+            and "n = auditSeq(e, macKey: macKey, following: top)\n            if let n { (top, last) = (max(top, n), n) }" in g
             and "size *= 4" in g
-            and "let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)" in u
-            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = seq\n" in raw("vault/Sinks.swift")
-            and "auditSeq($0, macKey: auditKey, following: lastSeq)" in raw("vault/Server.swift"))
+            and "let end = lastAuditEvent(paths.audit, macKey: macKey)" in u
+            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = max(before, seq)\n" in raw("vault/Sinks.swift")
+            and "auditSeq($0, macKey: auditKey, following: top) }\n            defer { top = max(top, number ?? 0) }" in raw("vault/Server.swift"))
+
+
+def numbered_above_all():
+    """audit() numbers a record above the highest near the log's end, above every sink's saved place (highestSent) and above what its
+    caller gives; the unlock process gives the highest it wrote or a sink of its got to (every place goes through setCursor), read
+    before its first record."""
+    u, s = raw("vault/Util.swift"), raw("vault/Server.swift")
+    return ('r["seq"] = max(end.seq, above, highestSent(paths, macKey: macKey)) + 1' in u and s.count("audit(paths, rec, macKey: auditKey, above: topUsed)") == 1
+            and s.count("cursors[k] = ") == 1 and "        cursors[k] = place\n        knownLock.withLock { topUsed = max(topUsed, place.seq) }" in s
+            and "        known[s] = h\n        topUsed = s\n" in s
+            and 0 < s.find("for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) }") < s.find("        record(unlockRec)\n"))
+
+
+def sink_places_held():
+    """A sink's place is its last record's number and hash, saved with a MAC over both; the first record sent after it is preceded by a
+    notice unless the log still has that one, and only a record, never a notice before one, moves the place. audit-sink list, locked
+    or not, takes a log that ends before the place for a problem."""
+    s = raw(SINKS)
+    return ("m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s), s.record != nil || sink.state_kept != true { return (s, true) }" in s
+            and "place: SinkPlace(seq: seq, record: h)))" in s and "seq == after, from.record == nil || from.record == h {" in s
+            and "        if !there && last == after {\n            out.append(tamperEvent(after, " in s
+            and "d.place = ev.place ?? d.place" in s and s.count("d.place = ") == 1 and "last < from ? " in s
+            and "problem ?? sinkShown[sinkKey(n, s)] ?? st.error" in raw(SERVER) and "problem ?? s.error" in raw("vault/SinkCommands.swift"))
+
+
+def lost_places_noticed():
+    """The vault notes that a sink's state is there with a hash: when the sink is added and its first place was saved, else once a delivery
+    saved one. With that note, a state that's gone or names no hash is a lost one, which starts again at the sink's first event with
+    a notice; a place without a hash says so under the MAC."""
+    s, c, v = raw(SINKS), raw("vault/SinkCommands.swift"), raw(SERVER)
+    return ("return key == nil || sink.state_kept != true ? (fresh, true) : (lostSinkState(sink), false)" in s
+            and "f.place = SinkPlace(seq: sink.start_seq, lost: auditTime())" in s and "    st.record = s.record ?? noHash\n" in s
+            and "if let found = from.lost {" in s and "if saveSinkState(paths, name, start, key: k) { sink.state_kept = true }" in c
+            and "if d.stateSaved && s.state_kept != true { try? noteSinkStates(" in c
+            and "if d.stateSaved && sink.state_kept != true { sinksToNote[name] = sinkStamp(sink) }" in v and v.count("        noteSinks()\n") == 2)
 
 
 def audit_lines_exact():
@@ -2120,7 +2170,7 @@ def presence_history_chained():
             and "if seq <= top || broken { continue }" in f and f.count("continue") == 4
             and "(last, top, latest) = (mode, max(top, seq), max(latest, at))" in f
             and "var before = 0, link = zeroHash" in g
-            and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
+            and "guard seq > before, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
 
 
 def answers_for_the_secret_as_it_was():
@@ -2193,7 +2243,7 @@ def shown_whole_or_not_asked(limit):
             and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
             and 0 < d.find("            park(cr)") < d.find('approve("code", ')
             and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
-            and '"continue_url", "requests"]' in s)
+            and '"continue_url", "requests", "rules", "rule_text"]' in s)
 
 
 def every_question_says_where_and_who():
@@ -5720,14 +5770,14 @@ CLAIMS = [
      and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
      and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
      and "stdin: [], timeout: 45,\n                       deadline: deadline)" in raw("vault/Guest.swift")
-     and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
-     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) {" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
      and raw(CODES).count("        if let out = over() { return out }          // it ended while the page was read") == 1),
     ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
      lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
      and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
-     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(t, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
@@ -6369,6 +6419,17 @@ CLAIMS = [
      lambda m: 'go = restart == "yes" or (t is not None and ask(t,' in raw("lib/update.py")
      and 'mc(vm, "stop", timeout=300, expect=pin)' in raw("lib/update.py") and "--override" not in raw("lib/update.py")
      and raw("bin/metacomputer").count("expect_guard   # a caller that confirmed which VM (metacomputer update) named it") == 2),
+    ("docs/install.md", r"when a program that your secrets vault pins changed, it offers to run `secrets bind` for\s+each computer concerned: the "
+                        r"gateway program for a VM on this Mac, and for a computer\s+elsewhere metacomputer's own program that connects to it",
+     # (what's compared is what a binding pins: --program prints what each provider's tunnel hook, or a Mac host's, hands on)
+     lambda m: re.search(r'if info\.get\("elsewhere"\):\n\s+waits, changed = pending_elsewhere, tunnel_changed\(prev, info\.get\("tunnel"\)\)\n[^\n]+\n'
+                         r'\s+else:\n\s+waits, changed = pending, gateway_changed\n', function_src("lib/update.py", "after_install")) is not None
+     and 'git("diff", "--name-only", commit, "--", ' in function_src("lib/update.py", "tunnel_changed")
+     and 'print(computer.VAULT_TUNNEL if ep["transport"] == "host" else ep["proxy"][0])' in py_top_fn("lib/remote.py", "cmd_tunnel")
+     and "prog = VAULT_TUNNEL" in py_top_fn("lib/hostkit/computer.py", "tunnel")
+     and (lambda hooks: len(hooks) > 1 and all('return ep["proxy"], ' in py_top_fn(p, "tunnel") for p in hooks))(
+         [f"providers/{p}/remote.py" for p in placement.PROVIDERS
+          if os.path.exists(os.path.join(LAB, "providers", p, "remote.py")) and "\ndef tunnel(" in raw(f"providers/{p}/remote.py")])),
     ("docs/commands.md", r"it asks the project's public GitHub repository for its release tags, without credentials or any git settings "
                          r"\(yours, or those of the folder you're in\), and only for a checkout of the project",
      lambda m: '"git", "-c", "credential.helper=", "ls-remote", "--tags", "--refs", PUBLIC_REPO' in raw("lib/update.py")
@@ -6566,7 +6627,7 @@ CLAIMS = [
     ("SECURITY.md", r"Every operation \(the network policy, checkpoints,\s+restore, `sprite exec`, each SSH connection, the vault's binding\) checks against Fly's API that the Sprite of that\s+name has that id",
      lambda m: raw("providers/sprites/adapter.py").count("self._live(name)") >= 6
      and "check_sprite(R, args, ep)" in raw("providers/sprites/remote.py")
-     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and 'body["labels"] = list(labels)' in raw("providers/sprites/cli.py") and "if OP_LABEL + op in labels" in raw("providers/sprites/adapter.py")),
     ("SECURITY.md", r"it's read with a byte cap on each stream \(4 MB of\s+output, 1 MB for `exec`, 64 KB of errors\)",
      lambda m: "MAX_STDOUT = 4 << 20" in raw("providers/sprites/cli.py") and "MAX_STDERR = 64 << 10" in raw("providers/sprites/cli.py")
@@ -6611,8 +6672,8 @@ CLAIMS = [
      and '< <("$PY" "$LAB_ROOT/lib/remote.py" tunnel' not in raw("bin/metacomputer")
      and 'raise Refused(f"the {ep[\'transport\']} transport gives the vault no provider id to check: nothing to bind")' in raw("lib/remote.py")),
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
-     lambda m: "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
-     and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+     lambda m: "if let problem = providerProblem(t, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
+     and "if let problem = providerProblem(t) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
     ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
      lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
      and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
@@ -6626,7 +6687,7 @@ CLAIMS = [
          for g in ("owners_check", "handoff_hold_unless_override"))),
     ("SECURITY.md", r"The vault pins\s+Fly's `sprite` command \(path and contents\) and the tunnel's arguments at `secrets bind`, runs its own copy of it",
      lambda m: "guard let have = fileSHA256(prog), have == want else" in raw("vault/Guest.swift")
-     and "if let why = tunnelProblem(t.binding) { return (why, true) }" in raw("vault/Guest.swift")
+     and "if let why = tunnelProblem(t) { return (why, true) }" in raw("vault/Guest.swift")
      and '([me, "_tunnel", "--sha256", pin, "--", staged] + (b.tunnel_args ?? []))' in raw("vault/Guest.swift")
      and "guard let have = fileSHA256(prog), have == want else {" in raw("vault/Guest.swift").split("func runTunnel", 1)[1]
      and 'tunnel_program: tunnelProgram, tunnel_sha256: tunnelSHA, tunnel_args: tunnelArgs' in raw("vault/Commands.swift")),
@@ -6833,7 +6894,7 @@ CLAIMS = [
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
-     and raw("vault/Guest.swift").index("if let problem = providerProblem(b, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
+     and raw("vault/Guest.swift").index("if let problem = providerProblem(t, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
      < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",
@@ -7025,21 +7086,27 @@ CLAIMS = [
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
     # Payments that fail closed: the required audit sinks for Shop's purchases too
-    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's, an AP2 signature, a Shop checkout before it's "
-                    r"approved and again before it's counted and completed, a Shop spend request's card before Shop's CLI runs\), "
-                    r"tokens and session saves and loads are refused \(exit 2\)",
+    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's before it's approved and again before each part is typed, an "
+                    r"AP2 signature, a Shop checkout before it's approved and again before it's counted and completed, a Shop spend "
+                    r"request's card before Shop's CLI runs\), tokens and session saves and loads are refused \(exit 2\)",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"With a required audit sink, every one must have acknowledged the checkout's record before it's approved, and "
                     r"again right before it's counted and completed \(a spend request's card: before Shop's CLI runs\)",
      lambda m: shop_waits_for_required_sinks()),
     ("docs/payments.md", r"nothing goes ahead until every required sink has acknowledged that step's record: a card purchase before "
-                         r"it asks you, an AP2 signature before it asks, a Shop checkout before it's approved and again right before "
-                         r"it's counted and completed, a Shop spend request's card before Shop's CLI runs",
+                         r"it asks you and again before each part is typed, an AP2 signature before it asks, a Shop checkout before it's "
+                         r"approved and again right before it's counted and completed, a Shop spend request's card before Shop's CLI runs",
      lambda m: shop_waits_for_required_sinks()
      and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
      and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
-    ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
-                      r"it's completed\), tokens and session saves and loads are refused",
+    ("docs/payments.md", r"Each record's `event` field names it:\s+\| Event \| When \|.{0,800}?\| `payment\.end` \| the purchase ended \(`outcome`: `done`, `expired`, "
+                         r"`locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`\) \|",
+     lambda m: payment_events_listed()),
+    ("docs/payments.md", r"When that happens between two parts of a card, the answer says which were filled already, and the purchase "
+                         r"stays open until it expires: `pay --purchase KEY --field PART` goes on once the sink is back",
+     lambda m: shop_waits_for_required_sinks()),
+    ("docs/guide.md", r"While one can't be reached, fills, purchases \(each part of a card too, and a Shop checkout before it's approved "
+                      r"and again before it's completed\), tokens and session saves and loads are refused",
      lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest \(an "
                     r"end fixed before it starts, and work that has expired by then is never started\), and as soon as the vault "
@@ -7236,7 +7303,7 @@ CLAIMS = [
     ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
                    for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
-     and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
+     and "var res = try request(paths, req, timeout: 200, cancellable: true)\n" in raw("vault/Approvals.swift")
      and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
     ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
      lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
@@ -7277,9 +7344,27 @@ CLAIMS = [
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),
     ("SECURITY.md", r"The vault\s+takes numbers \(`seq`\) from 1 to 2\^53, and past 2\^52 only in a record with its creation MAC\s+or one "
-                    r"numbered right after the record before it: after a line some program made up, the\s+vault always has numbers left, "
+                    r"numbered right after the highest before it: after a line some program made up, the\s+vault always has numbers left, "
                     r"while it's locked too",
      lambda m: audit_numbers()),
+    ("SECURITY.md", r"A new record is numbered above every\s+one near the log's end, every one an audit sink has had by its saved place, and every one\s+this unlock used\.",
+     lambda m: numbered_above_all()),
+    ("SECURITY.md", r"a log\s+cut back or added to so that a new record doesn't follow the one it wrote before is\s+noticed: the terminal says "
+                    r"`AUDIT LOG CHANGED`, and a use that a required sink was to have\s+that record of is refused",
+     lambda m: "let unlinked = known[s - 1].map { ($0) != (stored[\"prev\"] as? String) } ?? false" in raw(SERVER)
+     and re.search(r"if unlinked \{\n\s+say\(\"\\\(clockTime\(\)\)  AUDIT LOG CHANGED: [^\n]*\n[^\n]*\n\s+return nil", raw(SERVER)) is not None),
+    ("SECURITY.md", r"Lines whose number was used before get one such\s+notice, before the next record",
+     lambda m: "if there || last > after { again.append((seq, h)) }" in raw(SINKS) and "if let a = again.first {" in raw(SINKS)),
+    ("SECURITY.md", r"One that fails it is ignored, and so is one that's gone or was made to look like\s+an earlier version's: the terminal says so, "
+                    r"the sink gets an `audit_tamper` notice, and\s+delivery starts again from the sink's first event \(receivers drop what they "
+                    r"have by\s+`id`\)\. The vault itself notes, once for each sink, that its saved place is there; a sink\s+an earlier version "
+                    r"added is noted at its first delivery",
+     lambda m: lost_places_noticed()),
+    ("SECURITY.md", r"The place is the number and the hash of the last event the sink had\. When the log doesn't have\s+that event any more \(it was cut "
+                    r"back, replaced or deleted, while the vault was locked\s+too\), the sink gets an `audit_tamper` notice before the next one and "
+                    r"the terminal says\s+`AUDIT LOG CHANGED`; what's left of the log isn't sent again\. Until there is a next\s+event, "
+                    r"`audit-sink list` says when the log ends before the last one a sink had",
+     lambda m: sink_places_held()),
     ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
                     r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
      lambda m: audit_start_and_end()),
@@ -8158,11 +8243,23 @@ CLAIMS = [
     ("docs/commands.md", r"\(exit 0 passed, 1 failed, 3 inconclusive, 5 not-run\); (\d) is an error that recorded nothing",
      lambda m: int(m[1]) == 7 and "EXIT_ERROR = 7" in raw("lib/tasks.py") and "return EXIT_ERROR" in raw("lib/tasks.py")
      and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
+    ("SECURITY.md", r"one that isn't an RFC 3339 time isn't passed on as one: a\s+CloudEvent has no `time` then, an OTLP record's is 0 "
+                    r"\(unknown\), and a syslog header has\s+`-`",
+     lambda m: 'if let t = eventTime(e) { s += ",\\"time\\":" + canonicalString(t) }' in raw(SINKS)
+     and '"timeUnixNano": epochNanos(eventTime(e) ?? "")' in raw(SINKS) and '>1 \\(eventTime(e) ?? "-") \\(hostLabel())' in raw(SINKS)
+     and raw(SINKS).count('e["ts"]') == 1),
+    ("SECURITY.md", r"Of a receiver's answer it keeps at most (\d+) KB and ends the request past that: a webhook's\s+or ntfy's 2xx counts "
+                    r"all the same",
+     lambda m: swift_num(SINKS, r"let sinkAnswerMax = ([^\n]+)") == int(m.group(1)) << 10
+     and "over = over || body.count + data.count > sinkAnswerMax\n            if !over { body.append(data) }" in raw(SINKS)
+     and "if stop { dataTask.cancel() }" in raw(SINKS) and re.findall(r"dataTask\(with.*", raw(SINKS)) == ["dataTask(with: req).resume()"]
+     and "(nil, answer.over ? nil : answer.body)" in raw(SINKS)
+     and 'guard let body else { return "the collector\'s answer can\'t be read (over ' in raw(SINKS)),
     ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
-     and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
+     and "if let last, cursor(name, sink).seq >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
      and "let last = lastAuditSeq(paths.audit, macKey: auditKey)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
      and "start_seq: try sinkStart(paths, p))" in raw("vault/SinkCommands.swift")),

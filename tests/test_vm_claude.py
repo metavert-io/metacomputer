@@ -936,6 +936,11 @@ def refusal_checks(td):
         check(f"start, {what}", r.returncode == code and words in r.stderr, (r.returncode, r.stderr[-400:]))
         if mode in ("locked", "other", "both", "unbound"):
             check(f"  ... and no token was asked for ({mode})", not any(c[1] == "token" for c in vault_calls(td)[n:]))
+        if mode == "unbound":
+            mine = os.path.join(os.path.realpath(td), "mine.env")
+            r = mc(td, "--session", "ref", MCOMP_CONFIG=mine)
+            check("  ... and the command to bind it is that computer's, not the default one's",
+                  f"`MCOMP_CONFIG={mine} metacomputer secrets bind`" in r.stderr, r.stderr[-300:])
     set_mode(td, "oauth")
     n = len(vault_calls(td))
     r = mc(td, "--session", "ref", MCOMP_VM_SHELL="off")

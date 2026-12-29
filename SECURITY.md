@@ -5644,8 +5644,8 @@ signs the vault's requests to merchants, and `wba sign` gives a request's header
 the VM's browsers don't sign. Its signatures cover the site and the agent's identity, not a purchase.
 
 **The audit log** records each step with the card's label, the site, the total, the purchase's short id and the outcome
-(events `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end`, `payment.mandate`), and
-its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
+(its `event`: `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in
+[docs/payments.md](docs/payments.md#the-audit-trail)), and its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
 the parts go to the VM only on ssh's standard input, like every value.
 
 ### Keys, the Secure Enclave and rotation
@@ -5720,7 +5720,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
 | `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
-| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
+| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in [docs/payments.md](docs/payments.md#the-audit-trail) |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
 | `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
@@ -5748,16 +5748,20 @@ you've just given the passphrase.
   JSON. With a key given twice, a space or a number in another form it fails every check
   here, even where it reads the same: another program could read it differently. The vault
   takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
-  or one numbered right after the record before it: after a line some program made up, the
-  vault always has numbers left, while it's locked too.
+  or one numbered right after the highest before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too. A new record is numbered above every
+  one near the log's end, every one an audit sink has had by its saved place, and every one
+  this unlock used. So after a copy of an old line, or in a log that was cut back, its number
+  is never one that a sink has passed, as long as the sinks' saved places are there.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a log that isn't there, one that's
   empty or doesn't start at its first record, and a line that isn't a record as failures;
-  it says "checks out" only when the check ran and found nothing. It can't see records cut
-  off the end while the vault was locked, or a log deleted then: the next unlock goes on
-  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  it says "checks out" only when the check ran and found nothing. Records cut off the end
+  while the vault was locked, or a log deleted then, it can see only by the gap the next
+  record's number leaves after what an audit sink had got; without a sink, or its saved place, the log goes on
+  from what's left. A sink's copy shows what's missing, and so does a head you noted (its
   record is missing, or has another hash).
   Refusals written while the vault is locked (any command's: a fill, a token, a one-time
   code, a payment) come from a client without the key; they carry no MAC and are counted as
@@ -5770,16 +5774,17 @@ you've just given the passphrase.
   reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
   or `hash`, are legacy too: the first record links to the last of them. Sink places saved
   before then are taken as they are, once, and signed.
-- The unlock process also remembers the hash of every record it writes, and the highest
-  seq it wrote, so a record it wrote and that was rewritten since is caught even before
-  the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't
-  follow the record it wrote before) is noticed: the terminal says `AUDIT LOG CHANGED`
-  and uses that need a required sink are refused until the log moves on.
+- The unlock process also remembers the hash of every record it writes, so a record it
+  wrote and that was rewritten since is caught even before the MAC is checked, and a log
+  cut back or added to so that a new record doesn't follow the one it wrote before is
+  noticed: the terminal says `AUDIT LOG CHANGED`, and a use that a required sink was to have
+  that record of is refused. The next goes on from there.
 - A **sink's signature** (its own HMAC key, held by you and the receiver) says the
   record reached the receiver exactly as the vault sent it. The vault signs only records
   that pass the checks above: one that fails reaches every sink as an `audit_tamper`
   notice in its place (with the seq and why), the unlock terminal says `AUDIT LOG
-  CHANGED`, and the local log records it. Each sink also says whether the vault verified
+  CHANGED`, and the local log records it. Lines whose number was used before get one such
+  notice, before the next record. Each sink also says whether the vault verified
   the record's creation MAC (`mcompverified` in a CloudEvent, `metacomputer.verified` in
   OTLP, `verified=` in syslog, `[unverified]` in ntfy): `false` means a locked client
   (or, before an upgrade, the earlier version) wrote it, and anything running as you
@@ -5806,6 +5811,11 @@ both:
 | `otlp` | OTLP/HTTP JSON logs to `<url>/v1/logs` (added to the URL's path, every trailing `/` dropped first, before any query, unless the path ends with it), up to 50 records a request, 64-bit integers as strings. Each record's body is the event's line; attributes `metacomputer.family` (`vault`), `.type` (the op), `.vm`, `.id`, `.seq`, `.project`, `.secret`, `.field`, `.origin`, `.outcome`, `.hash`, `.prev`, `.requester.pid`, `.event`, `.request_id`, `.username_hint` and its own `metacomputer.signature`; severity 9 INFO, 13 WARN, 17 ERROR; resource `service.name=metacomputer-vault`, `service.version`, `host.name`; scope `metacomputer.vault`. The request is signed like a webhook's | `https://collector:4318` |
 | `syslog` | RFC 5424 over TLS, octet-counted (RFC 5425), up to 100 messages a connection: facility user, severity 6 info, 4 warn, 3 error; APP-NAME `metacomputer-vault`, PROCID `-`, MSGID the op; structured data `[metacomputer@32473 seq family vm id hash prev sig]` (32473 is the enterprise number for documentation, RFC 5612); MSG the event's line, no byte-order mark | `syslog+tls://host:6514` |
 | `ntfy` | ntfy's JSON publishing to the server's root, with the URL's query if it has one (ntfy's `?auth=` access token; `list` masks it like the topic): `topic` (the URL's last part), `title` `<vm> - vault: <op>`, `message` one line such as `#42 fill name=x-login field=password vm=metacomputer -> ok https://x.com [Claude in ~/Projects/foo]`, `priority` 4 for refusals and errors, 3 otherwise, `tags`. No signature | `https://ntfy.sh/<topic>` |
+
+The time each gives is the event's `ts`. A refusal written while the vault is locked can
+hold anything there, so one that isn't an RFC 3339 time isn't passed on as one: a
+CloudEvent has no `time` then, an OTLP record's is 0 (unknown), and a syslog header has
+`-`. The event's own line has it as it was written.
 
 ```
 metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.example:6514 [--ca ca.pem]
@@ -5838,10 +5848,25 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
   `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
   meanwhile (it would start at the first event ever recorded).
+  Of a receiver's answer it keeps at most 64 KB and ends the request past that: a webhook's
+  or ntfy's 2xx counts all the same.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
-  audit key, and one that fails it is ignored: delivery starts again from the sink's
-  first event (receivers drop what they have by `id`) and the terminal says so.
+  audit key. One that fails it is ignored, and so is one that's gone or was made to look like
+  an earlier version's: the terminal says so, the sink gets an `audit_tamper` notice, and
+  delivery starts again from the sink's first event (receivers drop what they have by
+  `id`). The vault itself notes, once for each sink, that its saved place is there; a sink
+  an earlier version added is noted at its first delivery.
+  The place is the number and the hash of the last event the sink had. When the log doesn't have
+  that event any more (it was cut back, replaced or deleted, while the vault was locked
+  too), the sink gets an `audit_tamper` notice before the next one and the terminal says
+  `AUDIT LOG CHANGED`; what's left of the log isn't sent again. Until there is a next
+  event, `audit-sink list` says when the log ends before the last one a sink had.
+  What can't be noticed here: a program running as you put back an older copy of a sink's
+  saved place, with the log cut back to that event; or an older `vault.json`, from before
+  that note, with a place without a hash. New events may then have numbers the sink has had,
+  as they may after every saved place and the log were deleted. The sink's own copy still has
+  what it got: compare that.
 - **`--required` fails closed.** With a required sink, each use is first recorded as
   `begin` (what, which secret, the VM, the requester), and the unlock process must see
   every required sink accept that very record (its id and hash, as it wrote it) before
@@ -5850,15 +5875,18 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   acknowledgements of a use are dropped for every sink once it's decided. Only sinks
   that acknowledge each record can be required: a webhook (a 2xx answer) or OTLP (a 2xx
   answer whose partial success rejects nothing; one that can't be read, such as a body
-  that isn't JSON or a count of rejected records that isn't a whole number, is a failure,
-  while an empty body is OTLP's empty response, a full success). Syslog over TLS confirms only that
-  bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
+  that isn't JSON, one over 64 KB or a count of rejected records that isn't a whole
+  number, is a failure, while an empty body is OTLP's empty response, a full success).
+  Syslog over TLS confirms only that bytes left this Mac, and ntfy keeps no record, so
+  `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
-  signature, a Shop checkout before it's approved and again before it's counted and
-  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
-  and loads are refused (exit 2) and each proxied request gets 503. If the audit log
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's before it's
+  approved and again before each part is typed, an AP2 signature, a Shop checkout before
+  it's approved and again before it's counted and completed, a Shop spend request's card
+  before Shop's CLI runs), tokens and session saves and loads are refused (exit 2) and
+  each proxied request gets 503. A purchase that stops half way so says which parts were
+  filled, and stays open until it expires. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never
   stop anything; removing one leaves the others as they were.

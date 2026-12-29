@@ -163,6 +163,7 @@ struct AuditSink: Codable {
     var ca_pem: String?             // syslog: trust only this CA
     var created: String
     var start_seq: Int              // events after this one are sent
+    var state_kept: Bool? = nil     // its saved state is there, with a record's hash (loadSinkState); nil: added by an earlier version
 }
 
 struct Payload: Codable {
@@ -583,7 +584,7 @@ func updateVault(_ paths: Paths, _ key: VaultKey, then: ((Payload) -> Void)? = n
         var (p, later) = try loadToSave(paths, key)
         settleSealed(paths, p)                                  // (what a command that was stopped left)
         let waiting = waitingSealed(paths, p).filter(\.recorded).map(\.name)        // (what couldn't take its place)
-        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
+        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).seq)
         do {
             try change(&p)
             // Its file's name is all that ties such an archive to its record: it would be lost with a record that's another one now.

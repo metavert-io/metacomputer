@@ -9012,6 +9012,17 @@ def main():
         sites = json.load(open(os.path.join(VDIR, "capture-sites.json")))["sites"]
         check("rule add capture while unlocked: confirmed in macOS's dialog (the test build's stand-in), the sites updated",
               rc == 0 and "https://more.example.com" in sites and "capture rule" in v.unlock.text(), out[-300:])
+        names = [f"long{i}/" + "N" * 60 + "_*" for i in range(16)]
+        rc, out = v.tty(["rule", "add", "capture", "--site", "https://more.example.com", *sum((["--names", n] for n in names), []), "--to", "keys",
+                         "--passphrase"], [("Vault passphrase", PASS + "\n")])
+        info = v.run("capture-info").stdout
+        check("a capture rule is shown whole, however many names it allows: when it's made and in capture-info", rc == 0
+              and all(", ".join(names) in " ".join(t.split()) for t in (out.split("Vault passphrase")[-1], info)), (out[-300:], info))
+        names = [f"s{i}/" + "N" * 49 + "_*" for i in range(4)]          # (about as many as macOS's dialog still shows whole)
+        rc, out = v.tty(["rule", "add", "capture", "--site", "https://more.example.com", *sum((["--names", n] for n in names), []), "--to", "keys"],
+                        [("Rule ", None)])
+        said = " ".join(out.split())
+        check("...and so is the rest of one confirmed in macOS's dialog", rc == 0 and ", ".join(names) + " into keys (new names only), for any" in said, said)
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         safe("a capture into the vault, and what's there under its name already", lambda: names_held_checks(TD))

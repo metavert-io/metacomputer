@@ -35,14 +35,36 @@ import Foundation
 import Network
 import Security
 
+/// How far a sink got: the last record it had, by its number and its hash. No hash where only the number is known: a place an
+/// earlier version saved, one where a notice stood in for the record, and the start of a sink that has had none yet.
+struct SinkPlace: Equatable {
+    var seq: Int
+    var record: String?
+    var lost: String? = nil        // when its saved place was found gone or changed, until the sink has the notice of that
+}
+
 struct SinkState: Codable {
     var delivered: Int
+    var record: String? = nil      // SinkPlace's hash, `noHash` or `lostPlace` and a time; nil only as an earlier version saved it
     var error: String?
     var attempt: String?
     var failures: Int
     var sink: String?      // the sink's stamp: a state file left by an earlier sink of the same name doesn't apply
     var mac: String? = nil // over name, stamp and delivered, under the vault's audit key
+    var record_mac: String? = nil  // over those and record: apart, as an earlier version checks only the first
+
+    var place: SinkPlace {
+        get {
+            guard let r = record, r != noHash else { return SinkPlace(seq: delivered, record: nil) }
+            return r.hasPrefix(lostPlace) ? SinkPlace(seq: delivered, record: nil, lost: String(r.dropFirst(lostPlace.count))) : SinkPlace(seq: delivered, record: r)
+        }
+        set { (delivered, record) = (newValue.seq, newValue.lost.map { lostPlace + $0 } ?? newValue.record ?? noHash) }
+    }
 }
+
+/// What a saved state's `record` says, under its MAC, where a place has no hash: so one whose hash was taken out isn't one of those.
+let noHash = "none"
+let lostPlace = "lost "
 
 func sinkDir(_ paths: Paths) -> String { paths.dir + "/sinks" }
 
@@ -52,25 +74,71 @@ func sinkStateMAC(_ key: [UInt8], _ name: String, _ s: SinkState) -> String {
     hmacSHA256Hex(key: key, data: Array("mcomp-vault|sink-state|\(name)|\(s.sink ?? "")|\(s.delivered)".utf8))
 }
 
+func sinkRecordMAC(_ key: [UInt8], _ name: String, _ s: SinkState) -> String? {
+    s.record.map { hmacSHA256Hex(key: key, data: Array("mcomp-vault|sink-record|\(name)|\(s.sink ?? "")|\(s.delivered)|\($0)".utf8)) }
+}
+
 /// A sink's saved state, and whether its place can be trusted. Without the audit key (display
 /// only) it's returned as found. A state whose MAC fails is replaced by a fresh one: delivery
-/// starts again from the sink's first event (receivers drop what they already have by `id`).
+/// starts again from the sink's first event (receivers drop what they already have by `id`), after a
+/// notice (SinkPlace.lost). So is one that's gone, or that says nothing of a record's hash, once the
+/// vault notes that this sink's state is there and does (AuditSink.state_kept): before that, it's a
+/// sink that had nothing yet, or an earlier version's.
 func loadSinkState(_ paths: Paths, _ name: String, _ sink: AuditSink, key: [UInt8]? = nil) -> (SinkState, Bool) {
     let fresh = SinkState(delivered: sink.start_seq, error: nil, attempt: nil, failures: 0, sink: sinkStamp(sink))
     guard let b = try? readFileBytes(sinkDir(paths) + "/\(name).state", max: 1 << 16),
-          let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)), s.sink == sinkStamp(sink) else { return (fresh, true) }
+          let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)), s.sink == sinkStamp(sink) else {
+        return key == nil || sink.state_kept != true ? (fresh, true) : (lostSinkState(sink), false)
+    }
     guard let k = key else { return (s, true) }
-    if let m = s.mac, m == sinkStateMAC(k, name, s) { return (s, true) }
-    var f = fresh
-    f.error = "its saved delivery state didn't check out; sending again from its first event"
-    return (f, false)
+    if let m = s.mac, m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s), s.record != nil || sink.state_kept != true { return (s, true) }
+    return (lostSinkState(sink), false)
 }
 
-func saveSinkState(_ paths: Paths, _ name: String, _ s: SinkState, key: [UInt8]) {
+/// The state that takes the place of one that's gone or doesn't check out.
+func lostSinkState(_ sink: AuditSink) -> SinkState {
+    var f = SinkState(delivered: sink.start_seq, error: nil, attempt: nil, failures: 0, sink: sinkStamp(sink))
+    f.place = SinkPlace(seq: sink.start_seq, lost: auditTime())
+    f.error = "its saved delivery state was gone or didn't check out; sending again from its first event"
+    return f
+}
+
+/// Whether it was saved.
+@discardableResult
+func saveSinkState(_ paths: Paths, _ name: String, _ s: SinkState, key: [UInt8]) -> Bool {
     var st = s
+    st.record = s.record ?? noHash
     st.mac = sinkStateMAC(key, name, st)
+    st.record_mac = sinkRecordMAC(key, name, st)
     try? ensurePrivateDir(sinkDir(paths))
-    if let d = try? JSONEncoder().encode(st) { try? writeFileAtomic(sinkDir(paths) + "/\(name).state", Array(d)) }
+    guard let d = try? JSONEncoder().encode(st) else { return false }
+    return (try? writeFileAtomic(sinkDir(paths) + "/\(name).state", Array(d))) != nil
+}
+
+/// Note in the vault, once in a sink's life, that its state is saved with a record's hash (AuditSink.state_kept): `sinks` by name,
+/// with their stamps. Only once it is saved so: a note without a state is a lost one.
+func noteSinkStates(_ paths: Paths, _ key: VaultKey, _ sinks: [String: String]) throws {
+    try updateVault(paths, key) { p in
+        for (n, stamp) in sinks { if let s = p.audit_sinks?[n], sinkStamp(s) == stamp { p.audit_sinks?[n]?.state_kept = true } }
+    }
+}
+
+/// The saved states beside the log, by sink: as found, without the audit key.
+func savedSinkStates(_ paths: Paths) -> [(name: String, state: SinkState)] {
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: sinkDir(paths))) ?? []
+    return files.filter { $0.hasSuffix(".state") }.sorted().compactMap { f in
+        guard let b = try? readFileBytes(sinkDir(paths) + "/" + f, max: 1 << 16), let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)) else { return nil }
+        return (String(f.dropLast(6)), s)
+    }
+}
+
+/// The highest number a sink has had, by the saved states: with the audit key only of those that check out; without it as
+/// found, and only while the next number counts without a creation MAC (auditSeq).
+func highestSent(_ paths: Paths, macKey: [UInt8]?) -> Int {
+    savedSinkStates(paths).compactMap { name, s -> Int? in
+        guard let k = macKey else { return s.delivered < 1 << 52 ? s.delivered : nil }
+        return s.mac == sinkStateMAC(k, name, s) && s.delivered < 1 << 53 ? s.delivered : nil
+    }.max() ?? 0
 }
 
 /// nil when the URL suits the kind, else why not: the event stream's rules (lib/events.py check_url, each kind's
@@ -156,17 +224,43 @@ func parseHeaderLine(_ s: String) -> (String, String)? {
 
 // MARK: - HTTP (no redirects, no cookies, no cache)
 
-final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// The most of a receiver's answer that's kept, in bytes, as the event stream does (lib/events.py http_post).
+let sinkAnswerMax = 64 << 10
+
+/// What a receiver answers: its status, and its body as it comes, decoded, up to sinkAnswerMax. The receiver decides how long its
+/// answer is, and the unlock process would hold all of it: past that the request ends. Redirects aren't followed.
+final class SinkAnswer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    let done = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var response: URLResponse?
+    var body = Data()
+    var over = false                // more than that came: what's here isn't the whole answer
+    var error: Error?
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
-}
 
-final class HTTPBox: @unchecked Sendable {
-    var data: Data?
-    var response: URLResponse?
-    var error: Error?
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        lock.withLock { self.response = response }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let stop = lock.withLock { () -> Bool in
+            over = over || body.count + data.count > sinkAnswerMax
+            if !over { body.append(data) }
+            return over
+        }
+        if stop { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { self.error = over ? nil : error }      // (cancelled here: not an error of the receiver's)
+        done.signal()
+    }
 }
 
 func plainSessionConfig(timeout: Double) -> URLSessionConfiguration {
@@ -186,32 +280,29 @@ func httpPost(_ url: URL, headers: [(String, String)], body: Data, timeout: Doub
     httpPostAnswer(url, headers: headers, body: body, timeout: timeout).0
 }
 
-/// POST; (nil, the answer's body) on a 2xx answer, else (why not, nil).
+/// POST; (nil, the answer's body) on a 2xx answer, else (why not, nil). The body is nil too when it's over sinkAnswerMax.
 func httpPostAnswer(_ url: URL, headers: [(String, String)], body: Data, timeout: Double = 8) -> (String?, Data?) {
-    let session = URLSession(configuration: plainSessionConfig(timeout: timeout), delegate: NoRedirects(), delegateQueue: nil)
+    let answer = SinkAnswer()
+    let session = URLSession(configuration: plainSessionConfig(timeout: timeout), delegate: answer, delegateQueue: nil)
     defer { session.finishTasksAndInvalidate() }
     var req = URLRequest(url: url)
     req.httpMethod = "POST"
     req.httpBody = body
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-    let box = HTTPBox()
-    let sem = DispatchSemaphore(value: 0)
-    session.dataTask(with: req) { d, r, e in
-        box.data = d
-        box.response = r
-        box.error = e
-        sem.signal()
-    }.resume()
-    if sem.wait(timeout: .now() + timeout + 2) == .timedOut { session.invalidateAndCancel(); return ("no answer in \(Int(timeout)) s", nil) }
-    if let e = box.error { return (oneLine(e.localizedDescription, max: 160), nil) }
-    guard let h = box.response as? HTTPURLResponse else { return ("no HTTP answer", nil) }
-    return (200..<300).contains(h.statusCode) ? (nil, box.data ?? Data()) : ("HTTP \(h.statusCode)", nil)
+    session.dataTask(with: req).resume()
+    if answer.done.wait(timeout: .now() + timeout + 2) == .timedOut { session.invalidateAndCancel(); return ("no answer in \(Int(timeout)) s", nil) }
+    return answer.lock.withLock {
+        if let e = answer.error { return (oneLine(e.localizedDescription, max: 160), nil) }
+        guard let h = answer.response as? HTTPURLResponse else { return ("no HTTP answer", nil) }
+        return (200..<300).contains(h.statusCode) ? (nil, answer.over ? nil : answer.body) : ("HTTP \(h.statusCode)", nil)
+    }
 }
 
 /// An OTLP export answer that accepted only part of the batch (partialSuccess with rejected
-/// records) is a failure: those records weren't stored. So is one that can't be read. nil when
+/// records) is a failure: those records weren't stored. So is one that can't be read (nil: over sinkAnswerMax). nil when
 /// every record was accepted.
 func otlpRejection(_ body: Data?) -> String? {
+    guard let body else { return "the collector's answer can't be read (over \(sinkAnswerMax >> 10) KB)" }
     guard let (n, msg) = otlpRejected(body) else {
         return "the collector's answer can't be read (not OTLP's JSON, or its partial success's count of rejected records isn't a whole number)"
     }
@@ -337,22 +428,38 @@ let hostLabelValue: String = {
 
 func hostLabel() -> String { hostLabelValue }
 
-/// "2026-11-17T18:04:05.123456Z" (or an older event's offset form) as Unix nanoseconds.
+/// A record's `ts` when it's a time as RFC 3339 and a syslog header write one ("2026-11-17T18:04:05.123456Z", or an older
+/// event's offset form), else nil: a refusal written while the vault was locked has no creation MAC, so any program of yours can
+/// write one, with anything as its `ts`. A day that doesn't exist (30 February) isn't one: a receiver may refuse the whole event.
+func eventTime(_ e: [String: Any]) -> String? {
+    guard let t = e["ts"] as? String,
+          matches(t, "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+                     + "(\\.[0-9]{1,6})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z") else { return nil }
+    var day = tm()
+    (day.tm_year, day.tm_mon, day.tm_mday) = (Int32(t.prefix(4))! - 1900, Int32(t.dropFirst(5).prefix(2))! - 1, Int32(t.dropFirst(8).prefix(2))!)
+    let said = day.tm_mday
+    _ = timegm(&day)            // (puts such a day into the next month)
+    return day.tm_mday == said ? t : nil
+}
+
+/// "2026-11-17T18:04:05.123456Z" (or an older event's offset form) as Unix nanoseconds; "0" (unknown, in OTLP) for anything
+/// else, a time before 1970 and one past what 64 bits hold (in 2262).
 func epochNanos(_ iso: String) -> String {
+    func nanos(_ secs: Int, _ rest: Int) -> String {
+        secs >= 0 && secs < Int.max / 1_000_000_000 ? String(secs * 1_000_000_000 + rest) : "0"
+    }
     if iso.hasSuffix("Z"), let dot = iso.firstIndex(of: ".") {
         var t = tm()
         let base = String(iso[..<dot])
         let frac = String(iso[iso.index(after: dot)..<iso.index(before: iso.endIndex)])
         guard frac.allSatisfy(\.isNumber), frac.count <= 9,
               base.withCString({ strptime($0, "%Y-%m-%dT%H:%M:%S", &t) }) != nil else { return "0" }
-        let secs = Int64(timegm(&t))
-        let nanos = Int64(frac + String(repeating: "0", count: 9 - frac.count)) ?? 0
-        return String(secs * 1_000_000_000 + nanos)
+        return nanos(timegm(&t), Int(frac + String(repeating: "0", count: 9 - frac.count)) ?? 0)
     }
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime]
     guard let d = f.date(from: iso) else { return "0" }
-    return String(Int64(d.timeIntervalSince1970) * 1_000_000_000)
+    return nanos(Int(d.timeIntervalSince1970), 0)
 }
 
 /// CloudEvents 1.0, structured mode, as the events stream sends them: `id` the event's UUID
@@ -369,8 +476,8 @@ func cloudEventBody(_ ev: OutEvent) -> String {
     s += ",\"mcompverified\":" + (ev.verified ? "true" : "false")
         + ",\"source\":" + canonicalString("metacomputer/" + hostLabel()) + ",\"specversion\":\"1.0\""
     if let vm = e["vm"] as? String { s += ",\"subject\":" + canonicalString(vm) }
-    return s + ",\"time\":" + canonicalString((e["ts"] as? String) ?? "") + ",\"type\":"
-        + canonicalString(cloudEventsTypePrefix + ".vault." + op) + "}"
+    if let t = eventTime(e) { s += ",\"time\":" + canonicalString(t) }
+    return s + ",\"type\":" + canonicalString(cloudEventsTypePrefix + ".vault." + op) + "}"
 }
 
 /// OTLP/HTTP JSON logs, as the events stream sends them (family "vault", type = op), plus the
@@ -396,7 +503,7 @@ func otlpBody(_ events: [OutEvent], key: [UInt8]) -> String {
         }
         attrs.append(s("metacomputer.signature", recordSignature(key, raw, verified: ev.verified)))
         let sev = severityOf(e)
-        return ["timeUnixNano": epochNanos((e["ts"] as? String) ?? ""), "observedTimeUnixNano": observed, "severityNumber": sev.otlp,
+        return ["timeUnixNano": epochNanos(eventTime(e) ?? ""), "observedTimeUnixNano": observed, "severityNumber": sev.otlp,
                 "severityText": sev.text, "body": ["stringValue": raw], "attributes": attrs]
     }
     let resource: [String: Any] = ["attributes": [s("service.name", "metacomputer-vault"), s("service.version", buildSourceHash),
@@ -418,12 +525,12 @@ func syslogMessage(_ ev: OutEvent, key: [UInt8]) -> String {
     let pri = syslogFacility * 8 + severityOf(e).syslog
     let op = syslogField((e["op"] as? String) ?? "event", max: 32)
     let sig = recordSignature(key, raw, verified: ev.verified)
+    // (cleaned too: a line break here would begin a message of its own in a collector's file)
+    func param(_ k: String) -> String { sdEscape(clean(e[k] as? String ?? "")) }
     var sd = "[\(syslogSDID) seq=\"\((e["seq"] as? NSNumber)?.intValue ?? 0)\" family=\"vault\""
-    if let vm = e["vm"] as? String { sd += " vm=\"\(sdEscape(vm))\"" }
-    sd += " id=\"\(sdEscape((e["id"] as? String) ?? ""))\" hash=\"\(sdEscape((e["hash"] as? String) ?? ""))\""
-        + " prev=\"\(sdEscape((e["prev"] as? String) ?? ""))\" verified=\"\(ev.verified)\" sig=\"\(sig)\"]"
-    let ts = (e["ts"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "-"
-    return "<\(pri)>1 \(ts) \(hostLabel()) metacomputer-vault - \(op) \(sd) \(raw)"
+    if e["vm"] is String { sd += " vm=\"\(param("vm"))\"" }
+    sd += " id=\"\(param("id"))\" hash=\"\(param("hash"))\" prev=\"\(param("prev"))\" verified=\"\(ev.verified)\" sig=\"\(sig)\"]"
+    return "<\(pri)>1 \(eventTime(e) ?? "-") \(hostLabel()) metacomputer-vault - \(op) \(sd) \(raw)"
 }
 
 /// A syslog header field (the MSGID): printable ASCII only, at most max characters; "-" when nothing is left.
@@ -473,6 +580,10 @@ struct OutEvent {
     let e: [String: Any]
     let verified: Bool
     let tamper: Bool
+    var ofPlace = false         // a notice about the sink's own saved place, not about the log
+    /// How far the sink got once it has this one. nil for a notice about what comes before the next record: it goes again
+    /// with that record when the record didn't arrive.
+    var place: SinkPlace?
 }
 
 /// The uses whose refusal a command records while the vault is locked, by the record's op: the core's, and each payment
@@ -498,33 +609,51 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
     return OutEvent(seq: seq, raw: canonicalJSON(e), e: e, verified: true, tamper: true)
 }
 
-/// The events after `after`, in order, each checked: its line (exactly as the vault writes it), its hash, its place in
-/// the chain, the hash the unlock process saw when it wrote it (`known`), and its creation MAC. nil when the log can't be
-/// read (over 1 GiB, say): never taken for a log with nothing left to send.
-func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
+/// The events after the place `from`, in order, each checked: its line (exactly as the vault writes it), its hash, its place in
+/// the chain, the hash the unlock process saw when it wrote it (`known`), and its creation MAC. A notice goes first when the
+/// sink's saved place was lost, and when the log no longer has the record at that place: it was cut back, or deleted. nil when the
+/// log can't be read (over 1 GiB, say): never taken for a log with nothing left to send.
+func pendingEvents(_ paths: Paths, from: SinkPlace, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
+    let after = from.seq
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
     var last = after
-    var before = 0          // the number before this line's in the log (auditSeq)
+    var before = 0          // the highest number in the log before this line (auditSeq)
     var linkOK = true
+    var there = after == 0  // the record at that place was passed: a line after it is a new one, whatever its number
+    var again: [(seq: Int, hash: String?)] = []     // new lines with a number up to the last one's
     var out: [OutEvent] = []
+    if let found = from.lost {
+        var notice = tamperEvent(after, "this sink's saved place was gone or changed outside the vault (found \(clean(found, max: 40))): every event goes "
+                                 + "again from its first, and what was changed in the local log before that may not show", seen: nil)
+        notice.ofPlace = true
+        notice.place = SinkPlace(seq: after)
+        out.append(notice)
+    }
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
         guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey, following: before) else { continue }
-        before = seq
-        if seq <= after {
-            if seq == after { prevHash = e["hash"] as? String }
+        before = max(before, seq)
+        let h = e["hash"] as? String
+        if seq <= last {
+            if there || last > after { again.append((seq, h)) } else if seq == after, from.record == nil || from.record == h {
+                (there, prevHash) = (true, h)
+            }
             continue
         }
-        if seq <= last {
-            out.append(tamperEvent(seq, "a second record with seq \(seq), or one out of order, in the local log; not sent", seen: e["hash"] as? String))
+        if !there && last == after {
+            out.append(tamperEvent(after, "the local log no longer has record \(after) as it was: it was cut back, changed or replaced", seen: nil))
             linkOK = false
-            continue
+        }
+        if let a = again.first {
+            out.append(tamperEvent(a.seq, "a second record with seq \(a.seq), or one out of order, in the local log"
+                                   + (again.count > 1 ? ", and \(again.count - 1) more like it" : "") + "; not sent", seen: a.hash))
+            again = []
+            linkOK = false
         }
         if seq > last + 1 {
             out.append(tamperEvent(last + 1, "records \(last + 1)..\(seq - 1) are missing from the local log", seen: nil))
             linkOK = false
         }
-        let h = e["hash"] as? String
         let raw = String(decoding: l, as: UTF8.self)
         var problem: String?
         var verified = false
@@ -546,9 +675,11 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
             out.append(tamperEvent(seq, "record \(seq) doesn't link to record \(seq - 1) (the chain was changed)", seen: h))
         }
         if let why = problem {
-            out.append(tamperEvent(seq, why, seen: h))
+            var notice = tamperEvent(seq, why, seen: h)
+            notice.place = SinkPlace(seq: seq)
+            out.append(notice)
         } else {
-            out.append(OutEvent(seq: seq, raw: raw, e: e, verified: verified, tamper: false))
+            out.append(OutEvent(seq: seq, raw: raw, e: e, verified: verified, tamper: false, place: SinkPlace(seq: seq, record: h)))
         }
         prevHash = h
         linkOK = true
@@ -560,40 +691,41 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
 
 struct Delivery {
     var problem: String?
-    var delivered: Int          // the place reached: every event up to here was sent and acknowledged
+    var place: SinkPlace        // how far the sink got: every event up to here was sent and acknowledged
     var genuine: [(seq: Int, id: String, hash: String)] = []   // records sent as themselves (not tamper notices)
     var tampered: [OutEvent] = []
-    var stateTrusted = true     // false: the saved place failed its MAC (delivery started again from the first event)
+    var stateTrusted = true     // false: the saved place was lost (delivery started again from the first event)
+    var stateSaved = false
     var incomplete = false      // stopped at the deadline with more to send
 }
 
 /// Send what's pending for one sink, starting after `from` (the unlock process's own place in
 /// memory) or, without it, after the sink's saved place (MAC-checked).
-func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [UInt8], from: Int?, known: [Int: String],
+func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [UInt8], from: SinkPlace?, known: [Int: String],
                  legacyThrough: Int = 0, deadline: Moment = .distantFuture) -> Delivery {
     try? ensurePrivateDir(sinkDir(paths))
     let res: Delivery? = try? withFileLock(sinkDir(paths) + "/\(name).lock") { () -> Delivery in
         let loaded = loadSinkState(paths, name, sink, key: auditKey)
         var state = loaded.0
         let trusted = loaded.1
-        if let f = from { state.delivered = f }
+        if let f = from { state.place = f }
         guard let key = Data(base64Encoded: sink.hmac_key).map(Array.init) else {
-            return Delivery(problem: "the sink's key is damaged", delivered: state.delivered)
+            return Delivery(problem: "the sink's key is damaged", place: state.place)
         }
-        var d = Delivery(problem: savedSinkProblem(name, sink), delivered: state.delivered)
+        var d = Delivery(problem: savedSinkProblem(name, sink), place: state.place)
         d.stateTrusted = from != nil || trusted
         while d.problem == nil {
             if Moment() >= deadline { d.incomplete = true; break }   // the rest goes on the next round
             // otlp and syslog send what's read in one request (one connection): their manifests' batch; the others
             // send one event a request, read 100 at a time.
             let batched = ["otlp", "syslog"].contains(sink.kind)
-            guard let events = pendingEvents(paths, after: d.delivered, limit: batched ? sinkBatches[sink.kind] ?? 100 : 100, auditKey: auditKey,
+            guard let events = pendingEvents(paths, from: d.place, limit: batched ? sinkBatches[sink.kind] ?? 100 : 100, auditKey: auditKey,
                                              known: known, legacyThrough: legacyThrough) else {
                 d.problem = auditUnreadable
                 break
             }
             if events.isEmpty { break }
-            var sentThrough = d.delivered
+            let start = d.place
             var sent: [OutEvent] = []
             switch sink.kind {
             case "otlp":
@@ -636,22 +768,22 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
                 }
             }
             for ev in sent {
-                sentThrough = max(sentThrough, ev.seq)
+                d.place = ev.place ?? d.place
                 if ev.tamper { d.tampered.append(ev) } else {
                     d.genuine.append((ev.seq, (ev.e["id"] as? String) ?? "", (ev.e["hash"] as? String) ?? ""))
                 }
             }
-            if sentThrough > d.delivered { d.delivered = sentThrough; state.failures = 0 }
-            if sent.isEmpty && d.problem == nil { break }
+            if d.place == start { break }           // nothing left that gets it further
+            state.failures = 0
         }
-        state.delivered = d.delivered
+        state.place = d.place
         state.error = d.problem
         state.attempt = isoTime()
         if d.problem != nil { state.failures += 1 }
-        saveSinkState(paths, name, state, key: auditKey)
+        d.stateSaved = saveSinkState(paths, name, state, key: auditKey)
         return d
     }
-    return res ?? Delivery(problem: "can't lock the sink's state", delivered: from ?? sink.start_seq)
+    return res ?? Delivery(problem: "can't lock the sink's state", place: from ?? SinkPlace(seq: sink.start_seq))
 }
 
 func sinkHeaders(_ sink: AuditSink, _ body: String, contentType: String) -> [(String, String)] {
@@ -677,7 +809,9 @@ func otlpLogsURL(_ s: String) -> String {
     return String(beforeQuery[..<pathStart]) + path + (query.isEmpty ? "" : "?" + query)
 }
 
-/// The events not yet delivered to a sink, from the place it got to (for display); nil when the audit log can't be read.
-func sinkBacklog(_ paths: Paths, from: Int, macKey: [UInt8]?) -> Int? {
-    lastAuditSeq(paths.audit, macKey: macKey).map { max(0, $0 - from) }
+/// For display: the events not yet delivered to a sink, from the place it got to (nil when the audit log can't be read), and
+/// what's wrong with the log there, if anything is.
+func sinkBacklog(_ paths: Paths, from: Int, macKey: [UInt8]?) -> (waiting: Int?, problem: String?) {
+    guard let last = lastAuditSeq(paths.audit, macKey: macKey) else { return (nil, auditUnreadable) }
+    return (max(0, last - from), last < from ? "audit.jsonl ends at record \(last), before where this sink got to: it was cut back or replaced" : nil)
 }

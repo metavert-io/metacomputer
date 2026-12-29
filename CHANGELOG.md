@@ -19,6 +19,7 @@ All notable changes to metacomputer are recorded here. The format follows
   `./install.sh --replace-vm` stops there as well, and names the command to go on with.
 - **`get --task` and `shot --task` take only the name of a folder in `results/`**: no `..` and no leading `/`.
 - **`get` stops once nothing has arrived from the virtual computer for two minutes**, as the other copies do.
+- While the vault is locked, `metacomputer secrets audit-sink list` also shows a sink that hasn't received anything yet.
 
 ### Fixed
 
@@ -247,6 +248,19 @@ All notable changes to metacomputer are recorded here. The format follows
 - **The command that a refused `net allow --exact` tells you to run** keeps `--exact` and names the computer.
 - **`put` says so when it can't read the virtual computer's answer** about where the files are, instead of a Python error.
 - **`metacomputer sh` answers a usage error in words** when `--json` stands only after `--`, where it's the script's own.
+- **A Shop checkout ends with a `payment.end` record**, whatever came of it, as the docs said: a rule in your log tool that
+  waits for that event sees these checkouts now. Saving a spend request's card has an event too, `payment.card`.
+- **Every kind of rule is shown whole**: in `metacomputer secrets rule list` and its `--json`, in `capture-info` and
+  `mint-info`, and in the answer when you make one. A rule that names many sites or names was cut short. Look through your
+  rules once if you have long ones.
+- **The vault's messages that ask you to bind, start or build a computer name it** (`metacomputer --vm NAME secrets bind`), so
+  the command is right when it isn't your default one. They also give the form for a computer whose settings file is
+  elsewhere (`MCOMP_CONFIG=FILE metacomputer secrets bind`).
+- **`metacomputer secrets presence off` or `auto` counts after the Mac's clock was set back, in a log that was cut back too.**
+- **An update says which computers' vaults to bind again when metacomputer's program that connects to them changed** (one at a
+  sandbox service, or on a Mac host), and offers to do it. It no longer asks that for a computer elsewhere because the gateway
+  on your Mac changed. A provider's own command, like Fly's `sprite`, updates on its own: there a fill says when to bind again.
+- **An audit sink that took a notice, and not the record after it, gets that record** at the next try.
 
 ### Security
 
@@ -437,6 +451,30 @@ All notable changes to metacomputer are recorded here. The format follows
 - **What `desktop-restart` and the macOS setup quote from the virtual computer is always escaped**, also when the output
   goes to a file or an agent.
 - **`metacomputer ssh` opens only the two accounts it documents.** Any other name is a usage error (exit 2).
+- **A record that another program wrote in the vault's log can't pass for a verified one at a syslog collector.** Its time
+  goes into the message's header, a CloudEvent's `time` and OTLP's time only when it is a time. Otherwise the header has `-`,
+  the CloudEvent has no `time`, and OTLP's is 0 (unknown).
+- **An audit sink notices when the vault's log was cut back, deleted or replaced while the vault was locked.** It gets an
+  `audit_tamper` notice before the next record, the unlock terminal says `AUDIT LOG CHANGED`, and until there is a next record
+  `metacomputer secrets audit-sink list` says that the log ends too early. Of a place that an earlier version saved, only a
+  log that ends before it is noticed, until the sink's next record. Without a sink, records cut off the end while the vault was locked
+  still can't be noticed.
+- **An audit sink's saved place that was deleted or changed on this Mac is noticed too.** The unlock terminal says so, the sink
+  gets an `audit_tamper` notice, and all its events are sent again (a receiver drops repeats by their `id`). For a sink you
+  already have, this holds from its next delivery on. If you go back to an earlier version and then update again, you may get this
+  notice once although nothing is wrong. An older copy of a sink's place, put back together with a log cut to match, still can't
+  be noticed on this Mac: compare with what the sink received.
+- **New records in the vault's log are numbered above every one used before**, so every audit sink gets them, also after an old
+  line was copied to the log's end or the log was cut back. A cut-back log keeps a gap in its numbers, which
+  `scripts/verify-audit.py` reports. If the log changes while the vault is unlocked, one use that needs a required sink is
+  refused; the next goes on.
+- **The parts of a card wait for the required audit sinks too**, not only the purchase. If a sink can't be reached once a
+  purchase has started, the part isn't typed, and the answer says which parts were filled before it. The purchase stays open:
+  ask for the same part again when the sink is back. Each part sends a required sink a `begin` record of its own.
+- **A receiver's answer is read up to 64 KB**, however much an audit sink's receiver sends. An OTLP collector whose answer is
+  longer counts as having accepted nothing.
+- **A record with a day that doesn't exist as its time no longer stops a sink**: it's sent without a time.
+- **What the ssh behind a VM's API tokens says no longer goes to a file that grows while the tunnel is open.**
 
 ## [0.11.0] - 2026-12-28
 

@@ -1779,9 +1779,14 @@ def cmd_tunnel(args):
     recorded when it was made) and --tunnel-check-arg=ARG for each argument with which the same program asks the
     provider about it (an answer in JSON whose "id" must be that one). All of them together, from one look at the
     computer's own (its provider's tunnel hook checks it), each checked to be a word the vault takes, or nothing and
-    a refusal: never a binding of the name as an address. Nothing for a computer reached straight over SSH."""
+    a refusal: never a binding of the name as an address. Nothing for a computer reached straight over SSH. --program:
+    only that program's path, from the computer's settings alone (lib/update.py: did an update change it?)."""
     ep = target_endpoint(args)
     if not ep["proxy"]:
+        return 0
+    if args.program:
+        from hostkit import computer
+        print(computer.VAULT_TUNNEL if ep["transport"] == "host" else ep["proxy"][0])
         return 0
     if ep["transport"] == "host":
         # A VM on a Mac host you control: the host agent's relay, and the host's own id for the VM (lib/hostkit).
@@ -2105,6 +2110,8 @@ def run(argv=None):
                        "reads (its manifest's transport_settings)")
         if name == "probe":
             p.add_argument("--timeout", type=float, default=4.0)
+        if name == "tunnel":
+            p.add_argument("--program", action="store_true", help="only the path of the program the vault pins")
     p = sub.add_parser("exec")
     p.add_argument("--vm", required=True)
     p.add_argument("--timeout", type=float, default=3600)

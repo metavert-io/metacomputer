@@ -1445,6 +1445,11 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
   gw="$(netgw_pid)"; [ -n "$gw" ] && ! kill -0 "$gw" 2>/dev/null && gw=""
   watcher="$(events_watcher_pid)"
   local exists=1; vm_exists "$VM_NAME" || exists=0
+  # A computer elsewhere: the program that connects to it, which its vault's binding pins (none over plain SSH).
+  local tunnel=""
+  if [ "${MC_REMOTE:-0}" = 1 ] && [ "${TRANSPORT:-ssh}" != ssh ]; then
+    tunnel="$("$PY" "$LAB_ROOT/lib/remote.py" tunnel --program --vm "$VM_NAME" --run-dir "$RUN_DIR" "${MC_T_WHERE[@]}" 2>/dev/null)" || tunnel=""
+  fi
   # What this VM's guest would be built from (lib/update.py guest_digest), to tell whether a rebuild would add something.
   mc_gs_settings_env     # the guest's own settings (its manifest's), as MCOMP_G_NAME=VALUE in MC_GS_ENV
   env MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
@@ -1453,7 +1458,7 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
   MCOMP_G_VIRTUAL_AUDIO="${VIRTUAL_AUDIO:-off}" MCOMP_G_GUEST_USER="$GUEST_USER" \
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_EXISTS="$exists" \
   MCOMP_G_ADMIN_USER="${ADMIN_USER:-}" MCOMP_G_NET_GATEWAY_IP="${NET_GATEWAY_IP:-}" \
-  MCOMP_G_CONFIG_FILE="${LOCAL_CONFIG:-}" \
+  MCOMP_G_CONFIG_FILE="${LOCAL_CONFIG:-}" MCOMP_G_ELSEWHERE="${MC_REMOTE:-0}" MCOMP_G_TUNNEL="$tunnel" \
   "$PY" "$LAB_ROOT/lib/update.py" _runinfo-json "$VM_NAME" "$state" "$RUN_DIR" "$NETGW_BIN" "$gw" "$RUN_DIR/hub/hub.pid" "$watcher" \
     "${VAULT_DIR:-}" "${MC_SETTINGS_KIND:-}"
 }

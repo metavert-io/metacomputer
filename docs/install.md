@@ -419,8 +419,10 @@ from `update`, from the install line run again (get.sh), or by hand after `git p
 - a VM whose gateway is an earlier program is restarted: at a terminal it asks first,
   without one only with `--restart`; a VM another session is using, or that you have
   in a handoff, is never stopped (it says what to run later);
-- when the gateway program changed and you have a secrets vault, it offers to run
-  `metacomputer secrets bind` (the vault pins the gateway program);
+- when a program that your secrets vault pins changed, it offers to run `secrets bind` for
+  each computer concerned: the gateway program for a VM on this Mac, and for a computer
+  elsewhere metacomputer's own program that connects to it, if it has one (a provider's
+  command, like Fly's `sprite`, updates on its own: a fill says so when it changed);
 - a VM built from older guest files gets a note on what a rebuild would add;
 - it records what's installed (`~/.local/share/metacomputer/installed.json`) and sums
   up what's new since the version before.

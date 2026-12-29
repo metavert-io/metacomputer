@@ -14,6 +14,7 @@ Run: python3 tests/test_secrets.py
 """
 import base64
 import ctypes
+import glob
 import hmac
 import io
 import hashlib
@@ -292,6 +293,14 @@ elif rec["user"] == "mcproxy":
     fwd = argv[argv.index("-R") + 1] if "-R" in argv else "?"
     sys.stderr.write("debug1: remote forward success for: listen " + fwd.rsplit(":", 2)[0] + ", connect " + fwd.split(":", 2)[2] + "\n")
     sys.stderr.flush()
+    if flag("tunnel-talk-next"):
+        # ...and goes on, as ssh does for each connection the VM makes: 4 MB of it.
+        import stat
+        rec["file"] = stat.S_ISREG(os.fstat(2).st_mode)
+        sys.stderr.write(("debug1: " + "x" * 1015 + "\n") * 4096)
+        sys.stderr.flush()
+        rec["kind"] = "proxy:talked"
+        log()
     import time
     while True:
         time.sleep(60)
@@ -729,6 +738,17 @@ def run(td, procs):
         except (ValueError, IndexError):
             return {}
 
+    sources = [f for d in ("vault", os.path.join("payments", "*", "vault")) for f in glob.glob(os.path.join(LAB, d, "*.swift"))]
+    bare = [os.path.basename(f) + ": " + x for f in sources
+            for x in re.findall(r"metacomputer (?:--vm \S+ )?(?:secrets bind|start|build)\b[^\n]*", open(f).read())]
+    check("nothing the vault says gives the command that binds a computer, or starts it, by hand, where it could leave out "
+          "the computer (vmCommand names it)", sources and not bare, bare)
+
+    proxy = open(os.path.join(LAB, "vault", "Proxy.swift")).read()
+    stop = proxy[proxy.index("    func stop() {"):proxy.index("/// Whether a token's computer is still the one")]
+    check("a tunnel's ssh that has ended and was reaped isn't signalled (its number may be another program's by then)",
+          0 < stop.find("guard waitpid(pid, &st, WNOHANG) == 0 else { return }") < stop.find("kill("), stop)
+
     # --- creating the vault --------------------------------------------------------------
     r = client("init")
     check("init without a terminal refused", r.returncode != 0 and "own terminal" in r.stderr and not os.path.exists(vdir + "/vault.json"))
@@ -809,6 +829,14 @@ def run(td, procs):
         rc, out = tty([BIN, "bind", vm, "--port", str(p), *common, "--gateway", g],
                       [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
         check(f"bind {vm}", rc == 0, out)
+    # A computer's name and the paths of its programs as long as they get: what a refusal says to run is whole all the same.
+    deep = os.path.join(td, "a" * 110, "b" * 110)
+    os.makedirs(deep)
+    long_gw, long_tunnel = os.path.join(deep, "cua-netgw"), os.path.join(deep, "tunnel")
+    shutil.copy("/bin/sh", long_gw)
+    rc, out = tty([BIN, "bind", "g" * 64, "--port", str(port), *common, "--gateway", long_gw],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a VM with the longest name there can be", rc == 0, out)
     # A computer reached over SSH elsewhere (docs/remote.md): its address and its host key's alias, no gateway, and
     # the identity beside its keys (lib/remote.py identity), which a fill must find unchanged.
     r = client("bind", "noidvm", "--port", "22", "--host", "203.0.113.9", "--host-key-alias", "mcomp-noidvm", *common)
@@ -838,6 +866,11 @@ def run(td, procs):
     check("bind a computer reached through its provider's tunnel: the program, its arguments and its contents pinned, "
           "and the provider's own id for it", rc == 0 and "tunnel" in out and tunnel_prog in out and "proxy -W :22" in out
           and "sha256" in out and "ended when ssh goes" in out and "sprite-0042" in out, out)
+    shutil.copy(tunnel_prog, long_tunnel)
+    rc, out = tty([BIN, "bind", "t" * 64, "--port", "22", "--host", "longvm", "--host-key-alias", "mcomp-longvm", "--tunnel", long_tunnel,
+                   "--tunnel-id", "sprite-0042", "--tunnel-check-arg=check", *common],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("...and another", rc == 0, out)
     for extra, why in ((["--host", "203.0.113.9", "--host-key-alias", "mcomp-x", "--tunnel", "/nonexistent/sprite"], "no tunnel program"),
                        (["--tunnel", tunnel_prog], "--tunnel is for a computer at --host"),
                        (["--host", "x", "--host-key-alias", "mcomp-x", "--tunnel", tunnel_prog, "--tunnel-arg=a b"], "--tunnel-arg"),
@@ -890,6 +923,11 @@ def run(td, procs):
         p.send(how)
         return p.wait(15)
 
+    def says(r, vm, cmd="secrets bind"):
+        """Whether a refusal gives the command, naming its computer: a bare one would reach the default computer. Both ways: `--vm`
+        doesn't find one set up with a settings file elsewhere."""
+        return f"`metacomputer --vm {vm} {cmd}` (or `MCOMP_CONFIG=FILE metacomputer {cmd}`" in js(r).get("reason", "")
+
     # --- unlock 1: the listener isn't the VM's gateway ----------------------------------------
     u1 = start_unlock(allow)
     check("socket is 0600", (os.stat(sock).st_mode & 0o777) == 0o600)
@@ -899,7 +937,11 @@ def run(td, procs):
     check("fill refused when the port isn't served by a program named cua-netgw", r.returncode == 2
           and "not the VM's gateway" in js(r).get("reason", ""), r.stdout)
     r = client("fill", "web-login", "--vm", "deadvm", "--field", "password")
-    check("fill with nothing listening on the VM's port: exit 4", r.returncode == 4 and "nothing listens" in js(r).get("reason", ""))
+    check("fill with nothing listening on the VM's port: exit 4, and how to start that VM", r.returncode == 4
+          and "nothing listens" in js(r).get("reason", "") and says(r, "deadvm", "start"), r.stdout)
+    r = client("fill", "web-login", "--vm", "nosuchvm", "--field", "password")
+    check("fill into a VM that isn't bound: exit 4, and how to bind that VM", r.returncode == 4
+          and "isn't bound to the vault" in js(r).get("reason", "") and says(r, "nosuchvm"), r.stdout)
     check("...and nothing was sent", calls() == [])
     check("Ctrl-C locks the vault", lock(u1) == 0 and not os.path.exists(sock))
 
@@ -908,7 +950,7 @@ def run(td, procs):
     u2 = start_unlock(["--for", "10m", *allow], T)
     r = client("fill", "web-login", "--vm", "wronggw", "--field", "password")
     check("fill refused when the listener isn't the pinned gateway program (and says to bind again)", r.returncode == 2
-          and "not the pinned gateway" in js(r).get("reason", "") and "bind` again" in js(r).get("reason", ""), r.stdout)
+          and "not the pinned gateway" in js(r).get("reason", "") and says(r, "wronggw"), r.stdout)
     r = client("fill", "web-login", "--vm", "gwvm", "--field", "password")
     check("fill through a listener named cua-netgw at the pinned path with the pinned contents", r.returncode == 0, r.stdout)
     changed = gw + ".new"
@@ -917,7 +959,7 @@ def run(td, procs):
     os.replace(changed, gw)          # the running gateway keeps its old file; the path now holds other contents
     r = client("fill", "web-login", "--vm", "gwvm", "--field", "password")
     check("fill refused when the gateway file's contents changed since bind", r.returncode == 2
-          and "contents changed" in js(r).get("reason", "") and "bind` again" in js(r).get("reason", ""), r.stdout)
+          and "contents changed" in js(r).get("reason", "") and says(r, "gwvm"), r.stdout)
     r = client("fill", "web-login", "--vm", "testvm", "--field", "password")
     res = js(r)
     check("fill a password: exit 0, chars and the typing route reported", r.returncode == 0 and res.get("ok") is True
@@ -1001,7 +1043,8 @@ def run(td, procs):
     open(provider_answer, "w").write('{"id": "sprite-0099", "name": "spritevm"}\n')
     r = client("fill", "web-login", "--vm", "spritevm", "--field", "password")
     check("...the provider's computer of that name has another id: refused, nothing sent, bind again",
-          r.returncode == 2 and "isn't the one bound" in js(r).get("reason", "") and len(calls()) == n, r.stdout)
+          r.returncode == 2 and "isn't the one bound" in js(r).get("reason", "") and says(r, "spritevm") and len(calls()) == n, r.stdout)
+    long = [client("fill", "web-login", "--vm", vm, "--field", "password") for vm in ("g" * 64, "t" * 64)]
     open(provider_answer, "w").write('{"id": "sprite-0042", "name": "spritevm"}\n')
     # Found by the re-check: the provider was asked once before a step, and not for the connection(s) after it. Now
     # before every connection: here the computer of that name changes between the step's look and its connection.
@@ -1030,12 +1073,19 @@ def run(td, procs):
     open(tunnel_prog, "a").write("# changed\n")          # the tunnel program isn't the one pinned at bind any more
     r = client("fill", "web-login", "--vm", "spritevm", "--field", "password")
     check("...its tunnel program changed since bind: refused, nothing sent, bind again",
-          r.returncode == 2 and "isn't the one pinned at bind" in js(r).get("reason", "") and len(calls()) == n, r.stdout)
+          r.returncode == 2 and "isn't the one pinned at bind" in js(r).get("reason", "") and says(r, "spritevm") and len(calls()) == n, r.stdout)
+    as_bound = open(long_tunnel, "rb").read()
+    open(long_tunnel, "ab").write(b"# changed\n")
+    long.append(client("fill", "web-login", "--vm", "t" * 64, "--field", "password"))
+    open(long_tunnel, "wb").write(as_bound)
     n = len(calls())
     open(ident, "w").write("b" * 64 + "\n")          # the computer of that name was deleted and made again
     r = client("fill", "web-login", "--vm", "remotevm", "--field", "password")
     check("a computer made again under the same name (another identity): the old binding refuses, nothing is sent",
-          r.returncode == 2 and "bind` again" in js(r).get("reason", "") and len(calls()) == n, r.stdout)
+          r.returncode == 2 and says(r, "remotevm") and len(calls()) == n, r.stdout)
+    long.append(client("fill", "web-login", "--vm", "t" * 64, "--field", "password"))
+    check("...and the command is whole with the longest name and path: another gateway, another computer there, a changed tunnel, a computer "
+          "made again", [r.returncode for r in long] == [2] * 4 and all(says(r, vm * 64) for r, vm in zip(long, "gttt")), [r.stdout for r in long])
     os.remove(ident)                                   # deleted (vm delete removes the identity)
     r = client("fill", "web-login", "--vm", "remotevm", "--field", "password")
     check("...and one deleted (no identity): refused too, nothing sent", r.returncode == 2 and len(calls()) == n, r.stdout)

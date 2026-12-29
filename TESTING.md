@@ -3904,7 +3904,8 @@ person would. It checks that:
 - while locked, `list` and `fill` exit 3 and nothing reaches the VM;
 - a port served by anything but the pinned gateway program is refused. A stand-in
   `cua-netgw`, compiled by the test, passes, and is refused once its file's contents
-  change; both refusals say to bind again;
+  change; both refusals give the command that binds that VM again, with its name (a bare
+  one would reach the default computer);
 - a fill goes to the fill account (`mcfill`) with the fill key, and its value
   reaches the VM side only on ssh's standard input, never on the command line or in
   the environment;
@@ -3985,7 +3986,8 @@ pseudo-terminal for the rest of the vault:
 - **forgeries:** a record rewritten (and rehashed) after the vault wrote it, a forged
   record without a MAC, one with a wrong MAC and one with a malformed (non-string) MAC
   each reach the sink as an `audit_tamper` notice, never signed as genuine; a forged
-  `sinks/NAME.state` is ignored; flipping syslog's `verified=` breaks its signature, and
+  `sinks/NAME.state` is ignored, and one that's deleted or has its record's hash taken out
+  brings a notice; flipping syslog's `verified=` breaks its signature, and
   a capture without the status fails `--require-verified`; with two required sinks, an
   acknowledgement of a begin can't authorize a later use after the log is cut back to
   reuse its seq;
