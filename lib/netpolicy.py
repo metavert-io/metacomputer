@@ -6,7 +6,8 @@
                                            with no list in force: start one (anyone, the agent too), for D
                                            (default 2h, at most 24h). With one in force: add names or time
                                            (your own terminal only: that widens it)
-  net remove NAME...                       take names off the list in force (anyone: that narrows it)
+  net remove NAME... [--exact]             take names off the list in force (anyone: that narrows it); refused, changing
+                                           nothing, for a name that isn't on it or that a wildcard left on it covers
   net clear                                lift the list before it ends (your own terminal only)
 
 While a list is in force the VM reaches only the names on it (NAME also covers its subdomains unless
@@ -483,6 +484,12 @@ def at_terminal():
     return owners.at_user_terminal((0, 2))
 
 
+def cli_words():
+    """How a command for this computer begins (lib/handoff.py): a bare `metacomputer` can reach another one."""
+    import handoff
+    return handoff.cli_words()
+
+
 def describe(st):
     if st is None:
         return "open: the public internet (config/netgw-rules.json's refusals still apply)"
@@ -524,7 +531,7 @@ def cmd_status(a, p):
     print("network       " + describe(st))
     if st is not None and force is False:
         print("              not in force: the running gateway doesn't have these rules (an earlier version, or it "
-              "couldn't load them): `metacomputer stop` and `start`")
+              f"couldn't load them): `{cli_words()} stop` and `start`")
     return 0
 
 
@@ -537,7 +544,7 @@ def report(p, digest, what):
     if ok:
         print(f"{what} (in force: the gateway reports these rules)")
         return 0
-    print(f"{what}, but {why}: `metacomputer stop` and `start` to put it in force. The saved list stays and "
+    print(f"{what}, but {why}: `{cli_words()} stop` and `start` to put it in force. The saved list stays and "
           "applies at the next start", file=sys.stderr)
     return 4
 
@@ -556,7 +563,7 @@ def commit(p, new):
         return render(p, new)
     except Refused as e:
         raise Refused(f"{e}. The change to the list was saved: it applies at the next start, or once the rules can "
-                      "be written (metacomputer net status)") from None
+                      f"be written ({cli_words()} net status)") from None
 
 
 def cmd_allow(a, p):
@@ -585,8 +592,8 @@ def cmd_allow(a, p):
             return report(p, digest, "network: already allowed; nothing changed (" + describe(st) + ")")
         if not at_terminal():
             raise Refused("an allowlist is in force, and adding names or time widens it, which only you can do, at your "
-                          "own terminal: metacomputer net allow " + " ".join(a.names) +
-                          (f" --for {a.for_}" if a.for_ else "") + ". Nothing changed")
+                          f"own terminal: {cli_words()} net allow " + " ".join(a.names) +
+                          (f" --for {a.for_}" if a.for_ else "") + (" --exact" if a.exact else "") + ". Nothing changed")
         allow = sorted(set(st["allow"]) | set(wider))
         if len(allow) > MAX_NAMES:
             raise Refused(f"at most {MAX_NAMES} patterns in one list")
@@ -603,17 +610,23 @@ def cmd_allow(a, p):
 
 
 def cmd_remove(a, p):
-    gone = set()
-    for n in a.names:
-        gone |= set(normalize(n, a.exact))
+    import netremove
+    named = [normalize(n, a.exact) for n in a.names]
     with Lock(p["lock"]):
         st = read_state(p)
         if st is None:
             raise Refused("no allowlist is in force; nothing to remove")
-        allow = sorted(set(st["allow"]) - gone)
-        if allow == st["allow"]:
-            digest = render(p, st)
-            return report(p, digest, "network: none of those are on the list; nothing changed (" + describe(st) + ")")
+        allow, why = netremove.left(st["allow"], named, cli_words())
+        if why:
+            # An earlier removal that the gateway didn't take is on the list all the same: asked for again, it's sent again, and it's said
+            # when it still isn't in force.
+            if gateway_running():
+                ok, not_yet = confirm(p, render(p, st))
+                if ok is False:
+                    print(f"metacomputer net: {why}, but the list isn't in force: {not_yet}. `{cli_words()} stop` and `start` put it "
+                          "in force", file=sys.stderr)
+                    return 4
+            raise Refused(why)
         new = dict(st, allow=allow)
         digest = commit(p, new)
         rc = report(p, digest, "network: " + describe(new) if allow else
@@ -632,7 +645,7 @@ def cmd_clear(a, p):
             return report(p, digest, "network: no allowlist is in force")
         if st is not None and not at_terminal():
             raise Refused("lifting the allowlist before it ends widens what the VM can reach, which only you can do, at "
-                          "your own terminal: metacomputer net clear. Nothing changed")
+                          f"your own terminal: {cli_words()} net clear. Nothing changed")
         digest = commit(p, None)
         stop_timer(p)
         rc = report(p, digest, "network: allowlist lifted; " + describe(None))

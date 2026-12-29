@@ -5768,6 +5768,13 @@ CLAIMS = [
      lambda m: raw("lib/netpolicy.py").count("if not at_terminal():") == 1
      and "if st is not None and not at_terminal():" in raw("lib/netpolicy.py")
      and "return owners.at_user_terminal((0, 2))" in raw("lib/netpolicy.py")),
+    ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
+                         r"still covers",
+     lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
+    ("docs/storage.md", r"what was there is deleted only once the new one is in\s+its place, so a copy that fails leaves it as it was",
+     lambda m: "shutil.rmtree(target)" not in raw("lib/guest_put.py") and "os.unlink(target)" not in raw("lib/guest_put.py")
+     and raw("lib/guest_put.py").index("os.rename(src, target)\n    except OSError as e:\n        try:\n            "
+                                       "os.rename(held, target)") < raw("lib/guest_put.py").index("shutil.rmtree(held")),
     ("SECURITY.md", r"\(1 minute to 24 hours,\s+2 hours by default\)",
      lambda m: (__import__("netpolicy").MIN_FOR_S, __import__("netpolicy").MAX_FOR_S, __import__("netpolicy").DEFAULT_FOR_S)
      == (60, 86400, 7200)),
@@ -7637,7 +7644,7 @@ CLAIMS = [
      lambda m: 'vm_move_delete "$n" "$loc" "$from" "$(vm_move_pinned "$n")" "$(vm_move_recorded "$n")" --partial' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
      and 'out="$(MC_LOC="$in" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
      and 'safe-rmtree.sh" "$p" 2>&1)"' in fn_src("scripts/vm-commands.sh", "vm_move_delete")
-     and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and 'mv -f "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
      and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 8),
     # Round 1 of the review (PR #159): the location never another one under a second name; every copy's state, in its
     # own location; a hosted VM; the default location checked; deletes only of folders apart; an interrupted or killed
@@ -7686,7 +7693,14 @@ CLAIMS = [
                 < f.index("vm_move_set_storage ||") < f.index("trap - INT TERM HUP"))(fn_src("scripts/vm-commands.sh", "vm_move"))
      and (lambda f: f.index('if [ "${MV_SET:-0}" = 1 ]') < f.index("MV_UNDO_RC=$((128 + $2)) vm_move_undo"))(
          fn_src("scripts/vm-commands.sh", "vm_move_interrupted"))
-     and (lambda f: f.index('! mv "$tmp" "$f"') < f.index("MV_SET=1"))(fn_src("scripts/vm-commands.sh", "vm_move_set_storage"))),
+     and (lambda f: f.index("trap 'MV_PENDING=\"INT 2\"' INT", f.index("vm_move_guard_copies ||")) < f.index("vm_move_set_storage ||")
+          < f.index('[ -z "$MV_PENDING" ] || vm_move_interrupted $MV_PENDING', f.index("vm_move_set_storage ||")))(
+         fn_src("scripts/vm-commands.sh", "vm_move"))
+     and '[ "$got" = "$VM_NAME:$loc" ]; then MV_SET=1' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")),
+    ("docs/storage.md", r"While\s+the\s+setting\s+is\s+being\s+written,\s+the\s+signal\s+waits\s+until\s+it's\s+known\s+which",
+     lambda m: "trap - INT TERM HUP" not in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "MV_SET=1" in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and "signal.signal(s, signal.SIG_IGN)" in fn_src("scripts/lib.sh", "settings_set")),
     ("docs/storage.md", r"asks\s+which,\s+changing\s+nothing\s+until\s+told",
      lambda m: '"left" if setting == dest else "match"' in py_top_fn("lib/vms.py", "move_plan")
      and "if not same_copy(here, there):" in py_top_fn("lib/vms.py", "move_plan")
@@ -10589,10 +10603,26 @@ def capture_claims():
         ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
          lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
-        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints",
+        ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the\s+commands that copy files",
          lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
+        ("SECURITY.md", r"with what their messages quote from the VM:\s+its errors, and the names of files left out or put under another name "
+                         r"\(`recordings`' list too\)",
+         lambda m: "masked, _n = mask_text([t for t, ok in zip(texts, fits) if ok], env)" in function_src("lib/capture_gate.py", "quoted")
+         and "return [NOT_SHOWN] * len(texts)" in function_src("lib/capture_gate.py", "quoted")
+         and "zip(quoted(" in function_src("lib/capture_gate.py", "left_out")
+         and "escape_for_terminal" not in raw("lib/guest_import.py") and "from capture_gate import quoted" in raw("lib/recording.py")
+         and "quoted([err.strip()])" in raw("lib/guest_put.py") and 'print(it["shown"])' in raw("lib/guest_put.py")
+         and 'vm_tar_copy "$stage"' in function_text("do_get")
+         and '$(vm_file_name "${e##*/}" "$src") already exists' in function_text("do_get") and "words = quoted(words)" in function_text("do_recordings")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
+        ("docs/guide.md", r"the value of a password, token or key option \(`--password X`, `api_key=X`\),\s+`-u NAME:X`, "
+                          r"`Authorization` and `Cookie` headers, and `NAME:X@` in an address",
+         lambda m: "while m := _KEY.search(s, i):" in raw("guests/ubuntu/guest_inspect.py")
+         and all(raw(f"guests/{g}/guest_inspect.py").count(raw("guests/ubuntu/guest_inspect.py").split("\n_TOKEN = ")[1]
+                                                          .split("\n\n\n_SECRET_OPTION = ")[0]) == 1 for g in ("ubuntu", "macos"))),
+        ("docs/guide.md", r"The rest of the\s+line is masked too where `inspect` can't tell where such a value ends",
+         lambda m: all("return end.end() if end else len(s)" in raw(f"guests/{g}/guest_inspect.py") for g in ("ubuntu", "macos"))),
         ("SECURITY.md", r"a\s+command line that `inspect` cuts in the VM ends before the word it's cut in",
          lambda m: '"command": command_line(cmd),' in raw("guests/ubuntu/guest_inspect.py")
          and 're.sub(r"\\S+\\Z", "", cmd[:200])' in raw("guests/ubuntu/guest_inspect.py")
@@ -10765,7 +10795,7 @@ def capture_claims():
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",
          lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
-         and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate
+         and "_v, n = secretmask.mask_value(rest, strong=shown, words_ok=True)" in gate
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),

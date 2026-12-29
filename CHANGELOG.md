@@ -17,6 +17,8 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`build --replace` refuses while another session is using the computer**, with `--yes` too, as `reset` does, and
   also while you have the computer yourself (a handoff). Ask before you take over; `--override` goes ahead.
   `./install.sh --replace-vm` stops there as well, and names the command to go on with.
+- **`get --task` and `shot --task` take only the name of a folder in `results/`**: no `..` and no leading `/`.
+- **`get` stops once nothing has arrived from the virtual computer for two minutes**, as the other copies do.
 
 ### Fixed
 
@@ -234,6 +236,17 @@ All notable changes to metacomputer are recorded here. The format follows
   changed or deleted is left as it is and named by `volume sync`; unlock it and the next sync takes it along.
 - **`volume test` during a sync no longer mixes up what the two read from rclone,** such as the list of files that changed
   on both sides.
+- **`put --overwrite` deletes what was there only once the new one is in place.** When that fails, the old file or
+  folder is still there, and the message says what is where.
+- **`vm move` interrupted right as it writes the new place** no longer deletes copies that the settings already name.
+- **A disk that fills up can't cut the settings file short.** `browser default`, `mode` and `pacing`, `net egress`,
+  the live view's question and `vm create` write it whole or leave it as it was, and say so.
+- **With `RECORD_TO=guest`, `record start NAME` refuses a name whose earlier video only the virtual computer has whole**:
+  copy it first with `recordings --sync`, or pick another name.
+- **`record stop` gives a message, not a Python error,** when the drive goes away as the video is converted.
+- **The command that a refused `net allow --exact` tells you to run** keeps `--exact` and names the computer.
+- **`put` says so when it can't read the virtual computer's answer** about where the files are, instead of a Python error.
+- **`metacomputer sh` answers a usage error in words** when `--json` stands only after `--`, where it's the script's own.
 
 ### Security
 
@@ -411,6 +424,19 @@ All notable changes to metacomputer are recorded here. The format follows
 - **What rclone prints isn't kept on the disk.** The file an earlier version left (`rclone-run.out`) goes with the
   volume's next sync or test.
 - **Names and S3 settings are checked to their last character:** a line break at the end is refused.
+- **`metacomputer inspect` masks more ways of giving a password** in command lines, on Ubuntu and macOS computers: the
+  value after an option (`--password X`), `-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address,
+  also with quotes or spaces in it. Where it can't tell where the value ends, it masks the rest of the line. A password
+  stuck to a one-letter option (`mysql -pX`) can't be told from any other word and still shows.
+- **The messages of `get`, `put`, `recordings --sync` and `task finish` mask secrets**, as `sh` does with its output,
+  in what they quote from the virtual computer: its errors, and the names of files. So do the list of `recordings` and
+  `desktop-restart`'s error. Where that can't be told, the words aren't shown.
+- **`net remove NAME` says so when the name stays open** because an entry such as `*.example.com` covers it, on this Mac
+  as at the cloud services, and names the entry to remove. It ends with exit 3; before, it said that nothing changed and
+  ended with 0.
+- **What `desktop-restart` and the macOS setup quote from the virtual computer is always escaped**, also when the output
+  goes to a file or an agent.
+- **`metacomputer ssh` opens only the two accounts it documents.** Any other name is a usage error (exit 2).
 
 ## [0.11.0] - 2026-12-28
 

@@ -576,7 +576,8 @@ metacomputer vm create other --storage external              # or make a new VM 
   reset, a checkpoint) are clones, as before, on an APFS drive.
 - **An interrupted move.** Ctrl-C, a `TERM` or a closed terminal (`HUP`) before the setting is written deletes the
   copies made so far, as a failure does, and exits with the signal's code (128 plus its number); after it, the move
-  stands (the VM is kept in `LOC`) and running it again deletes the originals left. A move whose process was killed
+  stands (the VM is kept in `LOC`) and running it again deletes the originals left. While the setting is being written,
+  the signal waits until it's known which of the two it is. A move whose process was killed
   outright leaves copies in `LOC` with the setting not written: the next `vm move` to `LOC` finds them, checks each
   against its original (the same MAC address, the same machine identifier and the same disk size: a copy that differs
   in any of them refuses the move, as a name in two locations always has) and asks which, changing nothing until told:
@@ -648,7 +649,9 @@ before (no Mac metadata or extended attributes; files owned by the desktop user)
   VM; any difference, missing file or extra file, and nothing is put in place;
 - a name that's already taken is never overwritten: the copy lands as `name (1).ext`,
   `name (2).ext` and so on (folders as `name (1)`). `--overwrite` replaces the
-  existing file or folder instead.
+  existing file or folder instead: what was there is deleted only once the new one is in
+  its place, so a copy that fails leaves it as it was. If part of it can't be deleted then,
+  `put` says where that is.
 
 It prints each item's final path in the VM, and how many files were verified.
 

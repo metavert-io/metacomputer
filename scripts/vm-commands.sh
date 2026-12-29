@@ -537,11 +537,11 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a
 # that are refused are removed again, and the command stops. For a VM on a Mac host a provider picks or makes for it
 # (mh), tried once before that, with the provider's name for the host's: what would be refused then costs nothing.
 vm_create_settings() {
+  local lines
   left=""; left_here=""
   ( umask 077; mkdir -p "$MC_VMS_DIR" ) || die "couldn't make config/vms/"
   tmp="$f.tmp.$$"
-  {
-    printf '%s\n' "# metacomputer settings for the VM $name, made by \`metacomputer vm create\` on $(date '+%Y-%m-%d')." \
+  lines=("# metacomputer settings for the VM $name, made by \`metacomputer vm create\` on $(date '+%Y-%m-%d')." \
       "# Used by: metacomputer --vm $name COMMAND (or MCOMP_VM=$name). Read after config/defaults.env, on its own:" \
       "# config/local.env isn't read for this VM. Plain NAME=value lines only; anything else refuses. Its own names and ports:" \
       "VM_NAME=$name" "BASELINE_NAME=$name-baseline" "SSH_PORT=$ssh" "VNC_PORT=$vnc" \
@@ -555,32 +555,33 @@ vm_create_settings() {
       ${hosted_lines[@]+"${hosted_lines[@]}"} \
       "# Its folders are fixed by its name and can't be set here (SSH_DIR, RUN_DIR, LOG_DIR, VAULT_DIR, EVENTS_SPOOL):" \
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
-      "#   vault $(mc_tilde "$vault") (its event spool in it)."
-    def="$( unset $VM_COPY_KEYS; . "$LAB_ROOT/config/defaults.env"; for k in $VM_COPY_KEYS; do eval "printf '%s=%s\n' \"\$k\" \"\${$k:-}\""; done )"
-    # A guest's own lines (above) win: nothing copied here may set them again. And what its computers don't take (its
-    # manifest's not_copied: what it can't run, or what its own setup decides) is left out, as is what works only for
-    # a VM on this Mac when it's elsewhere (VM_HERE_KEYS); vm_create says which.
-    own=" "; for v in ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"}; do own="$own${v%%=*} "; done
-    nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
-    a=0
-    for k in $VM_COPY_KEYS; do
-      [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
-      eval "v=\${$k:-}"
-      [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
-      [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
-      case "$own" in *" $k "*) continue ;; esac
-      case "$nc" in *" $k "*) left="${left:+$left, }$k"; continue ;; esac
-      [ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac
-      case "$k" in ACTION_LOG_KEY|SSH_CA_KEY|DRIVER_MANIFEST|STORAGE_DIR) [ -n "$v" ] || continue ;; esac
-      [ "$a" = 1 ] || { printf '%s\n' "# Copied from $MC_SETTINGS_LABEL when this file was made (they differ from the defaults):"; a=1; }
-      # A runner in your home is written as install.sh writes it ("$HOME/..."), a plain value get.sh accepts.
-      case "$k=$v" in LUME="$HOME"/.local/bin/*)
-        case "${v#"$HOME"/}" in *[!A-Za-z0-9._/-]*) ;; *) printf 'LUME="$HOME/%s"\n' "${v#"$HOME"/}"; continue ;; esac ;; esac
-      vm_q "$k" "$v"
-    done
-    # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
-    [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
-  } > "$tmp" || { rm -f "$tmp"; die "couldn't write $f"; }
+      "#   vault $(mc_tilde "$vault") (its event spool in it).")
+  def="$( unset $VM_COPY_KEYS; . "$LAB_ROOT/config/defaults.env"; for k in $VM_COPY_KEYS; do eval "printf '%s=%s\n' \"\$k\" \"\${$k:-}\""; done )"
+  # A guest's own lines (above) win: nothing copied here may set them again. And what its computers don't take (its
+  # manifest's not_copied: what it can't run, or what its own setup decides) is left out, as is what works only for
+  # a VM on this Mac when it's elsewhere (VM_HERE_KEYS); vm_create says which.
+  own=" "; for v in ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"}; do own="$own${v%%=*} "; done
+  nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
+  a=0
+  for k in $VM_COPY_KEYS; do
+    [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
+    eval "v=\${$k:-}"
+    [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
+    [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
+    case "$own" in *" $k "*) continue ;; esac
+    case "$nc" in *" $k "*) left="${left:+$left, }$k"; continue ;; esac
+    [ -z "$rprov" ] || case " $VM_HERE_KEYS " in *" $k "*) left_here="${left_here:+$left_here, }$k"; continue ;; esac
+    case "$k" in ACTION_LOG_KEY|SSH_CA_KEY|DRIVER_MANIFEST|STORAGE_DIR) [ -n "$v" ] || continue ;; esac
+    [ "$a" = 1 ] || { lines+=("# Copied from $MC_SETTINGS_LABEL when this file was made (they differ from the defaults):"); a=1; }
+    # A runner in your home is written as install.sh writes it ("$HOME/..."), a plain value get.sh accepts.
+    case "$k=$v" in LUME="$HOME"/.local/bin/*)
+      case "${v#"$HOME"/}" in *[!A-Za-z0-9._/-]*) ;; *) lines+=("LUME=\"\$HOME/${v#"$HOME"/}\""); continue ;; esac ;; esac
+    lines+=("$(vm_q "$k" "$v")")
+  done
+  # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
+  [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || lines+=("VNC_PASSWORD_STORE=keychain")
+  # In one write whose status counts for all of it (a disk that fills up halfway).
+  ( printf '%s\n' "${lines[@]}" > "$tmp" ) 2>/dev/null || { rm -f "$tmp"; die "couldn't write $f (is the disk full?); no settings were made"; }
   chmod 600 "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; die "couldn't write $f"; }
   # The new file must resolve like every other: its names, ports and folders against every VM's (scripts/lib.sh).
   a="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; })" \
@@ -1582,7 +1583,13 @@ vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo
   # still the folder the move began with, each copy still the one pinned). A failure puts the file back and deletes
   # the copies.
   vm_move_guard_copies || vm_move_undo "not writing VM_STORAGE=$loc: $MC_REFUSAL"
-  vm_move_set_storage || vm_move_undo "VM_STORAGE=$loc couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL); the file is as it was"
+  # A signal meanwhile is held until what the file says is known, then acted on: never copies deleted while it names LOC.
+  MV_PENDING=""; trap 'MV_PENDING="INT 2"' INT; trap 'MV_PENDING="TERM 15"' TERM; trap 'MV_PENDING="HUP 1"' HUP
+  rc=0; vm_move_set_storage || rc=$?
+  [ "$rc" != 2 ] || die "$MC_REFUSAL"
+  trap 'vm_move_interrupted INT 2' INT; trap 'vm_move_interrupted TERM 15' TERM; trap 'vm_move_interrupted HUP 1' HUP
+  [ -z "$MV_PENDING" ] || vm_move_interrupted $MV_PENDING
+  [ "$rc" = 0 ] || vm_move_undo "VM_STORAGE=$loc couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL); the file is as it was"
   ok "$MC_SETTINGS_LABEL: VM_STORAGE=$loc"
   # 3. Only now the originals, each through vm move's one delete (vm_move_delete: still the folder its plan saw (its
   # identity, MV_IDS), and the folder the runner would delete,
@@ -1897,28 +1904,28 @@ vm_move_undo_earlier() {
   if [ ${#kept[@]} -gt 0 ]; then warn "these copies in $loc were NOT deleted: $(vm_move_join "${kept[@]}")"; return 1; fi
   return 0
 }
-# VM_STORAGE=LOC in this VM's settings file (vm move): written whole (a temporary file in its folder, renamed over it,
-# its mode kept), every other line as it was, then read back as every command reads it. On a failure the file is put
-# back as it was. MV_SET=1 from the moment the new file is in place until it's put back. Status 1 with the reason in
-# MC_REFUSAL.
+# VM_STORAGE=LOC in this VM's settings file (vm move): written (settings_set), then read back as every command reads it.
+# What the file says decides, never the status of the step that wrote it: a Ctrl-C goes to every program of the command,
+# and one stopped right after its work was done says it failed. 0: it says LOC (MV_SET=1). 1: not written, or put back as
+# it was, the reason in MC_REFUSAL. 2: it may say LOC and couldn't be put back; nothing may be deleted then, and
+# MC_REFUSAL is the whole message.
 vm_move_set_storage() {
-  local f="$LOCAL_CONFIG" tmp="$LOCAL_CONFIG.tmp.$$" back="$LOCAL_CONFIG.move-backup.$$" mode=600 sel="" cfg="" got
+  local f="$LOCAL_CONFIG" back="$LOCAL_CONFIG.move-backup.$$" sel="" cfg="" got why=""
   [ -f "$f" ] || { MC_REFUSAL="there's no settings file to write it in"; return 1; }
-  mode="$(stat -f %Lp "$f" 2>/dev/null)" || mode=600
-  cp -p "$f" "$back" || { MC_REFUSAL="couldn't keep a copy of it first"; return 1; }
-  if ! ( grep -v -E '^[[:space:]]*(export[[:space:]]+)?VM_STORAGE=' "$f"; [ $? -le 1 ] || exit 1
-         printf 'VM_STORAGE=%s\n' "$loc" ) > "$tmp" || ! chmod "$mode" "$tmp" || ! mv "$tmp" "$f"; then
-    rm -f "$tmp" "$back"; MC_REFUSAL="couldn't write it"; return 1
-  fi
-  MV_SET=1
+  { cp -p "$f" "$back" && cmp -s "$f" "$back"; } 2>/dev/null || { rm -f "$back"; MC_REFUSAL="couldn't keep a copy of it first"; return 1; }
+  settings_set "$f" VM_STORAGE "$loc" || why="$MC_REFUSAL"
   case "$MC_SETTINGS_KIND" in vm) sel="$VM_NAME" ;; config) cfg="$f" ;; esac
-  got="$( (unset MCOMP_VM MCOMP_CONFIG; mc_load_settings "$sel" "$cfg" >/dev/null 2>&1 && printf '%s:%s' "$VM_NAME" "${VM_STORAGE:-}") )"
-  if [ "$got" != "$VM_NAME:$loc" ]; then
-    mv "$back" "$f" || cp -p "$back" "$f"
-    MV_SET=0
-    MC_REFUSAL="the file it wrote didn't read back as VM_STORAGE=$loc for $VM_NAME"; return 1
+  got="$( (trap '' INT TERM HUP; unset MCOMP_VM MCOMP_CONFIG; mc_load_settings "$sel" "$cfg" >/dev/null 2>&1 && printf '%s:%s' "$VM_NAME" "${VM_STORAGE:-}") )"
+  if [ "$got" = "$VM_NAME:$loc" ]; then MV_SET=1; rm -f "$back"; return 0; fi
+  if cmp -s "$f" "$back"; then
+    rm -f "$back"; MC_REFUSAL="${why:-the file is still what it was}"; return 1
   fi
-  rm -f "$back"
+  ( trap '' INT TERM HUP; mv -f "$back" "$f" ) 2>/dev/null
+  if [ -e "$back" ] || [ ! -f "$f" ]; then
+    MC_REFUSAL="VM_STORAGE=$loc didn't read back from $MC_SETTINGS_LABEL, and the file couldn't be put back as it was. Nothing was deleted: $VM_NAME is where it was, and its copies are in $loc too. The file as it was is $back: put it back (mv), then undo the move: metacomputer vm move $VM_NAME --storage $loc --undo --confirm $VM_NAME"
+    return 2
+  fi
+  MC_REFUSAL="the file it wrote didn't read back as VM_STORAGE=$loc for $VM_NAME"; return 1
 }
 vm_path() { case "$1" in "$LAB_ROOT"/*) printf '%s' "${1#"$LAB_ROOT"/}" ;; *) mc_tilde "$1" ;; esac; }
 vm_human() { "$PY" -I -c 'import sys
