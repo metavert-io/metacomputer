@@ -101,10 +101,13 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   `metacomputer restore NAME` then rolls those volumes back with the VM, and says so
   before it asks. Without `--with-volumes`, checkpoints leave volumes alone.
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes
-  their snapshots too. Saving, restoring and deleting a checkpoint each take the
-  checkpoint's lock first, then read its manifest (which nothing else can change now), then
-  hold exactly the volumes it names until every change is made (registry entries
-  included), so they take turns, and no VM can attach a volume meanwhile; a restore checks
+  their snapshots first, then the VM's copy, also while the computer runs. When one of them
+  can't go, the checkpoint stays. A checkpoint saved without volumes removes the snapshots
+  that are still there under its name. Saving, restoring and deleting a checkpoint each take the
+  checkpoint's lock first, then read its manifest (which nothing else can change now).
+  Saving and restoring then hold exactly the volumes they copy or roll back until every
+  change is made (registry entries included), so they take turns, and no VM can attach a
+  volume meanwhile; a restore checks
   that each volume is still the one in the checkpoint before it changes anything. A
   `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
   that's there and can't be read stops each of them, `restore` before it asks, and every
@@ -662,8 +665,9 @@ What isn't offered:
   (`RUN_DIR/storage-snap-NAME.json`, through descriptors), and the watcher starts from
   that, with the VM's process. Every folder attachment takes a record (read-write ones
   exclusive, read-only ones shared), so later starts can refuse the overlaps above.
-- `checkpoint --with-volumes`, `restore`, `checkpoint --delete`, `volume resize` and
-  `volume delete` hold each disk volume they work on (and a checkpoint its own lock) through
+- `checkpoint --with-volumes`, `restore`, `volume resize` and
+  `volume delete` hold each disk volume they work on (and a checkpoint its own lock, all that
+  `checkpoint --delete` needs) through
   the same locks, from before they check it until every change is made, registry entries
   included, so no VM can attach it in between (and they're refused while a VM holds it). An
   S3 sync holds its shared copy the same way. The rules between records are symmetric and

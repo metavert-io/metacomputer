@@ -1952,12 +1952,19 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   set -- ${REST[@]+"${REST[@]}"}
   vm_change_lock "metacomputer checkpoint"
   if [ "${1:-}" = "--delete" ]; then
-    ckpt_name "${2:-}"; vm_exists "$CKPT_PREFIX$2" || die "no checkpoint '$2' (metacomputer checkpoints)"
-    local vols; vols="$(storage_py checkpoint list "$2")" || die "checkpoint '$2' wasn't deleted: which volumes it holds can't be told (above)"
+    ckpt_name "${2:-}"
+    local there vols; there="$(vm_lookup "$CKPT_PREFIX$2")" \
+      || die "can't tell whether there's a checkpoint '$2': the VM runner's list of its VMs couldn't be had or read. Nothing was changed; try again in a moment"
+    vols="$(storage_py checkpoint list "$2")" || die "checkpoint '$2' wasn't deleted: which volumes it holds can't be told (above)"
+    # (Volumes and no VM: an earlier version deleted the VM and left the snapshots when the computer was running.)
+    [ "$there" = present ] || [ -n "$vols" ] || die "no checkpoint '$2' (metacomputer checkpoints)"
+    [ "$there" = absent ] || vm_stopped_or_die "$CKPT_PREFIX$2" "deleting it"
     confirm "Delete checkpoint '$2'${vols:+ (and its snapshot of volumes: $vols)}?"
     handoff_hold_unless_override     # a checkpoint of the computer the user has: not meanwhile, held until it's gone
-    runner_delete "$CKPT_PREFIX$2" >/dev/null || die "checkpoint '$2' wasn't deleted (above)"
-    storage_py checkpoint delete "$2" || warn "could not delete the volume snapshots of checkpoint '$2'"
+    # The snapshots first: while they can't go, the checkpoint stays, in the list and whole, and this can be run again.
+    storage_py checkpoint delete "$2" || die "checkpoint '$2' wasn't deleted: its volumes' snapshots couldn't be (above)"
+    [ "$there" = absent ] || runner_delete "$CKPT_PREFIX$2" >/dev/null \
+      || die "checkpoint '$2' wasn't deleted (above)${vols:+; but the snapshots of its volumes are gone already. Run this again}"
     emit_event lifecycle checkpoint info "Checkpoint '$2' of $VM_NAME deleted" "" "name=$2" "change=deleted"
     ok "checkpoint '$2' deleted"; return 0
   fi
@@ -1980,15 +1987,24 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
     vm_stopped_or_die "$CKPT_PREFIX$name" "replacing it"
   fi
   # The volumes first: they're what may not work (no room for the copies, one in use), and until their new snapshots are
-  # all there, the checkpoint there is stays as it was.
-  if [ $withvol = 1 ] && ! storage_py checkpoint save "$name"; then
-    [ "$there" = present ] || die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
-    die "checkpoint '$name' not replaced: its volumes couldn't be snapshotted (above). The one there is as it was; where there's no room for both, delete it first ($(mc_cmd) checkpoint --delete $name)"
+  # all there, the checkpoint there is stays as it was. Without volumes, the snapshots that one by this name had go, also
+  # when only they are left of it: a restore would roll the volumes back to them.
+  if [ $withvol = 1 ]; then
+    storage_py checkpoint save "$name" || {
+      [ "$there" = present ] || die "checkpoint '$name' not saved: its volumes couldn't be snapshotted (above)"
+      die "checkpoint '$name' not replaced: its volumes couldn't be snapshotted (above). The one there is as it was; where there's no room for both, delete it first ($(mc_cmd) checkpoint --delete $name)"
+    }
+  else
+    storage_py checkpoint delete "$name" || {
+      [ "$there" = present ] || die "checkpoint '$name' not saved: an earlier one's snapshots of volumes are still there and couldn't be deleted (above)"
+      die "checkpoint '$name' not replaced: its volumes' snapshots couldn't be deleted (above). It's still there"
+    }
   fi
   if [ "$there" = present ]; then
+    local half="its volumes' snapshots, if it had any, are gone already"
+    [ $withvol = 0 ] || half="its volumes' snapshots are the new ones already"
     runner_delete "$CKPT_PREFIX$name" >/dev/null \
-      || die "checkpoint '$name' wasn't deleted (above), so it wasn't replaced$([ $withvol = 0 ] || echo "; but its volumes' snapshots are the new ones already. Run this again, or delete it ($(mc_cmd) checkpoint --delete $name)")"
-    [ $withvol = 1 ] || storage_py checkpoint delete "$name" || true
+      || die "checkpoint '$name' wasn't deleted (above), so it wasn't replaced; but $half. Run this again, or delete it ($(mc_cmd) checkpoint --delete $name)"
   fi
   mc_clone_args "$VM_NAME" "$CKPT_PREFIX$name"
   if ! "$LUME" clone "$VM_NAME" "$CKPT_PREFIX$name" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null; then

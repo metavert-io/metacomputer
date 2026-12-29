@@ -495,6 +495,36 @@ def lifecycle_cases(td):
         r, done = run(unread + "do_checkpoints", "stopped", None)
         check("...while checkpoints still names it, and says that its volumes can't be told", r.stdout.startswith("c1 ")
               and "can't be told" in r.stdout and "its list is damaged" in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
+        # A checkpoint's delete: its volumes' snapshots first, and nothing goes while they can't. What an earlier version left of
+        # one (its list of volumes, with no VM) goes the same way. (+e as above.)
+        drop = ('set +eE\nstorage_py() { note "STORAGE $*"; [ "$2" != list ] || echo "${FAKE_VOLUMES:-}"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
+                'runner_delete() { note "DELETE $1"; [ -z "${FAKE_NO_DELETE:-}" ]; }\n')
+        snaps, gone = "STORAGE checkpoint delete c%d", "DELETE life-vm-ckpt-c%d"
+        for what, body, extra, steps, says in (
+                ("--delete", "do_checkpoint --delete c1 --yes", {}, [snaps % 1, gone % 1], ""),
+                ("--delete, its volumes' snapshots can't go", "do_checkpoint --delete c1 --yes", {"FAKE_NO_STORAGE": "delete"},
+                 [snaps % 1], "checkpoint 'c1' wasn't deleted"),
+                ("--delete, its VM can't go", "do_checkpoint --delete c1 --yes", {"FAKE_NO_DELETE": "1", "FAKE_VOLUMES": "work"},
+                 [snaps % 1, gone % 1], "but the snapshots of its volumes are gone already"),
+                ("--delete of one that something runs", "do_checkpoint --delete c1 --yes", {"FAKE_SRC_STATUS": "running", "FAKE_VOLUMES": "work"},
+                 [], "life-vm-ckpt-c1 is still running"),
+                ("--delete of one with volumes' snapshots and no VM", "do_checkpoint --delete c2 --yes", {"FAKE_VOLUMES": "work"},
+                 [snaps % 2], ""),
+                ("--delete of one there's nothing of", "do_checkpoint --delete c2 --yes", {}, [], "no checkpoint 'c2'"),
+                ("--delete, the runner giving no list of its VMs", "do_checkpoint --delete c1 --yes",
+                 {"FAKE_NO_LIST": "1", "FAKE_VOLUMES": "work"}, [], "can't tell whether there's a checkpoint 'c1'"),
+                ("without volumes, by a name whose old snapshots are still there", "do_checkpoint c2", {},
+                 [snaps % 2, "LUME clone life-vm life-vm-ckpt-c2"], ""),
+                ("without volumes, by a name whose old snapshots can't go", "do_checkpoint c2", {"FAKE_NO_STORAGE": "delete"},
+                 [snaps % 2], "checkpoint 'c2' not saved"),
+                ("--replace without volumes", "do_checkpoint c1 --replace", {},
+                 [snaps % 1, gone % 1, "LUME clone life-vm life-vm-ckpt-c1"], ""),
+                ("--replace without volumes, the old one's snapshots can't go", "do_checkpoint c1 --replace", {"FAKE_NO_STORAGE": "delete"},
+                 [snaps % 1], "checkpoint 'c1' not replaced")):
+            r, done = run(drop + body, "stopped", None, **extra)
+            check(f"checkpoint {what}: " + (f"it ends there and says so ({says!r})" if says else "the snapshots, then the VM's copy"),
+                  [d for d in done if d.startswith(changes) and " list " not in d] == steps
+                  and (says in r.stderr and r.returncode != 0 and "✓" not in r.stdout if says else r.returncode == 0 and "✓ checkpoint" in r.stdout), (r.returncode, done, r.stdout, r.stderr[-400:]))
         r, done = run("do_reset --yes", "running", vm.pid)
         check("...and a running one is synced and stopped first, then replaced",
               done[:3] == ["SYNC reset", "WATCHER-STOP", "VM-STOP life-vm"] and "DELETE life-vm" in done

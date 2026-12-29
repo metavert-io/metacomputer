@@ -2997,17 +2997,21 @@ def cmd_checkpoint(a):
         print(" ".join(v["name"] for v in ckpt_volumes(ckpt_read(man_path))))
         return 0
     # Every operation takes the checkpoint's lock first, then reads its manifest (which nothing else can change
-    # now), then reserves exactly the volumes that manifest names, and checks them, before changing anything.
+    # now). A save and a restore then reserve exactly the volumes they copy or replace, and check them, before changing
+    # anything. Snapshots go without that: no VM ever has one, so one that runs with the volume keeps nothing from going.
     if a.op == "delete":
+        if not ckpt_read(man_path):                 # a checkpoint without volumes: nothing of it is kept here
+            return 0
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
-            man = ckpt_read(man_path)
-            with reserved(ckpt_volumes(man), "checkpoint-delete-volumes"):
-                for v in own_snapshots(man_path, man):
-                    unlink_walked(v["snapshot"])
-                try:
-                    os.unlink(man_path)
-                except FileNotFoundError:
-                    pass
+            snaps = [v["snapshot"] for v in own_snapshots(man_path, ckpt_read(man_path))]
+            for path in snaps + [os.path.realpath(man_path)]:       # all of it can go, or nothing does
+                unlink_walked(path, look=True)
+            for path in snaps:
+                unlink_walked(path)
+            try:
+                os.unlink(man_path)
+            except FileNotFoundError:
+                pass
         return 0
     if a.op == "save":
         vols = []
@@ -3026,8 +3030,7 @@ def cmd_checkpoint(a):
             raise StorageError("--with-volumes: VOLUMES lists no disk volumes for this VM")
         with reserved([], "checkpoint", [ckpt_item(vm, a.name)]):
             old = ckpt_read(man_path)
-            with reserved(vols + [v for v in ckpt_volumes(old) if v["name"] not in {r["name"] for r in vols}],
-                          "checkpoint-volumes"):
+            with reserved(vols, "checkpoint-volumes"):
                 return save_checkpoint(vols, vm, a.name, man_path, old)
     if a.op == "restore":
         with reserved([], "restore", [ckpt_item(vm, a.name)]):
@@ -3040,7 +3043,7 @@ def cmd_checkpoint(a):
 
 
 def save_checkpoint(vols, vm, name, man_path, old):
-    """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done. The new snapshots are
+    """With the checkpoint and the volumes it's to hold held: no VM can attach one until it's done. The new snapshots are
     made beside the old ones, which go only once the new manifest is there, so whatever stops a save leaves the checkpoint
     that was there whole. A snapshot is listed (unfinished) from before it's made until it's gone: what a save that was
     killed left goes with the next save or delete of the checkpoint, or the volume's delete."""

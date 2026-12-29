@@ -269,7 +269,23 @@ def checkpoint_saved_first():
     return (0 < save.find("atomic_json(man_path, dict(old or ") < save.find("clone_or_copy(rec[") < save.find(
                 "atomic_json(man_path, dict(man, unfinished=gone))") < save.find("except BaseException") < save.find("settle(man_path, man, gone)")
             and "unlink" not in save
-            and 0 < cmd.find("! storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+            and 0 < cmd.find("storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_deleted_whole():
+    """A checkpoint's delete: lib/storage.py looks at every snapshot, and at the manifest, before any goes, holding the checkpoint and
+    none of its volumes; bin/metacomputer has it do that before the runner deletes the VM's copy, and ends where it can't. A
+    checkpoint saved without volumes does the same with what's there by its name."""
+    st = py_top_fn("lib/storage.py", "cmd_checkpoint")
+    st = st[st.find('if a.op == "delete":'):st.find('if a.op == "save":')]
+    cmd = fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
+            and 0 < st.find("+ [os.path.realpath(man_path)]:") < st.find("unlink_walked(path, look=True)") < st.find("unlink_walked(path)\n")
+            < st.find("os.unlink(man_path)")
+            and 0 < first.find('storage_py checkpoint delete "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            and 0 < rest.find('storage_py checkpoint delete "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
+            < rest.find('"$LUME" clone'))
 
 
 def guest_mounts_held():
@@ -7052,6 +7068,10 @@ CLAIMS = [
     ("docs/storage.md", r"Saved again \(`--replace`\), the new snapshots are made before the old ones go: when one can't be, the "
                         r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
      lambda m: checkpoint_saved_first()),
+    ("docs/storage.md", r"`checkpoint --delete` removes their snapshots first, then the VM's copy, also while the computer runs\. When "
+                        r"one of them can't go, the checkpoint stays\. A checkpoint saved without volumes removes the snapshots that are "
+                        r"still there under its name",
+     lambda m: checkpoint_deleted_whole()),
     ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
                         r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
      lambda m: checkpoint_lists_strict()),

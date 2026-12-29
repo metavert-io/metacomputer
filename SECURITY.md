@@ -2384,7 +2384,7 @@ Common to every kind:
   (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
-  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
+  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore,
   resize, delete, an S3 sync) hold it until every change is made, so no VM can attach it, or
   a read-write folder around it, halfway through. Whether something is held is read strictly: a lock record, the
   locks folder or an image's lock file that's there but can't be read or parsed refuses a start, an operation or a

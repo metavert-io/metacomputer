@@ -2784,7 +2784,7 @@ folder around an image an operation holds is refused, as the reverse was), cover
 items in either order, and hold for reference disks (a shared record each); a folder holding a
 registered image (or its parent) can't be shared; an image swapped for a link isn't followed; a new
 image can't go into a folder volume; `volume delete` holds its reservation until the registry entry
-is gone; checkpoint delete is refused while a restore holds its volume or the checkpoint; the link
+is gone; checkpoint delete is refused while a restore holds the checkpoint; the link
 rule removes `a -> .` + `leak -> a/../outside` and an absolute `ROOT/../..` target and keeps links
 that can only stay inside; a quoted `"files "` (or `" files"`, or a flow mapping's `"dir "`) grants
 nothing; across filesystems (an APFS disk image mounted for the test) a sparse file's copy stays

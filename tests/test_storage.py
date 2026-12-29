@@ -2443,7 +2443,7 @@ def test_overlap_order():
 
 def test_reservation_lifetimes():
     """Recheck #12 (F12): a delete holds its reservation until the registry entry is gone; checkpoint delete takes
-    its turn with save and restore of the same volumes and checkpoint."""
+    its turn with save and restore of the same checkpoint, and needs none of its volumes."""
     rec = make_volume("lifevol")
     seen = []
     real = storage.reg_delete
@@ -2464,18 +2464,38 @@ def test_reservation_lifetimes():
         quiet(storage.cmd_checkpoint, Args(op="save", name="lc1"))
         man = storage.ckpt_manifest(storage.vm_name(), "lc1")
         snap = snapshot_of("ckvol", "lc1")
-        with storage.reserved([rec], "restore"):
+        with storage.reserved([], "restore", [storage.ckpt_item(storage.vm_name(), "lc1")]):
             e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-        check("checkpoint delete is refused while a restore holds its volume (it would pull the snapshot away)",
+        check("checkpoint delete is refused while a restore holds the checkpoint (it would pull the snapshot away)",
               e is not None and os.path.exists(man) and os.path.exists(snap), e)
-        if hasattr(storage, "ckpt_item"):
-            with storage.reserved([], "restore", [storage.ckpt_item(storage.vm_name(), "lc1")]):
-                e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-            check("...and while another operation holds the checkpoint itself", e is not None and os.path.exists(man), e)
-        else:
-            check("...and while another operation holds the checkpoint itself", False, "no checkpoint lock")
-        quiet(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-        check("(with nothing else holding them, it deletes)", not os.path.exists(man) and not os.path.exists(snap))
+        lock = {"kind": "disk", "name": "ckvol", "path": rec["path"], "lock": storage.lock_key("disk", rec["path"])}
+        storage.acquire([lock], "testvm", "/lab", os.getpid())
+        e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
+        check("...and goes ahead while a VM runs with its volume: the snapshot and the list go, the volume and its lock stay",
+              e is None and not os.path.exists(man) and not os.path.exists(snap) and os.path.exists(rec["path"])
+              and (storage.holder_of(rec["path"], "disk") or {}).get("vm") == "testvm", e)
+        storage.release_locks("testvm", "/lab")
+        # Saved again without a volume it had, which another VM runs with: that one's snapshot goes, nothing else of it.
+        make_volume("ckvol2")
+        quiet(storage.cmd_checkpoint, Args(op="save", name="lc2"))
+        snap = snapshot_of("ckvol", "lc2")
+        storage.acquire([lock], "another-vm", "/lab", os.getpid())
+        os.environ["MCOMP_VOLUMES"] = "ckvol2"
+        e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="lc2")))
+        check("...and so does a save that leaves out a volume another VM runs with", e is None and not os.path.exists(snap)
+              and os.path.exists(snapshot_of("ckvol2", "lc2")), e)
+        storage.release_locks("another-vm", "/lab")
+        # One of two snapshots can't go: neither does, nor the list.
+        os.environ["MCOMP_VOLUMES"] = "ckvol ckvol2"
+        quiet(storage.cmd_checkpoint, Args(op="save", name="lc2"))
+        man, snaps = storage.ckpt_manifest(storage.vm_name(), "lc2"), [snapshot_of(v, "lc2") for v in ("ckvol", "ckvol2")]
+        os.chflags(snaps[1], stat.UF_IMMUTABLE)
+        e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc2"))
+        check("...and one with a snapshot that can't be deleted is refused whole, naming it", e is not None and snaps[1] in e
+              and all(map(os.path.exists, snaps + [man])), (e, [os.path.exists(p) for p in snaps + [man]]))
+        os.chflags(snaps[1], 0)
+        quiet(storage.cmd_checkpoint, Args(op="delete", name="lc2"))
+        check("(with nothing in its way, it deletes)", not any(map(os.path.exists, snaps + [man])))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
 
