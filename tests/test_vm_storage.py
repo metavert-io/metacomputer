@@ -474,6 +474,41 @@ def start_stop_checks(td):
         b.close()
 
 
+def linked_checkout_checks(td):
+    print("\na checkout reached through a link: its scripts and bin/metacomputer keep the same folders and gateway")
+    b = Lab(td, "linked")
+    gw = None
+    try:
+        link, real = os.path.join(td, "a link to it"), os.path.realpath(b.co)
+        os.symlink(b.co, link)
+        run = os.path.join(real, ".run-vms", "demo")          # (bin/metacomputer resolves the checkout's folder first)
+        os.makedirs(run)
+        # A stand-in gateway, as `start` leaves one: its settings file on its command line, its pid kept.
+        gw = subprocess.Popen(["/bin/bash", "-c", "read -r x", "gateway", "-config", os.path.join(run, "gw.json")], stdin=subprocess.PIPE)
+        write(os.path.join(run, "netgw.pid"), f"{gw.pid}\n")
+
+        def lib(way, do):
+            r = subprocess.run(["/bin/bash", "-c", f'. "$1/scripts/lib.sh"; {do}', "_", way], capture_output=True, text=True,
+                               timeout=120, env=b.env(MCOMP_VM="demo"))
+            return r.stdout.splitlines(), r.stderr[-300:]
+        said = 'printf "%s\\n" "$LAB_ROOT" "$RUN_DIR" "$SOCK_DIR" "$(netgw_pid)"'
+        direct, linked = lib(real, said), lib(link, said)
+        check("a script run through a link to the checkout has the folders and the gateway's sockets the command has",
+              direct[0][:2] == [real, run] and linked[0][:3] == direct[0][:3], (direct, linked))
+        check("... and knows the VM's gateway", direct[0][3:] == linked[0][3:] == [str(gw.pid)], (gw.pid, direct, linked))
+        lib(link, "netgw_stop")
+        try:
+            gone = gw.wait(timeout=30) is not None
+        except subprocess.TimeoutExpired:
+            gone = False
+        check("... so stopping the VM ends it, rather than leaving it on the VM's ports", gone)
+    finally:
+        if gw and gw.poll() is None:
+            gw.kill()
+            gw.wait()
+        b.close()
+
+
 def build_checks(td):
     print("\nthe build (scripts/build-vm.sh): the VM created in its location, after the location is checked")
     b = Lab(td, "build")
@@ -1834,8 +1869,8 @@ def settings_choice_checks(td):
         b.close()
 
 
-SECTIONS = (plumbing_checks, start_stop_checks, build_checks, location_checks, move_checks, move_dry_run_checks,
-            move_failure_checks, move_refusal_checks, create_and_list_checks, move_state_checks, alias_checks,
+SECTIONS = (plumbing_checks, start_stop_checks, linked_checkout_checks, build_checks, location_checks, move_checks,
+            move_dry_run_checks, move_failure_checks, move_refusal_checks, create_and_list_checks, move_state_checks, alias_checks,
             folder_volume_checks, interrupt_checks, move_misc_checks, macos_clone_checks, install_checks,
             guard_checks, settings_choice_checks)
 

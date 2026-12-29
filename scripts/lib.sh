@@ -17,7 +17,9 @@ for mc_k in OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM OCI_
 # environment, where it would skip the script's handoff check.
 unset MC_SCRIPT_HELD
 
-LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The checkout's real folder (-P), as bin/metacomputer has it: a VM's gateway and its sockets are found by this path, so a
+# script run through a link to the checkout must have the same one.
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # The providers, as their manifests describe them (generated: scripts/gen-providers.py): data and lookups only.
 . "$LAB_ROOT/lib/cloud/providers.sh" || { echo "metacomputer: couldn't read lib/cloud/providers.sh: this checkout is incomplete" >&2; exit 1; }
 # The guest operating systems, as their manifests describe them (generated: scripts/gen-guests.py): data and a lookup.

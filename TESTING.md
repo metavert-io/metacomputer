@@ -312,7 +312,8 @@ call with its arguments, and fails where a check asks it to.
   `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
   ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
   before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
-  stood in for), and the runner's command that a refusal gives for stopping a copy; the build's create (its tools and downloads stood in for), and its baseline's clone line.
+  stood in for), and the runner's command that a refusal gives for stopping a copy; a script run through a link to the
+  checkout: the folders, sockets and running gateway bin/metacomputer has; the build's create (its tools and downloads stood in for), and its baseline's clone line.
 - Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
   drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
   features, a build marker), `start` saying so rather than "no VM", `status` saying why),
