@@ -324,6 +324,18 @@ def network_lock(prov):
     return mac_lock(f"{prov}-network")
 
 
+def own_parts(st):
+    """The record `st` with its instance's firewall and first-boot key under their own names (nsg, key). One kept after a
+    launch that never finished here (cmd_abort --keep) has them only in its journal, as what that launch's operation made
+    (made_nsg, made_key), and so has every such record an earlier version wrote. The journal is cleared when another
+    operation starts, which needs a record with no instance: what it names is this instance's."""
+    out = dict(st)
+    for own, made in (("nsg", "made_nsg"), ("key", "made_key")):
+        if out.get("instance") and not out.get(own) and isinstance(out.get(made), str):
+            out[own] = out[made]
+    return out
+
+
 def adapter_for(s, state=None, asks="computer"):
     """The adapter of the computer's provider, with its settings and its record. `asks` is what the command asks there:
     "computer" (about this computer: its power, its rules), "account" (what the account has: a create, a clean-up, a
@@ -340,7 +352,8 @@ def adapter_for(s, state=None, asks="computer"):
         raise Refused(f"PLACE={s.get('PLACE')} isn't {prov}'s place ({cls.manifest['place']})")
     if asks == "account" or (asks == "computer" and not getattr(cls, "ANSWERS_ITSELF", False)):
         check_account(s["VM_NAME"], cls, state or {})
-    return cloud.adapter(prov, computers={s["VM_NAME"]: s}, states={s["VM_NAME"]: state or {}}, **provider_kw(prov, s))
+    return cloud.adapter(prov, computers={s["VM_NAME"]: s}, states={s["VM_NAME"]: own_parts(state or {})},
+                         **provider_kw(prov, s))
 
 
 def hooks_for(prov, need=None):
@@ -895,6 +908,20 @@ def delete_op_parts(s, st, a, op, others):
     return True
 
 
+def put_firewall_on(s, st, a):
+    """A kept instance's firewall, put on it where the provider does that after the launch (its API's attach_firewall): a
+    launch that never finished here never got that far. One it can't be put on is stopped all the same: said."""
+    if not hasattr(a.api, "attach_firewall"):
+        return
+    try:
+        a.api.attach_firewall(st["nsg"], st["instance"])
+    except Exception as e:  # noqa: BLE001  (whatever it was, the instance is still to be stopped)
+        name, label = s["VM_NAME"], a.manifest["label"]
+        print(f"metacomputer: {name}'s own firewall couldn't be put on it at {label} ({no_creds(e)}): nothing outside "
+              f"{name} holds what goes in or out of it. Before you start it, apply firewall {st['nsg']} to it in {label}'s "
+              f"console, or delete it: metacomputer vm delete {name}", file=sys.stderr)
+
+
 def cmd_abort(s, args):
     """A failed build's clean-up: deletes only what its own operation made (`--op`, the tag its launch carried and
     the journal kept): its instances, found by the ids it journaled (each read by id) and by its mark, then the
@@ -925,11 +952,16 @@ def cmd_abort(s, args):
         return 3
     if args.keep:
         if found:
-            # Recorded first, durably: this operation's instance, kept. A launch whose answer was lost is only in the
-            # journal as `launching`; left so, the next try would take it for a lost launch and delete it.
+            # Recorded first, durably: this operation's instance, kept, with its firewall and key. A launch whose answer
+            # was lost is only in the journal as `launching`; left so, the next try would take it for a lost launch and
+            # delete it.
+            finished = bool(st.get("nsg"))
             st = {k: v for k, v in st.items() if k != "launching"}
             st.update(instance=next(iter(found)), op=op, kept=now(), provider=a.name)
+            st = own_parts(st)
             write_state(rd, st)
+            if st.get("nsg") and not finished:
+                put_firewall_on(s, st, a)
         for iid, i in found.items():
             if i.get("state") not in ("STOPPED", "STOPPING"):
                 a.api.action(iid, "STOP")
@@ -998,7 +1030,7 @@ def check_firewall(s, st, a):
     it: the rules of one that was taken off hold nothing. NotOwned otherwise: no rule is changed."""
     if not stop_start(a) or not st.get("instance"):
         return
-    name, op = s["VM_NAME"], st.get("op")
+    st, name, op = own_parts(st), s["VM_NAME"], st.get("op")
     owned(a, st["instance"], name, op, "recorded")
     if not hasattr(a.api, "nsg_owner"):
         return

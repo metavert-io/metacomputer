@@ -2629,6 +2629,64 @@ remote_py() { printf '%s\\n' "$@" > given; }
                 check(f"{label}: its server gone: unknown", (rc, out.strip()) == (0, "unknown"), (rc, out, err))
         parts.append(part_firewall_on_it)
 
+        def part_kept_unfinished():
+            # A server kept by --keep-on-failure after a launch that never finished here (its answer lost, or the build
+            # interrupted before its firewall was put on it): that firewall and its key are recorded as its own, and the
+            # firewall is on it, so its rules can be closed, and opened again when it's set up again.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls, op = cloud.ADAPTERS[prov], "b9" * 16
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                for cut in ("its launch's answer lost", "interrupted before its firewall was put on it"):
+                    h, api, st0 = box(prov)
+                    real = api.attach_firewall
+                    if cut.startswith("its"):
+                        h.lose_answer.add(("POST", create_path[prov]))
+                    else:
+                        def interrupted(fw, iid):
+                            raise KeyboardInterrupt
+                        api.attach_firewall = interrupted
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=BaseException)
+                    api.attach_firewall = real
+                    sid, fw, key = next(iter(h.servers)), str(next(iter(h.fws))), str(next(iter(h.keys)))
+                    rc = remote_mod.cmd_abort(st0, args(op=op, keep=True))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    srv = h.servers[sid]
+                    check(f"{label}: kept after a failure ({cut}): its firewall and key are recorded as its own",
+                          (rc, j.get("instance"), j.get("nsg"), j.get("key")) == (0, str(sid), fw, key)
+                          and j.get("kept") and "launching" not in j, (rc, j))
+                    check(f"{label}: ...the firewall is on it, and it's powered off", api.instance_nsgs(str(sid)) == [fw]
+                          and (srv.get("status") == "off" or srv.get("power_status") == "stopped"),
+                          (api.instance_nsgs(str(sid)), srv))
+                    if not enforced:
+                        continue
+                    got = [as_main(remote_mod.cmd_egress, st0, args(set=w, setup=False))[:2] for w in ("off", "internet")]
+                    check(f"{label}: ...net egress closes its rules, and a build that sets it up again opens them",
+                          got == [(0, "off\n"), (0, "internet\n")], got)
+                    # The record as an earlier version left it: the two named only as what the operation made.
+                    remote_mod.write_state(st0["RUN_DIR"], {k: v for k, v in j.items() if k not in ("nsg", "key")})
+                    got = as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))
+                    check(f"{label}: ...with the record an earlier version left, naming them only as what the build made, too",
+                          got[:2] == (0, "off\n"), got)
+            # Kept, and its firewall can't be put on it: said, with what to do, and it's stopped all the same.
+            h, api, st0 = box("digitalocean")
+            h.lose_answer.add(("POST", "droplets"))
+            raises(remote_mod.cmd_create, st0, args(op="b9" * 16))
+            fw = next(iter(h.fws))
+            h.fail[("POST", f"firewalls/{fw}/droplets")] = [500] * 9
+            rc, out, err = as_main(remote_mod.cmd_abort, st0, args(op="b9" * 16, keep=True))
+            check("DigitalOcean: kept, and its firewall can't be put on it: said, with what to do, and it's stopped and "
+                  "recorded all the same", (rc, out) == (0, "stopped\n") and fw in err and "vm delete box" in err
+                  and next(iter(h.servers.values()))["status"] == "off"
+                  and remote_mod.read_state(st0["RUN_DIR"]).get("nsg") == fw, (rc, out, err))
+            # One whose launch finished: its firewall is on it already, and nothing is sent for it again.
+            h, api, st0 = box("digitalocean")
+            remote_mod.cmd_create(st0, args(op="b9" * 16))
+            h.calls.clear()
+            remote_mod.cmd_abort(st0, args(op="b9" * 16, keep=True))
+            check("DigitalOcean: kept after its launch finished: only the power-off is sent",
+                  [c[1].split("/")[-1] for c in h.calls if c[0] != "GET"] == ["actions"], acted(h))
+        parts.append(part_kept_unfinished)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)
@@ -2883,13 +2941,18 @@ def journal_r4():
         api = FakeOCI()
         remote_mod.API_FACTORY = lambda: api
         op = "d" * 32
-        api.inst["i-lost"] = {"id": "i-lost", "state": "RUNNING", "shape": "x", "name": "box", "ad": "AD-1", "op": op}
-        remote_mod.write_state(rd, {"provider": "oci", "launching": op})
+        gid = api.plant("box", op)
+        api.inst["i-lost"] = {"id": "i-lost", "state": "RUNNING", "shape": "x", "name": "box", "ad": "AD-1", "op": op,
+                              "nsg": gid}
+        remote_mod.write_state(rd, {"provider": "oci", "launching": op, "launch_state": "sent", "made_nsg": gid})
         remote_mod.cmd_abort(settings, type("A", (), {"op": op, "keep": True})())
         st = remote_mod.read_state(rd)
         check("--keep-on-failure on a launch whose answer was lost: the instance found is recorded as this computer's, "
               "kept, before it's stopped and reported", st.get("instance") == "i-lost" and st.get("kept")
               and "launching" not in st and api.inst["i-lost"]["state"] == "STOPPED", st)
+        why = raises(remote_mod.cmd_egress, settings, type("A", (), {"set": "off", "setup": False})())
+        check("...with the group made for it as its own, so its rules are set back to EGRESS", why is None
+              and st.get("nsg") == gid and api.nsgs[gid]["egress"] == "off", (why, st))
         n_act = len(api.actions)
         remote_mod.cmd_abort(settings, type("A", (), {"op": op, "keep": True})())
         check("...kept again (a second failure): an instance already stopped isn't asked to stop again",

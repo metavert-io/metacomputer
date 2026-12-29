@@ -202,9 +202,9 @@ only if that operation made them (their OCIDs, recorded under the network lock a
 network exists by then) and nothing else uses them. The journal is on the disk before the launch (`F_FULLFSYNC`, or
 `fsync` on a file system without it), so a crash of this Mac never loses a launch it started; an error making it so
 refuses the launch.
-With `--keep-on-failure`, the instance is recorded as this computer's, kept, before it's stopped (a later build sets
-it up again instead of taking it for a lost launch, and records the computer's identity, without which its setup
-won't finish). An instance it found (say, one of the same name whose
+With `--keep-on-failure`, the instance is recorded as this computer's, kept, with its security group, before it's stopped
+(a later build sets it up again instead of taking it for a lost launch, and records the computer's identity, without
+which its setup won't finish). An instance it found (say, one of the same name whose
 record this Mac lost) is left alone. It says nothing of it is left billing, or exactly what could not be deleted.
 `build --keep-on-failure` stops it through the API instead, so its disk can be looked at, and says what still bills
 (its boot volume) and how to delete it. An instance whose record can't be written on the Mac is deleted at once; a
@@ -292,11 +292,12 @@ listings can lag a few seconds behind what was just made), then anything else ma
 
 **A build that fails** deletes what that build made, as on Oracle Cloud: the server, read by the id journaled the
 moment its create returned (and found by its operation's mark), then its firewall and key by the ids journaled as
-each create returned (and by their mark), and nothing else; `--keep-on-failure` records the server as kept and powers
-it off, and says it's still billed in full until it's deleted. A create whose answer was lost (the connection
-dropped, or the provider failed) leaves only its operation in the journal: the clean-up looks for its mark again for
-about a minute, and if nothing shows, it says a server may exist that it can't name, keeps the journal (and the
-firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made
+each create returned (and by their mark), and nothing else; `--keep-on-failure` records the server as kept, with its
+firewall and key, and powers it off, and says it's still billed in full until it's deleted (a Droplet whose create
+never finished here gets its firewall then: DigitalOcean applies one only after the launch). A create whose answer
+was lost (the connection dropped, or the provider failed) leaves only its operation in the journal: the clean-up
+looks for its mark again for about a minute, and if nothing shows, it says a server may exist that it can't name,
+keeps the journal (and the firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made
 under that name until a later look finds it (and deletes it). An instance read by a journaled id is this operation's
 only if it still carries the operation's mark: one marked for another is refused, touched by nothing. `vm delete`
 of such a computer refuses too, keeping everything, until you've looked and say so (`vm delete NAME

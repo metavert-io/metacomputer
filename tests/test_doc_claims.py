@@ -4591,9 +4591,16 @@ CLAIMS = [
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
-    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, then stops it",
-     lambda m: py_top_fn("lib/remote.py", "cmd_abort").index("st.update(instance=next(iter(found)), op=op, kept=now()")
-     < py_top_fn("lib/remote.py", "cmd_abort").index('a.api.action(iid, "STOP")')),
+    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it",
+     lambda m: in_order(py_top_fn("lib/remote.py", "cmd_abort"), "st.update(instance=next(iter(found)), op=op, kept=now()",
+                        "st = own_parts(st)", "write_state(rd, st)", "put_firewall_on(s, st, a)", 'a.api.action(iid, "STOP")')
+     and '(("nsg", "made_nsg"), ("key", "made_key"))' in py_top_fn("lib/remote.py", "own_parts")
+     and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
+     and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
+    ("docs/remote.md", r"a Droplet whose create never finished here gets its firewall then: DigitalOcean applies one only after the launch",
+     lambda m: 'a.api.attach_firewall(st["nsg"], st["instance"])' in py_top_fn("lib/remote.py", "put_firewall_on")
+     and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
+     and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",
      lambda m: 'made("made_network", net["vcn"])' in raw("providers/oci/adapter.py")
      and 'on_made=lambda gid: made("made_nsg", gid)' in raw("providers/oci/adapter.py")

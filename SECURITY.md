@@ -2884,7 +2884,8 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
   interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,
   and never an instance it found (or, with `--keep-on-failure`, records it as kept, so no later try takes it for a
-  lost launch, then stops it and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
+  lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it
+  and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
   the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
   answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
