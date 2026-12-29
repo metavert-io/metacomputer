@@ -2646,6 +2646,21 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     h.lag = False
                     check(f"{label}: its own firewall not in the list yet: read by its id, and its rules changed as asked",
                           (rc, out.strip()) == (0, "internet"), (rc, out, err))
+                # Its own firewall deleted right after it was seen on the server: no rule of it can be read any more.
+                was, real = h.fws[own], api.instance_nsgs
+
+                def deleted_then(iid, known=(), h=h, own=own, real=real):
+                    on = real(iid, known)
+                    h.fws.pop(own, None)
+                    return on
+                api.instance_nsgs = deleted_then
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                h.fws[own] = was
+                shown = {c["check"]: c["ok"] for c in cls(api=api).doctor()}
+                api.instance_nsgs, h.fws[own] = real, was
+                check(f"{label}: its own firewall deleted while it's looked at: unknown, never off, and doctor fails",
+                      (rc, out.strip()) == (0, "unknown") and not any(ok for c, ok in shown.items() if c.startswith("box: ")),
+                      (rc, out, err, shown))
                 # The server gone from the account: nothing is known of it, and nothing is changed.
                 h.servers.clear()
                 rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))

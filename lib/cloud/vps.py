@@ -609,9 +609,16 @@ class VPS(RemoteVM):
 
     def on_server(self, iid, known=()):
         """(ids, rules): the firewalls the provider applies to the server now, and all their rules, which it adds up.
-        That's what holds it: a firewall found by the computer's name, or the one its record names, may not be on it."""
-        on = self.api.instance_nsgs(iid, known)
-        return on, [r for fw in on or () for r in self.api.nsg_rules(fw)]
+        That's what holds it: a firewall found by the computer's name, or the one its record names, may not be on it.
+        None instead of the ids when it can't be told: the server is gone, or one of its firewalls was deleted since they
+        were read (with no rule to read, it would pass for off)."""
+        on, rules = self.api.instance_nsgs(iid, known), []
+        for fw in on or ():
+            its = self.api.nsg_rules(fw)
+            if not its and self.api.nsg_owner(fw) is None:
+                return None, []
+            rules += its
+        return on, rules
 
     def egress(self, name):
         st = self.states.get(check_name(name)) or {}
