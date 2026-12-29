@@ -5135,7 +5135,10 @@ answer was recorded, another version's record) stays listed with the revoked rec
 its name at the vendor and when; `secrets status` says there is one while the vault is unlocked. Until you resolve it no
 mint takes the name, and its kind can't be removed. Only `mint resolve NS/NAME` forgets keys a mint that got no usable
 answer may have made, once you've looked; for a rotation cut off before the vendor's answer was recorded, it puts the key
-being replaced back as the current one, with its destinations.
+being replaced back as the current one, with its destinations. The same command gives up a rotation that a destination
+hasn't taken: once you've said yes, the new key is deleted at the vendor and the earlier one is the name's again. The
+vault keeps no copy of that key, so every destination that has the new one, or may, is named, and the record no longer
+says that it has the earlier one. (`mint revoke` in that state ends both keys.)
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a

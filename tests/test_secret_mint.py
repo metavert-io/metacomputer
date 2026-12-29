@@ -2323,7 +2323,7 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         check("a rotation whose first destination stored the new key and then failed: neither key is deleted (it may have the new one in the "
               "old one's place), and the answer says so", rc == 0 and rc2 == 4 and key_of(odd_has("odd/SAIDNO")) == second and second
               and not {first, second} & set(cut_lines("gone")) and "odd may have it" in j2.get("reason", "") and j2.get("old_key_active") == first
-              and "mint revoke" not in j2.get("reason", ""), j2)
+              and "`metacomputer secrets mint resolve odd/SAIDNO` deletes it and keeps the old one (`mint revoke` would end both)" in j2.get("reason", ""), j2)
         rc, j = retry("odd/SAIDNO")
         check("...a retry finishes the rotation: the old key deleted then", rc == 0 and first in cut_lines("gone") and second not in cut_lines("gone")
               and entry_of(v, "odd/SAIDNO").get("state") == "active", j)
@@ -2335,6 +2335,87 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               rc == 4 and "deleted at the vendor again" in j.get("reason", "") and "odd had it before it failed" in j.get("reason", "")
               and d.get("odd", {}).get("may_hold") is True and "keys" not in d and not entry_of(v, "odd/DEAD")
               and key_of(odd_has("odd/DEAD")) in cut_lines("gone"), j)
+
+    def _given_up():
+        # A rotation that a destination never took, given up at the owner's terminal: the new key goes, and the one in use stays.
+        def row(name):
+            return next((x for x in v.run("mint-info").stdout.splitlines() if x.startswith(f"  {name} ")), "")
+
+        def rotated(name, *do):
+            """NAME minted, then rotated with its first destination doing DO: the two keys' ids, the record between, and what the rotation said."""
+            rc, j = cut_mint(name)
+            was = entry_of(v, name)
+            odd(*do)
+            rc2, j2 = cut_mint(name, "--rotate")
+            return j.get("key_id"), j2.get("key_id"), was, rc == 0 and rc2 == 4 and entry_of(v, name).get("state") == "delivering", j2.get("reason", "")
+
+        def gone(kid):
+            return kid in cut_lines("gone")
+        first, second, was, ready, why = rotated("odd/GIVE", "drop", "5")
+        rc0, out0 = owner_tty(v, ["mint-resolve", "odd/GIVE"], [("Type yes: ", "no\n")])
+        kept = rc0 not in (0, None) and entry_of(v, "odd/GIVE").get("state") == "delivering" and not gone(second)
+        rc, out = resolve("odd/GIVE")
+        e, flat = entry_of(v, "odd/GIVE"), " ".join(out.split())
+        same = {k: x for k, x in was.items() if k != "dests"} == {k: x for k, x in e.items() if k not in ("dests", "may_hold", "missing")}
+        check("a rotation given up: once you've said yes, the new key is deleted at the vendor and the one in use is the name's again, as it was", ready and kept
+              and rc == 0 and gone(second) and not gone(first) and e.get("state") == "active" and e.get("key_id") == first and same, (why, out0[-200:], out[-600:], was, e))
+        check("...the destination that may have the new key is named, before you say yes, with what gives it a key that works, and the record doesn't say it "
+              "has the earlier one", "odd may have the new one" in flat.split("Type yes")[0] and "the vault keeps no copy" in flat
+              and "`metacomputer secrets mint cut-key --for spy --as odd/GIVE --rotate`" in flat and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"]
+              and "may be in odd" in row("odd/GIVE"), (flat[-900:], e, row("odd/GIVE")))
+        rc, j = retry("odd/GIVE")
+        rc2, j2 = cut_mint("odd/GIVE", "--rotate")
+        check("...a retry has nothing to send it and says so, and the next rotation gives every destination a new key", rc == 2 and "no copy" in j.get("reason", "")
+              and "--rotate" in j.get("reason", "") and rc2 == 0 and gone(first) and entry_of(v, "odd/GIVE").get("dests") == ["odd", "keys"]
+              and key_of(odd_has("odd/GIVE")) == j2.get("key_id"), (j, j2))
+
+        # The first destination has the new key, and the second got it and failed.
+        cut_mint("oddf/GIVE")
+        first = entry_of(v, "oddf/GIVE").get("key_id")
+        open(flaky_flag, "w").close()
+        rc0, j0 = cut_mint("oddf/GIVE", "--rotate")
+        os.remove(flaky_flag)
+        rc, out = resolve("oddf/GIVE")
+        e, flat = entry_of(v, "oddf/GIVE"), " ".join(out.split())
+        check("one that reached the first destination: that one is named as having the deleted key, and as lacking the earlier one", rc0 == 4 and rc == 0
+              and "odd has the new one" in flat and gone(j0.get("key_id")) and not gone(first) and e.get("key_id") == first and e.get("state") == "active"
+              and "odd" not in e.get("dests", []) + e.get("may_hold", []) and e.get("missing") == ["odd", "flaky"] and "not in odd" in row("oddf/GIVE"),
+              (j0, flat[-700:], e, row("oddf/GIVE")))
+
+        # The vendor refuses to delete the new key, or never says.
+        first, second, was, ready, why = rotated("odd/GIVENO", "drop", "5")
+        open(cut("fail"), "w").write(f"{second}\n")
+        rc, out = resolve("odd/GIVENO")
+        os.remove(cut("fail"))
+        e, flat = entry_of(v, "odd/GIVENO"), " ".join(out.split())
+        rc2, j2 = retry("odd/GIVENO")
+        check("...when the vendor refuses to delete the new key: said, and the rotation is as it was, so a retry can still finish it", ready and rc not in (0, None)
+              and "deleting the new key failed" in flat and e.get("state") == "delivering" and e.get("key_id") == second and rc2 == 0 and gone(first)
+              and not gone(second), (flat[-600:], e, j2))
+        first, second, was, ready, why = rotated("odd/GIVEDARK", "drop", "5")
+        open(cut("dark"), "w").close()
+        rc, out = resolve("odd/GIVEDARK")
+        os.remove(cut("dark"))
+        e, flat = entry_of(v, "odd/GIVEDARK"), " ".join(out.split())
+        rc2, out2 = resolve("odd/GIVEDARK")
+        e2 = entry_of(v, "odd/GIVEDARK")
+        check("...and when it never says: the key in use is the name's, with the new one listed until you've looked", ready and rc not in (0, None)
+              and "may still be at the vendor" in flat and e.get("state") == "active" and e.get("key_id") == first and [x.get("key_id") for x in e.get("unknowns", [])] == [second]
+              and rc2 == 0 and e2.get("key_id") == first and "unknowns" not in e2 and e2.get("dests") == ["keys"], (flat[-600:], e, out2[-300:], e2))
+
+        # An earlier version's record of such a rotation kept only the old key's id, target and destinations.
+        vendor_made("903", "spy", tokens["now"])
+        vendor_made("904", "spy", tokens["now"])
+        f = os.path.join(TD, "rec.json")
+        json.dump({"kind": "cut-key", "target": "spy", "state": "delivering", "key_id": "904", "value": "cutvalue" + "x" * 20 + "904", "fingerprint": "f" * 16,
+                   "expires": "2099-01-01T00:00:00Z", "vendor_name": "metacomputer odd/GIVEOLD new", "targets": ["odd", "keys"], "dests": [], "rotate": True,
+                   "created": "2026-12-01T00:00:00Z", "old_key_id": "903", "old_target": "spy", "old_dests": ["keys", "odd"]}, open(f, "w"))
+        rc0, _ = owner_tty(v, ["test-mint-record", "odd/GIVEOLD", f])
+        rc, out = resolve("odd/GIVEOLD")
+        e = entry_of(v, "odd/GIVEOLD")
+        check("...an earlier version's record of one: the same, and nothing of the new key is left in the record", rc0 == 0 and rc == 0 and gone("904") and not gone("903")
+              and e.get("state") == "active" and e.get("key_id") == "903" and not {"fingerprint", "expires", "old_key_id"} & set(e) and e.get("dests") == []
+              and e.get("may_hold") == ["odd", "keys"], (out[-500:], e))
 
     def _written_down():
         # What each destination holds is written down as it goes: a stop between two of them loses none.
@@ -2593,6 +2674,7 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
                      (_half, "a revoke that stops halfway"), (_unreadable, "a vault that can't be read"),
                      (_odd, "a destination that does what it's told"), (_undone, "a mint undone"),
                      (_landed, "a record written though its folder wasn't flushed"), (_maybe, "a destination that may have it"),
+                     (_given_up, "a rotation given up"),
                      (_written_down, "a mint stopped between destinations"), (_left, "a mint whose program goes away"),
                      (_same_record, "when a rotated key was made"), (_login, "a key that takes a login's name"),
                      (_odd_end, "their keys revoked"),

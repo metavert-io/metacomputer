@@ -10804,6 +10804,13 @@ def mint_claims():
          lambda m: fn("func mintFinish").index("(results, unsure, codes) = mintDeliver(") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and fn("func mintFinish").index("if all {") < fn("func mintFinish").index("mintDeleteKey(ctx, kind: entry.kind, target: entry.old_target")
          and "targetsFixed = o.targets" in fn("func planMint")),
+        ("SECURITY.md", r"The same command gives up a rotation that a destination\s+hasn't taken: once you've said yes, the new key is deleted at the vendor and "
+                        r"the earlier one is the name's again\. The\s+vault keeps no copy of that key, so every destination that has the new one, or may, is "
+                        r"named, and the record no longer\s+says that it has the earlier one",
+         lambda m: 'if unknowns.isEmpty, e.stateKnown == "delivering", e.old_key_id != nil, let old = e.earlier {' in fn("func cmdMintResolve(")
+         and fn("func mintGiveUp(").index("may have the new one") < fn("func mintGiveUp(").index('Type yes: ") == "yes" else {')
+         < fn("func mintGiveUp(").index("mintUndo(ctx, name, &e, old: back)")
+         and "back.dests = old.dests.filter { !has.contains($0) && !may.contains($0) }" in fn("func mintGiveUp(")),
         ("SECURITY.md", r"a mint that reached no destination deletes its new\s+key again",
          lambda m: re.search(r"\} else if !retry && unsent == nil && !reachedAny && !unsure && \(may\.isEmpty \|\| entry\.old_key_id == nil\) \{"
                              r"[^}]*? = mintUndo\(ctx, name, &entry, old: old\)", fn("func mintFinish"))),

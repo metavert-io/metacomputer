@@ -59,7 +59,8 @@ In your own terminal (these ask for the vault passphrase):
   mint-remove KIND | mint-revoke NS/NAME a kind (and its credential) out of the vault; a minted key deleted at the
                                          vendor (its destinations named)
   mint-resolve NS/NAME                   after you've looked at the vendor, forget the keys a mint that got no usable
-                                         answer may have made
+                                         answer may have made; or give up a rotation that a destination hasn't taken
+                                         (the new key deleted, the earlier one kept)
 
 """
 
