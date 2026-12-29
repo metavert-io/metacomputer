@@ -1307,6 +1307,7 @@ def run(td, procs):
           "Mac's own addresses in any form", "PASS  proxy addresses: an IPv4 address written as IPv6" in st.stdout, st.stdout[-300:])
     check("(selftest) of IPv6 the proxy reaches public ranges only: not 6to4, Teredo, site-local, or a translated form that isn't the "
           "well-known NAT64's", "PASS  proxy addresses: of IPv6, public ranges only" in st.stdout, st.stdout[-300:])
+    check("(selftest) the VM's own loopback, however a site names it", "PASS  the VM's own loopback, by a site's host" in st.stdout, st.stdout[-300:])
     check("R26 (selftest): the proxy's shutdown never shuts a descriptor it no longer owns: a socket its worker closed while stop() "
           "ran, whose number another socket then took, is left working", "PASS  proxy shutdown: a socket a worker closed while stop() ran" in st.stdout,
           st.stdout[-300:])
@@ -1561,6 +1562,24 @@ def run(td, procs):
         r = client("merchant-rules", "--file", os.path.join(td, "buyer.md"), "--json")
         check("F16: rules that only ask agents to have the buyer complete checkout mean no card fill (a handoff)",
               js(r.stdout).get("card_fill") == "forbidden", r.stdout[-300:])
+        # A page on the VM's own loopback isn't on this Mac's: nothing here is asked, whatever its scheme, port or spelling.
+        near = socket.socket()
+        near.bind(("127.0.0.1", 0))
+        near.listen(8)
+        near.setblocking(False)
+        asked = {}
+        for host in ("localhost", "127.1"):
+            r = client("merchant-rules", f"https://{host}:{near.getsockname()[1]}", "--json", extra={"MCOMP_VAULT_TEST_FETCH_LOOPBACK": "0"})
+            try:
+                near.accept()[0].close()
+                came = True
+            except BlockingIOError:
+                came = False
+            asked[host] = (came, js(r.stdout).get("card_fill"), js(r.stdout).get("summary"))
+        near.close()
+        check("merchant-rules: a site on the VM's own loopback over https, by name or a short address, is \"not checked\" (can't tell), "
+              "and nothing on this Mac's is asked", all(not came and fill == "unclear" and "own loopback" in (why_ or "")
+                                                       for came, fill, why_ in asked.values()), asked)
 
         u = start_unlock()
         n0 = len(calls())

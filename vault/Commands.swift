@@ -1650,6 +1650,11 @@ func selftest() -> Int32 {
         ("https://user@example.com", nil), ("https://-bad.example", nil), ("https://example.com:0", nil),
         ("https://example.com:99999", nil), ("example.com", nil), ("https://", nil), ("https://a..b", nil)]
     for (i, want) in origins { check("origin '\(i)'", canonicalOrigin(i) == want) }
+    let near = ["http://127.0.0.1:8000", "http://localhost:8000", "http://localhost", "http://127.0.0.1", "https://localhost", "https://localhost:8443",
+                "https://shop.localhost", "https://127.0.0.2:8443", "https://127.1", "https://2130706433:8443", "https://0x7f.1", "https://0.0.0.0:8443"]
+    let far = ["https://shop.example", "https://localhost.example", "https://notlocalhost:8443", "https://127.example", "https://128.0.0.1",
+               "https://10.0.0.1:127", "https://1.127.0.0"]
+    check("the VM's own loopback, by a site's host", near.allSatisfy(isLoopbackOrigin) && !far.contains(where: isLoopbackOrigin))
     // Host keys and names.
     let blob = [0, 0, 0, 11] + Array("ssh-ed25519".utf8) + [0, 0, 0, 32] + [UInt8](repeating: 7, count: 32)
     let b64 = Data(blob).base64EncodedString()

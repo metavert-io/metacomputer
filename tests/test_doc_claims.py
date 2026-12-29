@@ -7015,6 +7015,12 @@ CLAIMS = [
      and "[A-Za-z]+)*[.:!?]?" in raw("vault/Payments.swift")
      and "return amountNextLines.contains(words.joined(separator: \" \"))" in raw("vault/Payments.swift")
      and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
+    ("docs/payments.md", r"A page served on the VM's own loopback\s+\(`http://localhost:8000`, or over https on `localhost` or an "
+                         r"address that starts with 127\) isn't checked, since this Mac\s+can't reach it",
+     lambda m: 'if host == "localhost" || host.hasSuffix(".localhost") { return true }' in raw("vault/Payments.swift")
+     and "return inet_aton(host, &a) == 1 && [0, 127].contains(UInt32(bigEndian: a.s_addr) >> 24)" in raw("vault/Payments.swift")
+     and raw("payments/merchant-rules/vault/MerchantRules.swift").index("if isLoopbackOrigin(origin) {")
+     < raw("payments/merchant-rules/vault/MerchantRules.swift").index('fetchFromSite(origin, path: "/agents.md"')),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
                          r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too, "

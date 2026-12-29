@@ -246,8 +246,9 @@ page's markers anywhere in it), and only a "not found" (404 or 410) as none. A f
 KiB), one served as a web page or anything else, one with a web page in it, another answer or no answer means "can't
 tell": an agent card refuses there, and an asking card's question and its summary (Touch ID, `requests`, a passphrase
 approval) say "can't tell" so you decide. A UCP profile counts only when it's served as JSON. Only rule names, payment-handler
-ids and yes/no answers come out of what's read, never its words. A test page served on the VM's own loopback
-(`http://localhost:8000`) isn't checked (this Mac can't reach it), which is "can't tell" too.
+ids and yes/no answers come out of what's read, never its words. A page served on the VM's own loopback
+(`http://localhost:8000`, or over https on `localhost` or an address that starts with 127) isn't checked, since this Mac
+can't reach it: that's "can't tell" too.
 
 A store that blocks shopping agents: the agent doesn't try to get past the block; it hands the step to you.
 
