@@ -2675,7 +2675,8 @@ boundaries:
   Login's own (when no listener or readable `sshd -i` command line among the parents says which), a launchd domain it
   can't list (only launchctl's own "no such domain" counts as one with no jobs), an `Include` whose folder the
   account can't list or with a wildcard in a folder's name, any `Match` block by something other than `User` or `Group` (matched for this connection or
-  not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
+  not: the answer would depend on the connection), a `Match` or `Include` line it can't read whole in what sshd says of
+  it, `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
   the probe got through or not; what it only couldn't tell leaves this Mac's key for the host.

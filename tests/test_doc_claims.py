@@ -4072,7 +4072,17 @@ CLAIMS = [
      and "for line, crit, names in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and "words = _words(_plain(criteria))" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
      and "a Match line's words, read as this Mac's sshd reads them" in raw("tests/test_hosts.py")
-     and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
+     and "return settings, missed, blocks, included" in py_top_fn("lib/hostkit/doctor.py", "dump")),
+    ("SECURITY.md", r"a `Match` or `Include` line it can't read whole in what sshd says of\s+it",
+     lambda m: "if (include or match) and len(ln) >= CUT:\n            raise Unknown(" in py_top_fn("lib/hostkit/doctor.py", "_lines_read")
+     and "if m is None or not (m[2] or ALIKE.fullmatch(_plain(m[1]))):\n                raise Unknown("
+     in py_top_fn("lib/hostkit/doctor.py", "_lines_read")
+     and "or (missed, included) != ([nothing], [nothing]):" in py_top_fn("lib/hostkit/doctor.py", "dump")
+     and '[crit for _, crit in blocks] != ["User mcomp-check"]' in py_top_fn("lib/hostkit/doctor.py", "dump")),
+    ("docs/hosts.md", r"a `Match` or `Include` line it can't read whole in what\s+sshd says of it \(one of about 1,000 characters or more",
+     lambda m: re.search(r"^CUT = 1020\b", raw("lib/hostkit/doctor.py"), re.M)
+     and "a Match line too long for sshd's debug lines" in raw("tests/test_hosts.py")
+     and "an sshd that gives a Match line no number" in raw("tests/test_hosts.py")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",

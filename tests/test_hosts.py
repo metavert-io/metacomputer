@@ -2376,10 +2376,10 @@ def doctor_checks(td):
     write(os.path.join(d, "sites", "shut", "b.conf"), "AcceptEnv BASH_ENV SHLVL\n")
     write(os.path.join(d, "ferm\u00e9", "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
 
-    def levels(text=None, args=None):
+    def levels(text=None, args=None, program="/usr/sbin/sshd"):
         if text is not None:
             write(os.path.join(d, "c.conf"), text)
-        found = doctor.sshd_findings("/usr/sbin/sshd", args if args is not None else ["-f", os.path.join(d, "c.conf")],
+        found = doctor.sshd_findings(program, args if args is not None else ["-f", os.path.join(d, "c.conf")],
                                      user=me, conn="192.0.2.7 50000 127.0.0.1 22")
         return [f["level"] for f in found if f["level"] != "note"], found
     cases = (
@@ -2446,6 +2446,26 @@ def doctor_checks(td):
     finally:
         for folder in shut:
             os.chmod(folder, 0o700)
+    # Every Match line sshd read is read here too, or it's a stop. sshd says them in its debug lines: a long one is cut
+    # there, before 10.0 they came with no line's number, and before 9.9 sshd split them by other rules. The older one
+    # here is the installed sshd with its words changed to theirs; the newer one says them as no version does yet.
+    hides = "AcceptEnv BASH_ENV SHLVL\nMatch User %s Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n"
+    got, found = levels(hides % ("*," + ",".join(f"u{i:03d}" for i in range(300))))
+    check("host doctor: a Match line too long for sshd's debug lines (they're cut) -> ['stop']", got == ["stop"], found)
+    say = "#!/bin/sh\n/usr/sbin/sshd \"$@\" 2>\"$0.err\"\nr=$?\n/usr/bin/sed -E '%s' \"$0.err\" >&2\nexit $r\n"
+    older, newer = os.path.join(d, "older-sshd"), os.path.join(d, "newer-sshd")
+    write(older, say % "/^debug3: checking (syntax|match) for /s/ on line [0-9]+(.?)$/\\1/", 0o755)
+    write(newer, say % "s/^debug3: checking (syntax|match) for /debug3: reading \\1 of /", 0o755)
+    for text, want, why in ((hides % "*", ["stop"], "a Match block by address that hides what other connections get"),
+                            ("Match User * # login accounts\n  PermitTTY yes\n", [], "a Match block by user"),
+                            ('Match Group "Domain Users" # all\n  PermitTTY yes\n', [], "a name in double quotes"),
+                            ('Match Group "Domain Users",staff\n  PermitTTY yes\n', ["stop"], "more text right after one"),
+                            ("Match Group 'Domain Users'\n  PermitTTY yes\n", ["stop"], "a name in single quotes")):
+        got, found = levels(text, program=older)
+        check(f"host doctor, an sshd that gives a Match line no number: {why} -> {want or 'nothing'}", got == want, found)
+    got, found = levels("Match User *\n  PermitTTY yes\n", program=newer)
+    check("host doctor, an sshd that says its Match lines in words this check doesn't know -> ['stop'] (it can't say "
+          "there are none)", got == ["stop"] and found[0].get("unsure"), found)
     # A Match line's words: sshd says which name it held a User criterion against, and that's the word this check reads.
     names = ("*", "'*'", "'a b',*", '"a b",*', "a\\ b,*", "a\\\\,*", 'a\\",*', "a\\',*", '"a\\"b",*', "'a\\'b',*", '"a\\ b",*',
              "a\\b,*", "CORP\\x,*", "'a\"b',*", '"a\'b",*', "a'b c'd,*", "'b #a',*", 'a#b,*', "\u00e9,*", "'',*")
