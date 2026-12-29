@@ -5942,7 +5942,10 @@ CLAIMS = [
      and "return owners.at_user_terminal((0, 2))" in raw("lib/netpolicy.py")),
     ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
                          r"still covers",
-     lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
+     lambda m: re.search(r'left\(st\["allow"\], named, cli_words\(\)\)\n        if why:\n(?: {12}.*\n)+?            raise Refused\(why\)\n        new = ',
+                         raw("lib/netpolicy.py")) is not None),
+    ("docs/commands.md", r"When the running gateway hasn't taken the list as it was saved, it says that too \(exit 4\)",
+     lambda m: "            if gateway_running():\n                ok, not_yet = confirm(p, render(p, st))\n                if ok is False:\n" in raw("lib/netpolicy.py")),
     ("docs/storage.md", r"what was there is deleted only once the new one is in\s+its place, so a copy that fails leaves it as it was",
      lambda m: "shutil.rmtree(target)" not in raw("lib/guest_put.py") and "os.unlink(target)" not in raw("lib/guest_put.py")
      and raw("lib/guest_put.py").index("os.rename(src, target)\n    except OSError as e:\n        try:\n            "
