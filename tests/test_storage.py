@@ -3960,6 +3960,9 @@ def test_s3_two_names_in_bucket():
           and "no answer from the bucket" in r["summary"], (r, ran))
     r, ran = tried(["all files were changed.txt", "ERROR : no answer from the bucket"], rc=1)
     check("...whatever the names it had listed until then say", not r["ok"] and not ran and "--force" not in r["summary"], (r["summary"], ran))
+    r, ran = tried(["New or changed in both paths - a.txt", "Renaming Path1 copy - a.conflict1.txt", "ERROR : no answer"], rc=1)
+    check("...and none of them is taken for a file that was changed on both sides", not r["ok"] and not ran and r["conflicts"] == [],
+          (r["summary"], r["conflicts"], ran))
 
 
 def test_s3_nothing_yet():

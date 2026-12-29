@@ -4628,7 +4628,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                         os.write(log, f"--- {out['at']} {reason} (exit {rc})\n{text[-200000:]}\n".encode())
                     finally:
                         os.close(log)
-                    out["conflicts"] = conflicts_in(text)
+                    out["conflicts"] = conflicts_in(text) if listed else []
                     out["ok"] = rc == 0
                     if rc == 0:
                         out["summary"] = ("first sync with" if first else "synced with") \
