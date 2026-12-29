@@ -142,7 +142,8 @@ Running the same `--run-id` again resumes the run:
 
 The summary shows the latest attempt of each task and lists the retries.
 
-Results go to `results/bench/<run-id>/`, or to `$BENCH_RESULTS/<run-id>/`:
+Results go to `results/bench/<run-id>/`, or to `$BENCH_RESULTS/<run-id>/`. A run id is one folder's name
+(no `/` in it):
 - `run.json`: the switches, the git sha, the model and the Claude Code version;
 - `results.jsonl`: one line per task;
 - `summary.md`;

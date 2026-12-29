@@ -283,8 +283,7 @@ def write_summary(rdir):
             out += ["", "Error samples (first 160 characters):", ""]
             out += [f"- {task}: {s['tool']} [{s['kind']}] {s['text'].replace('|', '/').replace(chr(10), ' ')}" for task, s in samples[:25]]
     path = os.path.join(rdir, "summary.md")
-    open(path, "w").write("\n".join(out) + "\n")
-    return path
+    return write_md(path, out)
 
 
 def _d(a, b, fmt="{:+.2f}"):
@@ -347,6 +346,16 @@ def public_summary(rdir):
     }
 
 
+def write_md(path, lines):
+    """A report's file. It quotes what the VM's programs said, and it's printed: control characters are written out."""
+    if LIB not in sys.path:
+        sys.path.insert(0, LIB)
+    import termsafe
+    with open(path, "w") as f:
+        f.write(termsafe.escape_for_terminal("\n".join(lines)) + "\n")
+    return path
+
+
 def write_compare(ra, rb):
     ma, xa = load(ra)
     mb, xb = load(rb)
@@ -392,5 +401,4 @@ def write_compare(ra, rb):
         out.append(f"| {label} | {fmt.format(va)} | {fmt.format(vb)} | {delta} |")
     out += pattern_table(pa, pb, dict(tga, **tgb), ta, tb, mb)
     path = os.path.join(os.path.dirname(ra), f"compare-{os.path.basename(ra)}-vs-{os.path.basename(rb)}.md")
-    open(path, "w").write("\n".join(out) + "\n")
-    return path
+    return write_md(path, out)

@@ -389,6 +389,14 @@ def unit_checks():
     bad(["--cwd", "relative"], "a relative --cwd")
     bad(["--cwd", "~/../etc"], "a --cwd that climbs out with ..")
     bad(["--cwd", "/tmp/$(id)"], "a --cwd with shell characters")
+    for f in ("--skip-permissions", "--override", "--show", "--no-install", "--json"):
+        for v in ("false", "true", ""):
+            bad([f"{f}={v}"], f"{f} takes no value ({f}={v})")
+    bad(["read", "--all=no"], "--all takes no value")
+    bad(["stop", "--revoke=no"], "--revoke takes no value")
+    bad(["show", "--again=no"], "--again takes no value")
+    bad(["send", "--wait=no", "x"], "--wait takes no value")
+    bad(["send", "--no-enter=false", "x"], "--no-enter takes no value")
     bad(["start", "extra"], "start takes no positional arguments")
     bad(["read", "--token", "x"], "an option of another action")
     bad(["read", "--lines", "0"], "--lines below 1")
@@ -425,6 +433,16 @@ def unit_checks():
         check("send refuses text that isn't UTF-8", False)
     except vc.Usage:
         check("send refuses text that isn't UTF-8", True)
+
+    got = vc.read_text(p(["send", "-"]), io.BytesIO("one\x1b[201~\r!id\r\ntwo\t\x9b201~\x7f\x03 é\n".encode()))
+    check("send: nothing in the text can end the paste: control characters go, line breaks, tabs and the words stay",
+          got == "one[201~\n!id\ntwo\t201~ é\n", repr(got))
+    check("... the same for TEXT", vc.read_text(p(["send", "a\x1b[201~\rb"])) == "a[201~\nb")
+    try:
+        got = vc.read_text(p(["send", "\x1b"]))
+        check("... and a text of control characters alone isn't sent as Enter", False, repr(got))
+    except vc.Usage:
+        check("... and a text of control characters alone isn't sent as Enter", True)
 
     t = TOKEN
     check("header -> how Claude Code sends it: Authorization: Bearer is a subscription token (CLAUDE_CODE_OAUTH_TOKEN)",
@@ -936,6 +954,11 @@ def refusal_checks(td):
         check(f"start, {what}", r.returncode == code and words in r.stderr, (r.returncode, r.stderr[-400:]))
         if mode in ("locked", "other", "both", "unbound"):
             check(f"  ... and no token was asked for ({mode})", not any(c[1] == "token" for c in vault_calls(td)[n:]))
+        if mode == "unbound":
+            mine = os.path.join(os.path.realpath(td), "mine.env")
+            r = mc(td, "--session", "ref", MCOMP_CONFIG=mine)
+            check("  ... and the command to bind it is that computer's, not the default one's",
+                  f"`MCOMP_CONFIG={mine} metacomputer secrets bind`" in r.stderr, r.stderr[-300:])
     set_mode(td, "oauth")
     n = len(vault_calls(td))
     r = mc(td, "--session", "ref", MCOMP_VM_SHELL="off")

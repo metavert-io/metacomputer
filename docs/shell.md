@@ -50,7 +50,9 @@ A script can also exit with 124, 125 or 255 itself; `--json` tells them apart
 
 `--json` gives `status`, `exit_code`, `exit` (this command's status),
 `stdout`, `stderr`, `stdout_bytes`, `stdout_sha256`, `stdout_truncated` (and
-the same for stderr), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
+the same for stderr; the SHA-256 is left out when a secret was hidden in that
+stream, or when it couldn't be checked for one, as in a truncated one, whose
+middle is never looked at), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
 desktop's environment was loaded), `held_open` (a program the script left
 running still had its output), `max_output`, `logged` (the action-log file,
 if any), `message`, and when they apply `kind` (`timeout`, `protocol`,
@@ -60,7 +62,7 @@ own run process still runs; `confine`: a `--read-only` run its guest couldn't co
 (`{"landlock": ABI, "network": "web"|"none"}`; `null` for a run stopped before it could say).
 
 On a terminal, control characters in the output (but newline and tab), C1
-controls and bidirectional overrides are shown escaped (`\x1b`, `\u202e`), so
+controls, bidirectional overrides and tag characters are shown escaped (`\x1b`, `\u202e`), so
 the VM can't move the cursor, rewrite the screen or set the clipboard (OSC
 52). `--raw` prints them as they came. Output to a pipe or a file, as Claude
 Code reads it, is always exact. Messages from the command are always

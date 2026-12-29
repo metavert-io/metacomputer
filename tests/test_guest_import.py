@@ -26,9 +26,12 @@ It checks that:
   check of what the Mac doesn't have. A file copied before, whose path the Mac spells another way
   than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
+import contextlib
+import glob
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -152,6 +155,8 @@ def main():
 
 
 def run(td):
+    harness_run_ids(td)
+    unseen_in_names(td)
     victim_dir = os.path.join(td, "mac-files")
     os.makedirs(victim_dir)
     victim = os.path.join(victim_dir, "precious.txt")
@@ -332,6 +337,8 @@ def run(td):
     same_name_checks(td)
     spelled_apart_checks(td)
     any_names(td)
+    task_folder_checks(td)
+    vm_words_checks(td)
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
     return 1 if FAILS else 0
@@ -427,6 +434,25 @@ def spelled_apart_checks(td):
         got = copy_then_check(d, *order(("A/x", b"the x"), ("a/y", b"changed since")))
         check("...while a newer a/y does replace the Mac's copy of a/y", got[:2] == (0, 0)
               and files_under(d) == {"a/x": b"the x", "a/y": b"changed since"}, (got, files_under(d)))
+
+
+def unseen_in_names(td):
+    """Names with characters that draw nothing: copied as they are (a terminal shows them escaped), unlike control and bidi
+    characters."""
+    names = [f"so\u00adft-{i}.txt" if c is None else f"{c}-{i}.txt" for i, c in enumerate(
+        (None, "\ufeffbom", "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f", "\u845b\U000e0100",
+         "a\u2060b", "\u1820\u180e"))]
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        for n in names:
+            add_file(tf, n, n.encode())
+        add_file(tf, "bidi\u202egpj.txt", b"no\n")
+    dest = os.path.join(td, "unseen")
+    r = subprocess.run([sys.executable, IMPORT, dest], input=b.getvalue(), capture_output=True)
+    got = sorted(unicodedata.normalize("NFC", n) for n in os.listdir(dest))
+    check("names with a soft hyphen, a BOM, a flag's tags or a variation selector are copied",
+          got == sorted(unicodedata.normalize("NFC", n) for n in names), (r.returncode, got, r.stderr.decode()[-300:]))
+    check("...and one with a bidi override is still left out, its name escaped", "bidi\\u202e" in r.stderr.decode(), r.stderr.decode())
 
 
 def any_names(td):
@@ -592,7 +618,7 @@ def same_name_checks(td):
     def get(stream):
         r = tr.run_bash(tr.cli_script(box, ["abs_host_path", "dest_mkdir", "guest_import", "do_get"],
                                       'guest_path() { printf "%s" "$1"; }; capture_gate() { return 0; }\n'
-                                      'gssh() { cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
+                                      'vm_tar_copy() { guest_import "$1" -- cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
         return r, files_under(os.path.join(box, "got", stream))
     r, got = get("two")
     check("get: with one of them left out it fails, saying what it did copy and where",
@@ -604,6 +630,59 @@ def same_name_checks(td):
     r, got = get("whole")
     check("...and a whole copy prints where it is", r.returncode == 0 and got == {"notes/a.txt": b"one"}
           and r.stdout.strip() == os.path.join(box, "got", "whole", "notes"), (r.returncode, r.stdout, r.stderr[-300:]))
+
+
+def harness_run_ids(td):
+    """`metacomputer test --run-id ID`: the test's commands in the VM reach its own folder there, whatever ID holds, run here
+    by sh with a folder of TD as the VM's; and an ID that leads elsewhere is refused before anything."""
+    import types
+    import harness
+    import run_tests
+    vm, asked = os.path.join(td, "vm"), []
+    saved = harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub
+
+    def sh(cmd, **_k):
+        asked.append(cmd)
+        return subprocess.run(["/bin/sh", "-c", cmd], cwd=vm, capture_output=True, timeout=30)
+    answer = types.SimpleNamespace(is_error=False, structured={}, text="")
+    hub = types.SimpleNamespace(connect=lambda: None, claim=lambda _w: {"claimed": True}, request=lambda *_a: {}, info={},
+                                call=lambda *_a, **_k: answer, close=lambda: None, conn=None)
+    try:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest = os.path.join(vm, "runs"), os.path.join(td, "lab"), sh
+        harness.mcomp_sdk.Hub = lambda **_k: hub
+        harness.collect_guest = lambda argv, _dest: (sh(argv[-1]).returncode == 0, [])
+        for run_id in ("my run", "x; touch ran", "$(touch ran)", "it's", "plain-1", "day/one"):
+            os.makedirs(os.path.join(vm, "run-A"), exist_ok=True)       # (what "my run" would have deleted beside its own)
+            old = os.path.join(vm, "runs", run_id + "-A", "old")
+            os.makedirs(old)
+            t = harness.TestRun(run_id, "A", "t", "t")
+            t.start()
+            started = os.path.isdir(os.path.dirname(old)) and not os.path.exists(old)
+            t.stop()
+            check(f"--run-id {run_id!r}: the test's own folder in the VM is made anew and copied back, nothing else is touched",
+                  started and t.evidence["collection_complete"] and os.path.isdir(os.path.join(vm, "run-A"))
+                  and not os.path.exists(os.path.join(vm, "ran")), (asked[-2:], os.listdir(vm)))
+    finally:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub = saved
+    raw = []
+    for p in [os.path.join(LAB, "lib", "harness.py"), *sorted(glob.glob(os.path.join(LAB, "tests", "test_[a-f]_*.py")))]:
+        text = open(p).read()
+        held = {"guest_dir"} | set(re.findall(r"(\w+) = f\"\{t\.guest_dir\}", text))
+        for call in re.findall(r"(?:guest|SSH \+ \[)\(?f([\"'].*)", text):
+            raw += [f"{os.path.basename(p)}: {call[:80]}" for h in held if re.search(r"\{(?:\w+\.)?" + h + r"\}", re.sub(
+                r"\{shlex\.quote\((?:[^()]|\([^()]*\))*\)\}", "", call))]
+    check("...and no test puts its folder unquoted into a command for the VM's shell", not raw, raw)
+    ran, real = [], run_tests.subprocess.run
+    run_tests.subprocess.run = lambda *a, **_k: ran.append(a) or types.SimpleNamespace(stdout="{}")
+    try:
+        for run_id in ("../x", "a/../../x", "/tmp/x", "..", "a\nb"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = run_tests.main(["A", "--run-id", run_id])
+            check(f"--run-id {run_id!r} is refused before anything is asked of the VM", rc == 2 and not ran
+                  and "names a folder in results/" in out.getvalue(), (rc, ran, out.getvalue()))
+    finally:
+        run_tests.subprocess.run = real
 
 
 class Counting:
@@ -898,6 +977,149 @@ def command_checks(td):
           and os.listdir(os.path.join(td, "col2")) == ["a.bin"], (probs, os.listdir(os.path.join(td, "col2"))))
     ok, probs = harness.collect_guest([sys.executable, prod, "quiet"], os.path.join(td, "col3"), lim)
     check("collection: a whole copy is complete, with nothing to report", ok and probs == [], probs)
+
+
+def task_folder_checks(td):
+    """get and shot --task NAME write into a folder of results/ (`web --task`'s rule: lib/browser_tools.py task_name)."""
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w") as tf:
+        add_file(tf, "x", b"theirs\n")
+    env = fake_vm(td, payload.getvalue())
+    results, away = os.path.join(LAB, "results"), os.path.join(td, "elsewhere")
+    out = os.path.relpath(away, results)
+
+    def cli(*args, **more):
+        r = subprocess.run([CLI, *args], env=dict(env, **more), capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+    cmds = (("get", "~/x"), ("shot",))
+    got = {cmd: cli(*cmd, "--task", out) for cmd in cmds}
+    check("get and shot --task: a name that leads out of results/ is refused before anything runs", all(
+        rc == 2 and "a folder in results/" in said for rc, said in got.values()) and not os.path.exists(away), got)
+    got = {(cmd, name): cli(*cmd, "--task", name, MCOMP_PARSE_ONLY="1") for cmd in cmds
+           for name in (away, "a/../" + out, "..", "../elsewhere", "a/..", ".", "./", "a/../b")}
+    check("...however it does, and one that is results/ itself", all(
+        rc == 2 and "a folder in results/" in said for rc, said in got.values()), got)
+    names = ("mcomp-20270102-030405-shop", "my check 2", "shop/first", "v1..2", "..notes", "")
+    got = {(cmd, name): cli(*cmd, "--task", name, MCOMP_PARSE_ONLY="1") for cmd in cmds for name in names}
+    check("...and any other name is taken, as `web` takes it", all(rc == 99 for rc, _ in got.values()), got)
+    mine = f"mcomp-import-test-{os.getpid()}"
+    try:
+        rc, said = cli("get", "~/x", "--task", mine + "/first")
+        check("...into its own folder there, private to this account", rc == 0
+              and files_under(os.path.join(results, mine)) == {"first/files/x": b"theirs\n"}
+              and stat.S_IMODE(os.stat(os.path.join(results, mine)).st_mode) == 0o700, (rc, said))
+    finally:
+        shutil.rmtree(os.path.join(results, mine), ignore_errors=True)
+
+
+def vm_words_checks(td):
+    """What a message quotes from the VM (its command's errors, its files' names): secrets masked, as in `sh`'s output."""
+    print("\nthe VM's words in messages about a copy")
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"           # (made up)
+    box = os.path.join(td, "words")
+    os.makedirs(os.path.join(box, "run"))
+    env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(box, "run"))
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        link = tarfile.TarInfo(f"links/{key}")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/hosts"
+        tf.addfile(link)
+        for name, data in ((f"d/{key}.TXT", b"one"), (f"d/{key}.txt", b"two"), (f"turn-1/{key}", b"new text")):
+            add_file(tf, name, data)
+    stream = os.path.join(box, "stream.tar")
+    with open(stream, "wb") as f:
+        f.write(b.getvalue())
+    dest = os.path.join(box, "dest")
+    os.makedirs(os.path.join(dest, "turn-1"))
+    with open(os.path.join(dest, "turn-1", key), "w") as f:
+        f.write("old")
+    r = subprocess.run([sys.executable, IMPORT, dest, "--keep-existing", "turn-", "--", "/bin/sh", "-c",
+                        'echo "tar: the server said $2" >&2; cat "$1"', "x", stream, key], capture_output=True, text=True, env=env)
+    check("a copy's messages (the VM's error, what's left out, what the Mac kept): said, without the key in them",
+          "the VM said: tar: the server said" in r.stderr and "links/" in r.stderr and "differ in the VM now" in r.stderr
+          and ("has the name" in r.stderr or not os.path.exists(IMPORT.upper())) and key not in r.stderr + r.stdout, r.stderr.replace(key, "<THE KEY>"))
+    u = unsynced(dest, (f"new/{key}.png", 5))
+    check("...nor in what `recordings --sync` says isn't on the Mac", u.returncode == 1 and "new/" in u.stderr
+          and key not in u.stderr, u.stderr.replace(key, "<THE KEY>"))
+    env = fake_vm(box, b.getvalue())
+    with open(os.path.join(box, "bin", "ssh"), "w") as f:
+        f.write('#!/bin/sh\nfor a in "$@"; do last="$a"; done\n'
+                f'case "$last" in *tar*) echo "tar: the server said {key}" >&2; exit 2 ;; *) exit 0 ;; esac\n')
+    r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "get", "/home/u/notes", os.path.join(box, "got")],
+                       capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
+    check("`metacomputer get`: the VM's error is said, without the key in it, and the copy failed", r.returncode != 0
+          and "tar: the server said" in r.stderr and "could not copy" in r.stderr and key not in r.stderr + r.stdout,
+          (r.returncode, r.stderr.replace(key, "<THE KEY>")[-600:]))
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        add_file(tf, key, b"new")
+        add_file(tf, "notes", b"new")
+    env = fake_vm(box, b.getvalue())
+    said = {}
+    for name in (key, "notes"):
+        got = os.path.join(box, "got-" + name[:3])
+        os.makedirs(got)
+        with open(os.path.join(got, name), "w") as f:
+            f.write("old")
+        r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "get", "/home/u/notes", got], capture_output=True, text=True,
+                           env=env, stdin=subprocess.DEVNULL, timeout=120)
+        said[name] = (r.returncode, r.stdout + r.stderr)
+    check("...and the name of a file that's there already: said without the key, whole where it's the one you asked for", all(
+        rc != 0 and "already exists" in text and key not in text for rc, text in said.values()) and "got-not/notes already" in said["notes"][1],
+        str(said).replace(key, "<THE KEY>"))
+    import capture_gate
+    import guest_put
+    with open(os.path.join(box, "note.txt"), "w") as f:
+        f.write("x")
+    try:
+        guest_put.put(["/bin/sh", "-c", f'echo "mkdir: {key}: no room" >&2; exit 1'], [os.path.join(box, "note.txt")], "up",
+                      False, "u")
+        said = ""
+    except guest_put.PutError as e:
+        said = str(e)
+    check("`put`: likewise", "mkdir: " in said and "no room" in said and key not in said, said.replace(key, "<THE KEY>"))
+
+    # A whole `put`, the VM a shell on this Mac with an answer of its own to the last step.
+    import handoff_gate
+    inbox, answer = os.path.join(os.path.realpath(box), "inbox"), os.path.join(box, "answer")
+    shell = ["/bin/sh", "-c", f'case "$1" in *renameat2*) cat "{answer}" ;; *) exec /bin/sh -c "$1" ;; esac', "sh"]
+
+    def put(said, name="note.txt"):
+        with open(answer, "w") as f:
+            json.dump(said, f)
+        with open(os.path.join(box, name), "w") as f:
+            f.write("x")
+        out, err, keep = io.StringIO(), io.StringIO(), (handoff_gate.wait_or_hold, handoff_gate.owners_dir_for)
+        handoff_gate.wait_or_hold, handoff_gate.owners_dir_for = (lambda *a, **k: None), (lambda *a, **k: None)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = guest_put.main(["--transport", str(len(shell)), *shell, os.path.join(box, name), "--to", inbox])
+        except Exception as e:      # noqa: BLE001  (a traceback, to the user)
+            return repr(e), out.getvalue(), err.getvalue()
+        finally:
+            handoff_gate.wait_or_hold, handoff_gate.owners_dir_for = keep
+        return rc, out.getvalue(), err.getvalue()
+    rc, out, err = put({"ok": True, "left": [], "items": [{"name": "note.txt", "dest": f"{inbox}/{key}", "renamed": True}]})
+    check("...and when it worked: where the VM says a copy is, without the key in it", rc == 0 and out.startswith(inbox + "/")
+          and "this copy is" in err and key not in out + err, (rc, (out + err).replace(key, "<THE KEY>")))
+    rc, out, err = put({"ok": True, "left": [], "items": [{"name": key, "dest": f"{inbox}/{key}", "renamed": False}]}, name=key)
+    check("...a path that's the one you gave is said as it is", rc == 0 and out == f"{inbox}/{key}\n", (rc, len(out), err.replace(key, "<THE KEY>")))
+    odd = [put({"ok": True, "left": [], "items": items}) for items in (
+        ["note.txt"], [None], [{"name": "note.txt"}], [{"name": "note.txt", "dest": 5}], [{"name": key, "dest": f"{inbox}/{key}"}], [])]
+    check("...an answer of another shape is one that can't be read: said, exit 1", all(rc == 1 and "no answer from the VM" in err and not out
+          and key not in err for rc, out, err in odd), [(rc, (out + err).replace(key, "<THE KEY>")[:200]) for rc, out, err in odd])
+    real = capture_gate.ask
+
+    def unknown(*_a, **_k):
+        raise capture_gate.Unknown("no answer")
+    capture_gate.ask = unknown
+    try:
+        got = capture_gate.quoted(["tar: a word", "a-name"])
+        rows = capture_gate.left_out([("a-name", "why")])
+    finally:
+        capture_gate.ask = real
+    check("where it can't be told what's a secret, none of the VM's words are shown", got == [capture_gate.NOT_SHOWN] * 2
+          and "a-name" not in rows and "(why)" in rows, (got, rows))
 
 
 def keep_checks(td):

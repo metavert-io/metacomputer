@@ -94,9 +94,11 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   are Vercel snapshots of the whole disk, named in the computer's record on your Mac. **Taking one stops the computer**
   (Vercel's snapshot ends the session): metacomputer starts it again, but open apps close and connections are cut. **A
   restore** stops it, then starts it from the checkpoint: **starting from a snapshot that isn't the latest took Vercel 4
-  to 5 minutes** (measured twice), against seconds for a start after a stop. Both finish a desktop recording first; a
-  restore copies no other recording from the computer (`recordings --sync` does, while it runs). Each change waits while
-  the user has the computer (`metacomputer handoff`) or another session is using it (`--override` goes ahead).
+  to 5 minutes** (measured twice), against seconds for a start after a stop. A restore made while an earlier start is
+  still under way waits for it, about a minute, and past that is refused: try again. Both finish a desktop recording
+  first; a restore copies no other recording from the computer (`recordings --sync` does, while it runs). Each change
+  waits while the user has the computer (`metacomputer handoff`) or another session is using it (`--override` goes
+  ahead).
 - **What's lost, and when.** metacomputer makes its snapshots never expire. A sandbox whose snapshots expire (one
   changed by hand to `snapshotExpiration` above 0) loses its latest one 30 days after it was last used, and Vercel then
   removes a sandbox that can't resume after 14 days of inactivity: about six weeks stopped and it's gone. `status`
@@ -117,10 +119,16 @@ its output is text, not bytes. metacomputer carries SSH over it:
 
 - **The broker** (`providers/vercel/broker.py`) runs on your Mac, one per computer, started by `start` (and the build)
   with the credentials on its standard input. It's the only program besides `lib/remote.py` that holds them: ssh, the
-  hub, the vault and every helper never do. It listens on a private socket (`/tmp/mcomp-UID-vercel/HASH.sock`, 0600 in
-  a 0700 folder; another account's process is refused) and does three things only: carry an SSH connection to this
-  computer's sandbox, say whether the sandbox is still this computer's own, and keep the session going while a
-  connection is open. It ends once the session has ended and nothing is connected.
+  hub, the vault and every helper never do. It listens on a private socket (0600, in the 0700 folder `mcomp-vercel` in
+  your account's own temporary folder: `getconf DARWIN_USER_TEMP_DIR`) and does three things only: carry an SSH
+  connection to this computer's sandbox, say whether the sandbox is still this computer's own, and keep the session
+  going while a connection is open. It ends once the session has ended and nothing is connected.
+- **Each end checks the other** before anything is said: the broker refuses another account's process, or one whose
+  account can't be told, and `tunnel.py` and metacomputer's own commands send nothing through a folder that others can
+  enter, or to a program that isn't shown to be your account's. A computer that has been running since before the
+  sockets were moved out of `/tmp` keeps the broker it has until the next `start`, which replaces it.
+- **The vault** pins `tunnel.py` (its path and contents) and the socket's path at `secrets bind`. After an update that
+  changes them, it refuses until you run `metacomputer --vm work secrets bind` again.
 - **Each connection**: ssh runs `providers/vercel/tunnel.py` as its ProxyCommand through `lib/proxywrap.py`, which first
   asks the broker for the sandbox's identity as Vercel has it now (its name and the time Vercel made it, with the
   computer's and the build's tags) and refuses unless it's the one recorded when the computer was made. The broker
@@ -144,11 +152,15 @@ the one layer, and the manifest's `outside_egress` says so.
 - **`EGRESS=off`**: Vercel's deny-all: no name resolves, no address answers. SSH keeps working (it comes in through the
   API, not out).
 - **An allowlist**: `net allow example.com other.org [--exact]` lists names (each with its subdomains unless
-  `--exact`; `*.name` is the subdomains only), with the same private ranges refused; `net remove NAME` takes names off
-  (the last one gone: nothing at all); `net clear` goes back to `EGRESS`. A list stays until it's cleared. A change
+  `--exact`; `*.name` is the subdomains only), with the same private ranges refused; `net remove NAME [--exact]` takes
+  names off (the last one gone: nothing at all), and is refused, changing nothing, for a name that isn't on the list or
+  that a `*.name` left on it still covers; `net clear` goes back to `EGRESS`. A list stays until it's cleared. A change
   whose resulting policy lets out anything the one in force doesn't runs only at your own terminal, however it's split
   into steps; narrowing it runs anywhere. Addresses can't be listed: only names. HTTPS reaches a listed name; plain HTTP
   and bare addresses are reset (a name can only be matched in TLS), and an unlisted name fails at DNS.
+- **While it's starting**, a change waits until it runs, about a minute, and past that is refused: make it again once
+  `status` says it's running (a start from a checkpoint takes minutes). Whether it lets out more is judged then, on what
+  that session has. `net status` shows what's in force and, if it's another, what the next start has.
 - **What Vercel says**: names are matched by SNI, so a listed name can carry traffic for another site on the same
   servers (domain fronting); a list constrains which name a connection asks for, not where the request ends up.
 - **The browsers' own DNS over HTTPS is locked off** (Firefox's and Chrome's policies), as on a Sprite.

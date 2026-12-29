@@ -53,6 +53,10 @@ extension UnlockServer {
         guard let p2 = try? load(), let s2 = p2.secrets[name], secretGen(s2) == secretGen(s) else {
             return payFinish("ap2_sign", fields, denied("\(name) or its policy changed while it asked"), who, approval: auth.how, requestID: auth.requestID)
         }
+        // The key too: one replaced meanwhile (`ap2 init --replace`, from another terminal) signs nothing more.
+        guard p2.ap2_key == p.ap2_key else {
+            return payFinish("ap2_sign", fields, denied("the AP2 key changed while it asked: nothing was signed; ask again"), who, approval: auth.how, requestID: auth.requestID)
+        }
         // Still valid now (exp, nbf), after however long the approval took.
         if parseCheckoutJWT(jwt, audience: ap2PublicJWK(key.publicKey)["kid"] as? String, now: Date()).0 == nil {
             return payFinish("ap2_sign", fields, denied("the checkout is no longer valid (it expired while it asked): nothing was signed"), who, approval: auth.how, requestID: auth.requestID)

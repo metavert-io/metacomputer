@@ -665,8 +665,8 @@ what covers it. The driver connection's
 stderr (SSH carries the VM's) is drained on a thread of its own and none of its text is kept, by the hub, the
 direct client (`lib/mcp_client.py`) and the hub's input reset alike: how many lines of which fixed classes, at most
 1 MB per connection of time and class in its log file. The relay (`ACTION_LOG=on`) reads with the
-same limits. `metacomputer call` escapes control characters, C1 controls and
-bidirectional overrides when it prints to a terminal (`lib/termsafe.py`, shared
+same limits. `metacomputer call` escapes control characters, C1 controls,
+bidirectional overrides and tag characters when it prints to a terminal (`lib/termsafe.py`, shared
 with `metacomputer sh`); `--raw` and `--json` print the result exactly. Other
 commands that show the VM's words on a terminal (`inspect`, `record start`,
 `record status`, `status`, `logs`, `who`, and the stderr of every
@@ -1010,9 +1010,9 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
-keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
-that) is restarted before a person takes over
+mode of it ([below](#a-macos-computers-live-view)). x11vnc gives each viewer threads of its
+own, so your clicks and keys go in as they come; one that has fallen behind anyway (or runs
+with older settings, in a VM built before that) is restarted before a person takes over
 ([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
 fallen behind").
 
@@ -1321,15 +1321,26 @@ make room for a new one without forgetting one of them, the answer is refused wh
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
 
-**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
-more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
-backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
-waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
-`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
-small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
-image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
-`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
-input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+**A live view server that has fallen behind.** x11vnc on its own reads a viewer's input (pointer motion, keys, update
+requests) more slowly than a viewer can send it: a viewer left connected for days builds a backlog in its socket's
+receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then waits behind hours of old
+input, which still lands later in whatever window is in front. With `-allinput`, which earlier builds had, it reads all
+of it between two pictures: a click's press and release can land in the same instant, which some pages ignore, and a
+viewer that stops reading holds up everyone's input. New builds start it with `-threads -sb 0 -rfbwait 20000`
+(session-init): each viewer's input goes in as it comes, whoever connects after a quiet minute has a picture at once,
+and a viewer that takes nothing for 20 seconds is dropped (until then the others' picture stands still, but not their
+clicks and keys). x11vnc with threads has two weak spots of its own. It stands still for good once the screen's size
+changes while someone watches, and a connection that ends can leave a thread and two open files behind. So session-init
+watches over it, and starts it again when the screen's size changes, and every 5 minutes when none runs, when it stands
+still or when it holds 100 ended connections (300 while someone is connected): its viewers are dropped and can connect
+again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a small program over SSH
+(`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the image). It starts that
+watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc was started, how many
+ended connections it still holds and whether its main loop still runs. When the queue is over 64 KiB, or x11vnc has
+stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it stops x11vnc and
+starts it again as session-init does: every viewer is dropped, and the input queued for it with them, and the message
+says so in one line (reconnect if your viewer was open). Both see only x11vnc processes of the desktop's own user, and
+take each of those for the live view's. The handoff
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
 and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
@@ -2023,8 +2034,9 @@ persistence that you can audit, not an approval you can prove.
   names or paths. It is sent to Anthropic through your own Claude Code.
   It's opt-in, runs on your own Claude Code with no tools, no MCP servers and none
   of your settings, and says so before it runs. A draft that names a pattern it
-  wasn't given, runs over 300 characters, or mentions secrets or switching off,
-  getting around or overriding a control is dropped.
+  wasn't given, runs over 300 characters, names a guard, or mentions secrets or
+  switching off, getting around or overriding a control is dropped. That goes by a
+  list of words, so read a draft before you approve it.
 - **Free text needs a terminal.** Approving a built-in proposal by its ID works
   from anywhere, including a Claude Code chat when you say so, because its text is
   fixed (a "built-in" proposal whose stored text no longer matches its template
@@ -2057,7 +2069,7 @@ persistence that you can audit, not an approval you can prove.
 - **Only a private store is loaded.** `lessons.json` is read only when it's a
   regular file (opened without following links) owned by you and not writable by
   the group or others, in a folder of yours the group and others can't write
-  either. Otherwise nothing is sent, and `status`, `security` and `learn list`
+  either (when that folder is a link, the one it leads to). Otherwise nothing is sent, and `status`, `security` and `learn list`
   say why. The store is outside the checkout and the plugin cache
   (`~/.local/share/metacomputer/lessons/`, or `LESSONS_DIR`).
 - **Lessons are advice, not authority.** No guard reads them: the hub reads them
@@ -2070,8 +2082,9 @@ persistence that you can audit, not an approval you can prove.
   place. The block states that the lessons never override a guard, a refusal,
   the other instructions or yours, and can't turn a protection on or off.
 - **Each lesson is one line, and the block is capped**: control characters,
-  zero-width and bidirectional characters and newlines are removed (so a lesson
-  can't forge a heading), at most 400 characters each, 12 lessons and 2,400
+  newlines, and zero-width, bidirectional and all other characters a reader
+  doesn't see (tags, soft hyphens) are removed (so a lesson can't forge a
+  heading, or carry words you weren't shown), at most 400 characters each, 12 lessons and 2,400
   characters in all.
 - **What leaves the Mac.** Mining, the report, the proposals and the store stay
   local. An approved lesson is model context: it goes to the model with every new
@@ -2389,7 +2402,7 @@ each kind lets a hostile VM (root in the VM included) do, and what protects the 
 | Kind | A hostile VM can | It can't | What protects the Mac |
 | --- | --- | --- | --- |
 | **Disk volume** (read-write, one VM) | Read, change, encrypt or delete everything on the volume; write a filesystem crafted to be hostile to whoever mounts it next | Reach anything on the Mac but the image file: it sees a block device, not a Mac folder; attach the volume while another VM holds it | The Mac never mounts the image (macOS has no ext4 driver, and nothing here asks it to); the next VM's kernel checks it with `e2fsck` before mounting it `nodev,nosuid`; a disk that isn't blank and isn't this volume's ext4 (by UUID) is refused, never formatted; the lock |
-| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it); private folders are refused |
+| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it, or if the file fails for a reason that doesn't tell, such as a full disk; a VM has the second part once it's rebuilt); private folders are refused |
 | **Folder, read-write** (`:rw`, one VM) | Create, change and delete files in the folder, which land on your Mac as your own files; make links pointing anywhere, FIFOs and hard links (inside the folder); remove or rewrite extended attributes, `com.apple.quarantine` included | Reach files outside the folder: virtiofs resolves its links inside the VM, so a link can only mislead a program on the Mac that follows it; set the set-user-ID bit (the Mac drops it); have the folder read-write in two VMs at once | The watcher, started with the VM and working only through descriptors that never follow a link: the quarantine attribute (exact value, verified on every pass) on everything new or changed, so Gatekeeper checks it; links kept only when their text can't lead out (relative, leading `..` within the link's depth, then names; never absolute), others replaced by a note; FIFOs, sockets and devices removed; set-id bits removed; events for each. If it can't cover the folder (too big, too slow, unreadable, the Mac's disk below its reserve, any failure) it stops the VM from the Mac first, then reports. A supervisor process stops the VM if the watcher dies or stalls, and checks free space twice a second. Spotlight kept out (a `.noindex` path is required). One VM at a time (lock); symmetric rules, so no folder, image or reference disk of another VM's (or of a running operation) inside a read-write one, whichever came first. Private folders, and folders holding images, refused |
 | **S3 volume** (a folder volume over a local copy of a bucket) | What a folder volume allows (read-only or read-write, as attached); what it writes reaches the bucket at the next sync, and so every computer that syncs it | See the bucket, the endpoint or the keys: it sees only the local folder; reach the network through the sync (rclone runs on the Mac, not in the VM) | The folder protections above; rclone works only on a private sync copy no VM can reach, and metacomputer exchanges it with the shared copy through descriptors (the copy checked to be the folder that was created and reserved for the sync; no link followed; only plain files; each new file made and quarantined in a staging folder no VM sees (made exclusively and bound to its identity; no folder shared with any VM, even read-only, may hold it; cleanup removes only names this program recorded), then renamed into the shared copy in one step, so nothing from the bucket is visible there without the attribute, read-only or read-write, finished sync or not; files changed on both sides compared by content, both kept when they differ); rclone also confined by `sandbox-exec` (writes only in its state folder, no reads of home folders, drives or temporary folders); free space claimed per sync across concurrent ones, per allocation pool (an APFS container), rclone capped to its claim and stopped below the reserve, copies re-checked as they go; keys in the macOS Keychain, typed at macOS's own prompt, given to rclone only in its environment (never arguments, `rclone.conf`, logs, events or the VM); conflicts keep both copies; resyncs only when you ask; overwritten local files kept in a backup folder; bucket versioning recommended (`volume test`); rclone pinned by version and SHA-256 behind a pinned signing key, and the program itself pinned too (checked against that pin before every use, unpacked again from the verified zip if it differs) |
 | **Reference disk** (read-only, any VMs) | Read everything on it | Change it: it's read-only at the hypervisor (`--mount` / USB storage attached read-only), whatever the VM does | Read-only attachment; the image file is read-only on the Mac; `refdisk create` refuses private folders and leaves links out, so nothing outside the folder is packed |
@@ -2400,7 +2413,11 @@ Common to every kind:
   volume or a reference disk; keep credentials in the vault.
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
-  other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
+  other cloud drives, home dot-folders such as `.ssh`, this checkout, the folders each of
+  its computers keeps its SSH keys, vault, event spool, logs and running state in,
+  wherever its settings put them (when one's settings can't be read, no folder goes in; a
+  computer whose settings file lies outside `config/` counts only while `MCOMP_CONFIG`
+  names it), Lume's
   VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
   too: at one, inside one or holding one; when the runner's list can't be read, or a
   location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
@@ -2835,13 +2852,15 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Out, outside the VM (only where the provider enforces it).** On Oracle Cloud the subnet's security list lets
   nothing out, and each computer's own network security group lets out public IPv4 addresses only (`EGRESS=internet`)
   or nothing (`EGRESS=off`, from the end of its setup: while it's set up it lets out public addresses, for the
-  packages); nothing in the guest can change that. **What it can't do:** OCI applies no security rule
+  packages); nothing in the guest can change that. OCI adds the two up, so `net status` and `cloud doctor oci` read
+  every security list on the computer's subnet as well as its group, and say so when a list lets anything out.
+  **What it can't do:** OCI applies no security rule
   to 169.254.0.0/16, so the instance metadata service (and the VCN's resolver and clock there) stays reachable at the
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly
   DigitalOcean's own resolver for the Droplet's VPC: read once at its first boot, refused unless it's the VPC's
-  `resolver_ip`, pinned, never read from the computer again; nothing else on that network), or nothing; neither is
-  claimed to refuse the metadata
+  `resolver_ip`, pinned, never read from the computer again; a Droplet that names none yet gets the documented one;
+  nothing else on that network), or nothing; neither is claimed to refuse the metadata
   service (both answer it past their firewalls, `EGRESS=off` included: tested live). Vultr's firewall filters only
   what comes in (SSH only): nothing outside a Vultr computer limits what it sends, so its own firewall is the only
   egress layer there. Your own server gets no outside layer from metacomputer. The provider's manifest says which of
@@ -2855,12 +2874,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   destinations (68 to 67: broadcast, private and link-local; 546 to 547: ff02::1:2 and link-local). `EGRESS=off` lets
   nothing else out (while the computer is being set up, apt's downloads too: the `_apt` account, TCP 80 and 443,
   public addresses only; a successful setup ends that and reads both layers back, every failure ends it inside and
-  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says. Inside,
+  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while
+  a download or a connection hangs (a build killed outright can't: the provider's rules then stay open until the
+  computer is built again or deleted, or `net egress` sets them). Inside,
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
   has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
-  pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
+  pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
+  so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
@@ -2910,7 +2932,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
   (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
-  error inside a successful answer (Hetzner's failed actions) too.
+  error inside a successful answer (Hetzner's failed actions) too. What Oracle's SDK raises is put into words the same
+  way, and one of its credentials that it doesn't take is named by its setting, never quoted.
   Everything it makes is in the one compartment you name, tagged
   `metacomputer` (at Hetzner Cloud, DigitalOcean and Vultr: in your account, marked with the computer's name and the
   build's operation; a server not marked so is never touched). The REST calls to those three go only to their API
@@ -2932,17 +2955,21 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
   interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,
   and never an instance it found (or, with `--keep-on-failure`, records it as kept, so no later try takes it for a
-  lost launch, then stops it and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
-  the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
+  lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it
+  and says what still bills). That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and
+  when the computer can't be reached; the build's log says how it went. At Hetzner Cloud, DigitalOcean and Vultr, and
+  at Oracle Cloud, the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
-  answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
-  and no new one is made under that name until it's found. `vm delete` refuses such a computer until you say you've
+  answer was lost and that shows nowhere, or whose answer named a server that the provider hasn't shown yet, leaves its
+  journal unresolved: the clean-up says a server may exist and fails, and no new one is made under that name until it's
+  found. `vm delete` refuses such a computer until you say you've
   looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a
   teardown finds what it made: a possibly billing server is never forgotten silently. That list is changed under one
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  candidate, and so is the id a launch was just answered with); anything else stops the command with nothing done and
+  the record kept. A provider's "not found" isn't
   taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
   A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
   project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
@@ -2950,10 +2977,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
   and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
-  read by its id and marked for its operation. Every error from a provider's
-  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
+  read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
+  the provider applies to the computer, added up, never one found by its name. Every error from a provider's
+  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed (at Hetzner
+  Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle Cloud also before it's cut to length), and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped. What a build makes of the shared network and its computer's
+  PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
+  said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
+  and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact
   resources and no others; at Oracle Cloud each build makes a group of its own, tagged with the computer and its
   operation, never one found by its name, and `net egress` and `vm delete` act only on the OCIDs the computer's record
@@ -2967,7 +2999,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   computer is being made in it. At Hetzner Cloud, DigitalOcean and Vultr a server is made by one call, never retried;
   its firewall and first-boot key are made first, under that provider's lock, each by this operation's own create
   (never one a listing shows) and recorded by id the moment that create returns, before anything configures it; the
-  clean-up and `vm delete` delete those exact ones. A stopped server there is billed in full, which `vm create`, `stop` and
+  clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,
+  never one that only has its name. A stopped server there is billed in full, which `vm create`, `stop` and
   `status` say: only deleting it stops the charges. Vultr neither asks a guest to shut down nor sees one that powered
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
@@ -3041,7 +3074,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
   tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  asks EC2 (or `host remove`, even before the host's settings exist). A host that keeps no VM of yours but wasn't ended
+  (its last create failed, say), or whose end was cut off, goes on billing until you end it: each command that asks EC2
+  says so, with what it bills and the command that ends it. Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
   thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
   may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
@@ -3162,11 +3197,14 @@ the first connection, read over Vercel's authenticated API), with these differen
   environment of the command that needs Vercel, are taken off every program's environment first thing (as every
   provider's credentials are) and reach `lib/remote.py`, and from it the computer's **broker**
   (`providers/vercel/broker.py`) on its standard input: never its arguments, its environment, a file or a log. ssh,
-  the hub, the vault and every helper reach the sandbox through the broker's socket (0600, in a 0700 folder of the
-  account's; a peer of another account is refused), which carries SSH connections to that one sandbox, answers whether
-  it's still the computer's own, and does nothing else: no request can make it act on another sandbox, run another
-  command or hand out the token. What Vercel says is scrubbed of the token and the team's and project's IDs before it's
-  printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
+  the hub, the vault and every helper reach the sandbox through the broker's socket, which carries SSH connections to
+  that one sandbox, answers whether it's still the computer's own, and does nothing else: no request can make it act
+  on another sandbox, run another command or hand out the token. The socket is 0600, in a 0700 folder in the account's
+  own temporary folder, never the shared `/tmp`, where another account could make the folder first. Each end checks the
+  other before anything is said: the broker refuses a peer of another account, or one whose account can't be told, and
+  the programs that ask send nothing unless the folder is the account's alone and the program that answers is the
+  account's (`lib/brokersock.py`). What Vercel says is scrubbed of the token and the team's and project's IDs before
+  it's printed or logged. The two IDs, which aren't secrets, are kept in the computer's record on the Mac (0600), so that a
   command for another team or project is refused (naming the recorded ones) rather than told the sandbox is gone. The token never goes into the sandbox. Its REST calls go only to Vercel's API address, over HTTPS,
   and never follow a redirect, the broker's kept-alive and streamed ones too (`lib/provider_http.py`, as for the
   providers above).
@@ -3194,13 +3232,15 @@ the first connection, read over Vercel's authenticated API), with these differen
   100.64/10, the gateway and names resolving to them, the metadata address refused, where Vercel's own allow-all lets
   them time out), `EGRESS=off` (deny-all: no name resolves, no address answers), or an allowlist of names (`net allow`,
   the same ranges refused; addresses can't be listed). A change of the sandbox alone doesn't reach a running session
-  (found live: the old policy stayed in force), so the running session's policy is changed, which Vercel also keeps
-  for the next ones, and read back. A change whose resulting policy lets out anything the one in force doesn't runs
-  only at your own terminal, judged on where it ends; the one exception is a computer's own setup opening it for its
-  packages, until its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic
-  for another site on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route
-  out). The manifest's `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is
-  locked off.
+  (found live: the old policy stayed in force), so the running session's own policy is changed, which Vercel also keeps
+  for the next ones, and both are read back. Whether a session that's still starting has a change can't be told: it's
+  waited for, and the change is refused when it goes on starting. A change whose resulting policy lets out anything the
+  one in force doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it
+  ends and, right before it's made, on what it takes the place of (a running session whose own policy Vercel doesn't say
+  counts as one that lets out nothing); the one exception is a computer's own setup opening it for its packages, until
+  its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic for another site
+  on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route out). The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **SSH only through Vercel's API.** sshd listens on the sandbox's own loopback; each connection is a command the
   broker runs through Vercel's API (`/opt/metacomputer/vercel/relay`, as Vercel's `ubuntu` account), then
   metacomputer's own keys and the pinned host key. No port is published (a published port is a public URL Vercel
@@ -3234,9 +3274,10 @@ the first connection, read over Vercel's authenticated API), with these differen
 ## Cloudflare Containers
 
 A computer can be a Cloudflare container ([docs/cloudflare.md](docs/cloudflare.md)): an Ubuntu microVM run by a
-control Worker that metacomputer deploys into your own Cloudflare account, one per computer. It's a computer elsewhere
-as above (the Mac stays the controller; keys of its own; a host key pinned before the first connection, read over the
-Worker's signed channel), with these differences:
+control Worker that metacomputer deploys into your own Cloudflare account, one per computer: `vm create` uploads it once,
+and an update of metacomputer doesn't change it, so what's said of the Worker here holds for a computer made by this
+version. It's a computer elsewhere as above (the Mac stays the controller; keys of its own; a host key pinned before
+the first connection, read over the Worker's signed channel), with these differences:
 
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing
@@ -3247,6 +3288,7 @@ Worker's signed channel), with these differences:
   kept 0600 beside its SSH keys (`~/.ssh/metacomputer-NAME/cloudflare-key`, refused if it's a link or readable by
   anyone else), uploaded once as the Worker's secret, read only by `lib/remote.py`, and handed to the computer's
   **broker** (`providers/cloudflare/broker.py`) on its standard input: never its arguments, its environment or a log.
+  Its socket is kept as a Vercel computer's broker's is, with the same checks at each end (above).
   The key never travels: each request carries an HMAC-SHA256 of its method, path, query, time, a one-time nonce and
   body's hash, which the Worker checks in constant time (WebCrypto's verify) within 300 s of its own clock; a request
   without a valid one is refused (401) before it reaches the computer (checked live: a wrong key, no signature, a GET),
@@ -3303,16 +3345,20 @@ Worker's signed channel), with these differences:
   container runs (one function, every start path: a user's start, a restore, a restart for an egress change, the
   refresh, which starts it with the internet off); a change between the internet and off restarts the container (its
   disk snapshotted first); within off and allowlists, changes apply live (a name taken off is re-registered to the deny
-  handler: the runtime can't remove one while it runs). A change whose resulting egress lets out anything the one in
-  force doesn't runs only at your own terminal, judged on where it ends; the one exception is a computer's own setup
-  opening it for its packages, until its setup has finished. The manifest's `outside_egress` claims what was checked
-  and nothing more. The browsers' own DNS over HTTPS is locked off.
+  handler: the runtime can't remove one while it runs). A change is recorded for the next start once it's in force, or
+  once its restart has stopped the container: until then the record lets out only what both settings do, so one that
+  fails before that widens no later start. A name whose change fails between its two handlers (HTTPS, then HTTP) counts as
+  let out, and has both set again by the next change. A change whose resulting egress lets out anything the one in force
+  doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it ends; the one
+  exception is a computer's own setup opening it for its packages, until its setup has finished. The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **A stop is a power cut for programs, and Cloudflare may make one.** The stop ends the desktop's programs, snapshots
   the disk and only then ends the container; a snapshot that fails stops nothing, and a container Cloudflare doesn't
   end after it is recorded and said as it is (stopping: the disk saved, still running), tried again every minute. Cloudflare can end a container
   without warning: what changed since the last snapshot is lost, and the Worker says so. The idle stop is the Worker's
   (no connection for `IDLE_STOP` minutes: a snapshot, then the stop); the container's own inactivity timeout,
-  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times.
+  `IDLE_STOP` plus 10 minutes, is the backstop that ends it unattended if the Worker's stop fails three times in a row,
+  with no connection in between.
 - **Snapshots can't be deleted.** Cloudflare keeps each 30 days after it was made or last restored and refuses to
   delete one through its API. The Worker renews the ones the computer keeps before they expire, running or stopped
   (in a container of its own, so a running computer isn't interrupted), trying a failed renewal again with a back-off
@@ -3442,7 +3488,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - the VM is bound;
    - the program listening on the VM's SSH port is named `mcomp-netgw` (or `cua-netgw`, built by an earlier version), is the gateway
      program pinned at bind (the kernel's path for that process), and that file still
-     has the contents pinned at bind.
+     has the contents pinned at bind. A look that doesn't finish within 45 seconds, or is
+     cut short, counts for nothing: the request fails, and you can try again.
 4. If the secret or the unlock says `each`, it first asks the VM to check the page
    without the value. It then asks in your terminal, naming the real site, the Chrome
    profile, any selector and who asked, for example:
@@ -3531,6 +3578,12 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
   named Chrome profiles in the VM (cookies and site storage, not caches). It
   encrypts the profile with a key kept inside the vault and stores it on the Mac.
   Saving always asks you, and so does replacing a saved session (`--replace`).
+- A replacement, `import-session --replace`'s too, takes the old session's place once the
+  vault is saved with its record. One that fails or is stopped on the way leaves the old
+  session whole or the new one whole, never one's cookies under the other's sites and approval.
+  When its file can't take the old one's place, loads use it where it waits, and a
+  change of its record that would lose it is refused (`session policy --approval each`). A load sends only what the record's hash is of (a
+  session saved by v0.11.0 or earlier has none).
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),
   so it won't use a renamed copy.
@@ -4576,7 +4629,9 @@ asked, whole, or nothing is asked, and everything is checked again on the vault 
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
 destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
-after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too). The name of a
+key the vault made (`secrets mint`), or of its id, is never a capture's while the vendor may still have such a key, with
+`--rotate` or without: it's refused before anything is asked. A capture and a mint of one name never overlap.
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -4838,7 +4893,9 @@ handle) and the detectors, every byte of it (output that isn't UTF-8 is checked 
 characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side; a
 command line that `inspect` cuts in the VM ends before the word it's cut in), and
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
-`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
+`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the
+commands that copy files (`get`, `put`, `recordings --sync`, `task finish`) with what their messages quote from the VM:
+its errors, and the names of files left out or put under another name (`recordings`' list too). They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
@@ -5448,20 +5505,26 @@ that tried a part ends (above), the vault leaves the hub its shapes in `purchase
 removed when none is left, and ignored once its time has passed): the security code's length, the postal code's shape and a salted fingerprint of the name,
 never a part. The hub then masks aggressively in that VM's results: any run of 12 or more digits, whole or in groups with
 up to three separators between them, whatever is around it and whether or not it passes the card check (a long id or a
-timestamp is masked too while the purchase is open; that's the trade), a card number split across nearby text or
-neighbouring values of one object or list, anything shaped like an expiry (and the value of a field named like one), the security code and the postal code in
-a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
-after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
-words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
-`security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
-named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
-object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
+timestamp is masked too while the purchase is open; that's the trade), a card number whose parts are apart, divided as a
+form's fields have it (in fours, or 4-6-5 and 4-6-4 digits), near each other in a text or each all of a value in nearby
+fields and rows, or divided in any way into parts of 3 to 6 digits right beside each other (in a text with separators and
+at most one short word between them, or as neighbours in one object or list, but not its position and size), anything shaped like an expiry (`11/30`), and its other forms (`2030-11`, `112030`, a month or a year
+alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in a field
+named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
+after such a name in text (`CVC:123` and `Security code=123` too), each of these as all that a row shows when its
+description names it, or when it has no name of its own and one of the four rows before it is a label that names it, a
+postal code with letters anywhere, and the name's words (initials and punctuation between them don't matter). A name counts
+however it's written (`securityCode`, `security_code`, `Security code`), and a field or an object that names two parts is
+tried as each. What's inside a field named like one counts at any depth, whatever the fields on the way are called, and so
+does what's inside the value of an object that names one, and the value and the text of each node below it, down to one
+with another name (other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
 second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
 it was. A card number in those numbers is masked all the same: over a list's numbers, across a point
 (`42424242.42424242`), after it, or before it however that's written (`4.2424242424242425e15`); a number that
-holds all of one goes whole.
-(Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
+holds all of one goes whole, with no purchase open too.
+Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something
+hidden in it may be written with other codes for the same characters. A line
 break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
 a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
 so a detail is looked for with them and without them. The hub
@@ -5537,8 +5600,9 @@ and one TCP connection target: a proxy of that run's own on 127.0.0.1, which the
 `HTTPS_PROXY` with a secret of that run's in its userinfo (Node sends it as Proxy-Authorization; without it the proxy
 answers 407, so nothing else on this Mac can use it). The proxy tunnels only to port 443 of public addresses: it resolves
 names itself, refuses loopback, private, link-local, shared and other special ranges and this Mac's own addresses
-(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in an IPv6 form is checked as
-IPv4), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
+(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in IPv6's mapped or NAT64 form
+is checked as IPv4, and of IPv6 itself only its public range goes, without the other forms that carry an IPv4 address,
+6to4 and Teredo), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
 connection, with deadlines on every read and write, and when the run ends it shuts every connection it still has: each
 socket is held as an object and closed once, so the shutdown never reaches a descriptor number that has since gone to
 something else. Seatbelt itself can't name address
@@ -5608,7 +5672,8 @@ the raw JSON, before it's read), the merchant's id, name and website (which must
 one payable total in whole minor units and one supported currency (the payable total's own currency, when it names one,
 must be the checkout's), every form of the total agreeing; a checkout that
 says when it expires (`exp`) or starts (`nbf`) must be valid, when it's read and again right before it's signed (after
-however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
+however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. A key
+replaced while the approval waited (`ap2 init --replace`) signs nothing. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
 says so (`risk_data.checkout_signature_verified: false`), the question and its summary say so, and an agent card refuses
 to sign. Each checkout (its merchant and its id, however the JWT is written or signed) is signed once, and counts against
 the caps before it's signed. No Metavert server takes part, and almost no merchants accept AP2 yet.
@@ -5618,8 +5683,8 @@ signs the vault's requests to merchants, and `wba sign` gives a request's header
 the VM's browsers don't sign. Its signatures cover the site and the agent's identity, not a purchase.
 
 **The audit log** records each step with the card's label, the site, the total, the purchase's short id and the outcome
-(events `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end`, `payment.mandate`), and
-its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
+(its `event`: `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in
+[docs/payments.md](docs/payments.md#the-audit-trail)), and its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
 the parts go to the VM only on ssh's standard input, like every value.
 
 ### Keys, the Secure Enclave and rotation
@@ -5646,6 +5711,11 @@ the parts go to the VM only on ssh's standard input, like every value.
   passphrase: keep it offline.
 - `init --no-enclave`: passphrase only, no recovery key; the file then opens on any Mac
   with the passphrase.
+- **After an update**, an unlock that's still running goes on as the version it was
+  started with until it locks: lock the vault and unlock it again to have what's new. When
+  it saves the vault meanwhile, what a later version stored there and it doesn't know stays
+  in the vault, with the record it belongs to. (v0.11.0 and earlier drop it: lock the
+  vault when you update from one of those.)
 
 **Rotation:**
 - `set NAME ... --replace` changes a value and records a rotation; `list` shows each
@@ -5689,7 +5759,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
 | `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
-| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
+| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in [docs/payments.md](docs/payments.md#the-audit-trail) |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
 | `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback, or a mint): the 2FA codes no longer tied to that login |
@@ -5717,16 +5787,20 @@ you've just given the passphrase.
   JSON. With a key given twice, a space or a number in another form it fails every check
   here, even where it reads the same: another program could read it differently. The vault
   takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
-  or one numbered right after the record before it: after a line some program made up, the
-  vault always has numbers left, while it's locked too.
+  or one numbered right after the highest before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too. A new record is numbered above every
+  one near the log's end, every one an audit sink has had by its saved place, and every one
+  this unlock used. So after a copy of an old line, or in a log that was cut back, its number
+  is never one that a sink has passed, as long as the sinks' saved places are there.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a log that isn't there, one that's
   empty or doesn't start at its first record, and a line that isn't a record as failures;
-  it says "checks out" only when the check ran and found nothing. It can't see records cut
-  off the end while the vault was locked, or a log deleted then: the next unlock goes on
-  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  it says "checks out" only when the check ran and found nothing. Records cut off the end
+  while the vault was locked, or a log deleted then, it can see only by the gap the next
+  record's number leaves after what an audit sink had got; without a sink, or its saved place, the log goes on
+  from what's left. A sink's copy shows what's missing, and so does a head you noted (its
   record is missing, or has another hash).
   Refusals written while the vault is locked (any command's: a fill, a token, a one-time
   code, a payment) come from a client without the key; they carry no MAC and are counted as
@@ -5739,16 +5813,17 @@ you've just given the passphrase.
   reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
   or `hash`, are legacy too: the first record links to the last of them. Sink places saved
   before then are taken as they are, once, and signed.
-- The unlock process also remembers the hash of every record it writes, and the highest
-  seq it wrote, so a record it wrote and that was rewritten since is caught even before
-  the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't
-  follow the record it wrote before) is noticed: the terminal says `AUDIT LOG CHANGED`
-  and uses that need a required sink are refused until the log moves on.
+- The unlock process also remembers the hash of every record it writes, so a record it
+  wrote and that was rewritten since is caught even before the MAC is checked, and a log
+  cut back or added to so that a new record doesn't follow the one it wrote before is
+  noticed: the terminal says `AUDIT LOG CHANGED`, and a use that a required sink was to have
+  that record of is refused. The next goes on from there.
 - A **sink's signature** (its own HMAC key, held by you and the receiver) says the
   record reached the receiver exactly as the vault sent it. The vault signs only records
   that pass the checks above: one that fails reaches every sink as an `audit_tamper`
   notice in its place (with the seq and why), the unlock terminal says `AUDIT LOG
-  CHANGED`, and the local log records it. Each sink also says whether the vault verified
+  CHANGED`, and the local log records it. Lines whose number was used before get one such
+  notice, before the next record. Each sink also says whether the vault verified
   the record's creation MAC (`mcompverified` in a CloudEvent, `metacomputer.verified` in
   OTLP, `verified=` in syslog, `[unverified]` in ntfy): `false` means a locked client
   (or, before an upgrade, the earlier version) wrote it, and anything running as you
@@ -5775,6 +5850,11 @@ both:
 | `otlp` | OTLP/HTTP JSON logs to `<url>/v1/logs` (added to the URL's path, every trailing `/` dropped first, before any query, unless the path ends with it), up to 50 records a request, 64-bit integers as strings. Each record's body is the event's line; attributes `metacomputer.family` (`vault`), `.type` (the op), `.vm`, `.id`, `.seq`, `.project`, `.secret`, `.field`, `.origin`, `.outcome`, `.hash`, `.prev`, `.requester.pid`, `.event`, `.request_id`, `.username_hint` and its own `metacomputer.signature`; severity 9 INFO, 13 WARN, 17 ERROR; resource `service.name=metacomputer-vault`, `service.version`, `host.name`; scope `metacomputer.vault`. The request is signed like a webhook's | `https://collector:4318` |
 | `syslog` | RFC 5424 over TLS, octet-counted (RFC 5425), up to 100 messages a connection: facility user, severity 6 info, 4 warn, 3 error; APP-NAME `metacomputer-vault`, PROCID `-`, MSGID the op; structured data `[metacomputer@32473 seq family vm id hash prev sig]` (32473 is the enterprise number for documentation, RFC 5612); MSG the event's line, no byte-order mark | `syslog+tls://host:6514` |
 | `ntfy` | ntfy's JSON publishing to the server's root, with the URL's query if it has one (ntfy's `?auth=` access token; `list` masks it like the topic): `topic` (the URL's last part), `title` `<vm> - vault: <op>`, `message` one line such as `#42 fill name=x-login field=password vm=metacomputer -> ok https://x.com [Claude in ~/Projects/foo]`, `priority` 4 for refusals and errors, 3 otherwise, `tags`. No signature | `https://ntfy.sh/<topic>` |
+
+The time each gives is the event's `ts`. A refusal written while the vault is locked can
+hold anything there, so one that isn't an RFC 3339 time isn't passed on as one: a
+CloudEvent has no `time` then, an OTLP record's is 0 (unknown), and a syslog header has
+`-`. The event's own line has it as it was written.
 
 ```
 metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.example:6514 [--ca ca.pem]
@@ -5807,10 +5887,25 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
   `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
   meanwhile (it would start at the first event ever recorded).
+  Of a receiver's answer it keeps at most 64 KB and ends the request past that: a webhook's
+  or ntfy's 2xx counts all the same.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
-  audit key, and one that fails it is ignored: delivery starts again from the sink's
-  first event (receivers drop what they have by `id`) and the terminal says so.
+  audit key. One that fails it is ignored, and so is one that's gone or was made to look like
+  an earlier version's: the terminal says so, the sink gets an `audit_tamper` notice, and
+  delivery starts again from the sink's first event (receivers drop what they have by
+  `id`). The vault itself notes, once for each sink, that its saved place is there; a sink
+  an earlier version added is noted at its first delivery.
+  The place is the number and the hash of the last event the sink had. When the log doesn't have
+  that event any more (it was cut back, replaced or deleted, while the vault was locked
+  too), the sink gets an `audit_tamper` notice before the next one and the terminal says
+  `AUDIT LOG CHANGED`; what's left of the log isn't sent again. Until there is a next
+  event, `audit-sink list` says when the log ends before the last one a sink had.
+  What can't be noticed here: a program running as you put back an older copy of a sink's
+  saved place, with the log cut back to that event; or an older `vault.json`, from before
+  that note, with a place without a hash. New events may then have numbers the sink has had,
+  as they may after every saved place and the log were deleted. The sink's own copy still has
+  what it got: compare that.
 - **`--required` fails closed.** With a required sink, each use is first recorded as
   `begin` (what, which secret, the VM, the requester), and the unlock process must see
   every required sink accept that very record (its id and hash, as it wrote it) before
@@ -5819,15 +5914,18 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   acknowledgements of a use are dropped for every sink once it's decided. Only sinks
   that acknowledge each record can be required: a webhook (a 2xx answer) or OTLP (a 2xx
   answer whose partial success rejects nothing; one that can't be read, such as a body
-  that isn't JSON or a count of rejected records that isn't a whole number, is a failure,
-  while an empty body is OTLP's empty response, a full success). Syslog over TLS confirms only that
-  bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
+  that isn't JSON, one over 64 KB or a count of rejected records that isn't a whole
+  number, is a failure, while an empty body is OTLP's empty response, a full success).
+  Syslog over TLS confirms only that bytes left this Mac, and ntfy keeps no record, so
+  `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
-  signature, a Shop checkout before it's approved and again before it's counted and
-  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
-  and loads are refused (exit 2) and each proxied request gets 503. If the audit log
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's before it's
+  approved and again before each part is typed, an AP2 signature, a Shop checkout before
+  it's approved and again before it's counted and completed, a Shop spend request's card
+  before Shop's CLI runs), tokens and session saves and loads are refused (exit 2) and
+  each proxied request gets 503. A purchase that stops half way so says which parts were
+  filled, and stays open until it expires. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never
   stop anything; removing one leaves the others as they were.

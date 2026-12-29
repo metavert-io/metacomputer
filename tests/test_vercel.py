@@ -10,6 +10,9 @@
 - The API client (providers/vercel/api.py) on the stand-in: teamId on every call, the project, the bodies (persistent,
   snapshots never expiring, tags, the policy), a stop with a body, the running session's policy changed (not the
   sandbox's alone), commands with their standard input at offsets, errors scrubbed of the token and the IDs.
+- A session that's starting: waited for before its network policy or its checkpoint is changed, or the change refused;
+  whether a change lets out more, and so needs the user's terminal, judged on what that session has once it runs. A
+  running session's own policy is what's in force, said apart from the next start's when they differ.
 - The adapter: create (refused over a sandbox of that name), every operation checked against the sandbox's creation
   time and tags, wake (a session, then the boot script as root; never an exec that starts one), stop (and the snapshot
   it replaced deleted, checkpoints kept), checkpoints (a snapshot stops it), restore, delete with every snapshot (those
@@ -34,15 +37,18 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import broker_sockets  # noqa: E402
 import cloud  # noqa: E402
 import list_events  # noqa: E402
 import remote  # noqa: E402
@@ -98,6 +104,12 @@ class Stand:
         self.hidden = {}             # sandbox name -> lookups that answer 404 although it exists (Vercel's delay)
         self.orphans = True          # Vercel deletes the snapshot a deleted sandbox's session started from, later
         self.stuck = set()           # snapshots whose DELETE is answered but which stay created
+        self.looks = 0               # a session that begins now is pending for so many looks at it
+        self.says_own = True         # a running session says its own network policy (as in Vercel's documentation)
+        self.keeps = False           # a session answers a change of its policy, and keeps the one it has
+        self.forgets = None          # a sandbox's record comes without its session when that has this status
+        self.behind = 0              # a change of a session's policy, answered, shows in its record after so many looks
+        self.meanwhile = None        # done once, right before a change of the sandbox's policy arrives
 
     def _id(self, kind):
         self.n += 1
@@ -134,8 +146,29 @@ class Stand:
                 return sb
         return None
 
-    def view(self, sb):
-        return {"sandbox": dict(sb["sandbox"]), "session": dict(sb["session"]), "routes": []}
+    def begin(self, name):
+        """A new session, as a start makes one: from the current snapshot, with the policy the sandbox has now."""
+        sb = self.sandboxes[name]
+        sb["session"] = self._session(name, sb["sandbox"].get("currentSnapshotId"))
+        sb["sandbox"]["status"] = "running"
+        sb["policy_live"] = sb.get("policy_saved", sb["policy_live"])
+        if self.looks:
+            sb["session"]["status"], sb["looks"] = "pending", self.looks
+
+    def looked(self, sb):
+        """One look at a session on its way up or down, which gets there after `looks` of them."""
+        if sb.get("looks"):
+            sb["looks"] -= 1
+            if not sb["looks"]:
+                sb["session"]["status"] = {"pending": "running", "stopping": "stopped"}[sb["session"]["status"]]
+
+    def view(self, sb, look=False):
+        s, own = dict(sb["session"]), sb["policy_live"]
+        if look and sb.get("behind"):
+            sb["behind"], own = sb["behind"] - 1, sb["policy_before"]
+        if self.says_own and s["status"] == "running":
+            s["networkPolicy"] = dict(self.readback(own), allowedCIDRs=[], forwardRules=[], injectionRules=[], responseRules=[])
+        return {"sandbox": dict(sb["sandbox"]), **({} if s["status"] == self.forgets else {"session": s}), "routes": []}
 
     def route(self, method, path, q, data):
         nf = (404, {"error": {"code": "not_found", "message": "Sandbox not found"}})
@@ -169,12 +202,16 @@ class Stand:
                 self.hidden[name] -= 1
                 return nf
             if method == "GET":
-                if q.get("resume") == "true" and sb["session"]["status"] != "running":
-                    sb["session"] = self._session(name, sb["sandbox"].get("currentSnapshotId"))
-                    sb["sandbox"]["status"] = "running"
-                    sb["policy_live"] = sb.get("policy_saved", sb["policy_live"])
-                return 200, self.view(sb)
+                if q.get("resume") == "true" and sb["session"]["status"] == "pending":
+                    sb["session"]["status"], sb["looks"] = "running", 0       # (it's answered once the session runs)
+                elif q.get("resume") == "true" and sb["session"]["status"] != "running":
+                    self.begin(name)
+                self.looked(sb)
+                return 200, self.view(sb, look=True)
             if method == "PATCH":
+                if "networkPolicy" in data and self.meanwhile:
+                    now, self.meanwhile = self.meanwhile, None
+                    now()
                 for k, v in data.items():
                     if k == "networkPolicy":
                         sb["policy_saved"] = v
@@ -235,9 +272,12 @@ class Stand:
                 s["timeout"] += data["duration"]
                 return 200, {"session": dict(s)}
             if sub == "/network-policy":
-                sb["policy_live"] = sb["policy_saved"] = data
+                if s["status"] != "running":
+                    return 422, {"error": {"code": "unprocessable", "message": "the session isn't running"}}
+                sb["policy_saved"], sb["policy_before"], sb["behind"] = data, sb["policy_live"], self.behind
+                sb["policy_live"] = sb["policy_live"] if self.keeps else data
                 sb["sandbox"]["networkPolicy"] = self.readback(data)
-                return 200, {"session": dict(s, networkPolicy=self.readback(data))}
+                return 200, {"session": self.view(sb)["session"]}
             if sub == "/cmd" and method == "POST":
                 if s["status"] != "running":
                     return 410, {"error": {"code": "sandbox_stopped", "message": "stopped"}}
@@ -298,8 +338,10 @@ def transport_and_policy():
     check("the vercel transport: tunnel.py relay to the broker's socket as the ProxyCommand, pinned as mcomp-NAME",
           ep["host"] == "box-sb" and ep["alias"] == "mcomp-box" and ep["transport"] == "vercel"
           and ep["proxy"] == [TUNNEL, "relay", "--sock", sock, "--sandbox", "box-sb"], ep)
-    check("...the socket in this account's own folder under /tmp, short enough for a Unix socket",
-          d == f"/tmp/mcomp-{os.getuid()}-vercel" and len(sock) < 100 and sock.startswith(d + "/"), sock)
+    check("...the socket in a folder of its own in this account's temporary folder, never the shared /tmp, and short enough "
+          "for a Unix socket", os.path.basename(d) == "mcomp-vercel" and not os.path.realpath(d).startswith("/private/tmp/")
+          and (sys.platform != "darwin" or os.path.dirname(d) == os.path.realpath(os.confstr(65537)))
+          and sock.startswith(d + "/") and len(sock) < 104, sock)
     t = transport.ssh_target(ep, "cua", wrapper=("/py", "/lib/proxywrap.py"))
     check("...run through lib/proxywrap.py, the host key under its alias", any(x.startswith("ProxyCommand=/py /lib/proxywrap.py -- ")
                                                                                and "tunnel.py relay" in x for x in t)
@@ -416,6 +458,27 @@ def made(st, name="box", op=OP):
     return a, out
 
 
+def cut_words():
+    """What Vercel or a boot script says, where a cut would fall inside a credential or an ID: they're taken out of the
+    whole text, and the cut comes last."""
+    print("\nwhat's said is cut after its credentials are taken out")
+    a = api_on(Stand())
+    for pad in (0, 5, 10, 15, 20):      # (each ID gets shorter as it's replaced: what was past the length moves into it)
+        got = a.scrub("x" * pad + (" " + TEAM) * 40, 300)
+        check(f"the team's ID said again and again, {pad} characters in: no more of it than its first five",
+              "team_m" not in got and "team_..." in got and len(got) == 300, got[-60:])
+    long = "Bearer " + "q7Zk" * 12
+    st = Stand()
+    b, _out = made(st)
+    for at in (180, 190, 199):          # the last 200 characters start inside the key
+        tail = "no desktop came up " + "w " * 200
+        tail = tail[:at]
+        b.boot = lambda name, sid=None, t=tail: (1, b"", f"it began; {long} {t}".encode())
+        why = raises(b.wake, "box") or ""
+        check(f"a boot script that failed: no part of a key in its last words ({at} characters after it)",
+              "boot script failed" in why and "no desktop came up" in why and "q7Zk" not in why, why)
+
+
 def adapter():
     print("\nthe adapter, on the stand-in")
     st = Stand()
@@ -436,6 +499,9 @@ def adapter():
     out = a.sleep("box")
     check("stop: the session stopped (its disk snapshotted)", out["state"] == "stopped"
           and st.sandboxes["box"]["session"]["status"] == "stopped")
+    e = raises(a.snapshot, "box", "ckpt")
+    check("...a checkpoint of a stopped computer: refused, with the command that starts it",
+          e and "is stopped" in e and "(metacomputer --vm box start)" in e, e)
     check("...exec on a stopped computer refuses, and never starts one", "stopped" in (raises(a.exec, "box", ["true"]) or "")
           and sum(1 for x in st.log if x["query"].get("resume")) == 0)
     w = a.wake("box")
@@ -510,9 +576,199 @@ def adapter():
     r = a.rates("4x8")
     check("rates: memory all the time it runs, CPU only as used, a snapshot stopped", r["awake_per_hour"] > 0
           and 0 < r["asleep_per_hour"] < 0.01 and "Hobby" in r["note"], r)
-    check("plan notes: Hobby's 45 minutes, pointing to Pro", "45 minutes" in a.plan_note() and "Pro" in a.plan_note())
+    note = a.plan_note("box")
+    check("plan notes: Hobby's 45 minutes, the command that starts a new session, pointing to Pro", "45 minutes" in note
+          and "metacomputer --vm box start starts a new one" in note and "Pro" in note, note)
     st.plan = "pro"
-    check("...Pro's 24 hours", "24 hours" in a.plan_note())
+    check("...Pro's 24 hours", "24 hours" in a.plan_note("box"))
+
+
+def policy_and_sessions(td):
+    print("\nthe network policy of a session that's starting, and a session's own")
+    off, internet = vc.policy_for("off"), vc.policy_for("internet")
+
+    def stopped(**kw):
+        st = Stand()
+        for k, v in kw.items():
+            setattr(st, k, v)
+        a, _ = made(st)
+        a.sleep("box")
+        return st, a, st.sandboxes["box"]
+
+    def shown(a):
+        """What `net status` reads (remote.py allow --show), through the hook."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hooks.cmd_allow(remote, dict(a.computers["box"], RUN_DIR=td), a, a.states["box"], A(show=True, clear=False, names=[],
+                                                                                               remove=False, exact=False))
+        return json.loads(out.getvalue())
+    st, a, sb = stopped(looks=4)
+    st.begin("box")                         # a start under way: in another terminal, or one that was cut off
+    e = raises(a.apply_egress, "box", "off")
+    check("net egress off while a session is starting, with the policy from before it: waited for, then changed on the "
+          "session itself", e is None and sb["policy_live"] == off and sb["policy_saved"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped(looks=10 ** 6)
+    st.begin("box")
+    n0 = len(st.log)
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that goes on starting: refused, with what to do, and nothing sent", e and "still starting at Vercel" in e
+          and "metacomputer --vm box status" in e and all(x["method"] == "GET" for x in st.log[n0:]), e)
+    rc, said = list_events.hook("vercel", "net_status", shown(a))
+    check("...and net status says that what this session has can't be told yet", rc == 0 and "! it's starting: "
+          "what this session has can't be told until it runs" in said, said)
+    st, a, sb = stopped(looks=3)
+    st.meanwhile = lambda: st.begin("box")
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that starts between the look and the change of a stopped computer's policy: changed too", e is None
+          and sb["policy_live"] == off and sb["policy_saved"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped()
+    a.wake("box")
+    sb["session"]["status"], sb["looks"] = "stopping", 3
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that's stopping: waited for, then changed for the next start, which has it", e is None
+          and sb["session"]["status"] == "stopped" and a.wake("box") and sb["policy_live"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped()
+    st.forgets, n0 = "stopped", len(st.log)
+    e = raises(a.apply_egress, "box", "off")
+    check("a stopped computer whose record comes without a session: changed for the next start, which has it, with nothing to "
+          "wait for", e is None and [x["method"] for x in st.log[n0:]][:2] == ["GET", "PATCH"] and a.wake("box")
+          and sb["policy_live"] == off, e)
+    late, clock = [0.0], time.monotonic         # (what waits for a stop looks at the time)
+    with mock.patch.object(time, "monotonic", lambda: clock() + late[0]), \
+            mock.patch.object(time, "sleep", lambda s: late.append(late.pop() + s)):
+        out = [raises(a.sleep, "box"), raises(lambda: a.sleep("box")["note"] == "it was stopped already" or 1 / 0)]
+        check("...a stop sees that it has stopped, and so does one that's asked for again", out == [None, None], out)
+        a.wake("box")
+        st.forgets = None
+        a.states["box"]["checkpoints"] = {"one": [a.snapshot("box", "one")["version"]], "two": []}
+        a.wake("box")
+        a.states["box"]["checkpoints"]["two"] = [a.snapshot("box", "two")["version"]]
+        st.forgets = "stopped"
+        e = raises(a.restore, "box", "one")
+    check("...a checkpoint is brought back", e is None and sb["sandbox"]["currentSnapshotId"] == a.states["box"][
+        "checkpoints"]["one"][0], e)
+    a.wake("box")
+    st.forgets, n0 = "running", len(st.log)
+    e, e2 = raises(a.apply_egress, "box", "internet") or "", raises(a.sleep, "box") or ""
+    check("...one that runs, and whose session isn't known: refused, and nothing sent", "box is still changing at Vercel" in e
+          and "session ID that isn't one" in e2 and all(x["method"] == "GET" for x in st.log[n0:]), (e, e2))
+    for own in (True, False):
+        st, a, sb = stopped(says_own=own)
+        a.wake("box")
+        st.keeps = own
+        e = raises(a.apply_egress, "box", "off")
+        check("a session that says it has another policy than the one it was given: said, never taken for changed" if own
+              else "...one that doesn't say its own: Vercel's answer and the sandbox's policy count, as before",
+              ("reads back as internet, not off" in (e or "")) if own else e is None and sb["policy_live"] == off, e)
+    out = []
+    for behind in (3, 10 ** 6):
+        st, a, sb = stopped()
+        a.wake("box")
+        st.behind = behind
+        out.append(raises(a.apply_egress, "box", "off"))
+    check("...the answer to a change alone doesn't count: its record has to show it too, and may be a few looks late", out[0] is None
+          and "reads back as internet, not off" in (out[1] or ""), out)
+    st, a, sb = stopped()
+    a.wake("box")
+    a.api.set_policy("box", off)             # what an earlier version did when a session was starting: the sandbox alone
+    e = a.egress("box")
+    check("a running session with another policy than the sandbox keeps: what's in force is the session's, and the next "
+          "start's is told apart", e["outside"] == "internet" and (e.get("next") or {}).get("outside") == "off", e)
+    import owners
+    real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+    try:
+        e = raises(hooks.egress_check, remote, a.computers["box"], a, a.states["box"], A(set="internet"))
+    finally:
+        owners.at_user_terminal = real_term
+    check("...a change that lets out more than the next start does: only at the user's own terminal", e
+          and "only at your own terminal" in e, e)
+    rc, said = list_events.hook("vercel", "net_status", shown(a), egress="off")
+    check("...net status shows both, and how to make them one", rc == 0 and "internet: every name" in said
+          and "! from its next start  off (the last change didn't reach both: make it again, or keep what's in force: "
+              "metacomputer --vm box net egress internet)" in said and "isn't the setting: metacomputer --vm box net egress off" in said, said)
+    # What's in force counts when it's changed, not when it's looked at: a session on its way up may have begun with less
+    # than the sandbox keeps by now.
+    def net(a, what, *names, terminal=False, setup=False):
+        """One `net` command, as lib/remote.py runs it: what it's refused with, or None. terminal: at the user's own (an
+        agent has none)."""
+        s, real = dict(a.computers["box"], RUN_DIR=td), (owners.at_user_terminal, remote.adapter_for)
+        remote.write_state(td, a.states["box"])
+        owners.at_user_terminal, remote.adapter_for = lambda fds=(0,): terminal, lambda *_: a
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, events):
+                if what == "egress":
+                    return raises(remote.cmd_egress, s, A(set=names[0], setup=setup))
+                return raises(hooks.cmd_allow, remote, s, a, a.states["box"], A(show=False, clear=False, exact=True, names=names,
+                                                                                remove=what == "remove"))
+        finally:
+            owners.at_user_terminal, remote.adapter_for = real
+    events = {"MCOMP_EVENTS_DIR": td, "MCOMP_EVENTS_SPOOL": os.path.join(td, "spool"), "MCOMP_LOG_DIR": td}
+    only = vc.policy_for(allow=["example.com"], exact=True)
+
+    def began(keeps=internet, looks=3, **kw):
+        """A session on its way up that began with nothing let out, while its sandbox keeps `keeps` by now."""
+        st, a, sb = stopped(looks=looks, **kw)
+        a.api.set_policy("box", off)
+        st.begin("box")
+        a.api.set_policy("box", keeps)
+        del st.log[:]
+        return st, a, sb
+    wrong = []
+    for keeps, what in ((internet, ("allow", "example.com")), (internet, ("egress", "internet")), (only, ("allow", "example.com")),
+                        (vc.policy_for(allow=["example.com", "a.org"], exact=True), ("remove", "a.org"))):
+        st, a, sb = began(keeps)
+        e = net(a, *what) or ""
+        if (f"only at your own terminal: metacomputer --vm box net {' '.join(what)}" not in e or "Nothing changed" not in e
+                or sb["policy_live"] != off or any(x["method"] != "GET" for x in st.log)):
+            wrong.append((what, e, sb["policy_live"]))
+    check("a session that's starting and began with less than its sandbox keeps by now: what lets out more than that session "
+          "does, only at the user's own terminal, and nothing is sent", not wrong, wrong)
+    st, a, sb = began()
+    e = net(a, "allow", "example.com", terminal=True)
+    check("...at the user's own terminal it's changed, once it runs", e is None and sb["policy_live"] == only
+          and sb["policy_saved"] == only, (e, sb["policy_live"]))
+    st, a, sb = began()
+    e = net(a, "egress", "off")
+    check("...what lets out nothing more goes through anywhere", e is None and sb["policy_live"] == sb["policy_saved"] == off,
+          (e, sb["policy_live"]))
+    st, a, sb = began()
+    e = net(a, "egress", "internet", setup=True)
+    st2, a2, sb2 = began()
+    a2.states["box"]["setup_done"] = 1
+    e2 = net(a2, "egress", "internet", setup=True) or ""
+    check("...and the setup opens it for its downloads, until it has finished", e is None and sb["policy_live"] == internet
+          and "is set up already" in e2 and sb2["policy_live"] == off, (e, e2, sb2["policy_live"]))
+    st, a, sb = stopped(says_own=False)
+    a.wake("box")
+    e, e2 = net(a, "allow", "example.com") or "", net(a, "egress", "off")
+    check("a running session that doesn't say its own policy may let out nothing: an agent only closes it", "what's in force "
+          "can't be told" in e and "only at your own terminal: metacomputer --vm box net allow example.com --exact. Nothing changed" in e
+          and e2 is None and sb["policy_live"] == off, (e, e2, sb["policy_live"]))
+    st, a, sb = stopped(looks=2)
+
+    def closed_and_started():
+        a.api.set_policy("box", off)
+        st.begin("box")
+    st.meanwhile = closed_and_started
+    e = net(a, "allow", "example.com") or ""
+    check("a session that began, with less, right before the sandbox's policy changed: left as it is, and said", "only at your "
+          "own terminal" in e and "box's next start has the change; the session running now was left as it is" in e
+          and "Nothing changed" not in e and sb["policy_live"] == off, (e, sb["policy_live"]))
+    # A restore, cut off while Vercel starts the computer from the checkpoint (minutes), then a restore of another one
+    st, a, sb = stopped()
+    a.wake("box")
+    for label in ("one", "two"):
+        a.states["box"].setdefault("checkpoints", {})[label] = [a.snapshot("box", label)["version"]]
+        a.wake("box")
+    a.restore("box", "one")
+    st.looks = 3
+    st.begin("box")
+    a.restore("box", "two")
+    st.looks = 0
+    a.wake("box")
+    check("restore while the start of an earlier one is under way: that session is waited for and stopped, and the computer "
+          "runs from the checkpoint asked for", sb["session"]["sourceSnapshotId"] == a.states["box"]["checkpoints"]["two"][0],
+          (sb["session"]["sourceSnapshotId"], a.states["box"]["checkpoints"]))
 
 
 # --- lib/remote.py and the hooks ---------------------------------------------------------------------------------
@@ -624,6 +880,16 @@ def journal(td):
               and TOKEN not in txt and TEAM not in txt and PROJECT not in txt, txt[-400:])
         # its allowlist's events
         list_events.changes(check, remote, hooks, box.s, vc.widens, functools.partial(vc.policy_for, exact=True))
+        rc, said = list_events.hook("vercel", "net_list remove --exact example.com")
+        check("net remove --exact: said to the adapter too", "ASKED allow --vm box --remove --exact example.com\n" in said, said)
+        rc, said = list_events.hook("vercel", "net_egress off", failed="Vercel's API didn't answer")
+        check("net egress that failed: nothing claimed of the policy (Vercel may have taken it), where to see it said, and the "
+              "setting left", rc == 1 and "net egress off failed (above). EGRESS in config/vms/box.env wasn't changed; what's in "
+              "force: metacomputer --vm box net status" in said and "nothing else" not in said and "SET" not in said, said)
+        list_events.hints(check, "vercel")
+        rc, said = list_events.hook("vercel", "vm_billing", {"plan": "hobby"})
+        check("vm create on Hobby: the command that starts a new session names the computer being made", rc == 0
+              and "metacomputer --vm box2 start starts a new one" in said, said)
         # delete
         a.states["box"] = remote.read_state(box.rd)
         hooks.delete(remote, box.s, a, box.rd, remote.read_state(box.rd), None)
@@ -772,6 +1038,9 @@ def broker():
         check("quit", bk.ask(sock, {"op": "quit"}) == {"ok": True})
         th.join(5)
         check("...it ended, its socket removed", not th.is_alive() and not os.path.exists(sock))
+        p = subprocess.run([sys.executable, os.path.join(LAB, "providers", "vercel", "broker.py"), "serve"], input=b"{}",
+                           capture_output=True, cwd="/", timeout=30)
+        check("broker.py: settings that aren't complete: nothing started (exit 2)", p.returncode == 2, p.stderr[-300:])
     finally:
         b.stopping.set()
         shutil.rmtree(d, ignore_errors=True)
@@ -1290,17 +1559,63 @@ def review_peer():
     b = bk.Broker(api, {"vm": "box", "sandbox": "box", "iid": f"box-{api.created}", "op": OP, "sock": "/tmp/x.sock",
                         "idle_min": 15, "cap_min": 45})
     real = bk.peer_uid
-    bk.peer_uid = lambda conn: os.getuid() + 1
-    try:
+
+    def asked(uid, op):
+        """What a peer with this uid (None: it can't be told) gets for `op`."""
+        bk.peer_uid = lambda conn: uid
         c1, c2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        c2.sendall(b'{"op": "relay", "sandbox": "box"}\n')
-        b.handle(c1)
-        ans = c2.recv(4096)
-        c2.close()
-        check("a peer of another uid: refused before its request is read, no relay run",
-              b"another account" in ans and not api.cmds, ans)
+        c2.settimeout(10)
+        t = threading.Thread(target=b.handle, args=(c1,), daemon=True)
+        try:
+            c2.sendall(json.dumps({"op": op, "sandbox": "box"}).encode() + b"\n")
+            t.start()
+            return c2.recv(4096)
+        finally:
+            c2.close()          # (a relay that was run ends with its connection)
+            t.join(10)
+            bk.peer_uid = real
+    ans = asked(os.getuid() + 1, "relay")
+    check("a peer of another uid: refused before its request is read, no relay run",
+          b"another account" in ans and not api.cmds, ans)
+    for op in ("relay", "check", "quit"):
+        ans = asked(None, op)
+        check(f"a peer whose uid can't be told: its {op} refused too, nothing done", b'"ok": false' in ans
+              and b"account" in ans and not api.cmds and not b.stopping.is_set(), ans)
+        b.stopping.clear()
+        api.cmds.clear()
+    if sys.platform == "darwin":
+        class Conn:
+            """A connection with this record of its peer (macOS's struct xucred: its version, then the uid)."""
+            def __init__(self, raw):
+                self.raw = raw
+
+            def getsockopt(self, *_a):
+                if self.raw is None:
+                    raise OSError(57, "Socket is not connected")
+                return self.raw
+        rest = b"\0" * 68
+        check("...the uid read from the kernel's record unsigned; a record of another version, one cut short or none: it "
+              "can't be told", [bk.peer_uid(Conn(raw)) for raw in (
+                  struct.pack("II", 0, 501) + rest, struct.pack("II", 0, 4294967294) + rest,
+                  struct.pack("II", 1, os.getuid()) + rest, b"\0\0\0\0", None)] == [501, 4294967294, None, None, None])
+
+
+def sockets(td):
+    broker_sockets.who_answers(check, bk, TUNNEL, "--sandbox")
+    box, api = Box(os.path.join(td, "sockets")), RelayAPI()
+    broker_sockets.input_ended(check, bk.Broker(api, {"vm": "box", "sandbox": "box", "iid": f"box-{api.created}", "op": OP,
+                                                      "sock": "", "idle_min": 15, "cap_min": 45}))
+    a, st = vc.Vercel({"box": box.s}, {}, api=api_on(Stand())), {"instance": f"box-{api.created}", "op": OP}
+    remote.CREDS.clear()
+    remote.CREDS.update(CREDS)
+    try:
+        broker_sockets.earlier_version(
+            check, remote, bk, hooks, vc.broker_paths, box.s, st,
+            lambda cfg: bk.Broker(api, dict({"sandbox": "box", "idle_min": 15, "cap_min": 45}, **cfg)),
+            lambda: hooks.start_broker(remote, box.s, a, st))
     finally:
-        bk.peer_uid = real
+        remote.CREDS.clear()
+
 
 def credentials_off_env():
     print("\nthe credentials, off every other program's environment")
@@ -1366,11 +1681,13 @@ def main():
         transport_and_policy()
         manifest()
         api_client()
+        cut_words()
         adapter()
+        policy_and_sessions(td)
         journal(td)
         broker()
         for part in (lambda: review_firewall(td), review_cleanup, review_lost_launch, review_delete_owner,
-                     unclear_answers, whose_project, review_idle, review_peer):
+                     unclear_answers, whose_project, review_idle, review_peer, lambda: sockets(td)):
             try:
                 part()
             except Exception as e:      # noqa: BLE001  (a scenario that can't run is a failure, never a crash)

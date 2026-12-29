@@ -406,6 +406,10 @@ func canonicalOrigin(_ input: String) -> String? {
     }
 }
 
+/// host[:port] an API key can go to: what a site's can be (canonicalOrigin), a port from 1 to 65535 included (the
+/// system's networking wraps a bigger one: 70000 reaches port 4464).
+func validAPIHost(_ s: String) -> Bool { !s.hasSuffix("/") && canonicalOrigin("https://" + s) != nil }
+
 // MARK: - arguments
 
 struct Args {
@@ -561,7 +565,7 @@ func eventHash(_ e: [String: Any]) -> String {
 /// A record's number, from 1 to 2^53 (above it, a program that reads JSON numbers as doubles can't tell two apart). nil for
 /// anything else, which no record of the vault's has: a made-up number never overflows a count. Any program of yours can add a
 /// line to the log, so a number past 2^52 counts only in a record with the vault's own creation MAC (`macKey`: its audit key,
-/// nil where it isn't at hand), or when it's one more than the number before it in the log (`following`): made-up lines get past
+/// nil where it isn't at hand), or when it's one more than the highest before it in the log (`following`): made-up lines get past
 /// 2^52 only one by one, and the vault's records after them always have numbers left, those written while it's locked too. A
 /// fraction is left out: auditLineAsWritten shows it.
 func auditSeq(_ e: [String: Any], macKey: [UInt8]?, following: Int = 0) -> Int? {
@@ -597,29 +601,26 @@ func boundAuditRecord(_ r: [String: Any]) -> [String: Any] {
     return small
 }
 
-/// The last event in the audit log: (seq, hash). A last line that isn't a record (from an earlier build without a chain, or
-/// from another program) counts by the hash of its bytes, so the chain still links to it, and the number is the last record's
-/// before it. `macKey`: see auditSeq.
-func lastAuditEvent(_ path: String, macKey: [UInt8]?) -> (Int, String) {
+/// The end of the audit log: the highest number near it (`seq`: a copy of an old line at the end doesn't bring the numbers
+/// back), the last record's own (`last`), and the hash the next record links to. A last line that isn't a record (from an earlier
+/// build without a chain, or from another program) counts by the hash of its bytes. `macKey`: see auditSeq.
+func lastAuditEvent(_ path: String, macKey: [UInt8]?) -> (seq: Int, last: Int, hash: String) {
     // Read further back until a record is found: one longer than what was read, or with that much after it that isn't one, is
     // never taken for none.
     var size = 1 << 18
     while true {
-        guard let bytes = readTail(path, size), !bytes.isEmpty else { return (0, zeroHash) }
+        guard let bytes = readTail(path, size), !bytes.isEmpty else { return (0, 0, zeroHash) }
         let further = bytes.count == size && size < 1 << 30
         var lines = bytes.split(separator: 0x0A, omittingEmptySubsequences: true)
         if further && !lines.isEmpty { lines.removeFirst() }         // a partial first line
-        // Back to the last number that counts by itself, then forward again: a later one counts only by the number before it.
-        for i in lines.indices.reversed() {
-            guard let e = parseJSONObject(Array(lines[i])), var seq = auditSeq(e, macKey: macKey) else { continue }
-            var hash = e["hash"] as? String         // the last line's; nil when that isn't a record
-            for l in lines[(i + 1)...] {
-                let e = parseJSONObject(Array(l)) ?? [:], n = auditSeq(e, macKey: macKey, following: seq)
-                (seq, hash) = (n ?? seq, n == nil ? nil : e["hash"] as? String)
-            }
-            return (seq, hash ?? sha256Hex(Array(lines[lines.count - 1])))
+        var top = 0, last = 0
+        var hash: String?           // the last line's; nil when that isn't a record
+        for l in lines {
+            let e = parseJSONObject(Array(l)) ?? [:], n = auditSeq(e, macKey: macKey, following: top)
+            if let n { (top, last) = (max(top, n), n) }
+            hash = n == nil ? nil : e["hash"] as? String
         }
-        if !further { return (0, lines.last.map { sha256Hex(Array($0)) } ?? zeroHash) }
+        if top > 0 || !further { return (top, last, hash ?? lines.last.map { sha256Hex(Array($0)) } ?? zeroHash) }
         size *= 4
     }
 }
@@ -638,19 +639,22 @@ func auditReadable(_ path: String) -> Bool {
     return lstat(path, &st) == 0 && st.st_size <= auditReadMax && readTail(path, 1) != nil
 }
 
-/// The audit log's last seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
+/// The audit log's highest seq; nil when the log can't be read or isn't there: never taken for one with nothing in it.
 func lastAuditSeq(_ path: String, macKey: [UInt8]?) -> Int? {
-    auditReadable(path) ? lastAuditEvent(path, macKey: macKey).0 : nil
+    auditReadable(path) ? lastAuditEvent(path, macKey: macKey).seq : nil
 }
 
 /// Append one event (metadata only, never a value) to audit.jsonl (0600) and the unified log.
 /// With `macKey` (the vault's audit key: only a process holding the vault key has it), the
 /// record carries `mac`, HMAC-SHA256 over its canonical JSON without `mac` and `hash`: the
 /// unlock process checks it before it signs the record for a sink. Without one (a refusal
-/// written while the vault is locked), the record is unauthenticated. Returns the stored
-/// record, or nil when it couldn't be written (the caller decides whether to go on).
+/// written while the vault is locked), the record is unauthenticated. Its number is above every
+/// one in the log, every one a sink has had and `above`: a sink passes over a number it has had,
+/// so a log that was cut back or deleted, or that ends in a copy of an old line, never gives a
+/// new record one of those. Returns the stored record, or nil when it couldn't be written (the
+/// caller decides whether to go on).
 @discardableResult
-func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [String: Any]? {
+func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil, above: Int = 0) -> [String: Any]? {
     var r = boundAuditRecord((cleanAll(record) as? [String: Any]) ?? [:])
     r["ts"] = auditTime()
     r["id"] = UUID().uuidString.lowercased()   // the CloudEvents id: receivers drop repeated deliveries by it
@@ -658,9 +662,9 @@ func audit(_ paths: Paths, _ record: [String: Any], macKey: [UInt8]? = nil) -> [
     var stored: [String: Any]?
     var why = "can't lock the audit log"
     _ = try? withFileLock(paths.dir + "/audit.lock") {
-        let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)
-        r["seq"] = seq + 1
-        r["prev"] = prev
+        let end = lastAuditEvent(paths.audit, macKey: macKey)
+        r["seq"] = max(end.seq, above, highestSent(paths, macKey: macKey)) + 1
+        r["prev"] = end.hash
         if let k = macKey { r["mac"] = auditRecordMAC(k, r) }
         r["hash"] = eventHash(r)
         let line = canonicalJSON(r)

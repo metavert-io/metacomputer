@@ -1338,7 +1338,7 @@ def run(td, procs):
         o, e = p.communicate(timeout=90)
         os.remove(hold)
         outputs.append(o + e)
-        rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request"][-1]
+        rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request" and "request_id" in x][-1]
         ops = [x["op"] for x in audit_recs() if x.get("request_id") == rid]
         r = client("fill", "--request", rid, "--vm", "farvm", *([] if argv[0] == "code" else ["--selector", "#otp"]))
         return (there, p.returncode, js(o).get("state"), "went away" in js(o).get("reason", ""), ops), (r.returncode, js(r.stdout).get("state"),

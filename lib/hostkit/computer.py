@@ -94,6 +94,9 @@ def endpoint(settings, state=None):
     return {"host": f"mcomp-{vm}", "port": 22, "proxy": hosts.ssh_argv(h, W.command("ssh", vm))}
 
 
+VAULT_TUNNEL = os.path.join(HERE, "vault-tunnel")       # the program the vault pins for a hosted computer (tunnel)
+
+
 def tunnel(R, args, ep):
     """The vault's binding (lib/remote.py cmd_tunnel): the relay's program and words, the host's id for the VM (its
     record here, from its create) and how the same program asks the host for it now (`id NAME`)."""
@@ -105,7 +108,7 @@ def tunnel(R, args, ep):
     # The vault runs a pinned copy of its tunnel program from its own folder, and macOS kills a copy of its own ssh run
     # from anywhere else: the program it pins is lib/hostkit/vault-tunnel (the system's ssh at its own path), with the
     # same words.
-    prog = os.path.join(HERE, "vault-tunnel")
+    prog = VAULT_TUNNEL
     return ([prog, *ep["proxy"][1:]], hosts.ssh_argv(h, W.command("id", args.vm), program=prog), vid)
 
 

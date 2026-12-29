@@ -27,7 +27,7 @@ except ValueError: d = {}
 print(d.get("plan") or "")' 2>/dev/null || true)"
   printf '%s\n' "Vercel Sandbox: ${a:-rates unknown}" >&2
   case "$p" in
-    hobby) printf '%s\n' "This Vercel team is on Hobby: every session ends 45 minutes after it starts, in use or not (open apps close then; metacomputer start starts a new one). Pro raises that to 24 hours." >&2 ;;
+    hobby) printf '%s\n' "This Vercel team is on Hobby: every session ends 45 minutes after it starts, in use or not (open apps close then; metacomputer --vm $name start starts a new one). Pro raises that to 24 hours." >&2 ;;
     "") printf '%s\n' "The Vercel team's plan couldn't be read: on Hobby every session ends after 45 minutes, on Pro after 24 hours." >&2 ;;
     *) printf '%s\n' "This Vercel team is on ${p}: a session ends 24 hours after it starts, at the latest." >&2 ;;
   esac
@@ -42,10 +42,11 @@ pv_vercel_stop_saying() { say "stopping $VM_NAME: Vercel snapshots its disk, the
 pv_vercel_net_egress() {
   local want="$1" got
   remote_can_ask || die "changing $VM_NAME's network policy needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID in this command's environment; nothing was changed"
-  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "Vercel's network policy wasn't changed (above); nothing else was"
+  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "Vercel's network policy reads back as '$got', not $want; the setting wasn't changed"
   ok "Vercel's network policy: EGRESS=$want (in force now, outside the computer)"
-  browser_set EGRESS "$want"
+  browser_set EGRESS "$want" \
+    || die "EGRESS=$want is set (above), but it couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL), which still says EGRESS=${EGRESS:-internet}. Run this again once it can"
   ok "EGRESS=$want in $MC_SETTINGS_LABEL"
   return 0
 }
@@ -64,22 +65,29 @@ words = {"internet": "every name and address but private, shared, link-local (th
 print(f"network of {vm}:")
 print(f"  setting (in {label})  EGRESS={setting}")
 print("  Vercel's network policy (outside the computer)  " + (f"allowlist: {', '.join(names)}" if kind == "allowlist" else f"{kind}: {words.get(kind, '')}"))
+then = d.get("next")
+if then:
+    k, keep = then.get("outside") or "unknown", f", or keep what's in force: metacomputer --vm {vm} net egress {kind}" if kind in ("internet", "off") else ""
+    print("  ! from its next start  " + (f"allowlist: {', '.join(then.get('allow') or [])}" if k == "allowlist" else k)
+          + f" (the last change didn't reach both: make it again{keep})")
+if d.get("starting"):
+    print(f"  ! it's starting: what this session has can't be told until it runs (metacomputer --vm {vm} status)")
 if kind in ("internet", "off") and kind != setting:
     print(f"  ! what's in force isn't the setting: metacomputer --vm {vm} net egress {setting}")
 if kind == "allowlist":
     print(f"  an allowlist is in force until net clear (back to EGRESS={setting}); a blocked name looks like a DNS failure, a blocked address like a reset connection")
 PYEOF
 }
-pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Vercel's network policy as an allowlist of names
+pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... [--exact] | clear: Vercel's network policy as an allowlist of names
   local sub="$1"; shift
   owners_check
   handoff_hold_unless_override
   remote_can_ask || die "changing $VM_NAME's network policy needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID in this command's environment; nothing was changed"
   local a args=() exact=() names=()
-  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a sandbox's allowlist stays until net clear: --for isn't available (docs/vercel.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... | net clear" ;; *) names+=("$a") ;; esac; done
+  for a in "$@"; do case "$a" in --exact) exact=(--exact) ;; --for|--for=*) die "a sandbox's allowlist stays until net clear: --for isn't available (docs/vercel.md)" ;; --override) ;; -*) die "usage: metacomputer net allow NAME... [--exact] | net remove NAME... [--exact] | net clear" ;; *) names+=("$a") ;; esac; done
   case "$sub" in
     allow) args=(${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
-    remove) args=(--remove ${names[@]+"${names[@]}"}) ;;
+    remove) args=(--remove ${exact[@]+"${exact[@]}"} ${names[@]+"${names[@]}"}) ;;
     clear) [ ${#names[@]} = 0 ] || die "usage: metacomputer net clear"; args=(--clear) ;;
   esac
   remote_py allow --vm "$VM_NAME" ${args[@]+"${args[@]}"} >/dev/null || exit 3
@@ -90,8 +98,8 @@ pv_vercel_net_list() { # allow NAME... [--exact] | remove NAME... | clear: Verce
 # and so does a restore: metacomputer starts it again, but open apps close and connections are cut.
 pv_vercel_wait_desktop() {
   MC_REMOTE_STATUS=""; MC_T_USER=""
-  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after it started again (metacomputer status)"
-  wait_session 180 || die "the desktop didn't come back (metacomputer logs)"
+  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after it started again ($(mc_cmd) status)"
+  wait_session 180 || die "the desktop didn't come back ($(mc_cmd) logs)"
 }
 pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   local cmd="$1"; shift
@@ -104,7 +112,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
     checkpoint)
       vm_change_lock "metacomputer checkpoint"
       if [ "${1:-}" = --delete ]; then
-        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with metacomputer baseline (it replaces it)"
+        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with $(mc_cmd) baseline (it replaces it)"
         owners_check
         confirm "Delete checkpoint '$2' of $VM_NAME at Vercel?"
         handoff_hold_unless_override
@@ -114,7 +122,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       fi
       local name="" replace=0 a
       for a in "$@"; do case "$a" in --replace) replace=1 ;; -*) die "usage: metacomputer checkpoint NAME [--replace]" ;; *) name="$a" ;; esac; done
-      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: metacomputer baseline"
+      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: $(mc_cmd) baseline"
       if remote_py checkpoint --vm "$VM_NAME" list 2>/dev/null | cut -f1 | grep -qx "$name"; then
         [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
       fi
@@ -133,7 +141,7 @@ pv_vercel_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
     baseline)
       vm_change_lock "metacomputer baseline"
       owners_check
-      confirm "Make the current state of '$VM_NAME' its baseline (what metacomputer reset goes back to)? Vercel stops it to take the snapshot: open apps close (it's started again)"
+      confirm "Make the current state of '$VM_NAME' its baseline (what $(mc_cmd) reset goes back to)? Vercel stops it to take the snapshot: open apps close (it's started again)"
       handoff_hold_unless_override
       finish_recording      # (the snapshot would cut it short)
       hub_stop

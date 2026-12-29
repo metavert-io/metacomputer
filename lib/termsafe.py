@@ -11,20 +11,28 @@ import re
 
 # Control characters (but newline and tab), DEL, C1 controls and the bidirectional
 # overrides and isolates, which can move the cursor, rewrite what's on screen, set the
-# clipboard (OSC 52) or make text read differently from what it is. Lone surrogates
-# (bytes that weren't UTF-8, decoded with surrogateescape) are shown as escapes too.
-UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩\ud800-\udfff]")
+# clipboard (OSC 52) or make text read differently from what it is, and lone surrogates
+# (bytes that weren't UTF-8, decoded with surrogateescape). What decides about a name or
+# changes a text goes by these (guest_import.py leaves such names out).
+_CONTROLS = "\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏‪-‮⁦-⁩\ud800-\udfff"
+CONTROLS = re.compile(f"[{_CONTROLS}]")
+# What's shown as an escape on a terminal: those, and characters that draw nothing and can spell out hidden text: soft
+# hyphens, invisible operators, tags. Files' names and texts may well have one (a flag's emoji is made of tags), so
+# nothing is refused for it. Zero-width spaces and joiners and the common variation selectors are shown as they are: some
+# languages and emoji are written with them.
+UNSAFE = re.compile(f"[{_CONTROLS}"
+                    "\xad\u180e\u2060-\u2065\u206a-\u206f\ufeff\ufff9-\ufffb\U000e0000-\U000e0fff]")
 
 
 def _escaped(m):
     c = ord(m.group())
     if 0xDC80 <= c <= 0xDCFF:          # a byte that wasn't UTF-8 (surrogateescape)
         return f"\\x{c - 0xDC00:02x}"
-    return f"\\x{c:02x}" if c < 0x100 else f"\\u{c:04x}"
+    return f"\\x{c:02x}" if c < 0x100 else f"\\u{c:04x}" if c < 0x10000 else f"\\U{c:08x}"
 
 
 def escape_for_terminal(text):
-    """text with every unsafe character shown as \\xNN or \\uNNNN. Bytes are decoded as
+    """text with every unsafe character shown as \\xNN, \\uNNNN or \\UNNNNNNNN. Bytes are decoded as
     UTF-8 first, and bytes that aren't UTF-8 are shown as \\xNN."""
     if isinstance(text, (bytes, bytearray)):
         text = bytes(text).decode("utf-8", "backslashreplace")

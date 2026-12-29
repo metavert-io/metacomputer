@@ -135,14 +135,15 @@ extension UnlockServer {
         say("\(clockTime())  shop-card \(name): Shop's single-use card for spend request \(sr), waiting up to \(wait) s for your approval in Shop; asked by \(who.describe)")
         var cardBytes: [UInt8]? = nil
         var file = ""
+        var real: String? = nil                                 // (taken while the file is there: afterwards nothing has one)
         let (status, answer, why, _) = runShop(["spend-request", "get", sr, "--include", "card", "--wait", String(wait)], timeout: TimeInterval(wait + 60),
                                             prepare: { dir in file = dir + "/card.json"; return ["--output-file", file] },
-                                            collect: { _ in cardBytes = try? readFileBytes(file, max: 64 << 10); scrubFile(file) })
+                                            collect: { _ in real = realPath(file); cardBytes = try? readFileBytes(file, max: 64 << 10); scrubFile(file) })
         defer { if var b = cardBytes { wipe(&b) } }
         if let why { return payFinish("shop_card", fields, why == requesterLeftReason ? ["ok": false, "status": "cancelled", "reason": why] : denied(why), who, approval: "-") }
         // Its own words aren't passed on: only fields of fixed shapes from its JSON answer.
         let data = answer?["data"] as? [String: Any] ?? [:]
-        guard status == 0, answer?["ok"] as? Bool == true, let named = data["credential_output_file"] as? String, named == file || realPath(named) == realPath(file) else {
+        guard status == 0, answer?["ok"] as? Bool == true, let named = data["credential_output_file"] as? String, named == file || named == real else {
             let code = ((answer?["error"] as? [String: Any])?["code"] as? String).flatMap { matches($0, "^[a-z_]{1,40}$") ? $0 : nil }
             return payFinish("shop_card", fields, failed("Shop's CLI gave no card" + (code.map { " (\($0))" } ?? "")
                                                        + ": is the spend request approved in Shop? (`shop spend-request get \(sr)` shows its status)"), who, approval: "-")
@@ -406,7 +407,7 @@ extension UnlockServer {
             : (why3 != nil && unsent3 ? ["ok": false, "status": "error",
                                           "reason": "\(why3 ?? ""): nothing reached Shop's CLI, so the checkout wasn't completed (start it again)"]
                : ["ok": false, "status": "error", "reason": "Shop's checkout outcome: \(outcome); never complete it again: read it with `shop checkout get` and tell the user"])
-        return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID)
+        return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID, event: "payment.end")
     }
 
     /// Shop's CLI said plainly that nothing was done: its own refusal before sending (a usage or input error) or Shop's

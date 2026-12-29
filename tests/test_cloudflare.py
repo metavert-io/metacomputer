@@ -39,6 +39,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,7 @@ import time
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import broker_sockets  # noqa: E402
 import cloud  # noqa: E402
 import list_events  # noqa: E402
 import remote  # noqa: E402
@@ -120,6 +122,12 @@ class FakeDO:
         self.fail_destroy = 0          # stops whose container Cloudflare doesn't end (the Worker's "stopping")
         self.fail_restore = None       # the Worker's words for a restore that fails
         self.refresh = []              # the Worker's refresh trouble (logic.js refreshTrouble), as status says it
+        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot (its record's
+        #                                version, which status says since), and before a change of the egress was recorded
+        #                                only as far as it worked
+        self.fail_net = None           # the step at which a change of the egress fails: its restart's "stop" or "start", or
+        #                                the "handler" of the last name asked for
+        self.skew = 0                  # ms its clock is ahead
 
     def script(self):
         return self.cf.scripts[self.name]
@@ -127,13 +135,21 @@ class FakeDO:
     def plain(self, k):
         return next((b.get("text") for b in self.script()["bindings"] if b["name"] == k), None)
 
+    def now(self):
+        return int(time.time() * 1000) + self.skew
+
     def snap(self):
         self.n += 1
         sid = f"snap-{self.name}-{self.n}"
-        now = int(time.time() * 1000)
+        now = self.now()
         self.rec["snaps"][sid] = {"id": sid, "size": 1_200_000_000, "made": now, "fresh": now,
                                   "expires": now + 30 * 86400000}
         return sid
+
+    def renew(self, days=25):
+        """Its latest snapshot renewed, `days` after its last use: its 30 days start again."""
+        self.skew += days * 86400000
+        self.rec["snaps"][self.rec["latest"]].update(fresh=self.now(), expires=self.now() + 30 * 86400000)
 
     def status(self):
         r = self.rec
@@ -144,7 +160,8 @@ class FakeDO:
                           "allow": r["allow"], "in_force": r["force"] if r["running"] else None},
                "latest": r["snaps"].get(r["latest"]), "checkpoints": {k: r["snaps"].get(v) for k, v in r["checkpoints"].items()},
                "lost": r["lost"], "residue": [dict(v, labels=[]) for v in r["snaps"].values()] + r["dropped"],
-               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": int(time.time() * 1000)}
+               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": self.now(),
+               **({} if self.older else {"v": 2})}
         out.update(self.answer_as or {})
         return out
 
@@ -157,6 +174,8 @@ class FakeDO:
                 return 200, {"already": True}
             if not r["latest"] and not b.get("from_image"):
                 return 409, {"error": "it has no snapshot to start from"}
+            if r["latest"]:
+                r["snaps"][r["latest"]]["fresh"] = self.now()
             r.update(running=True, state="running", lost=None,
                      force={"internet": r["internet"], "names": ({} if r["internet"] else
                                                                   {"metacomputer.invalid": "deny", **{n: "allow" for n in r["allow"]}})})
@@ -171,7 +190,7 @@ class FakeDO:
             if self.fail_destroy > 0:
                 self.fail_destroy -= 1
                 tries = (r.get("stop_pending") or {}).get("tries", 0) + 1
-                r.update(state="stopping", stop_pending={"why": "stop", "tries": tries, "error": "internal error"})
+                r.update(state="stopping", stop_pending={"why": "stop", "tries": tries, "error": getattr(self, "stop_said", "internal error")})
                 return 503, {"error": f"its disk was saved (snapshot {r['latest']}), but Cloudflare didn't end the "
                                       "container (internal error): it still runs, and its Worker tries to end it again "
                                       "within a minute; nothing is lost"}
@@ -185,6 +204,7 @@ class FakeDO:
             sid = self.snap()
             old = r["checkpoints"].get(b["label"])
             r["checkpoints"][b["label"]] = sid
+            r["latest"] = r["latest"] if self.older else sid
             return 200, {"label": b["label"], "snapshot": r["snaps"][sid], "ms": 19000,
                          "let_go": {"id": old, "expires": 1} if old else None}
         if verb == "restore":
@@ -192,17 +212,28 @@ class FakeDO:
             if not sid:
                 return 404, {"error": "no checkpoint"}
             if self.fail_restore:
+                if self.fail_restore.startswith("the container didn't start"):      # its latest by then
+                    r.update(latest=sid, running=False, state="stopped", force=None)
                 return 502, {"error": self.fail_restore}
-            r.update(latest=sid, running=True, state="running")
-            return 200, {"ms": 4000}
+            r["snaps"][sid]["fresh"] = self.now()
+            r.update(latest=sid, running=True, state="running", lost=None)
+            return 200, {"ms": 4000, "started_ms": 200, "booted_ms": 3000}
         if verb == "uncheckpoint":
             sid = r["checkpoints"].pop(b["label"], None)
             return (404, {"error": "no checkpoint"}) if not sid else (200, {"let_go": {"id": sid, "expires": 1800000000000}})
         if verb == "net":
-            if b.get("allow") is not None:
-                r.update(internet=False, allow=list(b["allow"]))
-            else:
-                r.update(internet=b["egress"] == "internet", allow=[])
+            want = {"internet": b.get("allow") is None and b["egress"] == "internet", "allow": list(b.get("allow") or [])}
+            if self.fail_net == "stop":
+                r.update(want if self.older or r["internet"] else {})
+                return 500, {"error": "snapshot failed"}
+            if self.fail_net == "handler":
+                r["allow"] = [n for n in r["allow"] if n in want["allow"]]
+                r["force"]["names"][want["allow"][-1]] = "changing"
+                return 500, {"error": "internal error"}
+            r.update(want)
+            if self.fail_net == "start":
+                r.update(running=False, state="stopped", force=None)
+                return 502, {"error": "the container didn't start (no answer)"}
             restarted = False
             if r["running"]:
                 restarted = r["force"]["internet"] != r["internet"]
@@ -489,8 +520,10 @@ def transport_and_policy():
     check("the cloudflare transport: tunnel.py relay to the broker's socket as the ProxyCommand, pinned as mcomp-NAME",
           ep["host"] == "mc-box" and ep["alias"] == "mcomp-box" and ep["transport"] == "cloudflare"
           and ep["proxy"] == [TUNNEL, "relay", "--sock", sock, "--worker", "mc-box"], ep)
-    check("...the socket in this account's own folder under /tmp, short enough for a Unix socket",
-          d == f"/tmp/mcomp-{os.getuid()}-cloudflare" and len(sock) < 100 and sock.startswith(d + "/"), sock)
+    check("...the socket in a folder of its own in this account's temporary folder, never the shared /tmp, and short enough "
+          "for a Unix socket", os.path.basename(d) == "mcomp-cloudflare" and not os.path.realpath(d).startswith("/private/tmp/")
+          and (sys.platform != "darwin" or os.path.dirname(d) == os.path.realpath(os.confstr(65537)))
+          and sock.startswith(d + "/") and len(sock) < 104, sock)
     check("...the Worker's name defaults to metacomputer-NAME", transport.endpoint(computer("Box_1.x"))["host"] == "metacomputer-box-1-x")
     for bad in ("Mc", "-x", "a b", "x" * 60, "a_b"):
         check(f"...a Worker's name {bad!r} is refused", raises(transport.endpoint, computer("box", CLOUDFLARE_WORKER=bad)) is not None)
@@ -513,6 +546,7 @@ def transport_and_policy():
           and cf.policy_kind({"internet": False, "names": {"metacomputer.invalid": "deny", "a.org": "allow", "b.org": "deny"}}) == ("allowlist", ["a.org"])
           and cf.policy_kind({"internet": True, "names": {"a.org": "allow"}})[0] == "other"
           and cf.policy_kind({"internet": False, "names": {"a.org": "maybe"}})[0] == "other"
+          and cf.policy_kind({"internet": False, "names": {"a.org": "allow", "b.org": "changing"}}) == ("allowlist", ["a.org", "b.org"])
           and cf.policy_kind(a) == ("allowlist", ["example.com", "b.org"]) and cf.policy_kind(None)[0] == "other")
     check("widening: off -> internet widens; internet -> a list doesn't; a list -> a longer one does; anything -> off "
           "doesn't; 'other' in force -> anything but off does",
@@ -821,6 +855,11 @@ def adapter():
         a_none = cf.Cloudflare({"box": a.computers["box"]}, dict(a.states))
         e = raises(a_none.wake, "box")
         check("...no key on this Mac: refused, saying so", e and "key isn't on this Mac" in e, e)
+        a_gone = cf.Cloudflare({"box": a.computers["box"]}, dict(a.states),
+                               worker=wire.Worker(f"https://metacomputer-gone.{SUB}.workers.dev", "d" * 64, send=c.send))
+        e = raises(a_gone.wake, "box")
+        check("...no Worker there: refused, with the command that forgets the computer", e and "isn't there" in e
+              and "(metacomputer vm delete box forgets it)" in e, e)
         check("the facade lib/remote.py asks (owned): the Worker's computer and operation for the recorded instance",
               a.api.instance(a.states["box"]["instance"])["name"] == "box" and a.api.instance(a.states["box"]["instance"])["op"] == OP)
         check("...a Worker refusing the key: another computer (owned refuses)", a_bad.api.instance(a.states["box"]["instance"])["name"] != "box")
@@ -835,6 +874,9 @@ def adapter():
         e = raises(a.sleep, "box")
         check("sleep: the Worker's stop (a snapshot, then the container ended); the note says what's kept", e is None
               and do.rec["state"] == "stopped" and do.rec["latest"], e)
+        e = raises(a.snapshot, "box", "ck1")
+        check("...a checkpoint of a stopped computer: refused, with the command that starts it",
+              e and "is stopped" in e and "(metacomputer --vm box start)" in e, e)
         out = a.wake("box")
         check("wake after a stop: from its latest snapshot, a note that programs closed", do.rec["running"] and "programs" not in str(out)
               or "every program closes" in str(out.get("note")), out)
@@ -854,6 +896,7 @@ def adapter():
             except AdapterError as e:
                 gone[said.split(" (")[0]] = said in str(e) and e.replaced
         do.fail_restore = None
+        a.wake("box")
         try:
             a.restore("box", "nope")
         except AdapterError as e:
@@ -1095,7 +1138,8 @@ def hooks_tests(td):
             check("...after it's set up: refused", e and "set up already" in e, e)
         finally:
             owners.at_user_terminal = real_term
-        list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for)
+        list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for, wildcards=False)
+        list_events.hints(check, "cloudflare")
         # exec's fixed forms
         buf = io.BytesIO()
         real_out = sys.stdout
@@ -1363,10 +1407,30 @@ def broker_tests(td):
               b.tick() is True and (setattr(fw, "running", False) or b.tick() is False))
         fw.running = True
         real_uid = bk.peer_uid
-        bk.peer_uid = lambda conn: os.getuid() + 1
-        r = tunnel_run("check", sock, "mc-box")
-        bk.peer_uid = real_uid
-        check("a peer of another account: refused before its request is read", r.returncode == 1)
+        for uid, who in ((os.getuid() + 1, "a peer of another account"), (None, "a peer whose account can't be told")):
+            bk.peer_uid = lambda conn, uid=uid: uid
+            n = fw.tcps
+            got = [tunnel_run("check", sock, "mc-box"), tunnel_run("relay", sock, "mc-box"), bk.ask(sock, {"op": "quit"})]
+            bk.peer_uid = real_uid
+            check(f"{who}: refused before its request is read (a check, a connection, a quit)",
+                  [getattr(r, "returncode", r) for r in got[:2]] == [1, 1] and b"account" in got[1].stderr
+                  and (got[2] or {}).get("ok") is False and fw.tcps == n and not b.stopping.is_set(), got)
+            b.stopping.clear()
+        if sys.platform == "darwin":
+            class Conn:
+                """A connection with this record of its peer (macOS's struct xucred: its version, then the uid)."""
+                def __init__(self, raw):
+                    self.raw = raw
+
+                def getsockopt(self, *_a):
+                    if self.raw is None:
+                        raise OSError(57, "Socket is not connected")
+                    return self.raw
+            rest = b"\0" * 68
+            check("...the uid read from the kernel's record unsigned; a record of another version, one cut short or none: "
+                  "it can't be told", [bk.peer_uid(Conn(raw)) for raw in (
+                      struct.pack("II", 0, 501) + rest, struct.pack("II", 0, 4294967294) + rest,
+                      struct.pack("II", 1, os.getuid()) + rest, b"\0\0\0\0", None)] == [501, 4294967294, None, None, None])
         check("ping: its identity; quit: it ends, its socket gone", bk.ask(sock, {"op": "ping"})["iid"] == iid
               and bk.ask(sock, {"op": "quit"})["ok"] and (t.join(5) or not os.path.exists(sock)))
         r = tunnel_run("relay", sock, "mc-box")
@@ -1385,6 +1449,20 @@ def broker_tests(td):
     p = subprocess.run([sys.executable, os.path.join(LAB, "providers", "cloudflare", "broker.py"), "serve"], input=b"{}",
                        capture_output=True, timeout=30)
     check("broker.py: settings that aren't complete: nothing started (exit 2)", p.returncode == 2)
+
+
+def sockets(td):
+    broker_sockets.who_answers(check, bk, TUNNEL, "--worker")
+    box, do = Box(os.path.join(td, "sockets")), "d" * 64
+    broker_sockets.input_ended(check, bk.Broker(FakeWorker(do), {"vm": "box", "worker": "mc-box", "do": do, "op": OP, "sock": "",
+                                                                 "iid": cf.instance_id("mc-box", do)}))
+    hooks.new_key(box.s)
+    st = {"instance": cf.instance_id("metacomputer-box", do), "do_id": do, "op": OP,
+          "url": f"https://metacomputer-box.{SUB}.workers.dev"}
+    broker_sockets.earlier_version(
+        check, remote, bk, hooks, cf.broker_paths, box.s, st,
+        lambda cfg: bk.Broker(FakeWorker(do), dict({"worker": "metacomputer-box", "do": do}, **cfg)),
+        lambda: hooks.start_broker(remote, box.s, None, st))
 
 
 # --- credentials ---------------------------------------------------------------------------------------------------
@@ -1504,8 +1582,10 @@ def review_fixes():
     old = cf.IMAGE_DIGEST
     cf.IMAGE_DIGEST = FAKE_DIGEST
     try:
-        for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said),
-                        ("[replay]", _nonce), ("[N1-body]", _body_signed)):
+        for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said), ("[cut]", _cut_words),
+                        ("[replay]", _nonce), ("[N1-body]", _body_signed),
+                        ("a start with an earlier Worker", _older_worker_start),
+                        ("a change of the egress that fails", _egress_failed)):
             try:
                 fn()
             except Exception as e:      # noqa: BLE001
@@ -1555,6 +1635,36 @@ def _create_race():
     check("[P2-create] ...replaced by another operation's right after the upload: caught by the read-back, refused, left alone",
           e and "another computer's or operation's bindings" in e and "made_worker" not in journal2
           and next(b["text"] for b in c2.scripts["metacomputer-box"]["bindings"] if b["name"] == "MCOMP_OP") == other, (e, journal2))
+    # The read-back finding nothing: looked for again (it can take a moment to show), and never taken for this build's own.
+    def uploading(after, answer=None):
+        """A create whose upload Cloudflare takes (or, with `answer`, refuses with a 200), the Worker's settings then not
+        found `after` times: (what it raised, what it journaled, the stand-in)."""
+        c_ = CF()
+        real = c_.route
+
+        def route(method, p, qs, body, headers):
+            put = method == "PUT" and p == "/workers/scripts/metacomputer-box"
+            if put and answer:
+                return 200, answer
+            out = real(method, p, qs, body, headers)
+            c_.hidden = after if put else c_.hidden
+            return out
+        c_.route = route
+        rest_ = rest_on(c_)
+        a_ = cf.Cloudflare({"box": computer("box", SSH_DIR="/nonexistent")}, {}, rest=rest_, images=images.Registries(rest_, send=c_.send))
+        did = []
+        said = raises(a_.create, "box", op=OP, key="c" * 64, modules={"index.js": b"x", "logic.js": b"y"},
+                      made=lambda what, v: did.append(what))
+        return said, did, c_
+    e, did, c5 = uploading(3)
+    check("create: its Worker not shown yet right after the upload: looked for again until it is, then checked and gone on with",
+          e is None and did[-1] == "made_app" and c5.hidden == 0, (e, did, c5.hidden))
+    e, did, c5 = uploading(10 ** 6)
+    check("...never shown: refused, not recorded as made, its address not turned on", e and "shows no Worker" in e
+          and did[-1] == "worker_sent" and "workers_dev" not in c5.scripts["metacomputer-box"], (e, did))
+    e, did, c5 = uploading(0, {"success": False, "errors": [{"code": 10021, "message": "No such module"}], "result": None})
+    check("...an upload Cloudflare refuses in an answer that says 200: refused with its own words, as any other call",
+          e and "10021" in e and "No such module" in e and did[-1] == "worker_sent" and not c5.scripts, (e, did))
     # The lock on this Mac: a second create of the same Worker name waits for the first, and is refused when it can't.
     c3 = CF()
     rest3 = rest_on(c3)
@@ -1572,11 +1682,13 @@ def _create_race():
             order.append((method, p.rsplit("/", 1)[-1]))
         return real3(method, p, qs, body, headers)
     c3.route = logged
+    import brokersock
+    import fcntl
+    # (a folder of this run's own: the account's would let two runs of this suite meet at the lock)
+    base, old_wait, old_place = tempfile.mkdtemp(prefix="mcomp-cf-lock-"), hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir
+    hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir = 0.3, lambda: base
     d = cf.broker_paths(remote.LAB, "race7")[0]
     lockf = os.path.join(d, "create-metacomputer-race7.lock")
-    old_wait = hooks.CREATE_LOCK_WAIT_S
-    hooks.CREATE_LOCK_WAIT_S = 0.3
-    import fcntl
     try:
         with hooks.create_lock(remote, s3)("metacomputer-race7"):
             fd = os.open(lockf, os.O_RDWR)
@@ -1597,11 +1709,8 @@ def _create_race():
         check("[P2-create] ...the lock in this account's private folder (0700), as the brokers' sockets are",
               info.st_uid == os.getuid() and (info.st_mode & 0o777) == 0o700 and os.path.isfile(lockf))
     finally:
-        hooks.CREATE_LOCK_WAIT_S = old_wait
-        try:
-            os.unlink(lockf)
-        except OSError:
-            pass
+        hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir = old_wait, old_place
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def _stop_honest():
@@ -1613,7 +1722,7 @@ def _stop_honest():
     e = raises(a.sleep, "box")
     check("[P2-stop] a stop whose container Cloudflare doesn't end: an error that says the disk was saved, it still runs, "
           "nothing is lost, and what to do", e and e.startswith("box's disk was saved") and "still running" in e
-          and "Nothing is lost" in e and "metacomputer status" in e, e)
+          and "Nothing is lost" in e and "metacomputer --vm box status says when it's stopped" in e, e)
     st = a.status("box")
     check("[P2-stop] ...status: stopping (not awake, not stopped), saying why", st["state"] == "stopping"
           and st["provider_state"] == "STOPPING" and "its disk was saved, but Cloudflare hasn't ended its container" in st.get("note", ""), st)
@@ -1622,6 +1731,275 @@ def _stop_honest():
     check("[P2-stop] ...cloud doctor: a failed check, saying so", k in doc and doc[k]["ok"] is False)
     out = a.sleep("box")
     check("[P2-stop] ...stop again once Cloudflare ends it: stopped", out["state"] == "stopped" and a.status("box")["state"] == "stopped", out)
+
+
+def _older_worker_start():
+    """A start after a stop by Cloudflare, with a control Worker an earlier metacomputer uploaded: it goes back to the last
+    stop's snapshot whatever was checkpointed since, and refuses when there was no stop. The Mac's start brings back the
+    newest."""
+    def computer_with(label):
+        c = CF()
+        a, _got, _j = made(c)
+        do = c.dos["metacomputer-box"]
+        do.older = True
+        a._worker.call("start", {"from_image": True, "boot": False})
+        return a, do, a.snapshot("box", label)["version"]
+
+    def ended(do):
+        r = do.rec
+        r.update(running=False, state="stopped", force=None,
+                 lost={"at": do.now(), "since": (r["snaps"].get(r["latest"]) or {}).get("made")})
+        do.skew += 86400000
+    a, do, base = computer_with("baseline")
+    ended(do)
+    e = raises(a.wake, "box")
+    check("a computer with an earlier Worker, ended by Cloudflare before its first stop: start brings its baseline back",
+          e is None and do.rec["running"] and do.rec["latest"] == base, (e, do.rec["latest"]))
+    a, do, base = computer_with("baseline")
+    a.sleep("box")
+    a.wake("box")
+    do.skew += 86400000
+    ck, day = a.snapshot("box", "ck")["version"], cf.days(do.now())
+    ended(do)
+    said = a.status("box")["note"]
+    out = a.wake("box")
+    check("...with a checkpoint newer than its last stop: start brings the checkpoint back, not the older stop",
+          do.rec["latest"] == ck and out["state"] == "awake", (do.rec["latest"], ck))
+    check("...and status before it, and the start, name the checkpoint's date as what it went back to",
+          f"its last snapshot ({day})" in said and f"its last snapshot ({day})" in (out["note"] or ""), (said, out["note"]))
+    do.skew += 86400000
+    a.restore("box", "baseline")
+    ended(do)
+    a.wake("box")
+    check("...put back to an older checkpoint since: that one stays (a restore isn't undone)", do.rec["latest"] == base, do.rec["latest"])
+    gone = a.snapshot("box", "ck", replace=True)["version"]
+    ended(do)
+    do.rec["snaps"][gone]["expires"] = do.now() - 1
+    e = raises(a.wake, "box")
+    check("...a newer checkpoint that has expired isn't tried: the start is the Worker's own", e is None and do.rec["latest"] == base,
+          (e, do.rec["latest"]))
+
+    def lost(do, when):
+        """Ended by Cloudflare, and the snapshot it would start from renewed before that or after."""
+        for step in ((do.renew, lambda: ended(do)) if when == "while it ran" else (lambda: ended(do), do.renew)):
+            step()
+    for when in ("while it ran", "while it was stopped"):
+        a, do, base = computer_with("baseline")
+        a.sleep("box")
+        a.wake("box")
+        do.skew += 86400000
+        ck, day = a.snapshot("box", "ck")["version"], cf.days(do.now())
+        stop, stopped = do.rec["latest"], cf.days(do.rec["snaps"][do.rec["latest"]]["made"])
+        lost(do, when)
+        said = a.status("box")["note"]
+        out = a.wake("box")
+        words = (f"back to its snapshot of {stopped}. The checkpoint ck was made later ({day}) and may have newer work: "
+                 "metacomputer --vm box restore ck goes back to that one")
+        check(f"...the older stop's snapshot renewed since, {when}: whether the checkpoint is newer can't be told. The start is "
+              "the Worker's own, and names the checkpoint, with the command for it; status says so before",
+              do.rec["latest"] == stop != ck and f"a start goes {words}" in said and f"it went {words}" in (out["note"] or ""),
+              (do.rec["latest"], ck, said, out["note"]))
+        a.restore("box", "ck")
+        check("...and that command goes back to it", do.rec["latest"] == ck and do.rec["running"], do.rec["latest"])
+        for first in ("ck", "baseline"):
+            a, do, base = computer_with("baseline")
+            for step in ("ck", "baseline") if first == "ck" else ("baseline", "ck"):
+                do.skew += 86400000
+                (a.snapshot if step == "ck" else a.restore)("box", step)
+            day = cf.days(do.rec["snaps"][do.rec["checkpoints"]["ck"]]["made"])
+            lost(do, when)
+            said = a.status("box")["note"]
+            out = a.wake("box")
+            words = (f"back to its checkpoint baseline, the last one restored. The checkpoint ck was made later ({day}) and may "
+                     "have newer work: metacomputer --vm box restore ck goes back to that one")
+            check(f"...a checkpoint restored, renewed since {when}, and another made {'before' if first == 'ck' else 'after'} "
+                  "the restore: which is the newer state can't be told. It goes back to the restored one and names the other, "
+                  "with the command for it; status says so before", do.rec["latest"] == base
+                  and f"a start goes {words}" in said and f"it went {words}" in (out["note"] or ""),
+                  (do.rec["latest"], said, out["note"]))
+    for when in (None, "while it ran", "while it was stopped"):
+        a, do, base = computer_with("baseline")
+        do.skew += 86400000
+        a.snapshot("box", "ck")
+        do.skew += 86400000
+        a.restore("box", "baseline")
+        a.delete_snapshot("box", "baseline")
+        lost(do, when) if when else ended(do)
+        said = a.status("box")["note"]
+        a.wake("box")
+        check("...a restored checkpoint whose name was deleted since: that one stays too, and "
+              + (f"with its snapshot renewed {when}, the other is named" if when else "nothing is said of another"),
+              do.rec["latest"] == base and base in do.rec["snaps"] and ("restore ck" in said) == bool(when),
+              (do.rec["latest"], said))
+    a, do, base = computer_with("baseline")
+    do.skew += 86400000
+    a.sleep("box")
+    a.wake("box")
+    do.skew += 86400000
+    a.snapshot("box", "ck")
+    ended(do)
+    do.fail_restore = "the container didn't start (no answer)"
+    e = raises(a.restore, "box", "baseline")
+    do.fail_restore, said = None, a.status("box")["note"]
+    a.wake("box")
+    check("...an older checkpoint restored since the stop, whose container didn't start: the next start goes on with that one",
+          e and "didn't start" in e and do.rec["latest"] == base and do.rec["running"], (e, said, do.rec["latest"]))
+    # With today's Worker the latest snapshot is always the newest state: no date is looked at.
+    a, do, base = computer_with("baseline")
+    do.older = False
+    do.skew += 86400000
+    a.snapshot("box", "ck")
+    do.skew += 25 * 86400000
+    a.restore("box", "baseline")
+    a.delete_snapshot("box", "baseline")
+    ended(do)
+    do.renew()
+    do.rec["snaps"][do.rec["checkpoints"]["ck"]]["expires"] = do.now() + 86400000
+    said = a.status("box")["note"]
+    out = a.wake("box")
+    check("...with today's Worker: the start is always its own, renewed or not", do.rec["latest"] == base
+          and "restore ck" not in said + (out["note"] or ""), (do.rec["latest"], said, out["note"]))
+
+
+def _egress_failed():
+    """A change of the egress that fails: what's in force and what the next start has are said as they are, and apart when
+    they differ (a control Worker of an earlier metacomputer records a change before it makes it)."""
+    import contextlib
+    import owners
+    td = tempfile.mkdtemp(prefix="mcomp-cf-net-")
+
+    def computer_with(egress, older, fail):
+        c = CF()
+        a, _got, _j = made(c)
+        do = c.dos["metacomputer-box"]
+        a._worker.call("start", {"from_image": True, "boot": False})
+        a.apply_egress("box", egress)
+        do.older, do.fail_net = older, fail
+        return a, do
+
+    def shown(a):
+        """What `net status` reads (remote.py allow --show), through the hook."""
+        st = a.states["box"]
+        ask = type("A", (), {"show": True, "clear": False, "names": [], "remove": False, "exact": False})()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hooks.cmd_allow(remote, dict(computer("box"), RUN_DIR=td), a, st, ask)
+        return json.loads(out.getvalue())
+    try:
+        a, do = computer_with("off", True, "stop")
+        e = raises(a.apply_egress, "box", "internet")
+        check("net egress internet whose restart fails, with an earlier Worker, which has recorded it: said to be off now, "
+              "and the internet at its next start", e and "snapshot failed" in e
+              and e.endswith("In force now: off. Its next start has internet (metacomputer --vm box net status)"), e)
+        rc, said = list_events.hook("cloudflare", "net_egress internet", shown(a), e)
+        check("...the command fails, claims nothing of the egress and says where it's shown; the setting stays", rc == 1
+              and "net egress internet failed (above). EGRESS in config/vms/box.env wasn't changed" in said
+              and "SET " not in said and "nothing else" not in said and "metacomputer --vm box net status" in said.splitlines()[-1], said)
+        rc, said = list_events.hook("cloudflare", "net_status", shown(a))
+        check("...net status shows both, and how to go back", rc == 0 and "in force  off: nothing goes out" in said
+              and "from its next start  internet (a change of it failed: make it again, or go back: "
+                  "metacomputer --vm box net egress off)" in said, said)
+        st = a.status("box")
+        check("...status: the egress in force, and that the next start has another", st["egress"] == "off"
+              and "its next start has another egress than the one in force: metacomputer --vm box net status" in st["note"], st)
+        do.fail_net = None
+        a.apply_egress("box", "off")
+        check("...put back: the next start has it too, and nothing more is said of it", not do.rec["internet"]
+              and "next" not in shown(a) and "next start" not in a.status("box")["note"]
+              and "next start" not in list_events.hook("cloudflare", "net_status", shown(a))[1], (do.rec, shown(a)))
+        a, do = computer_with("off", False, "stop")
+        e = raises(a.apply_egress, "box", "internet")
+        check("...with today's Worker: off, now and at its next start", e and "snapshot failed" in e
+              and "In force, now and at its next start: off (metacomputer --vm box net status)" in e, e)
+        a, do = computer_with("off", False, "start")
+        e = raises(a.set_egress, "box", ["a.org"])
+        check("...stopped for it, and not started again: said, with what its next start has", e and "didn't start" in e
+              and "box is stopped, and its next start has an allowlist of 1 name (metacomputer --vm box net status)" in e, e)
+        a, do = computer_with("off", False, "stop")
+        ask, sent = a.ask, []
+
+        def cut_off(verb, *more):
+            sent.append(verb)
+            if "net" in sent[:-1]:
+                raise AdapterError("no answer")
+            return ask(verb, *more)
+        a.ask = cut_off
+        e = raises(a.apply_egress, "box", "internet")
+        check("...and nothing can be read after it: that's said, with where to look", e and "snapshot failed" in e
+              and "What's in force now can't be read: metacomputer --vm box net status" in e, e)
+        a, do = computer_with("off", False, None)
+        a.set_egress("box", ["a.org"])
+        do.fail_net = "handler"
+        e = raises(a.set_egress, "box", ["a.org", "b.org"])
+        check("net allow of a name whose handlers aren't all set: it counts as in force, and not at the next start", e
+              and "internal error" in e and e.endswith("In force now: an allowlist of 2 names. Its next start has an allowlist "
+                                                       "of 1 name (metacomputer --vm box net status)"), e)
+        said = list_events.hook("cloudflare", "net_status", shown(a))[1]
+        check("...net status names it, and what the next start has", "allowlist: a.org, b.org" in said
+              and "from its next start  allowlist: a.org (a change of it failed" in said, said)
+        real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+        try:
+            e = raises(hooks.require_narrowing, remote, computer("box"), a, a.states["box"], cf.policy_for(allow=["a.org", "b.org"]),
+                       what="net allow b.org")
+        finally:
+            owners.at_user_terminal = real_term
+        check("...asking for it again lets out more than the next start: only at your own terminal", e and "own terminal" in e, e)
+        do.fail_net = None
+        a.set_egress("box", ["a.org", "b.org"])
+        check("...where it's finished: in force, and at the next start", "next" not in shown(a) and shown(a)["allow"] == ["a.org", "b.org"], shown(a))
+        a, do = computer_with("internet", False, "stop")
+        e = raises(a.apply_egress, "box", "off")
+        check("...off asked for, from the internet: the internet now, off at its next start", e
+              and "In force now: internet. Its next start has off" in e, e)
+        real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+        try:
+            e = raises(hooks.egress_check, remote, computer("box"), a, a.states["box"], type("A", (), {"set": "internet", "setup": False})())
+        finally:
+            owners.at_user_terminal = real_term
+        check("...taking that back for the next start lets out more than it has: only at your own terminal", e and "own terminal" in e, e)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def _cut_words():
+    """What Cloudflare, its registry or a computer's Worker says, where a cut would fall inside a credential or an
+    account's ID: they're taken out of the whole text, and the cut comes last."""
+    c = CF()
+    rest = rest_on(c)
+    key, tok = "c" * 64, "q7Zk" * 12
+    for what, secret in (("the computer's key", key), ("the account's ID", ACCOUNT), ("a token", tok)):
+        page = ("the gateway says no " + "w " * 200)[:280].rstrip() + " " + secret
+
+        def refusing(host, method, path, headers, body=None, timeout=60, page=page):
+            return 502, {}, page.encode()
+        w = wire.Worker(f"https://mc-box.{SUB}.workers.dev", key, send=refusing)
+        why = raises(w.call, "status") or ""
+        check(f"[cut] a Worker's answer that isn't JSON, {what} at character 280: no part of it",
+              "the gateway says no" in why and secret[:8] not in why, why)
+        reg = images.Registries(rest, send=c.send)
+        reg.cf = lambda *a, s=secret, **k: (500, {}, (("the registry is busy " + "w " * 200)[:180].rstrip() + " " + s).encode())
+        for call in (lambda: reg.push_blob("mc-box", FAKE_DIGEST, b"x"), lambda: reg.put_manifest("mc-box", "t", b"{}", "x/y")):
+            why = raises(call) or ""
+            check(f"[cut] the registry's refusal, {what} at character 180: no part of it",
+                  "the registry is busy" in why and secret[:8] not in why, why)
+    a, _got, _j = made(c)
+    do = c.dos["metacomputer-box"]
+    exp = int(time.time() * 1000) + 3 * 86400000
+    said = "no capacity in the region " + "w " * 38 + tok
+    do.refresh = [{"id": "snap-x", "labels": ["baseline"], "failures": 4, "error": said, "retry_at": exp - 86400000,
+                   "expires": exp, "expired": False}]
+    note = a.status("box").get("note", "")
+    check("[cut] a renewal's last error, a token at character 100: no part of it in status",
+          "no capacity in the region" in note and "q7Zk" not in note, note)
+    doc = json.dumps(a.doctor())
+    check("[cut] ...nor in cloud doctor", "no capacity in the region" in doc and "q7Zk" not in doc)
+    do.refresh = []
+    a._worker.call("start", {"from_image": True, "boot": False})
+    do.fail_destroy, do.stop_said = 1, said
+    words = [raises(a.sleep, "box") or "", a.status("box").get("note", ""),
+             json.dumps([d for d in a.doctor() if "its last stop" in d["check"]])]
+    check("[cut] a stop that didn't end the container: no part of it in what stop, status and cloud doctor say",
+          all("no capacity in the region" in x and "q7Zk" not in x for x in words), words)
 
 
 def _refresh_said():
@@ -1684,6 +2062,10 @@ def main():
         hooks_tests(td)
         whose_account(td)
         broker_tests(td)
+        try:
+            sockets(td)
+        except Exception as e:      # noqa: BLE001  (a scenario that can't run is a failure, never a crash)
+            check("the brokers' sockets, checked to the end", False, f"{type(e).__name__}: {e}")
         credentials_off_env()
         guest(td)
         review_fixes()

@@ -356,6 +356,10 @@ func destHasName(_ d: CaptureDest, name: String, timeout: TimeInterval = destTim
 func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secret?, String?) {
     guard value.count <= 4096, String(validating: value, as: UTF8.self) != nil else { return (nil, "the value is longer than the vault takes (4096 bytes)") }
     let kind = d.vault_kind ?? "text"
+    if kind == "api" && !validAPIHost(d.api_host ?? "") {          // (an earlier vault took ones that are refused now)
+        return (nil, "its API host (\(clean(d.api_host ?? "none", max: 60))) isn't one a key can go to; the owner adds it again: `metacomputer secrets "
+                + "dest add NAME --vault --kind api --api-host HOST --replace`")
+    }
     if kind == "api" && (value.count < 8 || !value.allSatisfy({ (0x21...0x7E).contains($0) })) {
         return (nil, "an API key is at least 8 printable ASCII characters, without spaces")
     }
@@ -420,6 +424,11 @@ func destProblem(_ p: Payload, _ t: String, name: String, value: [UInt8]) -> Str
     return destFormProblem(d, name: name, value: value).map { "\(t): \($0)" }
 }
 
+/// The minted key (Mint.swift) whose name this is, as its own or as where its id went, while the vendor may still have a key of it.
+func mintedHolder(_ p: Payload, _ name: String) -> String? {
+    p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key
+}
+
 /// Where NAME already exists among targets: a vault destination's secret, a command destination's own check. (names,
 /// unclear): unclear names a destination whose check couldn't say.
 func captureExists(_ p: Payload, name: String, targets: [String], deadline: Moment) -> ([String], String?) {
@@ -480,6 +489,10 @@ extension UnlockServer {
         // that no rule can name, refused like any other (below), never a bad request that skips the record.
         let siteOK = siteRaw.isEmpty || canonicalOrigin(siteRaw) == siteRaw
         let site: String? = siteRaw.isEmpty || !siteOK ? nil : siteRaw
+        // One name at a time, from before the vault is read until its record says what each destination came to: a mint or another capture
+        // of it meanwhile is refused, and the owner's rollback waits.
+        let lock = MintLock.take(paths, name, wait: 0)
+        defer { _ = lock }
         var p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
         // Every request has a random capture id; only a stored value has a fingerprint (of its name and value), so what
@@ -522,6 +535,12 @@ extension UnlockServer {
         }
         if let bad = asked.first(where: { p.capture_dests?[$0] == nil }) {
             return refuse("no destination named \(bad) (`metacomputer secrets capture --rules` lists them; only the owner defines one, in their own terminal)")
+        }
+        guard lock != nil else {
+            return refuse("\(name) is being changed right now (another capture, a mint, or the owner's rollback, revoke or resolve): try again shortly")
+        }
+        if let of = mintedHolder(p, name) {
+            return refuse("\(name) belongs to the key minted as \(of), and a capture never replaces that: the owner names another, or ends that key first (`metacomputer secrets mint revoke \(of)`, their own terminal)")
         }
         // The rule, or the owner's one answer when they asked for that outside the rules.
         let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)
@@ -574,24 +593,12 @@ extension UnlockServer {
         if let r = rule { rec["rule_id"] = r.id }
         let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
         #if MCOMP_VAULT_TESTING
-        // A stand-in for what else can happen before the lock is had: a capture waits here while a file is there.
+        // A stand-in for what else can happen while the checks run: a capture waits here while a file is there.
         if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CAPTURE_HOLD"], access(f, F_OK) == 0 {
             _ = FileManager.default.createFile(atPath: f + "-waits", contents: nil)
             while access(f, F_OK) == 0 { usleep(20_000) }
         }
         #endif
-        // One capture or rollback of a name at a time, from here until its record says what each destination came to.
-        guard let lock = MintLock.take(paths, name, wait: 0) else {
-            return refuse("\(name) is being changed right now (another capture of it, or the owner's rollback), so nothing was sent: try again once that's done")
-        }
-        defer { _ = lock }
-        // What was read before that may be from before a rollback or another capture of it: from here on it's the vault as it is under the
-        // lock, with the destinations still the ones checked above.
-        let checked = p.capture_dests
-        do { p = try load() } catch { return refuse("the vault couldn't be read again, so nothing was sent") }
-        guard targets.allSatisfy({ p.capture_dests?[$0] == checked?[$0] }) else {
-            return refuse("a destination was changed while this was being checked, so nothing was sent: capture it again")
-        }
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]
@@ -826,8 +833,8 @@ func cmdDest(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             d.vault_kind = kind
             if kind == "api" {
                 guard a.all("origin").isEmpty else { throw usageError("--origin goes with --kind text") }
-                guard let h = a.last("api-host")?.lowercased(), matches(h, "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$") else {
-                    throw usageError("--api-host: the API's host name, like api.example.com")
+                guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || testEarlierAPIHost() else {
+                    throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; a port from 1 to 65535 allowed, as :8443)")
                 }
                 d.api_host = h
                 let template = a.last("header") ?? "Authorization: Bearer {value}"
@@ -962,7 +969,7 @@ func cmdCaptureInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     oprint(rules.isEmpty ? "No capture rules: every capture is refused" + ((res["outside_rules"] as? String) == "ask" ? " unless you allow it when asked." : ".")
            : "Capture rules (keys a site makes, stored without asking):")
     for r in rules {
-        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), until \(r["expires"] ?? "?")", max: 600))
+        oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? ""), until \(r["expires"] ?? "?")", max: maxRuleLine))
     }
     oprint("Outside the rules: " + ((res["outside_rules"] as? String) == "ask" ? "asks you once." : "refused."))
     let dests = res["dests"] as? [[String: Any]] ?? []
@@ -1125,7 +1132,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         let exp = Date().addingTimeInterval(TimeInterval(seconds))
         let shown = captureRuleConfirmText(site: site, names: names, dests: dests, rotate: rotate,
                                            unchecked: unchecked && !rotate, expires: isoTime(exp))
-        oprint(clean("Make a capture rule: " + shown.dropFirst("make a capture rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+        oprint(clean("Make a capture rule: " + shown.dropFirst("make a capture rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
         let (key, existing) = try unlockKey(paths)
         defer { key.wipeKey() }
         let (rule, why) = buildCaptureRule(existing, site: site, names: names, dests: dests, rotate: rotate, unchecked: unchecked,
@@ -1138,7 +1145,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
-        oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: 800))
+        oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: maxRuleLine))
         if let untold { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }
@@ -1146,7 +1153,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
                               "unchecked": unchecked, "for_s": seconds, "project": ""]
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
-        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: 800))
+        oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: maxRuleLine))
         if let untold = res["sites_untold"] as? String { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }

@@ -107,6 +107,60 @@ mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file i
   local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
 }
+# FILE KEY VALUE: KEY=VALUE as a settings file's last line, in place of any KEY it sets, every other line and its mode kept
+# (a file that isn't there yet is made). Written whole beside it, read back, then renamed over it: a disk that fills up or
+# a stop halfway leaves the file as it was. Two of these at once take turns (a lock on its folder). Status 1 with the
+# reason in MC_REFUSAL: not written.
+settings_set() {
+  MC_REFUSAL="$("$PY" -I -c '
+import errno, fcntl, os, re, signal, stat, sys, tempfile, time
+for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(s, signal.SIG_IGN)          # from here to the end: about a hundredth of a second
+path, key, value = os.path.realpath(sys.argv[1]), os.fsencode(sys.argv[2]), os.fsencode(sys.argv[3])
+tmp = None
+try:
+    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    end = time.monotonic() + 10
+    while True:
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError as e:
+            if e.errno not in (errno.EAGAIN, errno.EACCES):
+                break                         # a disk without locks
+            if time.monotonic() > end:
+                sys.exit("another command is writing it")
+            time.sleep(0.05)
+    try:
+        with open(path, "rb") as f:
+            old, mode = f.read(), stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+    except FileNotFoundError:
+        old, mode = b"# This Mac\x27s settings for metacomputer (see config/local.env.example)\n", 0o600
+    new = re.sub(rb"(?m)^[ \t]*(?:export[ \t]+)?" + re.escape(key) + rb"=[^\n]*(?:\n|\Z)", b"", old)
+    new += (b"\n" if new and not new.endswith(b"\n") else b"") + key + b"=" + value + b"\n"
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", dir=os.path.dirname(path))
+    with os.fdopen(fd, "wb") as f:
+        f.write(new)
+        f.flush()
+        os.fchmod(f.fileno(), mode)
+        os.fsync(f.fileno())
+    with open(tmp, "rb") as f:
+        if f.read() != new:
+            sys.exit("what was written did not read back the same")
+    os.replace(tmp, path)
+    tmp = None
+except OSError as e:
+    sys.exit(e.strerror or "the disk gave an error")
+finally:
+    if tmp:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+' "$1" "$2" "$3" 2>&1)" && return 0
+  MC_REFUSAL="${MC_REFUSAL:-it stopped halfway}"
+  return 1
+}
 # FILE (what MCOMP_CONFIG names) -> MC_GIVEN: this checkout's own name for it when it's in its config/, however the way
 # there is spelled (a folder in another case, which most Mac disks take for the same one, or through a link), and a
 # settings file's by the name it has there (config/vms/demo.ENV is demo.env on such a disk), so that a VM's settings file
@@ -150,6 +204,16 @@ mc_main_identity() { # the main VM's VM_NAME BASELINE_NAME SSH_DIR SSH_PORT VNC_
 }
 mc_vm_files() { # the VM names config/vms/ has settings for, one per line
   local f; for f in "$MC_VMS_DIR"/*.env; do [ -f "$f" ] && basename "$f" .env; done; return 0
+}
+# Whether config/vms/ has, or may have, settings that mc_vm_files passes over: it's there and can't be both listed and
+# searched, or a settings file in it is a link that leads nowhere (a drive that isn't connected). What goes by every VM's
+# folders says so (UNREADABLE) and refuses.
+mc_vm_files_hidden() {
+  local f
+  [ -e "$MC_VMS_DIR" ] || [ -L "$MC_VMS_DIR" ] || return 1
+  if [ ! -d "$MC_VMS_DIR" ] || [ ! -r "$MC_VMS_DIR" ] || [ ! -x "$MC_VMS_DIR" ]; then return 0; fi
+  for f in "$MC_VMS_DIR"/*.env; do if [ -L "$f" ] && [ ! -e "$f" ]; then return 0; fi; done
+  return 1
 }
 # FILE: source a settings file here, strictly: the one way every settings file is read (the settings loaded for a
 # command, `vm list`'s rows, the identities of the other VMs). It must be a readable file that parses (bash -n), and
@@ -264,11 +328,12 @@ mc_place_records() {
 }
 # Every VM this checkout knows, as identity records (mc_identity_records), for lib/safedelete.py: what no recursive
 # delete may be or hold. The main VM's (config/local.env or the defaults, with the account's shared vault and spools),
-# every config/vms/ VM's (their fixed folders; an unreadable file is UNREADABLE, and nothing is deleted), the
+# every config/vms/ VM's (their fixed folders; an unreadable file, or folder, is UNREADABLE, and nothing is deleted), the
 # MCOMP_CONFIG file's when it's another one, and the vault folder and spool the environment names.
 mc_all_identity_records() {
   local n f vms_real
   mc_identity_records "the main VM ($([ -f "$MC_MAIN_CONFIG" ] && echo config/local.env || echo the defaults))" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for n in $(mc_vm_files); do mc_identity_records "config/vms/$n.env" vm "$n"; done
   if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then
     mc_given_config "$MCOMP_CONFIG"
@@ -328,6 +393,7 @@ mc_identity_input() {
     mc_shared_records self "${VAULT_DIR:-}" "${EVENTS_SPOOL:-}"
   fi
   [ "$1" = "$VM_NAME" ] || mc_identity_records "$2" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for k in $(mc_vm_files); do [ "$k" = "$VM_NAME" ] || mc_identity_records "config/vms/$k.env" vm "$k"; done
   mc_place_records
 }
