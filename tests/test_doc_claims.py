@@ -5924,10 +5924,11 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
-    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+    ("docs/sprites.md", r"The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and makes nothing\. "
                         r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
                         r"the vault goes by the path a link leads to",
-     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     lambda m: in_order(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"), 'p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]})',
+                        'sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)})', "rlines=")
      and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
      and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
      and m[1][1:] in doc("CHANGELOG.md")

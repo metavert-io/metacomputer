@@ -912,6 +912,7 @@ def cli(td):
             shutil.copy2(standin, odd)
             os.symlink(odd, link)
             for how, given, named in (("named by SPRITE_CLI", dict(SPRITE_CLI=odd), odd),
+                                      ("named by SPRITE_CLI, by a link", dict(SPRITE_CLI=link), os.path.realpath(odd)),
                                       ("found on PATH, by a link", dict(SPRITE_CLI=None, PATH=plain + ":/usr/bin:/bin"), os.path.realpath(odd))):
                 asked = len(standin_log(b.home))
                 r = b.run(*make9, env=b.env(**given))

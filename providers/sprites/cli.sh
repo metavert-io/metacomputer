@@ -18,9 +18,10 @@ pv_sprites_vm_create() {
 try: sprites.org_of({"SPRITE_ORG": sys.argv[2]}); print(sprites.sprite_of({"SPRITE_NAME": sys.argv[3]}))
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$opt_org" "$opt_sprite")" || die "$a"
   remote_can_ask_for sprites || die "Fly's sprite command isn't installed: install it and sign in (sprite login), then run this again (docs/sprites.md)"
-  # Its path as the adapter will run it from then on, by the adapter's own rule: one it refuses stops here.
-  a="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
-try: print(cloud.registry.module("sprites").cli_path({"SPRITE_CLI": sys.argv[2]}))
+  # Its path as the adapter will run it from then on, by the adapter's own rule: one it refuses stops here, and so does a
+  # link to one, since the vault goes by where a link leads (secrets bind).
+  a="$("$PY" -I -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import cloud; sprites = cloud.registry.module("sprites")
+try: p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]}); sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)}); print(p)
 except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "${SPRITE_CLI:-}")" || die "$a. Nothing was made"
   rlines=("SPRITE_ORG=$opt_org" "SPRITE_NAME=$opt_sprite" "IDLE_STOP=off")
   [ -z "${SPRITE_CLI:-}" ] || rlines+=("$(vm_q SPRITE_CLI "$a")")

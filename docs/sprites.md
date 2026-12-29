@@ -32,9 +32,9 @@ metacomputer vm create work --on sprites --org YOUR-ORG [--sprite SPRITE-NAME] [
 agrees). The Sprite is named after the computer unless `--sprite` names it; one that exists already in the
 organization is refused (metacomputer never takes over a Sprite it didn't make). `SPRITES_ORG` in
 `config/local.env` saves typing `--org`; `SPRITE_CLI` names the command if it isn't on your PATH or in
-`~/.local/bin`. The command's path can't have a space in it: if it does, `vm create` says so and makes nothing. Put the
-command itself (a copy, not a link) in a folder without spaces, and set `SPRITE_CLI` to its path there: the vault goes by
-the path a link leads to.
+`~/.local/bin`. The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and
+makes nothing. Put the command itself (a copy, not a link) in a folder without spaces, and set `SPRITE_CLI` to its path
+there: the vault goes by the path a link leads to.
 
 The build (`metacomputer --vm work build`, about 5 minutes):
 
