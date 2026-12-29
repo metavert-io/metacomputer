@@ -2618,6 +2618,43 @@ def test_install_existing():
           '"$PY311" "$ROOT/lib/update.py" _after-install || true' in src
           and src.index('"Get yourself a virtual computer') < src.index("_after-install"))
 
+
+def test_uninstall_vault_program():
+    """The vault's program is one for the account, whichever checkout is installed: the one the metacomputer command runs or,
+    without that link, the one installed.json names. An uninstall in another checkout leaves the program to it."""
+    def go(link=None, recorded=None, gone=False):
+        b, root = vm_box("mctest,mctest-baseline")
+        try:
+            other = os.path.join(b.t, "Caf\u00e9 two")         # (installed.json, written by lib/update.py, has it escaped)
+            for rel in () if gone else ("install.sh", "bin/metacomputer"):
+                write(os.path.join(other, rel), "#!/bin/sh\n", 0o755)
+            os.symlink(root, os.path.join(b.t, "alias"))
+            where = {"this one": root, "this one by another path": os.path.join(b.t, "alias"), "another": other}
+            if link:
+                os.symlink(os.path.join(where[link], "bin", "metacomputer"), os.path.join(b.home, ".local", "bin", "metacomputer"))
+            data = os.path.join(b.home, ".local", "share", "metacomputer")
+            if recorded:
+                write(os.path.join(data, "installed.json"), json.dumps({"version": "v0.5.0", "tag": None, "checkout": where[recorded]}, indent=2))
+            vault = os.path.join(data, "bin", "mcomp-vault")
+            write(vault, "the vault's program\n", 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--uninstall"])
+            return p.returncode, os.path.exists(vault), (p.stdout + p.stderr).replace(os.path.realpath(b.t), "T").replace(b.t, "T")
+        finally:
+            b.close()
+    for what, how in (("the command runs another checkout", dict(link="another", recorded="this one")),
+                      ("no command, and another checkout is the one recorded", dict(recorded="another"))):
+        rc, there, said = go(**how)
+        check(f"an uninstall while {what}: the vault's program stays, and it says for which", there
+              and "removed the secrets vault" not in said and "kept the secrets vault program: T/Caf\u00e9 two is installed" in said, (rc, there, said[-900:]))
+    for what, how in (("the command runs this checkout", dict(link="this one", recorded="another")),
+                      ("... by another path", dict(link="this one by another path")),
+                      ("no command, and this checkout is the one recorded", dict(recorded="this one")), ("nothing says which is installed", dict()),
+                      ("the command ran a checkout that's gone", dict(link="another", recorded="another", gone=True)),
+                      ("no command, and the one recorded is gone", dict(recorded="another", gone=True))):
+        rc, there, said = go(**how)
+        check(f"an uninstall while {what}: the vault's program goes", not there and "removed the secrets vault program" in said,
+              (rc, there, said[-900:]))
+
 # --- scripts/lib.sh: the VM's folder ------------------------------------------------------------------
 def test_vm_dir():
     t = tempfile.mkdtemp(prefix="mcomp-install-")
@@ -3624,6 +3661,7 @@ test_settings_checked_where_used()
 test_build_settings_first()
 test_build_tools_stamps()
 test_install_existing()
+test_uninstall_vault_program()
 test_install_tools_and_space()
 test_vm_dir()
 test_vnc_password()

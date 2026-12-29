@@ -456,6 +456,9 @@ metacomputer stop
 ~/metacomputer/install.sh --uninstall   # the command, the alias, the plugin, the MCP server and the vault program
 ```
 
+Run it in the checkout that's installed (the one the `metacomputer` command runs). In any other it takes out only what
+that one set up for itself: the command, the MCP servers, a plugin from GitHub and the vault program stay.
+
 `--uninstall` then prints the commands that remove the rest for the runner you
 use, naming the VM's storage location when it has one of its own (`VM_STORAGE`,
 [storage.md](storage.md#where-vms-live)). For the default mcomp-vm, VM name and location:

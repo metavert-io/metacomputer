@@ -180,6 +180,9 @@ old_target() {
     */bin/metacomputer|*/skills/metacomputer) return 0 ;; esac
   return 1
 }
+stamp_field() { # NAME -> that text in installed.json, as it was written (a folder's name can have escapes there); else nothing
+  /usr/bin/plutil -extract "$1" raw -expect string -o - "$HOME/.local/share/metacomputer/installed.json" 2>/dev/null || true
+}
 TAB=$'\t'; US=$'\037'
 CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself, at user scope; plugin/scripts/metacomputer looks
                    # for this line (an install.sh without it relied on the plugin for the server)
@@ -208,7 +211,7 @@ CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"   # this Mac's settings (MCOMP_CO
 # Reads them, once in a run. What this script was told on its command line (PLUGIN: an agent's own option), where it is
 # and how the agents' steps went are copies while it does, so no line in them changes those.
 read_settings() {
-  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED"
+  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED INSTALLED_ELSEWHERE"
   for n in $MC_AGENT_FLAGS; do u="$(agent_upper "$n")"; names="$names $u ONLY_$u ${u}_TRIED ${u}_FAILED"; done
   for n in $names; do local "$n=${!n-}"; done
   # shellcheck source=/dev/null
@@ -446,10 +449,20 @@ agent_uninstall() { # NAME
   return 0
 }
 
+# --uninstall: the checkout that's installed when that's another one than this: the one the metacomputer command runs or,
+# without that link, the one installed.json names; empty when it's gone. What every checkout shares stays with it.
+INSTALLED_ELSEWHERE=""
+installed_elsewhere() {
+  local d
+  if [ -L "$CMD_LINK" ]; then d="$(dirname "$(resolve_link "$CMD_LINK")")/.."; else d="$(stamp_field checkout)"; fi
+  [ -n "$d" ] && d="$(real_dir "$d")" && [ "$d" != "$(real_dir "$ROOT")" ] && is_checkout "$d" && printf '%s\n' "$d"
+}
+
 # --- uninstall ---------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
   step "Removing what $ROOT set up for the coding agents"
   UNINSTALL_FAILED=0; KEEP_CMD=0; KEEP_WHY=""
+  INSTALLED_ELSEWHERE="$(installed_elsewhere || true)"      # (before the command's link goes)
   # Each agent's MCP server first, while the command it runs is still there (its hook, or lib/agent_setup.py's step).
   for a in $MC_AGENT_FLAGS; do
     if declare -F "ag_${a}_uninstall_server" >/dev/null; then "ag_${a}_uninstall_server"
@@ -461,8 +474,10 @@ if [ "$UNINSTALL" = 1 ]; then
     else rm "$l" && ok "removed $l"; fi
   done
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_after_links" >/dev/null; then "ag_${a}_uninstall_after_links"; fi; done
-  [ -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ] && rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
-    && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"
+  if [ ! -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ]; then :
+  elif [ -n "$INSTALLED_ELSEWHERE" ]; then ok "kept the secrets vault program: $(tildify "$INSTALLED_ELSEWHERE") is installed, and uses it"
+  else rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
+    && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"; fi
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_rest" >/dev/null; then "ag_${a}_uninstall_rest"; fi; done
   # shellcheck source=config/defaults.env
   . "$ROOT/config/defaults.env"; read_settings
@@ -556,7 +571,6 @@ agents_failed_exit() { # an agent's step didn't finish: say so, and end the run 
   exit 1
 }
 # --- an install that's already here: another checkout's (switching needs a yes), or a newer one (downgrading needs --allow-downgrade)
-stamp_field() { sed -n "s/^ *\"$1\": \"\\([^\"]*\\)\".*/\\1/p" "$HOME/.local/share/metacomputer/installed.json" 2>/dev/null | head -1 || true; }
 existing_checks() { # main | agent: the plan's lines go into todo only for main
   local here other="" tgt od s_dir s_commit s_tag this_tag head
   here="$(real_dir "$ROOT")"

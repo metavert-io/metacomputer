@@ -142,13 +142,14 @@ mkt_is_canonical() {
 }
 # Is the installed plugin this checkout's? "ours" from its marketplace, or from the canonical GitHub repository (that
 # copy runs this checkout through ~/.local/bin/metacomputer), or with no marketplace of that name; "other" from another
-# checkout or any other source; "error" when the marketplaces can't be read (never taken for ours).
+# checkout or any other source, and from those two when another checkout is the one installed (INSTALLED_ELSEWHERE: that
+# one is what it runs); "error" when the marketplaces can't be read (never taken for ours).
 plugin_owner() {
   local mkt; mkt="$(mkt_lookup)"
   case "$mkt" in
     error) echo error ;;
-    absent|"directory${TAB}$ROOT") echo ours ;;
-    *) if mkt_is_canonical "$mkt"; then echo ours; else echo other; fi ;;
+    "directory${TAB}$ROOT") echo ours ;;
+    *) if [ -z "$INSTALLED_ELSEWHERE" ] && { [ "$mkt" = absent ] || mkt_is_canonical "$mkt"; }; then echo ours; else echo other; fi ;;
   esac
 }
 remove_plugin() { # uninstall the plugin; remove the marketplace when it is this checkout. Each is read before and
@@ -552,7 +553,7 @@ ag_claude_uninstall_after_links() { # --uninstall, right after the command links
 ag_claude_uninstall_rest() { # --uninstall, after the vault's program
   if has_claude; then shadow_note; fi
   # The plugin: from this checkout's marketplace, or from GitHub (its copy runs this checkout
-  # through ~/.local/bin/metacomputer, removed above, so it can't work without it).
+  # through ~/.local/bin/metacomputer, removed above, so it can't work without it; not when that runs another one).
   if has_plugin_cli; then
     case "$(plugin_owner)" in
       ours) remove_plugin || UNINSTALL_FAILED=1 ;;

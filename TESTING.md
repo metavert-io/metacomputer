@@ -1298,8 +1298,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   that's turned off is left so (an earlier skill link and server stay, and no server
   is added), and without `claude plugin` (or when the plugin can't be added) it falls
   back to the skill link and server. `--uninstall` removes the plugin, the skill link
-  and the server, except a server that runs another checkout through a
-  `~/.local/bin/metacomputer` that's still there.
+  and the server, except, while `~/.local/bin/metacomputer` runs another checkout, a
+  server that runs it through that link and a plugin from GitHub.
 - An update from the layout where the plugin brought the server (a checkout copy whose
   `plugin.json` declares it, the plugin installed from it, no user-scope server): the
   checkout moves to this version's `plugin.json` and `install.sh --only-agents` runs, as
@@ -1412,6 +1412,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   included, and for each thing it works out itself (found by reading it) changes nothing it does, nor what an
   uninstall does, and the space a build needs is the same on the disk the runner names once it's installed. A folder
   in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for from where install.sh is started.
+- The vault's program, one for the account, goes with the checkout that's installed (the one the command runs, or the
+  one installed.json names when there's no command) and stays when an uninstall runs in another.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run

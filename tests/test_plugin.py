@@ -1060,6 +1060,11 @@ def test_ownership():
         p, _ = b.install("--uninstall")
         check("--uninstall here, while the command runs another checkout: the server (through that link) stays, and "
               "it says so", p.returncode == 0 and b.registered() and "stays: it runs" in p.stdout, p.stdout[-400:])
+        for src in (GITHUB, {}):
+            b.seed(mkts=src, plugins={"metacomputer@metacomputer": {"scope": "user", "enabled": True}}, mcp={"metacomputer": [b.cmd, "mcp-lazy"]})
+            p, calls = b.install("--uninstall")
+            check(f"... and so does the plugin {'from GitHub' if src else 'whose marketplace is gone'}, which runs that one too",
+                  p.returncode == 0 and "metacomputer@metacomputer" in b.plugins() and not mutations(calls), (calls, p.stdout[-400:]))
     finally:
         b.close()
 
