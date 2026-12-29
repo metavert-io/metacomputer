@@ -4310,7 +4310,7 @@ CLAIMS = [
                                       ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
-     and "tuple(c.casefold() for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
+     and "tuple(fold(c) for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
     ("SECURITY.md", r"When the runner's storage can't be known \(no runner, `config get` failing or listing none, a settings file of Lume's that can't be read, a location that can't be read\), the check refuses rather than skip it",
      lambda m: "@runner ERROR" in raw("scripts/lib.sh") and "listed no VM storage location" in raw("scripts/lib.sh")
      and "isn't installed" in fn_src("scripts/lib.sh", "mc_place_records") and "can't read $f" in fn_src("scripts/lib.sh", "mc_place_records")

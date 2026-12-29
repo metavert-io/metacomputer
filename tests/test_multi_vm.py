@@ -3460,6 +3460,29 @@ def vms_folder_unread(td):
         b.close()
 
 
+def folder_names_folded(td):
+    """macOS takes the two Unicode forms of a name, and its cases, for one name: so do the checks before a delete."""
+    d = os.path.realpath(tempfile.mkdtemp(dir=td))
+    nfc, nfd = "caf\u00e9", "cafe\u0301"
+    real, lib = os.path.join(d, "real"), os.path.join(LAB, "lib")
+    os.makedirs(os.path.join(real, "vault"))
+    os.symlink(real, os.path.join(d, nfc))
+    if not os.path.lexists(os.path.join(d, nfd)):
+        print("SKIP this disk tells the two Unicode forms of a name apart")
+        return
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport safedelete, vms\nhome, vault, new = sys.argv[2:5]\n"
+            "prot = safedelete.protected(home, owners={'VM x': {'VAULT_DIR': [vault], 'LOG_DIR': [new]}})\n"
+            "for p in sys.argv[5:]:\n    try:\n        safedelete.check(p, prot, home)\n        print('passed')\n"
+            "    except safedelete.Refused as e:\n        print('refused')\n"
+            "print(vms.identity(new, home) == vms.identity(sys.argv[5] + 'x/logs', home))\n")
+    for name, others in ((nfc, (nfd, nfc.upper(), nfd.upper())), (nfd, (nfc, nfc.upper()))):
+        r = subprocess.run([PY, "-B", "-c", code, lib, d, os.path.join(d, name, "vault"), os.path.join(d, name + "x", "logs"),
+                            *[os.path.join(d, n) for n in others]], capture_output=True, text=True, timeout=120)
+        check("a link on the way to a vault, named in its other Unicode form or case: it isn't deleted, and a folder not made "
+              f"yet is one folder in both ({name.encode('unicode_escape').decode()})",
+              r.stdout.split() == ["refused"] * len(others) + ["True"], (r.stdout, r.stderr[-300:]))
+
+
 # The recursive deletes that aren't made through lib/safedelete.py (scripts/safe-rmtree.sh), each with why:
 #   runner   the runner's delete of a VM, baseline or checkpoint: one place, scripts/lib.sh runner_delete, which checks
 #            the VM's folder with lib/safedelete.py first (check-runner); called only after the identity rule
@@ -4143,6 +4166,7 @@ def main():
         final6_fixes(td)
         final7_fixes(td)
         vms_folder_unread(td)
+        folder_names_folded(td)
         delete_inventory(td)
         reap_inventory(td)
         claude_flow(td)
