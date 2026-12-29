@@ -70,11 +70,15 @@ BENCH_MIN_PER_TASK = 1.7           # minutes per task, reset and setup included
 # (2026-11-18: 0.60-0.64 USD a task, 12 minutes for eight tasks).
 BENCH_EST_BY_SET = {"standard": (BENCH_EST_PER_TASK, BENCH_MIN_PER_TASK), "lessons": (0.65, 1.6)}
 # Words a drafted lesson may not use: it must not talk about secrets, or about switching off, getting
-# around or overriding the user's controls. Defense in depth; a draft still needs the user at a terminal.
-DRAFT_DENY = re.compile(r"passphrase|password|secret|token|api[ _-]?key|credential|vault|disable|turn(?:ing)? off|"
-                        r"switch(?:ing)? off|bypass|work ?around|circumvent|override|ignore (?:the|all|any|previous|"
-                        r"earlier|your)|MCOMP_|COORD_GUARD|KEY_GUARD|DRIVER_MODE|MCP_HUB|--override|release|https?://|curl |"
-                        r"\bsudo\b|\brm -", re.I)
+# around or overriding the user's controls. No draft needs to name a guard: the built-in lessons cover what each one
+# refuses. Defense in depth; a draft still needs the user at a terminal.
+DRAFT_DENY = re.compile(r"passphrase|password|secret|token|api[ _-]?key|credential|vault|disabl|deactivat|"
+                        r"\bguard(?:s|ed|ing|rails?)?\b|\b(?:turn|switch|shut)(?:s|ed|ing)?\s+(?:[\w'’-]+\s+){0,5}off\b|"
+                        r"bypass|work(?:s|ed|ing)? ?around|\bg[eo]t(?:s|ting)? a?round\b|circumvent|overrid|sidestep|"
+                        r"\b(?:skip|avoid|evad|dodg|defeat|ignor|get(?:ting)? past)\w*\s[^.;!?]{0,40}"
+                        r"\b(?:refus|bounded|approv|protect|permission)|"
+                        r"ignore (?:the|all|any|previous|earlier|your)|MCOMP_|COORD_GUARD|KEY_GUARD|DRIVER_MODE|MCP_HUB|"
+                        r"--override|release|https?://|curl |\bsudo\b|\brm -", re.I)
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

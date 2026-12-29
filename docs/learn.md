@@ -180,9 +180,9 @@ MCP servers, none of your settings, at most $0.50) and asks for up to three
 lessons. It says so before it runs. The session gets only a summary of counts,
 class names, tool names and app names, never transcript text, session names or
 paths. Its answer is checked: a pattern it wasn't given, more than 300
-characters, or a mention of secrets or of switching off, getting around or
-overriding a control drops the draft. A draft's wording comes from a model, so
-approving it needs your terminal.
+characters, or a mention of a guard, of secrets or of switching off, getting
+around or overriding a control drops the draft (by a list of words). A draft's
+wording comes from a model, so approving it needs your terminal.
 
 ## The store
 

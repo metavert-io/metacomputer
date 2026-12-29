@@ -2034,8 +2034,9 @@ persistence that you can audit, not an approval you can prove.
   names or paths. It is sent to Anthropic through your own Claude Code.
   It's opt-in, runs on your own Claude Code with no tools, no MCP servers and none
   of your settings, and says so before it runs. A draft that names a pattern it
-  wasn't given, runs over 300 characters, or mentions secrets or switching off,
-  getting around or overriding a control is dropped.
+  wasn't given, runs over 300 characters, names a guard, or mentions secrets or
+  switching off, getting around or overriding a control is dropped. That goes by a
+  list of words, so read a draft before you approve it.
 - **Free text needs a terminal.** Approving a built-in proposal by its ID works
   from anywhere, including a Claude Code chat when you say so, because its text is
   fixed (a "built-in" proposal whose stored text no longer matches its template
