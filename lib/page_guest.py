@@ -466,15 +466,25 @@ OWN_JS = r"""
   const tag = el => of(el, 'tagName').toUpperCase(), attr = (el, name) => ask(el, 'getAttribute', name) || '';
   const find = (el, what) => Array.from(ask(el, 'querySelectorAll', what));"""
 
-# What a password or a one-time code is typed in (secret): its value is never read out, nor is the text of an editable element
-# that's no field (entered), which is what's typed in it.
+# What a password or a one-time code is typed in (secret): its value is never read out. An editable element that's no field has
+# no value (coded): what's typed in it is its text, and that of whatever stands in it (entered). So the words of an element that
+# are given out come from inner(), which leaves that out.
 SECRET_JS = r"""
-  const secret = el => {
+  const asks = el => {
     const l = of(el, 'labels'), lbl = [of(el, 'autocomplete'), of(el, 'name'), of(el, 'id'), attr(el, 'aria-label'), of(el, 'placeholder'),
                                        l && l[0] ? of(l[0], 'innerText') : ''].join(' ');
     return of(el, 'type') === 'password' || /one-time-code|one[- ]?time|\botp\b|2fa|verification code|security code|passcode/i.test(lbl);
   };
-  const entered = el => of(el, 'isContentEditable') && secret(el);"""
+  const coded = el => of(el, 'isContentEditable') && asks(el);
+  const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };
+  const secret = el => asks(el) || entered(el);
+  const inner = el => {
+    if (entered(el)) return '';
+    if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';
+    return Array.from(of(el, 'childNodes'), c => {
+      const type = of(c, 'nodeType'); if (type !== 1) return type === 3 ? c.data : '';
+      const show = getComputedStyle(c).display, gap = /^inline/.test(show) && tag(c) !== 'BR' ? '' : ' ';
+      return show === 'none' ? '' : gap + inner(c) + gap; }).join('').replace(/\s+/g, ' '); };"""
 
 PERF_JS = r"""(() => {""" + OWN_JS + r"""
   const n = performance.getEntriesByType('navigation')[0] || {};
@@ -566,7 +576,7 @@ READ_JS = r"""((max) => {""" + OWN_JS + SECRET_JS + r"""
       if (layout) { for (const c of cells) { walk(c, within); flush(); } }        // its cells are read in turn
       else { const t = cells.map(words); if (t.some(Boolean)) put('| ' + t.join(' | ') + ' |'); } } };
   const walk = (el, within) => {
-    if (entered(el)) return;
+    if (coded(el)) return;
     const own = getComputedStyle(el), box = /flex|grid/.test(own.display);
     for (const c of kids(el)) {
       if (n + run.length > max) return;
@@ -604,7 +614,7 @@ READ_JS = r"""((max) => {""" + OWN_JS + SECRET_JS + r"""
   const text = out.join('\n\n');
   return {title: of(document, 'title'), url: location.href, lang: of(of(document, 'documentElement'), 'lang') || '',
           text: text.slice(0, max), chars: text.length, links: of(document, 'links').length,
-          headings: find(document, 'h1,h2,h3').filter(h => !entered(h)).slice(0, 60).map(h => (of(h, 'innerText') || '').trim().slice(0, 200))};
+          headings: find(document, 'h1,h2,h3').filter(h => !entered(h)).slice(0, 60).map(h => inner(h).trim().slice(0, 200))};
 })"""
 
 # How an element is named, whether it's shown and whether it's for a password or a one-time code: the same for the read that
@@ -614,16 +624,15 @@ ELEMENT_JS = OWN_JS + SECRET_JS + r"""
   const cut = v => String(v || '').trim().replace(/\s+/g, ' ').slice(0, 200);
   const field = el => ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag(el));
   const label = el => {          // a field's name comes from its label and attributes, never from what's in it
-    const l = of(el, 'labels'); if (l && l[0]) return of(l[0], 'innerText');
+    const l = of(el, 'labels'); if (l && l[0]) return inner(l[0]);
     const a = attr(el, 'aria-label') || attr(el, 'placeholder') || attr(el, 'title') || attr(el, 'name');
-    if (a || field(el) || entered(el)) return a;
-    return of(el, 'innerText');
+    return a || field(el) ? a : inner(el);
   };
   const named = el => ({tag: tag(el).toLowerCase(), type: attr(el, 'type').toLowerCase(), role: attr(el, 'role'), name: cut(label(el))});
   const shown = el => { const r = ask(el, 'getBoundingClientRect'); const st = getComputedStyle(el);
     return r.width !== 0 && r.height !== 0 && st.visibility !== 'hidden' && st.display !== 'none' && of(el, 'type') !== 'hidden'; };
   const was = el => { const {tag: t, type, role, name} = named(el), edited = of(el, 'isContentEditable');
-    const words = !field(el) ? edited ? '' : of(el, 'innerText') : tag(el) === 'INPUT' && /^(submit|button|reset|image)$/.test(of(el, 'type')) ? of(el, 'value') : '';
+    const words = !field(el) ? edited ? '' : inner(el) : tag(el) === 'INPUT' && /^(submit|button|reset|image)$/.test(of(el, 'type')) ? of(el, 'value') : '';
     return [t, type, role, edited ? attr(el, 'aria-label') : name, cut(words)]
       .map(v => v.replace(/[\ud800-\udfff]/gu, '\ufffd')); };        // (half an emoji doesn't come back as it went)
 """

@@ -1625,7 +1625,8 @@ that fails to open is closed at once).
 - **`web page` refuses password and one-time-code fields** (checked again after the field
   is focused and after it's filled), and a field's name never comes from what's in it. What's
   typed in such a field isn't in a read's list either, and what's typed in an editable element
-  for a code (one that's no input) isn't in the list or in the page's text: the same check decides.
+  for a code (one that's no input), or in anything inside it, isn't in the list, in the page's
+  text or in its headings: the same check decides. The words around it stay.
   That's a guard against mistakes: the check runs in the page, which can disguise a field,
   so values from the vault go only through `metacomputer secrets fill --human` or
   `secrets code`, never through `web page`.

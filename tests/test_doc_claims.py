@@ -5746,17 +5746,22 @@ CLAIMS = [
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
      lambda m: raw("lib/page_guest.py").count("if (kind !== 'click' && secret(el))") == 3
-     and "if (a || field(el) || entered(el)) return a;" in raw("lib/page_guest.py")),
+     and "return a || field(el) ? a : inner(el);" in raw("lib/page_guest.py")),
     ("SECURITY.md", r"What's\s+typed in such a field isn't in a read's list either, and what's typed in an editable element\s+"
-     r"for a code \(one that's no input\) isn't in the list or in the page's text: the same check decides",
+     r"for a code \(one that's no input\), or in anything inside it, isn't in the list, in the page's\s+text or in its headings: the same "
+     r"check decides\. The words around it stay\.",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
-         "value: typed(el) && secret(el) ? '' : ", "const secret = ", "const entered = el => of(el, 'isContentEditable') && secret(el);",
-         "if (entered(el)) return;", ".filter(h => !entered(h))"))),
+         "value: typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
+         "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
+         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (coded(el)) return;",
+         "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",
+         ".filter(h => !entered(h)).slice(0, 60).map(h => inner(h)."))
+     and raw("lib/page_guest.py").count("'innerText'") == 5),        # (the other four only measure it or look for a word in it)
     ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
      r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
-         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
+         "const words = !field(el) ? edited ? '' : inner(el) :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
