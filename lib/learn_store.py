@@ -34,6 +34,7 @@ import uuid
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hub_notes  # noqa: E402  (which characters a reader doesn't see)
 import wholeline  # noqa: E402  (a line is added whole, or not at all)
 import wirelimits  # noqa: E402  (JSON depth and size limits, shared with the hub and its clients)
 
@@ -84,13 +85,20 @@ def proposals_path(env=None):
 
 
 # --- cleaning ------------------------------------------------------------------------------------
-def clean_text(s, n=MAX_LESSON_CHARS):
-    """One line of plain text: unsafe characters removed, whitespace collapsed, at most n characters."""
+def _hashed_text(s, n=MAX_LESSON_CHARS):
+    """What a store's hash covers of a text. The records of changes hold these hashes: were it to clean differently, a
+    lesson approved before would count as changed outside `learn`."""
     s = UNSAFE.sub(" ", str(s or ""))
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > n:
         s = s[:n - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
     return s
+
+
+def clean_text(s, n=MAX_LESSON_CHARS):
+    """One line of plain text: control characters and every character a reader doesn't see removed, whitespace collapsed,
+    at most n characters. Taken from the text the hash covers, so nothing past that is ever sent."""
+    return re.sub(r"\s+", " ", hub_notes.IGNORABLE_RE.sub("", _hashed_text(s, n))).strip()
 
 
 def clean_title(s, n=60):
@@ -192,8 +200,8 @@ def text_hash(text):
 
 
 def content_hash(lessons):
-    """The hash of what the store sends: each lesson's id and cleaned text, in order."""
-    return _h(json.dumps([[x.get("id"), clean_text(x.get("text"))] for x in lessons if clean_lesson(x)],
+    """The hash of what the store sends: each lesson's id and text (as stored: _hashed_text), in order."""
+    return _h(json.dumps([[x.get("id"), _hashed_text(x.get("text"))] for x in lessons if clean_lesson(x)],
                          separators=(",", ":"), ensure_ascii=True))
 
 
@@ -229,7 +237,7 @@ def state(env=None):
     match the record of changes made through `learn`, or the record's last change has no matching lesson event in
     the event log: nothing is sent until `learn reseal`); and a `warning` (older changes without an event, or a last
     change older than the event log reaches)."""
-    st = {"lessons": [], "store_hash": EMPTY_HASH, "recorded_hash": EMPTY_HASH, "entries": [], "private": None,
+    st = {"lessons": [], "stored": [], "store_hash": EMPTY_HASH, "recorded_hash": EMPTY_HASH, "entries": [], "private": None,
           "changed": None, "warning": None}
     data, problem = read_json(lessons_path(env), {"lessons": []})
     raw = data.get("lessons") if isinstance(data, dict) else None
@@ -240,7 +248,8 @@ def state(env=None):
         st["private"] = problem or lproblem
         return st
     st["lessons"] = [y for y in (clean_lesson(x) for x in raw) if y]
-    st["store_hash"] = content_hash(st["lessons"])
+    st["stored"] = [x for x in raw if clean_lesson(x)]         # the same ones as they're in the file, which is what's hashed
+    st["store_hash"] = content_hash(st["stored"])
     st["entries"] = entries
     st["recorded_hash"] = entries[-1]["store_hash"] if entries else EMPTY_HASH
     if st["store_hash"] != st["recorded_hash"]:

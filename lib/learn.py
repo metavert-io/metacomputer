@@ -684,7 +684,7 @@ def cmd_reseal(a):
         sys.stderr.flush()
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
             die("not resealed; nothing is sent until you do, or until lessons.json is removed")
-        entry = record("resealed", None, st["lessons"])
+        entry = record("resealed", None, st["stored"])
     print(f"Resealed: {len(st['lessons'])} lessons, store hash {entry['store_hash']}.")
 
 

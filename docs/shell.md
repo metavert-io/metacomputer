@@ -61,7 +61,7 @@ own run process still runs; `confine`: a `--read-only` run its guest couldn't co
 (`{"landlock": ABI, "network": "web"|"none"}`; `null` for a run stopped before it could say).
 
 On a terminal, control characters in the output (but newline and tab), C1
-controls and bidirectional overrides are shown escaped (`\x1b`, `\u202e`), so
+controls, bidirectional overrides and tag characters are shown escaped (`\x1b`, `\u202e`), so
 the VM can't move the cursor, rewrite the screen or set the clipboard (OSC
 52). `--raw` prints them as they came. Output to a pipe or a file, as Claude
 Code reads it, is always exact. Messages from the command are always
