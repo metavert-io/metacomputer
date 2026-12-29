@@ -528,7 +528,7 @@ def test_registry_unread():
                     open(rec("work"), "w").write(was)
             check(f"{what}: no folder goes into a VM and no image is made, naming it", all(named in x and "CRASH" not in x for x in e), e)
         os.chmod(rec("pics"), 0)
-        e = raises(storage.cmd_volume_create, types.SimpleNamespace(name="pics", folder=own)) or ""
+        e = raises(storage.cmd_volume_create, Args(name="pics", folder=own, size=None, s3=False, dir=None)) or ""
         os.chmod(rec("pics"), 0o600)
         check("...and its name isn't given to another volume", rec("pics") in e and storage.reg_load("volume", "pics")["path"] == os.path.dirname(shared), e)
         linked()
