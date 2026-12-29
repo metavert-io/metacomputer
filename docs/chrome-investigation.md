@@ -88,7 +88,8 @@ once, with no restart. The project ships `input-reset` (guest) /
 `metacomputer input-reset`. The lazy bridge (since the hub, `lib/mcp_hub.py`, for every client; the guard is
 `lib/hubguards/chrome_guard.py`):
 - sends input aimed at Chrome in the foreground;
-- refuses `set_value` and `run_script` aimed at Chrome;
+- refuses `set_value` aimed at Chrome, and a `run_script` whose script names
+  Chrome, its pid, one of its window ids or an element token of it;
 - runs the reset before Chrome's next keyboard input whenever a
   virtual-device route was used.
 

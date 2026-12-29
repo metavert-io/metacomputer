@@ -3,3 +3,4 @@
 # document's whitespace folded), a file in this folder, and text that file contains (a leading !: must not contain;
 # \n and \t as escapes). Lines with the same document and phrase are one promise: all must hold. Promises whose check
 # reads shared code too stay in tests/test_doc_claims.py.
+docs/antigravity.md	One with nothing in it counts as one that isn't there	setup.py	        if data is None or not data.strip():

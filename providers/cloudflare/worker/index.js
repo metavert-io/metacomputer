@@ -230,7 +230,7 @@ export class Computer extends DurableObject {
     const cps = {};
     for (const [l, id] of Object.entries(r.checkpoints)) cps[l] = L.snapInfo(r, id);
     return {
-      computer: r.computer, op: r.op, do: this.ctx.id.toString(), running: this.c.running, state: r.state,
+      v: r.v, computer: r.computer, op: r.op, do: this.ctx.id.toString(), running: this.c.running, state: r.state,
       size: r.size, idle_min: r.idle_min, setup_done: r.setup_done,
       egress: { setting: L.egressWord(r.internet, r.allow), allow: r.allow, in_force: this.c.running ? r.force : null },
       latest: L.snapInfo(r, r.latest), checkpoints: cps, lost: r.lost, stop_reason: r.stop_reason || null,
@@ -260,6 +260,18 @@ export class Computer extends DurableObject {
     const h = kind === "allow" ? this.ctx.exports.Allow({ props: { host: name } }) : this.ctx.exports.Deny;
     await this.c.interceptOutboundHttps(name, h);
     await this.c.interceptOutboundHttp(name, h);
+  }
+
+  // Handlers added or replaced on a running container. Should one of a name's two fail, the record says that it's
+  // changing, which counts as let out: never less than may be in force.
+  async register(r, handlers) {
+    for (const [n, k] of handlers) {
+      r.force.names[n] = "changing";
+      await this.save(r);
+      await this.intercept(n, k);
+      r.force.names[n] = k;
+      await this.save(r);
+    }
   }
 
   // Every start goes through here, each with the egress the record holds (never a default): internet on or off,
@@ -337,10 +349,7 @@ export class Computer extends DurableObject {
       } catch (e) {
         const plan = L.planNet(r.force, { internet: r.internet, allow: r.allow });
         if (!r.force || plan.restart) throw e;
-        for (const [n, k] of plan.register) {
-          await this.intercept(n, k);
-          r.force.names[n] = k;
-        }
+        await this.register(r, plan.register);
         const now = Date.now();
         r.state = "running";
         r.started_at = now;
@@ -440,9 +449,11 @@ export class Computer extends DurableObject {
     const s = await this.c.snapshotContainer({ name: L.snapName(r, "ckpt", t) });
     const now = Date.now();
     L.addSnap(r, s, now);
-    const old = r.checkpoints[label];
+    const old = r.checkpoints[label], prev = r.latest;
     r.checkpoints[label] = s.id;
+    r.latest = s.id;                            // its newest state: what a start brings back if Cloudflare ends it now
     const dropped = L.dropUnused(r, old, now);
+    L.dropUnused(r, prev, now);
     await this.save(r);
     if (!this.c.running) await this.schedule(r);
     return { label, snapshot: L.snapInfo(r, s.id), ms: now - t, let_go: dropped };
@@ -487,25 +498,28 @@ export class Computer extends DurableObject {
   async net(b) {
     const r = await this.reconcile(await this.rec());
     const want = L.wantNet(b);
-    r.internet = want.internet;
-    r.allow = want.allow;
-    await this.save(r);                         // recorded first: whatever happens next, the next start has it
-    if (!this.c.running || r.state !== "running") {
-      return { setting: L.egressWord(r.internet, r.allow), in_force: null, at_next_start: true };
-    }
+    const running = this.c.running && r.state === "running";
     const plan = L.planNet(r.force, want);
+    const record = async (n) => {
+      r.internet = n.internet;
+      r.allow = n.allow;
+      await this.save(r);
+    };
+    if (running) {
+      // Until the change has worked, the record (the next start's) lets out only what both do: one that fails halfway
+      // never widens a later start, and one that narrows has narrowed it.
+      await record(L.bothLet(r, want));
+      if (plan.restart) await this.stop(r, "net");
+      await this.register(r, plan.register);
+    }
+    await record(want);
+    const setting = L.egressWord(r.internet, r.allow);
+    if (!running) return { setting, in_force: null, at_next_start: true };
     if (plan.restart) {
-      await this.stop(r, "net");
       await this.launch(r, { snapshot: r.latest });
       await this.boot();
-      return { setting: L.egressWord(r.internet, r.allow), in_force: r.force, restarted: true };
     }
-    for (const [n, k] of plan.register) {
-      await this.intercept(n, k);
-      r.force.names[n] = k;
-      await this.save(r);
-    }
-    return { setting: L.egressWord(r.internet, r.allow), in_force: r.force, restarted: false };
+    return { setting, in_force: r.force, restarted: plan.restart };
   }
 
   // A command as root, only until the computer is set up (its build's first steps); after that the key can't run
@@ -596,9 +610,10 @@ export class Computer extends DurableObject {
           try {
             await this.stop(r, "idle");
           } catch (e) {
-            // A snapshot that failed: tried again at the next look, IDLE_TRIES times in all. Then the container's own
-            // inactivity timeout ends it, without a snapshot (a stop by Cloudflare, said in status), so it doesn't run
-            // and bill unattended. (A container that didn't end after its snapshot is "stopping": tried again.)
+            // A snapshot that failed: tried again at the next look, IDLE_TRIES times in a row (a connection starts them
+            // over: tcp). Then the container's own inactivity timeout ends it, without a snapshot (a stop by Cloudflare,
+            // said in status), so it doesn't run and bill unattended. (A container that didn't end after its snapshot is
+            // "stopping": tried again.)
             if (r.state !== "stopping") {
               r.idle_failures = (r.idle_failures || 0) + 1;
               r.idle_error = L.say(e, 200);
@@ -669,6 +684,15 @@ export class Computer extends DurableObject {
     const writer = sock.writable.getWriter();
     this.sockets++;
     this.lastActivity = Date.now();
+    // In use again: the idle stop's failed tries are forgotten and its next look is set (after IDLE_TRIES none is).
+    // Under the lock, so a change under way, which saves its own copy of the record, can't bring them back.
+    this.lock(async () => {
+      const cur = await this.ctx.storage.get("rec");
+      if (!cur || !cur.idle_failures) return;
+      cur.idle_failures = 0;
+      await this.save(cur);
+      await this.schedule(cur);
+    }).catch(() => {});
     let open = true;
     const done = async () => {
       if (!open) return;
@@ -678,6 +702,7 @@ export class Computer extends DurableObject {
       try { writer.close(); } catch {}
       try { sock.close(); } catch {}
       try {
+        // Needs no lock: only storage is awaited between the get and the put, so no other event comes in. Keep it so.
         const cur = await this.ctx.storage.get("rec");
         if (cur) { cur.last_activity = this.lastActivity; await this.ctx.storage.put("rec", cur); }
       } catch {}

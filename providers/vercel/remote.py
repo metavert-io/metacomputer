@@ -56,21 +56,26 @@ def broker_sock(R, s):
     return vc.broker_paths(R.LAB, s["VM_NAME"])[1]
 
 
+def earlier_sock(R, s):
+    """The socket of a broker that an earlier version started for the computer, or None (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.earlier("vercel", R.LAB, s["VM_NAME"])
+
+
 def start_broker(R, s, a, st):
     """The computer's broker, running with this command's credentials: one that answers for this computer already is
-    kept (its connections stay); one for another (a computer made again under the name) is ended first. The
-    credentials go on its standard input, nothing else does."""
+    kept (its connections stay); one for another (a computer made again under the name), or of an earlier version, is
+    ended first. The credentials go on its standard input, nothing else does."""
+    import brokersock
     from . import broker as bk
-    sock = broker_sock(R, s)
+    sock, before = broker_sock(R, s), earlier_sock(R, s)
+    if before:
+        brokersock.end(before)
     ans = bk.ask(sock, {"op": "ping"}, timeout=3)
     if ans and ans.get("iid") == st.get("instance"):
         return "running"
     if ans:
-        bk.ask(sock, {"op": "quit"}, timeout=3)
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                break
-            time.sleep(0.2)
+        brokersock.end(sock)
     creds = {k: R.CREDS.get(k) or "" for k in CRED_KEYS}
     if not all(creds.values()):
         raise R.Refused(f"{s['VM_NAME']}'s connection broker needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID "
@@ -103,14 +108,9 @@ def start_broker(R, s, a, st):
 
 
 def stop_broker(R, s):
-    from . import broker as bk
-    sock = broker_sock(R, s)
-    if bk.ask(sock, {"op": "quit"}, timeout=3) is not None:
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                return True
-            time.sleep(0.2)
-    return False
+    import brokersock
+    ended = [brokersock.end(sock) for sock in (broker_sock(R, s), earlier_sock(R, s)) if sock]
+    return any(ended)
 
 
 # --- lifecycle -------------------------------------------------------------------------------------------------------
@@ -204,7 +204,7 @@ def create(R, s, a, rd, st, op):
         raise R.Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was made") from None
     print(f"metacomputer: making {s['VM_NAME']} on {a.manifest['label']} (the sandbox {vc.sandbox_of(s)}, "
           f"{a.size_of(s.get('SIZE'))}{(' in ' + s['REGION']) if s.get('REGION') else ''})", file=sys.stderr)
-    print(f"  {a.plan_note()}", file=sys.stderr)
+    print(f"  {a.plan_note(s['VM_NAME'])}", file=sys.stderr)
     made = a.create(s["VM_NAME"], region=s.get("REGION") or None, size=s.get("SIZE") or None,
                     persist=s.get("PERSIST") or "auto", op=op)
     st = {"provider": a.name, "created": R.now(), "launch_started": t0, "op": op, "made_by_build": True,
@@ -265,7 +265,7 @@ def wake(R, s, a, rd, st):
     print(f"answered in {out.get('woke_in_s')} s; booted in {out.get('booted_in_s')} s", file=sys.stderr)
     if out.get("note"):
         print(f"metacomputer: {out['note']}", file=sys.stderr)
-    print(f"metacomputer: {a.plan_note()}", file=sys.stderr)
+    print(f"metacomputer: {a.plan_note(s['VM_NAME'])}", file=sys.stderr)
     try:
         gone = a.gc_snapshots(s["VM_NAME"])
         if gone:
@@ -395,6 +395,9 @@ def tunnel(R, args, ep):
     """The vault's binding of a computer behind the broker: the tunnel's program and arguments, the sandbox's identity
     and how the same program asks about it."""
     st = recorded(R, args, ep)
+    if ep["proxy"][3] != vc.broker_paths(R.LAB, args.vm)[1]:
+        raise R.Refused(f"{args.vm}'s connection broker is still an earlier version's: metacomputer --vm {args.vm} start "
+                        "replaces it, then bind again")
     return ep["proxy"], check_argv(R, args, ep), st["instance"]
 
 
@@ -413,22 +416,31 @@ def probe(R, args, ep):
 
 # --- the network policy ---------------------------------------------------------------------------------------------
 def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
-    """A change of the network policy whose end state lets out anything the policy in force doesn't runs only at the
-    user's own terminal, however it's split into steps (adapter.widens). The one exception is the setup's own: --setup,
-    while this computer's setup hasn't finished (setup_done), opens it to EGRESS=internet for its downloads."""
+    """A change of the network policy whose end state lets out anything the policy in force doesn't (or the next session's,
+    when that's another) runs only at the user's own terminal, however it's split into steps (adapter.widens). It's judged
+    now and, by the adapter, right before each change, on what that one takes the place of: what a session that's starting
+    has isn't known before it runs. The one exception is the setup's own: --setup, while this computer's setup hasn't
+    finished (setup_done), opens it to EGRESS=internet for its downloads."""
     import owners
-    cur = a.egress(s["VM_NAME"])
-    if not vc.widens(cur.get("outside"), cur.get("allow") or [], new_policy):
-        return
-    if setup:
-        if st.get("setup_done"):
-            raise R.Refused(f"{s['VM_NAME']} is set up already: the setup's exception doesn't apply. Nothing changed")
-        if new_policy != vc.policy_for("internet"):
-            raise R.Refused("the setup opens the policy to EGRESS=internet, and nothing else. Nothing changed")
-        return
-    if not owners.at_user_terminal((0, 2)):
-        raise R.Refused(f"{what} lets the computer reach more than the policy in force does: only at your own terminal: "
-                        f"metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
+    name = s["VM_NAME"]
+
+    def judge(policy, there, saved=False):
+        if not any(vc.widens(kind, names, policy) for kind, names in there):
+            return
+        left = f"{name}'s next start has the change; the session running now was left as it is" if saved else "Nothing changed"
+        if setup:
+            if st.get("setup_done"):
+                raise R.Refused(f"{name} is set up already: the setup's exception doesn't apply. {left}")
+            if policy != vc.policy_for("internet"):
+                raise R.Refused(f"the setup opens the policy to EGRESS=internet, and nothing else. {left}")
+            return
+        if not owners.at_user_terminal((0, 2)):
+            more = (f"what's in force can't be told, and {what} may let the computer reach more" if ("other", []) in there else
+                    f"{what} lets the computer reach more than the policy in force (or at its next start) does")
+            raise R.Refused(f"{more}: only at your own terminal: metacomputer --vm {name} {what}. {left}")
+    cur = a.egress(name)
+    judge(new_policy, [(e.get("outside"), e.get("allow") or []) for e in (cur, cur.get("next")) if e])
+    a.judge = judge
 
 
 def egress_check(R, s, a, st, args):
@@ -528,6 +540,7 @@ def cmd_allow(R, s, a, st, args):
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no sandbox that this Mac knows of")
     import netpolicy
+    import netremove
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
     net = netpolicy.Elsewhere(R.run_dir(s), name, st["instance"], a)     # what's in force, and its list's events
     cur = net.read(clear=args.clear)
@@ -546,15 +559,20 @@ def cmd_allow(R, s, a, st, args):
             raise R.Refused(str(e)) from None
         if args.remove:
             if kind != "allowlist":
-                raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
-            left = [d for d in have if d not in want]
+                raise R.Refused(f"no allowlist is in force to take names off (metacomputer --vm {name} net status)")
+            left, why = netremove.left(have, [vc.policy_for(allow=[n], exact=args.exact)["allow"] for n in args.names],
+                                       f"metacomputer --vm {name}")
+            if why:
+                raise R.Refused(why)
             new = vc.policy_for(allow=left, exact=True) if left else vc.policy_for("off")
         else:
             new = vc.policy_for(allow=list(dict.fromkeys((have if kind == "allowlist" else []) + want)), exact=True)
-        require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
+        require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}"
+                                                 + (" --exact" if args.exact else ""))
         k_new, n_new = vc.policy_kind(new)
         out = net.change(lambda: a.set_egress(name, n_new, exact=True) if k_new == "allowlist" else a.apply_egress(name, "off"))
-    print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", [])}, sort_keys=True))
+    print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", []),
+                      **{k: out[k] for k in ("next", "starting") if out.get(k)}}, sort_keys=True))
     return 0
 
 

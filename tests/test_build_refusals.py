@@ -199,6 +199,20 @@ class Old:
             write(self.marker, f"started=20261201-120000\nvm={self.name}\n")
         shutil.rmtree(os.path.join(self.b.co, "recordings"), ignore_errors=True)
 
+    def used_by(self, bridge, ago=0):
+        """The claim of another session that acts in the VM now, or did AGO seconds ago, held by the process BRIDGE: its path."""
+        path, now = os.path.join(self.run_dir, "owners", f"{bridge.pid}.json"), time.time() - ago
+        write(path, json.dumps({"bridge_pid": bridge.pid, "claude_pid": 999999, "cwd": "/another/project", "started": now,
+                                "last_call": now, "last_tool": "click"}))
+        return path
+
+    def handed_over(self, by=None):
+        """The user has the VM: an open handoff (as lib/handoff.py writes one), for which the session BY waits, if any: its path."""
+        path, now = os.path.join(self.run_dir, "owners", "handoff.state"), time.time()
+        write(path, json.dumps({"v": 1, "id": "h-0123456789ab", "status": "open", "why": "login", "say": "sign in", "opened": now,
+                                "deadline": now + 1800, "timeout_s": 1800, "cwd": "/its/project", "claude_pid": by}), 0o600)
+        return path
+
     def watch(self):
         """A stand-in for the VM's event watcher, under the name and the pid file the command looks for."""
         self.watcher = subprocess.Popen([PY, "-c", "import time; time.sleep(600)", "events.py watch"], start_new_session=True)
@@ -289,6 +303,52 @@ def replace_checks(td):
             check("nothing there" + (", only the mark of a build that didn't finish" if marked else "") + ": nothing to ask, nothing "
                   "said of recordings, and the build goes ahead", "is lost" not in out and "recordings" not in out
                   and asked == ["create mainvm"], (rc, out[-700:], asked))
+
+        print("\nbuild --replace while another session uses the VM")
+        old.set()
+        other = subprocess.Popen(["sleep", "600"])          # the other session's bridge
+        try:
+            claim = old.used_by(other)
+            rc, out, asked = old.build("--replace", "--yes")
+            check("refused, even with --yes, with nothing stopped or deleted: it says what to do", rc != 0 and asked == []
+                  and old.untouched() and "another session is using mainvm" in out and "/another/project" in out
+                  and "metacomputer who" in out and "build --replace --override" in out, (rc, asked, out[-700:]))
+            rc, out = at_terminal(old.cmd("build", "--replace"), old.env(), [("[y/N]", "y")])
+            check("...before it asks anything", rc != 0 and "[y/N]" not in out and old.asked() == [] and old.untouched(),
+                  (rc, old.asked(), out[-700:]))
+            os.replace(claim, claim + ".later")
+            rc, out, asked = old.build("--replace", "--yes", STUB_WORK=f"[ ! -e '{claim}.later' ] || mv '{claim}.later' '{claim}'")
+            check("...and one that takes the VM while the downloads run is seen too", rc != 0 and asked == [] and old.untouched()
+                  and "another session is using mainvm" in out, (rc, asked, out[-700:]))
+            old.set()
+            old.used_by(other)
+            rc, out, asked = old.build("--replace", "--yes", "--override")
+            check("--override goes ahead, and saves what's in the VM as always", in_order(asked, "ssh copy", "ssh poweroff", *gone),
+                  (rc, asked, out[-700:]))
+            # During a handoff only the user's own build gets this far: past the handoff, not past a session at work.
+            for who, by, ago, its in (("another session at work", None, 0, "/another/project"),
+                                      ("the session that waits for them, which hasn't acted for 20 minutes", other.pid, 1200, "/its/project")):
+                old.set()
+                handoff, claim = old.handed_over(by), old.used_by(other, ago)
+                rc, out = at_terminal(old.cmd("build", "--replace", "--yes"), old.env())
+                check(f"at the user's own terminal while they have the VM (a handoff), with {who}: refused all the same, with its name",
+                      rc != 0 and old.asked() == [] and old.untouched() and its in out and "another session is using mainvm" in out
+                      and "build --replace --override" in out and "the user has the computer" not in out, (rc, old.asked(), out[-700:]))
+            old.handed_over()
+            rc, out = at_terminal(old.cmd("build", "--replace", "--yes"), old.env())
+            check("...one that isn't at work any more, nor waits for them, doesn't stop it", in_order(old.asked(), "ssh copy", *gone)
+                  and "the user has the computer" not in out, (rc, old.asked(), out[-700:]))
+            old.set()
+            old.used_by(other)
+            rc, out = at_terminal(old.cmd("build", "--replace", "--yes", "--override"), old.env())
+            check("...and --override goes ahead then too", in_order(old.asked(), "ssh copy", *gone), (rc, old.asked(), out[-700:]))
+            os.remove(handoff)
+            os.remove(claim)
+        finally:
+            other.kill()
+            other.wait()
+        rc, out, asked = old.build("--override")
+        check("--override without --replace is a usage error", rc == 2 and "nothing was run" in out, (rc, out[-300:]))
 
         print("\nbuild --replace: what it saves, and what it does first")
         old.set()
@@ -406,6 +466,14 @@ def replace_checks(td):
         rc, out, asked = old.build()
         check("build, with the VM there: refused, naming both ways on", rc != 0 and "metacomputer --vm second reset" in out
               and "metacomputer --vm second build --replace" in out and not bare(out), (rc, out[-500:]))
+        other = subprocess.Popen(["sleep", "600"])
+        claim = old.used_by(other)
+        rc, out, asked = old.build("--replace", "--yes")
+        check("--replace while another session uses it", rc != 0 and "metacomputer --vm second who" in out
+              and "metacomputer --vm second build --replace --override" in out and not bare(out), (rc, out[-500:]))
+        other.kill()
+        other.wait()
+        os.remove(claim)
         old.set(running=False)
         rc, out, asked = old.build("--replace")
         check("--replace with the VM stopped: the question", rc != 0 and "'second'" in out

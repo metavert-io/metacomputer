@@ -186,6 +186,9 @@ for line in sys.stdin:
         if w.get("tree"):                     # a window whose tree the test set (bot checks)
             sc["tree_markdown"] = tree
             sc["window_title"] = w.get("title")
+            n = len(w["tree"].split("\n"))
+            sc.update(truncated=False, elements_complete=True, total_element_count=n,
+                      returned_element_count=len(tree.split("\n")) if tree else 0)
             if not a.get("query"):
                 trees[w["window_id"]] = (sid, tree.split("\n"))
         ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + tree if tree else ""), sc,
@@ -200,6 +203,8 @@ for line in sys.stdin:
                             "screenshot_width": 1920, "screenshot_height": 1080}, images=1)
     elif name == "get_cursor_position":
         ok(mid, "Cursor at (1700, 950)", {"x": 1700, "y": 950, "source": "x11"})
+    elif name == "launch_app" and said("launch", mid):
+        pass
     elif name in ("click", "double_click", "right_click", "type_text", "press_key", "hotkey", "scroll", "drag",
                   "move_cursor", "set_value", "launch_app", "mouse_button_down", "mouse_drag"):
         tok = a.get("element_token")
@@ -309,8 +314,11 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": text}})
     elif name == "die":
         sys.exit(0)
-    elif name == "deaf":
-        time.sleep(3600)                 # stops reading: what the hub writes next fills the pipe
+    elif name == "deaf":                 # stops reading: what the hub writes next fills the pipe (while what started it lives)
+        up = os.getppid()
+        while os.getppid() == up:
+            time.sleep(0.1)
+        break
     elif name == "expire":
         ok(mid, "the capability manifest expired for this session", err=True)
     elif name == "listchange":
@@ -381,8 +389,8 @@ def set_windows(ws):
 
 def say(what, **answer):
     """What the stand-in driver answers from now on, whatever its shape, to initialize, tools (tools/list), resources,
-    prompts, recording (get_recording_state) or recording_in (one that names a session): the answer's fields. None given:
-    its own answers again."""
+    prompts, recording (get_recording_state), recording_in (one that names a session) or launch (launch_app): the answer's
+    fields. None given: its own answers again."""
     p = os.path.join(STATE, f"say_{what}.json")
     if answer:
         with open(p + ".tmp", "w") as f:
@@ -2167,6 +2175,57 @@ def sitting_checks():
               "driver sees neither", rd.is_error and act.is_error and "approving it at their own terminal" in rd.text
               and "reads included" in act.text and "macos approve" in rd.text and len(tool_calls()) == n0,
               (rd.text[:200], act.text[:200]))
+
+        # Everything else a client can ask for, before the hub has a connection to the driver and with one.
+        def asked(method, **params):
+            try:
+                return h.request(method, params)
+            except mcomp_sdk.HubError as e:
+                return str(e)
+
+        def others():
+            """What the other requests got; the messages the driver had of them; whether the computer was claimed."""
+            clear_claims()
+            n = len(calls())
+            got = {m: asked(m, **p) for m, p in (
+                ("initialize", {"protocolVersion": "2025-06-18"}), ("resources/list", {}),
+                ("resources/templates/list", {}), ("prompts/list", {}), ("resources/read", {"uri": "a://b"}),
+                ("prompts/get", {"name": "a"}), ("metacomputer/claim", {"tool": "web open"}))}
+            return got, [c["msg"].get("method") for c in calls()[n:]], [f for f in os.listdir(owners.OWNERS_DIR)
+                                                                       if f.endswith(".json")]
+
+        def held(got, reached, claims):
+            mine = "approving it at their own terminal"
+            return (not reached and not claims and got["initialize"]["serverInfo"] and got["resources/list"]["resources"] == []
+                    and got["resources/templates/list"] == {"resourceTemplates": []} and got["prompts/list"]["prompts"] == []
+                    and mine in got["resources/read"] and mine in got["prompts/get"]
+                    and got["metacomputer/claim"]["claimed"] is False and mine in got["metacomputer/claim"]["message"])
+        r.hub.cache = {}                             # (so a handshake has to ask the driver)
+        apart = others()
+        check("...and so is any other request, the handshake and a claim too: none of it opens a connection, and the lists "
+              "are answered from what the hub has", held(*apart), apart)
+        os.rename(path, path + ".kept")
+        before = h.call("list_windows", {})
+        os.rename(path + ".kept", path)
+        r.hub.cache = {}
+        there = others()
+        check("...the same when the hub's connection to the driver was there before the sitting", not before.is_error
+              and held(*there), (before.text[:200], there))
+        # One that begins once a call has passed the first look, while its guards run.
+        session_for, got = r.hub.session_for, []
+
+        def begins(*a, **k):
+            os.rename(path + ".kept", path)
+            return session_for(*a, **k)
+        r.hub.session_for = begins
+        for name, args in (("press_key", {"pid": 50, "window_id": W, "key": "a"}), ("get_screen_size", {})):
+            os.rename(path, path + ".kept")
+            n = len(tool_calls(name))
+            res = h.call(name, args)
+            got.append((name, len(tool_calls(name)) - n, res.is_error, "approving it at their own terminal" in res.text, res.text[:200]))
+        r.hub.session_for = session_for
+        check("a sitting that begins while a call's guards run: the call isn't sent, an action or a read",
+              [g[1:4] for g in got] == [(0, True, True)] * 2, got)
         h.close()
         r.stop()
         try:
@@ -2812,6 +2871,25 @@ def chrome_checks():
         fg = [p for p in sent if p["name"] == "click"]
         check(f"{kind}: input aimed at Chrome goes in the foreground", fg and fg[-1]["arguments"].get("delivery_mode") == "foreground", fg)
         h.close()
+    # Chrome quits, and gets the same window number when it's opened again.
+    h, got = client(r), []
+    naming = {"script": f"const a = await cua.getApp({{windowId: {CHROME}}}); return 1;"}
+    try:
+        for windows in (BASE_WINDOWS, [w for w in BASE_WINDOWS if w["window_id"] != CHROME]):
+            set_windows(windows)
+            h.call("list_windows", {})
+            got.append(h.call("run_script", naming).is_error)
+        set_windows([dict(w, pid=78) if w["window_id"] == CHROME else w for w in BASE_WINDOWS])
+        say("launch", result={"content": [{"type": "text", "text": "launched"}], "structuredContent": {
+            "pid": 78, "windows": [win(CHROME, 78, "Google-chrome", 1000, 100, 800, 700)]}})
+        h.call("launch_app", {"name": "google-chrome"})
+        got.append(h.call("run_script", naming).is_error)
+    finally:
+        say("launch")
+        set_windows(BASE_WINDOWS)
+        h.close()
+    check("a run_script that names the number of a Chrome window is refused, not once a list of every window lacks it, and again "
+          "once a launch shows a Chrome window with that number", got == [True, False, True], got)
     clear_claims()
     r.stop()
 
@@ -5214,7 +5292,7 @@ def actionlog_checks():
     saved, mcp_hub.WRITE_TIMEOUT_S = mcp_hub.WRITE_TIMEOUT_S, 1.0
     try:
         h = client(r, "sdk")
-        h.call("whoami", {})
+        driver = h.call("whoami", {}).structured.get("driver_pid")
         relay, box = r.hub.up, {}
 
         def one(i, name, args):
@@ -5240,6 +5318,8 @@ def actionlog_checks():
           "same, with one result for each call", again and relay.returncode == -signal.SIGKILL
           and all(x.is_error for x in box.values()) and v.get("ok") and v.get("final") and v.get("cut_off")
           and len(per_call) >= 3 and set(per_call.values()) == {1}, (again, relay.returncode, box, v, per_call))
+    check("…and the stand-in driver that stopped reading isn't left behind", driver and wait_until(lambda: not owners.alive(driver), 5),
+          driver)
     h.close()
     r.stop()
     clear_claims()
@@ -6790,6 +6870,16 @@ def token2_checks():
     d = h.call("click", {"window_id": 999999, "x": 5, "y": 5})
     check("a window_id the driver doesn't list is refused (window_unknown)",
           d.is_error and d.structured.get("code") == "window_unknown", d.text[:120])
+    n1 = len(calls())
+    f = h.call("type_text", {"pid": 88, "text": "hi"})
+    early = [c["msg"]["params"]["name"] for c in tool_calls("type_text", n1)]
+    set_windows(BASE_WINDOWS + [win(88, 88, "Google-chrome", 0, 0, 300, 200)])
+    g = h.call("type_text", {"pid": 88, "text": "hi"})
+    later = [c["msg"]["params"]["arguments"].get("delivery_mode") for c in tool_calls("type_text", n1)]
+    set_windows(BASE_WINDOWS)
+    check("a pid the driver lists no window of yet is refused (app_unknown), and once its window is there it's the "
+          "browser's: its typing goes in the foreground", f.is_error and f.structured.get("code") == "app_unknown"
+          and not early and not g.is_error and later == ["foreground"], (f.text[:120], early, g.text[:120], later))
     e = h.call("click", {"element_token": f"{mp2}:2", "pid": 50, "window_id": W})
     check("…while a token, pid and window_id that agree pass as before", not e.is_error, e.text[:120])
     del mp

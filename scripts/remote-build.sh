@@ -69,13 +69,59 @@ mc_number MCOMP_SETUP_DEADLINE_S "$SETUP_DEADLINE_S"
 RESUMING=0         # setting up again an instance this computer already has (kept after a failed setup)
 GUEST_FIREWALL=yes # its own firewall is a layer there (the plan's guest_firewall; read below)
 KEEP_AWAKE=no      # a connection held open while it's set up (the plan's keep_awake: one that sleeps by itself)
-open_setup() { SETUP_OPEN=1; SETUP_OPENED_AT=$SECONDS; }
+open_setup() { SETUP_OPEN=1; SETUP_OPENED_AT=$SECONDS; deadline_start; }
 # The setup's downloads close on the Mac's own deadline too: past it, the build stops, and its failure handling closes
 # them inside and outside (the guest's own end, on its uptime and the rule's time, is a backstop to this).
+setup_too_long() {
+  die "the setup's downloads may stay open $(( SETUP_DEADLINE_S / 60 )) minutes at most (this Mac's clock): closing them; the setup stops here"
+}
 setup_deadline_check() {
   [ "$SETUP_OPEN" = 1 ] || return 0
-  [ $(( SECONDS - SETUP_OPENED_AT )) -lt "$SETUP_DEADLINE_S" ] \
-    || die "the setup's downloads may stay open $(( SETUP_DEADLINE_S / 60 )) minutes at most (this Mac's clock): closing them; the setup stops here"
+  [ $(( SECONDS - SETUP_OPENED_AT )) -lt "$SETUP_DEADLINE_S" ] || setup_too_long
+}
+# This shell looks at the clock only between its steps, and a step can hang (a download, a connection), so a program of
+# its own keeps the deadline too. At the limit it tells this shell (USR1: its trap is below) and ends all that runs under
+# it but the log's writer, since bash runs a trap only when what it waits for is over. It ends with this shell, whatever
+# ends that.
+DEADLINE_PID=""
+deadline_start() {
+  [ -z "$DEADLINE_PID" ] || return 0
+  "$PY" -I -B - "$LAB_ROOT/lib" "$$" "$LOG_PID" "$SETUP_DEADLINE_S" >/dev/null 2>&1 5>&- 6>&- 7>&- <<'EOF' &
+import os, signal, sys, time
+sys.path.insert(0, sys.argv[1])
+import procinfo
+build, log, limit = map(int, sys.argv[2:])
+def now(): return time.clock_gettime(time.CLOCK_MONOTONIC)      # it goes on while this Mac sleeps
+def send(pid, sig):
+    try: os.kill(pid, sig)
+    except OSError: return False
+    return True
+end = now() + limit
+while now() < end and os.getppid() == build:
+    time.sleep(max(0, min(5, end - now())))
+if os.getppid() == build:
+    os.kill(build, signal.SIGUSR1)
+while os.getppid() == build:      # until this shell runs its trap and stops this program: between two rounds, never in one
+    rows, tree = [r.split(None, 2) for r in procinfo.table()[0].split("\n")], [build]
+    for p in tree:
+        tree += [int(r[0]) for r in rows if len(r) > 1 and int(r[1]) == p and int(r[0]) not in (os.getpid(), log)]
+    left = tree[1:]
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+    for sig in (signal.SIGTERM, signal.SIGKILL):      # asked first: ssh, say, puts the terminal back as it was
+        sent, left = now(), [p for p in left if send(p, sig)]
+        while left and now() < sent + 3:
+            time.sleep(0.1)
+            left = [p for p in left if send(p, 0)]
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
+    time.sleep(5)
+EOF
+  DEADLINE_PID=$!
+}
+deadline_stop() {
+  [ -n "$DEADLINE_PID" ] || return 0
+  kill "$DEADLINE_PID" 2>/dev/null || true
+  wait "$DEADLINE_PID" 2>/dev/null || true
+  DEADLINE_PID=""
 }
 SETUP_DONE=0       # finalized: from here nothing is undone on a failure
 ROLLED_BACK=0      # your own server's setup was taken back off (owner_check): its firewall stays off
@@ -85,11 +131,19 @@ SET_UP=""          # whether a computer that's there is set up, by its own answe
 # setup's downloads (the marker goes, the configured policy is loaded) and the provider's rules go back to EGRESS.
 # The marker also expires by itself (guest-firewall), so a computer this can't reach closes too.
 wanted_egress() { local w; w="$(plan egress 2>/dev/null)"; printf '%s' "${w:-${EGRESS:-internet}}"; }
+# A connection made after a failure, for two minutes at most: a computer that takes it and never answers holds nothing
+# up. In a shell of its own: ssh_base ends the shell it's in when there's no address yet, and what follows is what
+# stops the bill.
+gssh_after() { # CMD, as cuaadmin: its status (what it says isn't shown)
+  ( ssh_base admin
+    exec "$PY" -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import boundedrun
+sys.exit(boundedrun.run(sys.argv[2:], timeout=120)[0])' "$LAB_ROOT/lib" ssh -T "${SSH_ARGS[@]}" "$1" ) >/dev/null 2>&1
+}
 close_guest_setup_egress() {
   [ "$SETUP_OPEN" = 1 ] && [ "$ROLLED_BACK" != 1 ] && [ "$GUEST_FIREWALL" = yes ] || return 0
   # sync: on the disk before anything stops it (a stop through the provider is a power-off; found live: the marker
-  # came back after one)
-  if gssh admin 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync' >/dev/null 2>&1; then
+  # came back after one).
+  if gssh_after 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync'; then
     ok "its own firewall: the setup's downloads ended (EGRESS=$(wanted_egress))"
   else
     warn "couldn't reach $VM_NAME to end the setup's downloads in its own firewall: they end by themselves within 3 hours of the setup's start"
@@ -146,7 +200,7 @@ stop_again() {
     how=""; hint=""
     if [ "$(plan soft_stop)" = guest ]; then
       how=--asked
-      gssh admin true >/dev/null 2>&1 && { gssh admin 'sudo /usr/local/sbin/metacomputer-admin poweroff' >/dev/null 2>&1 || true; } \
+      gssh_after true && { gssh_after 'sudo /usr/local/sbin/metacomputer-admin poweroff' || true; } \
         || how=""         # (it can't be asked: without --asked nothing is stopped, and the reason is said)
     fi
   fi
@@ -160,19 +214,27 @@ KEEP_PID=""
 keep_awake_start() {
   [ "$KEEP_AWAKE" = yes ] && [ -z "$KEEP_PID" ] || return 0
   ssh_base admin
-  ssh -T "${SSH_ARGS[@]}" 'exec sleep 21600' </dev/null >/dev/null 2>&1 &
+  ssh -T "${SSH_ARGS[@]}" 'exec sleep 21600' </dev/null >/dev/null 2>&1 6>&- &
   KEEP_PID=$!
 }
 keep_awake_stop() { [ -z "$KEEP_PID" ] || { kill "$KEEP_PID" 2>/dev/null; wait "$KEEP_PID" 2>/dev/null; KEEP_PID=""; }; }
-trap 'rc=$?; trap - ERR; set +e; cleanup_failed $rc; keep_awake_stop
+# The clean-up runs to its end and what it says is seen, or a server could go on billing with nobody told: a closed
+# terminal can say so twice, Ctrl-C is easily pressed again, and a signal that comes while a command's words go nowhere
+# leaves this shell's going there too.
+exec 6>&1          # where this build says things
+trap 'rc=$?; trap "" HUP INT USR1; trap : TERM; trap - ERR; set +e; exec >&6 2>&6 6>&-; deadline_stop; cleanup_failed $rc; keep_awake_stop
       if [ $rc = 0 ]; then emit_event lifecycle build_done info "The computer $VM_NAME was set up" "$(mc_cmd) start";
       elif [ "$BUILD_QUIET_EXIT" = 0 ]; then emit_event lifecycle build_failed error "Setting up the computer $VM_NAME failed (exit $rc)" "see ${BUILD_LOG:-the newest logs build-*.log}" "exit=$rc"; fi' EXIT
 # Interrupted (Ctrl-C, the terminal closed, killed): a failure like any other, so what it made is cleaned up (bash
 # would otherwise run the EXIT trap with the status of whatever ran last, often 0).
 trap 'exit 130' INT; trap 'exit 129' HUP; trap 'exit 143' TERM
+trap 'exec 2>&6; setup_too_long' USR1      # from deadline_start's program
 TS="$(date +%Y%m%d-%H%M%S)"
 BUILD_LOG="$LOG_DIR/build-$TS.log"
-exec > >(tee -a "$BUILD_LOG") 2>&1
+# (tee stays until the last program that writes to it is done, whatever ends the others: with nobody left to read what
+# it says, this shell would end in the middle of its clean-up)
+exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1
+LOG_PID=$!
 say "setting up $VM_NAME (log: $(mc_tilde "$BUILD_LOG"))"
 T0=$(date +%s)
 
@@ -328,11 +390,12 @@ elif [ "$KIND" = made ]; then
   if [ "$(plan resolvers)" = yes ]; then
     # A provider whose resolver is on its private network (RESOLVER_EXCEPTION): its firewall lets DNS through to exactly
     # that resolver. A new computer names it now, at its first boot, before anything but its first-boot program and
-    # bootstrap has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it. Never read
-    # from the computer again: a computer set up again uses the pinned one.
+    # bootstrap has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it (the
+    # provider's documented one when it names none yet). Never read from the computer again: a computer set up again uses
+    # the pinned one. What it names is one quoted argument here: never a pattern for this Mac's files, nor an option.
     if [ "$STATE_HAS_INSTANCE" = 0 ]; then
       res="$(gssh admin "awk '\$1 == \"nameserver\" {print \$2}' /run/systemd/resolve/resolv.conf" 2>/dev/null | head -n 4 | tr '\n' ' ')"
-      got="$(remote_py resolvers --vm "$VM_NAME" --first-boot --set $res)" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
+      got="$(remote_py resolvers --vm "$VM_NAME" --first-boot --set="$res")" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
     else
       got="$(remote_py resolvers --vm "$VM_NAME" --pinned)" || die "couldn't let $WHERE's firewall reach $VM_NAME's DNS resolver (above)"
     fi
@@ -522,6 +585,7 @@ if [ "$OUTSIDE" = yes ]; then
   got="$(remote_py egress --vm "$VM_NAME" --set "$want_egress")" || die "$WHERE didn't take EGRESS=$want_egress (above)"
   [ "$got" = "$want_egress" ] || die "$WHERE's rules read back as '$got', not EGRESS=$want_egress"
 fi
+deadline_stop       # the setup's downloads are closed
 case "$KIND" in
   provider) pv_build egress_ok "$want_egress" ;;
   made) ok "EGRESS=$want_egress: in force in its own firewall$([ "$OUTSIDE" = yes ] && echo " and in $WHERE's rules" || echo " ($WHERE's firewall filters only what comes in)")" ;;

@@ -53,7 +53,7 @@ its own, so a second run in the same hub isn't refused as an ended session.
 
 ## The VM runner: `tests/test_vm_runner.py`
 
-`python3 tests/test_vm_runner.py` (163 checks) needs no VM: fake runners in a
+`python3 tests/test_vm_runner.py` (215 checks) needs no VM: fake runners in a
 temporary home, and `install.sh` run from a temporary copy of the checkout with
 a fake `git`.
 - `scripts/lib.sh` picks `~/.local/bin/mcomp-vm` by default. While the configured
@@ -75,13 +75,22 @@ a fake `git`.
   install, once, with its advice.
 - `install.sh --uninstall` names the runner in use (mcomp-vm, lume-secure when
   that's the one installed, or standard Lume) and how to remove it, and mentions a
-  lume-secure left beside mcomp-vm.
+  lume-secure left beside mcomp-vm. The runner's commands it says to run name the VM's
+  storage location when it has one of its own.
 - What the runner says of a VM: its "stopped" while the VM's own run process still runs is "unknown", and that, no
   answer, or a word it doesn't know is never taken for stopped by what deletes, copies, replaces or stops the VM, or
   starts it again (each refuses, and leaves its gateway and storage alone). A stop that doesn't work ends `stop`,
   `reset`, `restore`, `baseline`, a checkpoint and a delete there, and every stop in the scripts is followed by a look
   at the state. One look that gets no answer, whichever of a command's looks it is, changes nothing about what it does
   for a running VM, or ends it.
+- A checkpoint with volumes, with a stand-in for `lib/storage.py` too: where its list of volumes can't be read, its
+  snapshots can't be made, deleted or rolled back, or the runner gives no list of its VMs, doesn't delete or doesn't
+  copy, `checkpoint`, `--replace`, `--delete` and `restore` end there and say what's left and what to run. A delete takes
+  the snapshots before the VM's copy, and a save makes the new ones before the old copy goes. With `lib/storage.py` itself
+  and a runner that keeps the old copy, what a save or delete leaves isn't whole: `checkpoints` says so, and `restore`
+  refuses it with the computer and the volume as they were. One that's made again without its volumes holds none, also when
+  the disk was too full to change its list meanwhile: a restore takes back the computer alone. What a first save leaves when
+  it's killed is in `checkpoints` with no VM, and its delete removes it.
 
 `python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
 the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a
@@ -302,7 +311,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (231 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (255 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -311,7 +320,11 @@ call with its arguments, and fails where a check asks it to.
   `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
   ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
   before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
-  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+  stood in for), and the runner's command that a refusal gives for stopping a copy; a script run through a link to the
+  checkout: the folders, sockets and running gateway bin/metacomputer has; `MCOMP_CONFIG` naming `config/vms/demo.env`
+  or `config/local.env` with its folder, its own name or both in another case (where the disk takes both) or its folder
+  through a link: `vm list` has each VM once, and `stop` stops that VM with its own gateway and nothing of the other's;
+  the build's create (its tools and downloads stood in for), and its baseline's clone line.
 - Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
   drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
   features, a build marker), `start` saying so rather than "no VM", `status` saying why),
@@ -400,19 +413,23 @@ call with its arguments, and fails where a check asks it to.
   their defaults, so they hold when the suite runs as a background job (INT ignored).
 - The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
   it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
-  bash in the same temporary checkout) over a matrix of 659 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  bash in the same temporary checkout) over a matrix of 965 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
   (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
   `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`), with a `..` after a missing folder
-  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`;
+  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`, and these in another case (the folder,
+  the file's own name or both), where the disk takes both (306 of the cases: each gets the answer its own name gets);
   `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
   `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
   `config/default-vm` there or not; and every choice again with `config/vms/` there but impossible to enter (every
-  one of those 84 refused on both sides, in the same words, whichever file would have been chosen: never the
+  one of those 120 refused on both sides, in the same words, whichever file would have been chosen: never the
   defaults, nor every file taken for one in a folder under it). Both give the same file, the defaults,
   or a refusal in every case (an
   `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
   Also: scripts/lib.sh's `mc_realpath` and lib/labconfig.py's mirror of it give the same answer for links, `..`
-  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; and `computers()` (what the handoff gates read) refuses a file in a folder
+  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; `mc_given_config` and
+  its mirror give a path into the checkout's `config/` that file's own name (relative, with `..` or `//`, through a link,
+  in another case) and leave any other alone, a link in `config/` to a settings file too; and `computers()` (what the
+  handoff gates read) gives a settings file in another case what it gives the file's own name, and refuses a file in a folder
   under `config/vms/`, and a link to a `config/vms/` file as `MCOMP_CONFIG` beside `MCOMP_VM`, as scripts/lib.sh does.
 
 ## Vercel Sandbox: `tests/test_vercel.py`
@@ -427,14 +444,20 @@ memory (its HTTP and its output stream).
   errors scrubbed of the token and the IDs.
 - The adapter: create, the identity checks (another creation time or tag refused), wake (boot as root; never an exec
   that starts a session), stop (the replaced snapshot deleted, checkpoints kept), checkpoints, restore, delete with
-  every snapshot, status, rates.
+  every snapshot, status, rates; a change of the network policy waits for a session that's starting, is judged on what
+  that one has, and is looked for in its record, which may be late; `net status` shows a running session whose own
+  policy is another; a stopped computer whose record comes without its session.
 - `lib/remote.py` with the hooks: the launch journal, a lost launch found by its tag (one without it left alone),
   abort, wake, delete, plan, the transport's checks from the record alone; `remote.py target` run with the credentials
   prints none of them.
-- The broker in this process with a stand-in, and `tunnel.py` as a program: the identity check, random bytes both
-  ways, another sandbox's or a stopped one's connection refused (never started), the session extended only while a
-  connection is open, up to the plan's cap, quit; the credentials off every shell's environment; the guest's boot
-  script (the agent port's block before sshd), bootstrap and relay.
+- The broker in this process with a stand-in, and `tunnel.py` as a program: the identity check, random bytes both ways,
+  another sandbox's or a stopped one's connection refused (never started), the session extended only while a connection
+  is open, up to the plan's cap, quit; what each end checks first (tests/broker_sockets.py, which Cloudflare's suite
+  runs too: a folder others can enter, a link, another account's program or one that can't be told, nothing sent to any
+  of them, and what's said to do about each), a broker of an earlier version, which listens in `/tmp` (its connections
+  go on, a start replaces it, `vm delete` ends it; one that was killed doesn't count), and a connection whose input has
+  ended, closed also when macOS doesn't wake the one who waits for it; the credentials off every shell's environment;
+  the guest's boot script (the agent port's block before sshd), bootstrap and relay.
 
 ## Cloudflare Containers: `tests/test_cloudflare.py`
 
@@ -448,16 +471,19 @@ request's signature with its secret, written again in the test, not imported).
   internet and off; live changes within off and allowlists; a removed name re-registered to Deny; 64 names), the
   Durable Object against a fake container (start from the image or the latest snapshot with the recorded egress, stop =
   quiesce, snapshot, destroy in that order, a failed snapshot stopping nothing, checkpoints, restore (and one that fails
-  once the old container is gone), exec closed after the setup, the idle stop, a stop by Cloudflare, the refresh of
-  snapshots 25 days old, forget).
+  once the old container is gone), exec closed after the setup, the idle stop (its failures counted from the last use), a
+  stop by Cloudflare and the start after it (from the newest snapshot, a checkpoint's too), a change of the egress that
+  fails on the way (what's recorded is what's in force, and a name whose handlers are set only in part counts as let
+  out), the refresh of snapshots 25 days old, forget).
 - The `cloudflare` transport, the egress as policies and widening; wire.py's signed requests (the key never sent),
   workers.dev only, the websocket's handshake (the Durable Object's id read first) and frames.
 - api.py (the upload's bindings, secret, container and exports, sent once; the application with Cloudflare's SSH off;
   errors scrubbed) and images.py (each part checked by its digest, Docker Hub's redirect followed without a
   credential, an upload address elsewhere refused, what Cloudflare won't delete listed).
-- The adapter: create, every operation refused when the Worker answers for another computer, operation or Durable
-  Object or refuses the key, stop, start, checkpoints, restore, egress read back, delete (never another's; residue
-  with dates), status's notes.
+- The adapter: create (refused unless the Worker it uploaded is read back as its own), every operation refused when the
+  Worker answers for another computer, operation or Durable Object or refuses the key, stop, start (with a Worker of an
+  earlier version too, which would start from an older snapshot and takes a renewal for a use), checkpoints, restore,
+  egress read back, delete (never another's; residue with dates), status's notes.
 - `lib/remote.py` with the hooks: the launch journal, the key made first (0600) and given to the broker on its standard
   input only, daily use with the key alone and delete refused without the token, a lost upload found by its bindings
   over the visibility window (one without them left alone, one never seen looked for over the whole window), abort,
@@ -465,9 +491,9 @@ request's signature with its secret, written again in the test, not imported).
   checks from the record alone; `remote.py target` run with the credentials prints none of them, nor the key.
 - The broker in this process with a stand-in Worker, and `tunnel.py` as a program: the identity check, random bytes
   both ways, a connection that reached another Durable Object closed before a byte, another Worker's or a stopped
-  computer's refused (never started), its end; the guest's boot script (its capability check run over a stand-in
-  /proc: a process of an account but root's holding one ends them all, sshd first), bootstrap, sshd on port 2222,
-  provision.sh's cloudflare target.
+  computer's refused (never started), its end, the checks of tests/broker_sockets.py; the guest's boot script (its
+  capability check run over a stand-in /proc: a process of an account but root's holding one ends them all, sshd first),
+  bootstrap, sshd on port 2222, provision.sh's cloudflare target.
 
 ## Amazon EC2: `tests/test_aws.py`
 
@@ -602,8 +628,8 @@ Sprites API's answers in a file under its HOME.
   desktop's account; sshd on the loopback, DNS over HTTPS off), each operation's check of the Sprite's id, lost
   launches only by their operation's label, network policy changes judged on where they end, byte caps on what Fly's
   command prints, and the CLI in a copy of
-  the checkout: `vm create --on sprites` (a path to Fly's command that the adapter won't run is refused before anything
-  is made or written, and what it says to do instead passes the adapter's rule and the vault's), `ssh_base`,
+  the checkout: `vm create --on sprites` (a path to Fly's command that the adapter won't run, or a link to one, is refused
+  before anything is made or written, and what it says to do instead passes the adapter's rule and the vault's), `ssh_base`,
   `net status|egress|allow|remove|clear` (widening only at your own terminal), checkpoints, `stop`, `cloud status`,
   `vm delete`.
 
@@ -899,7 +925,7 @@ rebuild means approving again. Run with `--from mctest-maca`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 
-`python3 tests/test_session_guard.py` (208 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
+`python3 tests/test_session_guard.py` (209 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
 settings (`mainvm` in `config/local.env`, `demo` in `config/vms/`) and `test_multi_vm.py`'s fake runner; a small program
 named `codex`, built with `cc` (`tests/userterm.py`), stands in for the agent session, so everything it starts has a
 real agent session above it; session records in a private folder (`MCOMP_SESSIONS_DIR`); the hubs it starts serve the
@@ -955,7 +981,8 @@ copy's VMs (off) and are stopped at the end.
 - End to end ("MCP on A, CLI defaulting to B"): the session's bridge started through a wrapper that names `demo`; a login
   shell (`zsh -lc`, with a profile that puts `~/.local/bin` first, as `path_helper` and many profiles do) finds the main
   install ahead of the wrapper, and its `metacomputer stop` (`mainvm`) is refused before it acts, naming both and each
-  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm` and `each main` go on; `who` gets a note, `list`
+  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm`, a command whose caller pinned `mainvm`
+  (`MCOMP_EXPECT_VM`) and `each main` go on; `who` gets a note, `list`
   none. `tools/list` carries `list_computers`, `select_computer` and `start_computer`; `list_computers` gives every computer, the default
   and the session's; `select_computer mainvm` moves the session (its record says selected; the login shell's command now
   goes on; a driver call reaches `mainvm`'s own hub, not `demo`'s); `select_computer demo` gives `--vm demo` for the
@@ -1055,7 +1082,7 @@ loaded or run. A plain Python, shell and git started there take them, which show
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (713 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (725 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1115,7 +1142,7 @@ config/local.env and other VMs beside it is started by its name (the command tak
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
-`python3 tests/test_plugin.py` (426 checks) needs no VM. `install.sh` runs against a
+`python3 tests/test_plugin.py` (445 checks) needs no VM. `install.sh` runs against a
 stub `claude` that records its arguments and keeps its state in a temporary home,
 so this Mac's own Claude Code setup is never touched. The stub keeps MCP servers in
 three scopes as Claude Code does (user-scope ones in the temporary home's
@@ -1211,7 +1238,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   run changing nothing, and `--uninstall` removing exactly those. Only metacomputer's own registration changes: a path
   earlier versions registered under the checkout is pointed at `bin/metacomputer` with your settings kept (one that
   changes right before, through a `python3` stand-in, is left as it is), and one it can't edit exactly is left as it was
-  (unfinished); a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
+  (unfinished); a `config.toml` that is a link stays one and as it is (the lines to add said), what's saved in it while
+  the step works isn't lost, and a replace that fails leaves nothing beside it; a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
   are left byte for byte, named without their arguments (a synthetic token never printed), with the command to remove
   them yourself and exit 1, and `--uninstall` leaves them; a Codex entry of yours that runs
   `~/.local/bin/metacomputer --vm other mcp-lazy` keeps that link and `mcomp` at `--uninstall`. Its skill links in
@@ -1287,7 +1315,12 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   `mcp remove` names `-s user`) and the others are reported and unchanged. `--uninstall`
   where a project server shadows the user-scope one removes the user-scope one and
   reports the project one; one whose lookup fails stops before removing anything.
-- `--no-plugin` swaps the plugin for the skill link and keeps the same server.
+- `--no-plugin` swaps the plugin for the skill link and keeps the same server. The link takes
+  the place only of metacomputer's own (this checkout's, however it's written; a gone
+  checkout's, said where it led; another checkout's with `--switch` or a yes at a
+  terminal): a link to a copy of your own, from the link's own folder too, and a folder
+  stay, said, exit 1, and the plugin's install doesn't remove such a link. Where the link
+  isn't this checkout's in the end, one that can't be made included, the plugin stays.
 - `--no-claude` runs no `claude` command: nothing is added to a fresh setup and
   nothing removed from an existing one. The project's own GitHub
   marketplace is kept (by `owner/repo` or git URL); one named `metacomputer` from
@@ -1297,8 +1330,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   that's turned off is left so (an earlier skill link and server stay, and no server
   is added), and without `claude plugin` (or when the plugin can't be added) it falls
   back to the skill link and server. `--uninstall` removes the plugin, the skill link
-  and the server, except a server that runs another checkout through a
-  `~/.local/bin/metacomputer` that's still there.
+  and the server, except, while `~/.local/bin/metacomputer` runs another checkout, a
+  server that runs it through that link and a plugin from GitHub.
 - An update from the layout where the plugin brought the server (a checkout copy whose
   `plugin.json` declares it, the plugin installed from it, no user-scope server): the
   checkout moves to this version's `plugin.json` and `install.sh --only-agents` runs, as
@@ -1362,7 +1395,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (448 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (474 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1385,7 +1418,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   stops it. Existing checkouts with local changes or on a branch of their own are left
   alone and said to run unchecked. With `--confirm` nothing in an existing checkout is
   ever deleted: only a clean checkout of the project's repository holding nothing but
-  tracked files, logs, run state, verified downloads and value-only settings is used;
+  tracked files, logs, run state, which computer is the default, the records of Mac hosts,
+  verified downloads and value-only settings is used;
   git settings beyond a plain clone's, hooks, unknown files, build outputs, other
   `.cache` entries, a Lume storage location inside it (tested with VMs stored in its
   `.cache`, with and without `--no-build`, and with its path in another case) and settings that
@@ -1394,14 +1428,15 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keeps quiet about a file that isn't the project's, or makes git read or run something else (by a name in
   another case or letter too, where the disk takes it for the one git opens), are refused with nothing of
   them run, and a copy or a comparison that fails, warns or is of another commit stops setup. An earlier release in
-  use (settings, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
+  use (settings, a default computer, Mac hosts, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
   repository among its logs, and the default branch before any release go ahead, their files kept. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
   `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is
   then sourced by bash: it sets what was read and runs nothing; every form bash reads otherwise is refused
   with its line. Homebrew: never without a terminal; on a terminal (a pty) its
-  installer is downloaded whole first and a cut-off download never runs.
+  installer is downloaded whole first and a cut-off download never runs. A question that gets the end of the input
+  instead of an answer (Ctrl-D) is a no, here, in `install.sh` and in the step after an install (test_update).
 - git from any folder: the questions `get.sh`, `install.sh` and `scripts/build-tools.sh` ask a repository, with
   the scripts' own functions, from folders (and environments) whose git settings name a command, another
   repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.
@@ -1411,6 +1446,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   included, and for each thing it works out itself (found by reading it) changes nothing it does, nor what an
   uninstall does, and the space a build needs is the same on the disk the runner names once it's installed. A folder
   in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for from where install.sh is started.
+- The vault's program, one for the account, goes with the checkout that's installed (the one the command runs, or the
+  one installed.json names when there's no command) and stays when an uninstall runs in another.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run
@@ -1428,7 +1465,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
   and delete), `baseline`, `build --replace`, `_vnc-install` and `_build-save` (these two run as the user at a
   pseudo-terminal: from a program that isn't a build they're refused anyway) each refuse while the
-  VM's lock is held, touching nothing, and a restore racing a build refuses. `scripts/build-vm.sh --replace`, and a
+  VM's lock is held, touching nothing, and a restore racing a build refuses. Those that ask first do so with
+  `ASSUME_YES` in the environment too: only `--yes` answers for you. `scripts/build-vm.sh --replace`, and a
   fresh `scripts/build-vm.sh`, run on its own while a handoff is open is held (exit 4) with nothing stopped, created,
   deleted or written; at the user's terminal it goes ahead.
 - Host tools: `scripts/build-tools.sh` rebuilds a tool whose binary is missing, isn't
@@ -1618,7 +1656,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (218 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (225 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1687,7 +1725,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (272 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (327 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1765,6 +1803,24 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - 50 action-log records with `events.json` unchanged parse it zero times, and once after it changes (the redaction
     list's own refresh, every 30 s and when `events.json` changes, made due in both halves, isn't the cache's parse);
   - the state lock: a second holder gets `Busy` after its wait, with no file left open; leaving unlocks it.
+- what can go wrong around it:
+  - a disk that fills in the middle of a line: nothing of it stays in the local log or in a backlog, the next event is
+    whole, and a line that can't be read back is counted as dropped and said;
+  - blocked connections, health, spool files and the counts of held-back events, when they can't be recorded: each told at
+    the next look, once, and counted once against its limit however often it was tried;
+  - a sink whose backlog can't be written: each event recorded once, counted once and noted, and neither another sink nor
+    the spool held up by it, also when it's the only one; `notify`, a hand-over, `events emit` and `sink test` say that
+    nobody has it, also when that sink got a later one; a limit's count that can't be written keeps no event back;
+  - a spool that can't be written or closed to others, or whose bad files have nowhere to go, holds up no other event, and
+    its own are recorded once, when they can be taken; one closed for writing stays so;
+  - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
+    deleted, and a link or a pipe in its place: each announced once;
+  - entries of `events.json` that aren't a sink (13 shapes, and names that its files can't have or that lead to another
+    folder): named, left as they are, what they hold hidden, and the sinks beside them go on; a name that may be an
+    address said to be there, and shown nowhere;
+- a flood of what a VM sets off by itself holds back no other `security` event; a sink's secret written with `%XX` is
+  hidden; why a delivery failed is said without quoting the URL, a header or the answer; the version sent is this
+  checkout's while `GIT_DIR` names another repository.
 
 Sink changes in these tests run on a pseudo-terminal with `--yes`, since they refuse without a terminal.
 
@@ -1781,7 +1837,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (123 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (134 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1799,6 +1855,12 @@ clock was set back; six processes' at once) get a file each: each verifies, and
 `list`, `show`, `verify --all`, a recording's key moments, learn's report and a
 task's evidence have them all, in the order they were made. A log begun as the day
 ends is in the folder of that moment's day.
+When the disk fills in the middle of a record, whoever makes it hears of it and the
+connection ends, and the log verifies: nothing of that record stays, what comes after
+it follows the one before, a signature is made once there's room, and a follower that
+finishes such a log says a record is missing.
+Whether a sink takes the log's records is read from an ordinary file of this user's only:
+a link, a folder or a pipe in place of `events.json` holds up no command.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -1855,7 +1917,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (145 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (149 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1912,6 +1974,9 @@ the rest. It checks:
   killed before the VM half exits;
 - interrupts arriving all through the Mac's cleanup (a transport that ignores
   SIGTERM and SIGINT): ssh is still killed and reaped, exit 130;
+- a disk with no room for a record of the run's log: before the script is sent the run is refused and nothing
+  runs; after it, exit 255, said to be unlogged, with the output; a refusal is still that refusal; and what's left
+  of the log reads as cut short, not as changed;
 - a signer that hangs (a fake `ssh-keygen`): refused at the start, exit 255
   at the end, within the bound, the signer killed, the failure sticky;
 - a claim refresh doesn't read the process table, and the deadline is checked
@@ -2045,6 +2110,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check,
   which asks the project's repository the same from any folder (tests/git_folders.py: folders whose git settings name a
   command, another repository or a header, which plain git does as told; test_install asks setup's questions from them).
+  Run from an agent session on another computer, it still stops the main VM's idle hub and has its vault bound (a
+  stand-in refuses a command that names none, in `lib/sessionvm.py`'s words). A step that fails says why in one line,
+  the command's own, cut at its end when it's too long.
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree
@@ -2061,7 +2129,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   U+2028, backticks, `${}`, `*/`) stays inside escaped literals (the output parses with `node --check` when node is here).
 - `python3 tests/test_page_guest.py`: the page helper's WebSocket client against a stand-in server (masking, long
   frames, ping, close, a wrong handshake key, loopback only), its cutting of page text and query strings, the Mac's
-  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder), and
+  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder; a command
+  in the VM that prints without end or never finishes is ended, and a handoff can open), and
   `metacomputer each` (in parallel, the highest exit status, its refusals). What `web page` keeps of a read and acts on: an
   upload goes to the one element that has the ref, and to none when two or none have it, when the page's own look at it
   says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
@@ -2119,11 +2188,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring;
   the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
   same words, for a list that a computer elsewhere has at its provider; the record of what was told of that one (0600, for
-  one instance of the computer, unreadable or not writable, two commands at once). The suites of the providers that hold
+  one instance of the computer, unreadable or not writable, two commands at once), and a change whose event couldn't be
+  recorded, told by the next command that reads the list, the end of a list as that. The suites of the providers that hold
   one run `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends
   (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
   EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
-  list; nothing for a refused one).
+  list, and as the end of the list when it was that, with EGRESS=off too; nothing for a refused one; `net remove` of a
+  name that isn't on the list, or that a wildcard left on it covers, refused, saying which, and the command it gives
+  instead closes the name; the commands that the providers' messages give name the computer).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few minutes, most of it whole setups of a stand-in guest).
   The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
@@ -2236,7 +2308,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (65 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (75 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
   with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
@@ -2247,13 +2319,16 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `known_hosts` and features file are as they were. From the VM of a build that didn't finish it copies what it can and
   goes on, with no second question, and the first one says so; a finished VM behind the mark of such a build is saved like
   any other. A baseline that appears during the downloads, which nobody was
-  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM. The build's end, with a
-  VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
+  asked about, stops it. While another session uses the VM it's refused, with `--yes` too, before it asks and once more
+  after the downloads; `--override` goes ahead. So it is during a handoff at the user's own terminal, where the handoff
+  itself doesn't stop it, but the session that waits for it does. For a VM in `config/vms/`, every command it says to
+  run names that VM.
+  The build's end, with a VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
   and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (438 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (439 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -2266,7 +2341,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   reach the top, a process table that can't be read, and any for a record that can't be read) while the user's at a
   terminal goes ahead,
   one at a time, refused while another session acts (unless `--override` or a person at
-  a terminal), `owners.py check` exit 4, `release` leaving it, garbage, links and records
+  a terminal), `owners.py check` exit 4 (0 when asked who else is at work, and nobody is), `release` leaving it,
+  garbage, links and records
   with a field of the wrong type failing closed for at most 2 hours (from the kernel's change time, so a
   future modification time doesn't stretch it, or from the first failure when nothing about the file can be
   read), `sh` refused with or without `--override` and also when the handoff opens after its admission check
@@ -2539,7 +2615,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   record says it added the rule (the same rule written by the user, before an install or with no server, stays); a
   settings.json or mcp_config.json that is a link left a link, its file unchanged, with the line to add; another
   program's change landing right after the last read (a file renamed into place, or rewritten in place: a stand-in
-  reader) never overwritten; SKILL.md's rules (refusals
+  reader) never overwritten; a settings file or a note that there's no room for in full (a file-size limit) left as it
+  was, with nothing beside it; two that write one file at once, each in a new file of its own, and the part of one that an
+  ended run left taken away once it's an hour old (not sooner, and nothing of another name); an uninstall that can't take
+  Antigravity CLI's or Cursor's approval of metacomputer's tools out again unfinished until it's gone, saying which line
+  to take out, the command links gone all the same; such a settings file with nothing in it, or only comments, holding no
+  approval, and an install writing into an empty one as into a missing one; SKILL.md's rules (refusals
   and the user's own commands, secrets, codes, payments, untrusted and hidden text, isolation), handoffs and the start's
   safety check within its first 24,000 bytes (what Antigravity CLI loads) in the repository and both packages, the
   references after them; and the packages: agent-plugin/'s manifests, skills (names, quoted descriptions, links
@@ -2582,8 +2663,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   comments, a link, a change between the read and the write and another program's entry left; `${env:HOME}` and
   `${userHome}` forms read as metacomputer's own; its tools' approval (the CLI's rule made or added, an MCP allowlist
   already in permissions.json appended to and never made, a deny rule of yours winning) and its uninstall taking out
-  only what the install noted; the app alone (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a
-  stand-in `cursor-agent` in a throwaway home, every run with the credentials in memory. Its recognition cases pin the
+  only what the install noted, from the file it noted (the CLI's settings folder another one by then); the app alone
+  (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a stand-in `cursor-agent` in a throwaway home,
+  every run with the credentials in memory. Its recognition cases pin the
   CLI's node (by its versions folder's script and as `cursor-agent`), a node program merely named `agent`, the CLI's
   node running something else, the app's executables, helpers, agent-host daemon node and remote server node, and
   look-alikes; test_session_guard runs stand-ins for the CLI and the app's executables (at_user_terminal false under
@@ -2598,10 +2680,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
   clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
   loads no such library). The Mac's own clocks are never touched.
-- `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (122 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
-  run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
+  run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
+  it leads to) only when it's the only change. `--agent gemini`,
   `hermes` and `openclaw` against stand-ins that record their environment and what their HOME holds: each session in a
   throwaway HOME (none of the test's planted credentials or agent overrides, only the `--pass-env` variable; a value
   given to `--pass-env` refused), that HOME's config holding only the run's server, approval for metacomputer only
@@ -2636,7 +2719,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (190 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (191 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -2676,7 +2759,8 @@ results, window titles, app names, typed text, errors and the model's own text.
   `add` need one (refused through a pipe or a file; done through a pseudo-terminal);
   reject, re-approve, remove; `security` and `security --json` count the lessons.
 - Store: 0700 and 0600; a group-writable file, a world-writable folder, a link and
-  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson.
+  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson; a
+  change's record that doesn't fit on the disk is an error, and no part of it stays.
 - Events (`security.lesson_*`, reserved, without the text), terminal escaping, the
   benchmark's `--lessons` switch (MCP env, `run.json`, the summary header), `learn
   bench`'s refusals (no terminal or `--yes`, no test VM, the main VM), and
@@ -2787,14 +2871,15 @@ nor writes through the link. With stand-ins: a failed sync's download, and a fil
 left, end up quarantined; no sync below the free-space reserve, transfers capped to what's above
 it, backups pruned to `S3_BACKUP_MAX_GB`, a copy over the entry limit fails the sync; rclone asking
 for a resync gets none on its own (the sync fails and names the command), the first sync of a copy
-that already holds files waits for `--resync`, which then runs with the bucket-side backup folder;
+that already holds files, when the bucket does too, waits for `--resync`, which then runs with the
+bucket-side backup folder;
 and a read-write copy the first sync grows past the limit refuses the start. From the recheck (each
 check fails against the code before it): the overlap rules don't depend on order (a read-write
 folder around an image an operation holds is refused, as the reverse was), cover one start's own
 items in either order, and hold for reference disks (a shared record each); a folder holding a
 registered image (or its parent) can't be shared; an image swapped for a link isn't followed; a new
 image can't go into a folder volume; `volume delete` holds its reservation until the registry entry
-is gone; checkpoint delete is refused while a restore holds its volume or the checkpoint; the link
+is gone; checkpoint delete is refused while a restore holds the checkpoint; the link
 rule removes `a -> .` + `leak -> a/../outside` and an absolute `ROOT/../..` target and keeps links
 that can only stay inside; a quoted `"files "` (or `" files"`, or a flow mapping's `"dir "`) grants
 nothing; across filesystems (an APFS disk image mounted for the test) a sparse file's copy stays
@@ -2861,6 +2946,41 @@ And in the same suite:
   tell and that can't be read, a link in its place by the time the question is answered) leaves all of it
   there, the checkpoint's list as it was. An image its owner has no permission to read still
   goes, and one that's gone by then is no error.
+- **A drive that isn't connected** (an APFS disk image, detached): deleting a volume, a reference disk or a
+  checkpoint with a file on it is refused, saying so, and all of it is still there; a checkpoint saved again
+  goes on listing its old snapshot there; `--keep-image` gives the item up. Connected again, every file is
+  there, and what wasn't given up is deleted. A folder deleted from a drive that's there counts as gone.
+- **Checkpoints with volumes**: a list of volumes that can't be read, or isn't one, refuses each step that goes
+  by it, while none at all is a checkpoint without volumes; `--with-volumes` takes every disk volume that
+  `VOLUMES` lists, or nothing is saved; two computers' checkpoints whose names read the same once joined have
+  a snapshot each, and of two that an earlier version kept in one file only the later one is rolled back. A
+  save that's stopped, or killed at the second volume, leaves the checkpoint there was whole, and what it left
+  goes with the next save, the checkpoint's delete or the volume's. One whose snapshots have changed, or gone, and
+  whose VM's copy hasn't yet isn't whole, and is never rolled back to. A restore that's stopped or killed there
+  rolls no volume back; after one stopped or killed just before or after an image was put in its place the volume
+  can be used, also on a drive that was connected again since. A delete takes the snapshots while a VM runs with
+  the volume.
+- **An S3 volume's delete** asks first and names the older versions of files that go with it. Where the keys,
+  the private folder or the volume's record can't go, it says so; while that folder is there the volume is
+  too, a sync after that takes no file for deleted, and a new volume by that name is refused. Where the file that it
+  and the syncs take turns by is locked, nothing goes, no older version that's over the limit either; a sync fails and
+  says what unlocks it. A computer that stops lets go of the volume all the same, also when the folder of the older
+  versions can't be read. A sync that waits or begins while its volume is deleted (one that never synced too) fails,
+  brings nothing of it back, and leaves a new volume by that name alone.
+- **What an S3 sync takes for deleted or renamed**: a folder or a file that's swapped for another while it's
+  read isn't deleted; one renamed only by case, in the VM or in the bucket, is renamed on the other side, also
+  when it was changed as well; one that can't be renamed there (it or its folder is locked, or isn't there just
+  then) stays as it is on both sides and is named at every sync, until it can be; one that both sides renamed is in
+  step under its new name, and one that's renamed on one side and deleted on the other is kept; two such names are two
+  files when both copies are on a case-sensitive disk (one made for the test); two names in the bucket that are one to
+  this Mac's disk, or a bucket that can't be listed, stop the sync before rclone changes anything; what can't go
+  across is counted and named, also a file that's written to only when the sync begins, and one that can't be read.
+  What asks for a resync says what becomes of the older copies, with a prefix and without. The same
+  with the pinned rclone and its own S3 server on 127.0.0.1 (skipped until rclone is fetched): renames by case both
+  ways, one of a locked file, two such names, and a new volume on an empty bucket that's filled first from the VM or
+  from the bucket.
+- **A large volume at a start**: in the VM, nothing cuts off a check, a resize or a new filesystem; the Mac waits
+  longer for a larger volume, and says meanwhile what it's waiting for.
 - **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
   with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
   changes. With only part of it, something else in its place, an answer that can't be used or none, or
@@ -2917,7 +3037,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (629 checks, about 5 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (635 checks, about 5 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -3259,7 +3379,8 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   also when the call names a non-Chrome window or app, a token with another app's
   pid refused (`target_conflict`), and so are a token that matches only one of a
   pid and a window_id and a pid with another app's window; a window the driver
-  doesn't list refused (`window_unknown`); in a batch, `set_value` in a step that
+  doesn't list refused (`window_unknown`), and a pid it lists no window of
+  (`app_unknown`) until its window is there; in a batch, `set_value` in a step that
   inherits Chrome from an earlier step refused, typing there sent in the foreground;
   what the hub remembers from results is capped; progress tokens are forgotten;
 - the coordinate guard in a batch: a pixel step after Super+Up, F11, Ctrl+S, a
@@ -3316,7 +3437,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (433 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (480 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -3717,7 +3838,8 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   again before the push, pushes that branch (origin's main untouched), opens the PR against
   main and leaves the checkout on a clean main; a second run is refused;
 - `--tag` is refused before the PR is merged, when the merge commit isn't on
-  origin/main, and when the merge commit's files (`git archive`) make another bundle than its
+  origin/main, when the real `scripts/check-public.sh` finds a word of the owner's own list in the merge commit's files,
+  which this checkout doesn't have (its main isn't brought up to date), and when the merge commit's files (`git archive`) make another bundle than its
   server.json pins (a file the bundle is made from changed after the PR: nothing tagged or
   drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a
@@ -3728,6 +3850,12 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   `coding-agents/`): server.json and gemini-extension.json saying the new version, and every channel's steps in the
   registry's order, filled in with the version, the tag, the merge commit, the repository (the canonical one when
   origin isn't GitHub's) and the listing's words, no placeholder left, the Cursor directory's "once it's listed".
+- The publish check itself (`scripts/check-public.sh`, on small repositories, with a stand-in `gitleaks` that finds
+  nothing): an address is found in a tracked file whose name isn't plain ASCII or holds a tab, in one that isn't UTF-8
+  (Latin-1, UTF-16, a picture's bytes), and a home folder in where a tracked link leads; a tracked file that can't be
+  read is a finding. A deny-list is found from the folder it's named in; one that can't be read fails the check. `-a`
+  takes in the commits of a HEAD that's on no branch, and fails without `gitleaks`; a git command that fails (a missing
+  commit, an index that can't be read) fails the check.
 - The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`
@@ -3970,7 +4098,7 @@ runs the test:
 - renewal records hold only the vault's own fields; no key, passphrase or token in any
   output, the audit log or the unlock terminal.
 
-`python3 tests/test_vault_approvals.py` (145 checks, about 5 minutes) reuses the same stub
+`python3 tests/test_vault_approvals.py` (152 checks, about 5 minutes) reuses the same stub
 and pseudo-terminal for approvals beyond the unlock terminal. A test build never shows
 macOS's Touch ID dialog: `MCOMP_VAULT_TEST_LOCAL_AUTH=allow|deny|wait` stands in for the
 person at it, and without it there is none. It covers:
@@ -4049,7 +4177,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 115 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 130 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -4164,7 +4292,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (843 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (890 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination

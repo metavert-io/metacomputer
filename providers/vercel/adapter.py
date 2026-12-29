@@ -64,6 +64,8 @@ DESKTOP_CPU = 0.1                    # CPUs busy on average while it's driven (m
 # The session's state, in metacomputer's words (lib/cloud/adapter.py STATES).
 STATES = {"running": "awake", "pending": "starting", "stopping": "stopping", "snapshotting": "stopping",
           "stopped": "stopped", "failed": "stopped", "aborted": "stopped"}
+SETTLE_LOOKS, SETTLE_STEP_S = 40, 1.5     # how long a session on its way up or down is waited for before a change
+READ_LOOKS = 5                            # how often a change is looked for in the record, which may be late
 
 
 def sandbox_of(settings):
@@ -88,13 +90,10 @@ def parse_instance(iid):
 
 
 def broker_paths(lab, vm):
-    """The computer's broker's socket (in a private folder of this account's: a Unix socket's path is limited to about
-    104 bytes) for checkout `lab` and computer `vm`: the same for every program that asks."""
-    import hashlib
-    import os
-    h = hashlib.sha256(f"{os.path.realpath(lab)}:{check_name(vm)}".encode()).hexdigest()[:16]
-    d = f"/tmp/mcomp-{os.getuid()}-vercel"
-    return d, os.path.join(d, h + ".sock")
+    """(folder, socket) of the computer's broker, for checkout `lab` and computer `vm`: in a private folder of this
+    account's (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.paths("vercel", lab, check_name(vm))
 
 
 def opener(settings, state=None):
@@ -102,9 +101,10 @@ def opener(settings, state=None):
     holds the token) to carry the connection to the sandbox's sshd on its own loopback. ssh's host name is the
     sandbox's (the tunnel carries it; the host key is pinned under mcomp-NAME)."""
     import os
+    import brokersock
     sandbox = sandbox_of(settings)
     lab = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    _d, sock = broker_paths(lab, settings["VM_NAME"])
+    sock = brokersock.in_use("vercel", lab, check_name(settings["VM_NAME"]))
     tunnel = os.path.join(lab, "providers", "vercel", "tunnel.py")
     return {"host": sandbox, "port": 22, "proxy": [tunnel, "relay", "--sock", sock, "--sandbox", sandbox]}
 
@@ -161,6 +161,37 @@ def policy_kind(p):
         if all(DOMAIN.fullmatch(n) for n in names):
             return "allowlist", list(names)
     return "other", []
+
+
+def state_of(cur):
+    """How a sandbox is, by its record at Vercel: its session's state, or its own when the record comes without a session (a
+    stopped one's may)."""
+    return (cur.get("session") or {}).get("status") or cur["sandbox"].get("status")
+
+
+def own_policy(p):
+    """policy_kind of the policy a running session says is its own (which lists the kinds of rules it has none of too), or
+    None when it doesn't say one."""
+    return policy_kind({k: v for k, v in p.items() if v not in (None, [])}) if isinstance(p, dict) else None
+
+
+def egress_of(cur):
+    """(what's in force, what the next session has) by a sandbox's record at Vercel, each as policy_kind says it: a running
+    session's own policy (the sandbox's, when the session doesn't say its own), and the one the sandbox keeps."""
+    kept, s = policy_kind(cur["sandbox"].get("networkPolicy")), cur.get("session") or {}
+    return (own_policy(s.get("networkPolicy")) if s.get("status") == "running" else None) or kept, kept
+
+
+def replaced(cur):
+    """The policies that a change made now takes the place of, each as policy_kind says it: a running session's own ("other",
+    which counts as the narrowest, when it doesn't say one), and the one that the sandbox keeps for the next."""
+    kept, s = policy_kind(cur["sandbox"].get("networkPolicy")), cur.get("session") or {}
+    return [own_policy(s.get("networkPolicy")) or ("other", []), kept] if s.get("status") == "running" else [kept]
+
+
+def same(a, b):
+    """Whether two policies, as policy_kind says them, are one."""
+    return a[0] == b[0] and set(a[1]) == set(b[1])
 
 
 def breadth(kind, names):
@@ -228,6 +259,9 @@ class Vercel(RemoteVM):
     manifest = MANIFEST
     SOFT_STOP = "api"
     thing = "sandbox"
+    # Who may change the network policy to what (remote.py require_narrowing): judge(policy, the policies that it takes the
+    # place of, whether the sandbox's own is changed already) raises, and then set_policy goes no further.
+    judge = staticmethod(lambda policy, there, saved=False: None)
 
     def __init__(self, computers=None, states=None, api=None):
         super().__init__(computers, states)
@@ -294,6 +328,19 @@ class Vercel(RemoteVM):
         return (created is not None and sb.get("createdAt") == created and tags.get(TAG) == name
                 and (not st.get("op") or tags.get(OP_TAG) == st["op"]))
 
+    def settled(self, name):
+        """_live's sandbox and its record, once its session runs or has ended: whether one on its way up or down has what's
+        changed now can't be told, so it's waited for, about a minute. AdapterError when it's still on its way."""
+        for look in range(SETTLE_LOOKS):
+            if look:
+                self.api._sleep(SETTLE_STEP_S)
+            sandbox, cur, _st = self._live(name)
+            state = (cur.get("session") or {}).get("status")
+            if state == "running" or STATES.get(state_of(cur)) == "stopped":
+                return sandbox, cur
+        raise AdapterError(f"{name} is still {STATES.get(state, 'changing')} at Vercel, and a change made now might not reach "
+                           f"it: try again in a few minutes (metacomputer --vm {name} status says how it is)")
+
     def idle_min(self, name, cap=None):
         """IDLE_STOP in minutes: how long a session runs on past its last use (off: the plan's cap)."""
         v = (self._settings(name).get("IDLE_STOP") or "15").strip().lower()
@@ -308,11 +355,11 @@ class Vercel(RemoteVM):
         p = self.api.plan()
         return p, CAP_MIN.get(p)
 
-    def plan_note(self):
+    def plan_note(self, name):
         p, cap = self.plan()
         if p == "hobby":
             return ("this Vercel team is on Hobby: every session ends 45 minutes after it starts, in use or not (open "
-                    "apps close then; metacomputer start starts a new one). Pro raises that to 24 hours")
+                    f"apps close then; metacomputer --vm {name} start starts a new one). Pro raises that to 24 hours")
         if cap:
             return f"this Vercel team is on {p.capitalize()}: a session ends 24 hours after it starts, at the latest"
         return "the Vercel team's plan couldn't be read: on Hobby every session ends after 45 minutes, on Pro after 24 hours"
@@ -415,11 +462,10 @@ class Vercel(RemoteVM):
         """Stop the session: Vercel snapshots the disk, then powers the VM off (about 15 s). The snapshot it replaces is
         deleted unless a checkpoint names it (gc_snapshots)."""
         sandbox, cur, st = self._live(name)
-        s = cur.get("session") or {}
-        if s.get("status") in ("stopped", "failed", "aborted"):
+        if state_of(cur) in ("stopped", "failed", "aborted"):
             return {"name": name, "place": self.manifest["place"], "state": "stopped", "note": "it was stopped already"}
         t0 = time.monotonic()
-        self.api.stop(s["id"])
+        self.api.stop((cur.get("session") or {}).get("id"))
         self.wait_stopped(name)
         gone = self.gc_snapshots(name)
         return {"name": name, "place": self.manifest["place"], "state": "stopped",
@@ -430,7 +476,7 @@ class Vercel(RemoteVM):
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
             cur = self.api.sandbox(self._sandbox(name))
-            if cur is None or (cur.get("session") or {}).get("status") in ("stopped", "failed", "aborted") \
+            if cur is None or state_of(cur) in ("stopped", "failed", "aborted") \
                     and cur["sandbox"].get("status") not in ("stopping", "snapshotting"):
                 return cur
             time.sleep(1.5)
@@ -592,7 +638,7 @@ class Vercel(RemoteVM):
         _sandbox, cur, _st = self._live(name)
         s = cur.get("session") or {}
         if s.get("status") != "running":
-            raise AdapterError(f"{name} is stopped: a snapshot is taken of a running computer (metacomputer start)")
+            raise AdapterError(f"{name} is stopped: a snapshot is taken of a running computer (metacomputer --vm {name} start)")
         d = self.api.snapshot(s["id"])
         snap = d.get("snapshot") or {}
         if not isinstance(snap.get("id"), str):
@@ -624,8 +670,8 @@ class Vercel(RemoteVM):
         snap = self.api.get_snapshot(v)
         if snap is None or snap.get("status") != "created":
             raise AdapterError(f"{name}'s checkpoint {label} is gone at Vercel (deleted or expired): nothing was changed")
-        sandbox, cur, _st = self._live(name)
-        if (cur.get("session") or {}).get("status") == "running":
+        sandbox, cur = self.settled(name)
+        if cur["session"].get("status") == "running":
             self.api.stop(cur["session"]["id"])
             self.wait_stopped(name)
         self.api.update(sandbox, currentSnapshotId=v)
@@ -654,20 +700,36 @@ class Vercel(RemoteVM):
         st = self.states.get(name) or {}
         if st.get("instance") and self._api is not None:
             _sandbox, cur, _st = self._live(name)
-            kind, names = policy_kind(cur["sandbox"].get("networkPolicy"))
-            out.update(outside=kind, allow=names)
+            now, then = egress_of(cur)
+            out.update(outside=now[0], allow=now[1])
+            if not same(now, then):
+                out["next"] = {"outside": then[0], "allow": then[1]}       # the next session's, when it's another
+            if (cur.get("session") or {}).get("status") == "pending":
+                out["starting"] = True          # it may have the policy from before the last change of the sandbox's
         return out
 
     def set_policy(self, name, policy):
-        """The network policy, in force at once on a running session (and kept for the next ones), read back."""
-        sandbox, cur, _st = self._live(name)
-        s = cur.get("session") or {}
-        self.api.set_policy(sandbox, policy, session=s.get("id") if s.get("status") == "running" else None)
-        cur = self.api.sandbox(sandbox) or {}
-        got = policy_kind((cur.get("sandbox") or {}).get("networkPolicy"))
-        if got != policy_kind(policy):
-            raise AdapterError(f"Vercel's network policy reads back as {got[0]}, not {policy_kind(policy)[0]}")
-        return got
+        """The network policy, in force at once on a running session and kept for the next ones, each read back: what the
+        session answers has to be the policy too. Each change is judged first (judge), on what it takes the place of at that
+        moment."""
+        want, own, saved = policy_kind(policy), None, False
+        sandbox, cur = self.settled(name)
+        if cur["session"].get("status") != "running":
+            self.judge(policy, replaced(cur))
+            self.api.set_policy(sandbox, policy)
+            saved = True
+            sandbox, cur = self.settled(name)       # one that began meanwhile may have the policy from before
+        if cur["session"].get("status") == "running":
+            self.judge(policy, replaced(cur), saved)
+            own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
+        for look in range(READ_LOOKS):
+            if look:
+                self.api._sleep(SETTLE_STEP_S)
+            _sandbox, cur, _st = self._live(name)
+            other = [got for got in (own or want, *egress_of(cur)) if not same(got, want)]
+            if not other:
+                return want
+        raise AdapterError(f"Vercel's network policy reads back as {other[0][0]}, not {want[0]}")
 
     def apply_egress(self, name, egress):
         kind, _ = self.set_policy(name, policy_for(check_egress(egress)))
@@ -705,7 +767,7 @@ class Vercel(RemoteVM):
                 continue
             out.append({"check": f"{n}: its sandbox {sandbox}", "ok": True,
                         "detail": str((cur.get("session") or {}).get("status") or cur["sandbox"].get("status"))})
-            kind, _ = policy_kind(cur["sandbox"].get("networkPolicy"))
+            kind, _ = egress_of(cur)[0]
             out.append({"check": f"{n}: a network policy metacomputer set is in force",
                         "ok": kind in ("internet", "off", "allowlist"), "detail": kind})
             exp = cur["sandbox"].get("snapshotExpiration")

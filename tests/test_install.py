@@ -248,6 +248,11 @@ def ran(calls, *prefix):
     return [c for c in calls if c[:len(prefix)] == list(prefix)]
 
 
+def cloned(calls):
+    """The clones git was asked for (get.sh's git has options of its own before the word)."""
+    return [c for c in calls if c[0] == "git" and "clone" in c]
+
+
 GENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
 
@@ -407,7 +412,7 @@ def test_get_refusals():
             p2, calls2 = b.get("--repo", b.repo(), **env)
             check(f"get.sh refuses {name}: exit 1, says why, changes nothing (dry run or not)",
                   p.returncode == 1 and words in p.stderr and p2.returncode == 1 and words in p2.stderr
-                  and not ran(calls2, "git", "clone") and not ran(calls2, "xcode-select", "--install") and not b.listing(),
+                  and not cloned(calls2) and not ran(calls2, "xcode-select", "--install") and not b.listing(),
                   (p.returncode, p.stderr, p2.stderr))
         finally:
             b.close()
@@ -509,10 +514,14 @@ def test_get_dry_run():
               "on a VM it keeps: only reads" in out and "metacomputer call list_windows" in out, out)
         check("dry run: the VM gets Chrome unless --no-chrome, and it says Google's terms apply", "Google's terms" in out, out)
         check("dry run: numbered steps with time estimates", "[1/5] Checking this Mac" in out and "[5/5]" in out and "minute" in out, out)
+        check("dry run: its lines are its own words, without the name of an option it was given",
+              out.startswith("Dry run: checks this Mac") and "\n[1/5] Checking this Mac  (a few seconds)\n" in out
+              and not re.search(r"^ *[✓!]\S", out, re.M) and "\nDone in " in out and not re.search(r"^Done in \S+-", out, re.M),
+              (out[:400], out[-400:]))
         check("dry run: changes nothing in HOME", b.listing() == before, b.listing())
         check("dry run: no clone, install, xcode-select --install or Homebrew installer ran",
               not os.path.exists(os.path.join(b.home, "metacomputer")) and "INSTALL-RAN" not in out
-              and not ran(calls, "git", "clone") and not ran(calls, "xcode-select", "--install")
+              and not cloned(calls) and not ran(calls, "xcode-select", "--install")
               and "HOMEBREW-INSTALLER-RAN" not in out, calls)
         p, _ = b.get("--dry-run", "--repo", repo, "--no-chrome", "--no-build", "--replace-vm")
         check("dry run --no-chrome --no-build --replace-vm: passes them on, and skips the VM checks",
@@ -524,8 +533,8 @@ def test_get_dry_run():
         p, _ = b.get("--dry-run", "--repo", repo, "--ref", "v0.1.0", "--dir", os.path.join(b.t, "elsewhere"))
         check("dry run --ref --dir: uses them", "would check out v0.1.0, commit" in p.stdout and f"{b.t}/elsewhere" in p.stdout, p.stdout)
         p, _ = b.get("--dry-run", "--repo", repo, "--ref", "nonesuch")
-        check("dry run --ref that's neither a tag nor a branch: refused", p.returncode == 1 and "neither a tag nor a branch" in p.stderr,
-              p.stderr)
+        check("dry run --ref that's neither a tag nor a branch: refused", p.returncode == 1
+              and p.stderr.strip() == f"get.sh: nonesuch is neither a tag nor a branch of {repo}", p.stderr)
         repo2 = os.path.join(b.t, "repo2")
         make_repo(repo2, tags=["v1.0.0-beta"])
         p, _ = b.get("--dry-run", "--repo", repo2)
@@ -551,7 +560,7 @@ def test_get_full_offline():
         tag_commit = git("-C", repo, "rev-parse", "v0.11.0^{commit}")
         check("full run: exit 0; clones, checks out the newest release and verifies its commit, then runs install.sh --yes",
               p.returncode == 0 and f"at v0.11.0, commit {tag_commit[:12]}" in p.stdout and "INSTALL-RAN --yes" in p.stdout
-              and git("-C", dest, "rev-parse", "HEAD") == tag_commit, p.stdout[-800:] + p.stderr[-400:])
+              and git("-C", dest, "rev-parse", "HEAD") == tag_commit and len(cloned(calls)) == 1, p.stdout[-800:] + p.stderr[-400:])
         p, _ = b.get("--repo", repo, "--dir", dest)
         check("full run again: the checkout is found and checked again, exit 0", p.returncode == 0 and "already here" in p.stdout
               and f"at v0.11.0, commit {tag_commit[:12]}" in p.stdout, p.stdout[-600:] + p.stderr[-300:])
@@ -806,7 +815,7 @@ def test_get_homebrew_and_confirm():
         p, calls = b.get("--yes", "--repo", r)
         check("no Homebrew, no terminal (even with --yes): stops, says to install it in Terminal, changes nothing",
               p.returncode == 1 and "brew.sh" in p.stderr and "HOMEBREW-INSTALLER-RAN" not in p.stdout
-              and not ran(calls, "git", "clone") and not b.listing(), (p.stdout[-300:], p.stderr))
+              and not cloned(calls) and not b.listing(), (p.stdout[-300:], p.stderr))
         # On a terminal: the installer is downloaded to a file first and run only when the download finished.
         env = b.environ({})
         rc, out = run_pty(["/bin/bash", GET, "--repo", r], dict(env, STUB_BREW_CURL_RC="18"),
@@ -832,6 +841,36 @@ def test_get_homebrew_and_confirm():
               f"{b.home}/metacomputer" in p.stdout and "1.5 GB" in p.stdout and "password" in p.stdout and "minutes" in p.stdout, p.stdout)
     finally:
         b.close()
+
+
+def test_questions_left_unanswered():
+    """A question that ends without an answer (Ctrl-D, or a terminal that's gone) counts as no, also where Return alone means
+    yes: the installers stop there, as after an n."""
+    b = Box(without=("brew", "go", "gpg", "ffmpeg"))
+    try:
+        rc, out = run_pty(["/bin/bash", GET, "--repo", b.repo()], b.environ({}), [("Run Homebrew's installer now?", "\x04")])
+        check("get.sh, Homebrew's installer: the end of the input runs nothing, and it says what's needed",
+              rc == 1 and "HOMEBREW-INSTALLER-RAN" not in out and "needs these tools" in out, (rc, out[-500:]))
+    finally:
+        b.close()
+    b = Box()
+    try:
+        rc, out = run_pty(["/bin/bash", GET, "--confirm"], b.environ({}), [("Set up metacomputer now?", "\x04")])
+        calls = open(b.log).read() if os.path.exists(b.log) else ""
+        check("get.sh --confirm, setting metacomputer up: nothing is done, exit 0", rc == 0 and "Nothing was changed." in out
+              and not calls and not b.listing(), (rc, out[-500:], calls[-300:], b.listing()))
+    finally:
+        b.close()
+    for typed, said, goes in (("\x04", "the end of the input: nothing is changed", False), ("n\n", "an n: the same", False),
+                              ("\n", "Return alone: it goes ahead", True)):
+        b, root = vm_box("")
+        try:
+            rc, out = run_pty([os.path.join(root, "install.sh"), "--no-claude"], b.environ({}), [("Go ahead?", typed)], timeout=180)
+            did = os.path.exists(os.path.join(b.t, "mc.log"))
+            check("install.sh, its plan, " + said, rc == 0 and did == goes and ("Nothing was changed." in out) != goes,
+                  (rc, did, out[-500:]))
+        finally:
+            b.close()
 
 
 def test_get_existing():
@@ -1161,6 +1200,12 @@ def test_vm_mutation_locks():
                   p.returncode != 0 and "the test holder" in p.stdout + p.stderr and not mutations(), (p.returncode, (p.stdout + p.stderr)[-300:], mutations()))
         gate.go()
         holder.wait()
+        # Their question is answered at the terminal or by --yes, never by a variable the command happens to be started with.
+        for cmd in (["reset"], ["restore", "one"], ["checkpoint", "--delete", "one"], ["baseline"]):
+            p = subprocess.run([mc, *cmd], env=dict(env, ASSUME_YES="1"), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            check(f"metacomputer {' '.join(cmd)} with ASSUME_YES=1 in the environment and no terminal: refused as without it, touching nothing",
+                  p.returncode != 0 and "refusing without a terminal; re-run with --yes" in p.stderr and not mutations(),
+                  (p.returncode, (p.stdout + p.stderr)[-300:], mutations()))
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
@@ -1708,6 +1753,9 @@ def test_get_confirm_local_state():
         vms = os.path.join(d, ".cache", "vms")
         write(os.path.join(vms, "work", "disk.img"), "my VM's disk\n")
         write(os.path.join(vms, "work", "config.json"), "{}\n")
+        os.mkdir(os.path.join(b.t, "outside"))
+        os.makedirs(os.path.join(d, "logs"), exist_ok=True)
+        os.symlink(os.path.join(b.t, "outside"), os.path.join(d, "logs", "x"))       # (its name with a line break after it: another one)
         before = tree(d)
         other = os.path.join(b.t, "VMStore", ".cache", "vms")       # (the same folder, unless the disk tells case apart)
         # Links to a folder in there that isn't there yet: one by its whole path, one to that one from beside it. A folder that
@@ -1715,6 +1763,9 @@ def test_get_confirm_local_state():
         # Then a row of links in a folder with a long name, each leading to the next by way of the folder above.
         soon, chain, shut, away = (os.path.join(b.t, "vm-" + x) for x in ("soon", "chain", "shut", "away"))
         os.symlink(os.path.join(d, ".cache", "later"), soon)
+        ended, below = os.path.join(b.t, "vm-ended"), os.path.join(b.t, "vm-below")
+        os.symlink(os.path.join(d, "logs", "x\n"), ended)
+        os.symlink(os.path.join(d, "logs", "x\n", "vms"), below)
         os.symlink("vm-soon/", chain)
         os.mkdir(shut, 0o000)
         row = os.path.join(b.t, "vm-row-" + "x" * 200)
@@ -1725,6 +1776,7 @@ def test_get_confirm_local_state():
                                 (" (a link to a folder there that isn't made yet)", soon, ()), (" (a link to that link)", chain, ()),
                                 (" (such a link with a slash after its name)", soon + "//", ()), (" (a folder below it)", soon + "/vms", ()),
                                 (" (a row of links, one to the next)", os.path.join(row, "0"), ()),
+                                (" (a link to a folder there whose name ends in a line break)", ended, ()), (" (one to a folder below that)", below, ()),
                                 (" (in a folder that can't be entered: it can't be told)", os.path.join(shut, "vms"), ()),
                                 (" (that folder itself)", shut + "/", ())):
             write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
@@ -1734,6 +1786,14 @@ def test_get_confirm_local_state():
                   p.returncode == 1 and "a Lume storage location inside it" in p.stderr and tree(d) == before
                   and open(os.path.join(vms, "work", "disk.img")).read() == "my VM's disk\n", (p.returncode, p.stderr[-400:]))
         os.chmod(shut, 0o700)
+        # The function that says so, asked about paths that don't start at / (0: in the checkout; the limit is on its CPU time).
+        fn = re.search(r"^inside\(\) \( # PATH DIR\n.*?^\)$", open(os.path.join(LAB, "get.sh")).read(), re.M | re.S).group(0)
+        os.symlink(os.path.join("vmstore", "later"), os.path.join(b.t, "vm-near"))
+        asked = {"vmstore/.cache/vms": 0, "vmstore/new/vms": 0, "vm-near": 0, "new": 1, "new/": 1, "new/vms": 1, "~/.lume": 1}
+        p = subprocess.run(["/bin/bash", "-c", fn + '\nulimit -t 3; cd "$1" && d="$2" && shift 2; for x; do inside "$x" "$d"; echo $?; done',
+                            "_", b.t, d, *asked], text=True, capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        check("a path that doesn't start at / is looked at from the folder it's asked in, whatever of it is there",
+              p.stdout.split() == [str(n) for n in asked.values()], (p.stdout.split(), p.stderr[-300:]))
         # What's accepted: tracked files, logs, verified downloads, settings that only set values. Where Lume keeps its VMs: a
         # link to a drive that isn't connected, another folder's.
         os.symlink("/Volumes/mcomp-not-there/vms", away)
@@ -1984,7 +2044,9 @@ def test_get_confirm_new_copy():
             git("-C", d, "update-index", "--skip-worktree", "bin/metacomputer")
             for name in ("logs/build 1.log", "logs-vms/side/x.log", "results/é/r.json", "recordings/2026 é/a\nb.mp4", "screenshots/s.png",
                          ".run/state.json", ".run-vms/side/pid", ".cache/ubuntu-20261017/img", ".cache/cua-driver-0.53.0/x.tgz",
-                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md"):
+                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md",
+                         "config/default-vm", "config/default-vm-macos", "config/.default-vm.Ab12Cd", "config/hosts/studio.env",
+                         ".hosted/ab12cd/vms.json", ".hosted/ab12cd/.lock", ".run-hosts/mac-1/remote.json"):
                 write(os.path.join(d, *name.split("/")), "mine\n")
             write(os.path.join(d, "config", "local.env"), 'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\n')
             write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_CPU=2\n")
@@ -2002,7 +2064,8 @@ def test_get_confirm_new_copy():
             write(os.path.join(d, ".gitmodules"), '[submodule "sub"]\n\tpath = logs/sub\n\turl = x\n\tfetchRecurseSubmodules = true\n')
             git("-C", d, "add", "-f", "logs/sub")
             commit_all(d, "mine")
-        fine = [("an earlier release, with settings, recordings, caches, logs and notes", released, jobs.submit(run, "used", used)),
+        fine = [("an earlier release, with settings, a default computer, Mac hosts, recordings, caches, logs and notes", released,
+                 jobs.submit(run, "used", used)),
                 ("a clone of its last commit only", released,
                  jobs.submit(run, "shallow", clone=("--depth", "1", "--branch", "v0.2.0", f"file://{repo}"))),
                 ("a clone of one branch", released, jobs.submit(run, "single", clone=("--single-branch", repo))),
@@ -2617,6 +2680,43 @@ def test_install_existing():
     check("install.sh ends with the after-install step (lib/update.py), which can't fail the install",
           '"$PY311" "$ROOT/lib/update.py" _after-install || true' in src
           and src.index('"Get yourself a virtual computer') < src.index("_after-install"))
+
+
+def test_uninstall_vault_program():
+    """The vault's program is one for the account, whichever checkout is installed: the one the metacomputer command runs or,
+    without that link, the one installed.json names. An uninstall in another checkout leaves the program to it."""
+    def go(link=None, recorded=None, gone=False):
+        b, root = vm_box("mctest,mctest-baseline")
+        try:
+            other = os.path.join(b.t, "Caf\u00e9 two")         # (installed.json, written by lib/update.py, has it escaped)
+            for rel in () if gone else ("install.sh", "bin/metacomputer"):
+                write(os.path.join(other, rel), "#!/bin/sh\n", 0o755)
+            os.symlink(root, os.path.join(b.t, "alias"))
+            where = {"this one": root, "this one by another path": os.path.join(b.t, "alias"), "another": other}
+            if link:
+                os.symlink(os.path.join(where[link], "bin", "metacomputer"), os.path.join(b.home, ".local", "bin", "metacomputer"))
+            data = os.path.join(b.home, ".local", "share", "metacomputer")
+            if recorded:
+                write(os.path.join(data, "installed.json"), json.dumps({"version": "v0.5.0", "tag": None, "checkout": where[recorded]}, indent=2))
+            vault = os.path.join(data, "bin", "mcomp-vault")
+            write(vault, "the vault's program\n", 0o755)
+            p, _ = b.run([os.path.join(root, "install.sh"), "--uninstall"])
+            return p.returncode, os.path.exists(vault), (p.stdout + p.stderr).replace(os.path.realpath(b.t), "T").replace(b.t, "T")
+        finally:
+            b.close()
+    for what, how in (("the command runs another checkout", dict(link="another", recorded="this one")),
+                      ("no command, and another checkout is the one recorded", dict(recorded="another"))):
+        rc, there, said = go(**how)
+        check(f"an uninstall while {what}: the vault's program stays, and it says for which", there
+              and "removed the secrets vault" not in said and "kept the secrets vault program: T/Caf\u00e9 two is installed" in said, (rc, there, said[-900:]))
+    for what, how in (("the command runs this checkout", dict(link="this one", recorded="another")),
+                      ("... by another path", dict(link="this one by another path")),
+                      ("no command, and this checkout is the one recorded", dict(recorded="this one")), ("nothing says which is installed", dict()),
+                      ("the command ran a checkout that's gone", dict(link="another", recorded="another", gone=True)),
+                      ("no command, and the one recorded is gone", dict(recorded="another", gone=True))):
+        rc, there, said = go(**how)
+        check(f"an uninstall while {what}: the vault's program goes", not there and "removed the secrets vault program" in said,
+              (rc, there, said[-900:]))
 
 # --- scripts/lib.sh: the VM's folder ------------------------------------------------------------------
 def test_vm_dir():
@@ -3295,6 +3395,80 @@ def test_codex_config_edits():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def test_codex_config_file():
+    """Codex's config.toml is yours: the Codex step puts a new one in its place only while it's still the file it read. One
+    that is a link (kept with your dotfiles, say) stays one, with the lines to add said; what's saved in it meanwhile (a
+    project Codex came to trust) isn't lost; and a step that fails leaves nothing beside it."""
+    if not shutil.which("codex"):
+        print("SKIP the Codex settings file's checks: no codex command on this Mac")
+        return
+    t = tempfile.mkdtemp(prefix="mcomp-codex-")
+    try:
+        home, ch, kept = os.path.join(t, "home"), os.path.join(t, "home", ".codex"), os.path.join(t, "dotfiles", "codex.toml")
+        cfg = os.path.join(ch, "config.toml")
+        env = dict(os.environ, HOME=home, CODEX_HOME=ch, MCOMP_LOCK_DIR=os.path.join(home, ".locks"))   # never the account's lock
+        for k in ("MCOMP_CONFIG", "MCOMP_VM"):
+            env.pop(k, None)
+
+        def go(**extra):
+            return subprocess.run([INSTALL, "--only-codex"], env=dict(env, **extra), capture_output=True, text=True,
+                                  timeout=180, stdin=subprocess.DEVNULL)
+
+        def warned(p, *words):
+            return [x for x in p.stdout.splitlines() if x.startswith("  !") and all(w in x for w in words)]
+        lines = ("tool_timeout_sec = 600", 'default_tools_approval_mode = "approve"')
+        own = f'model = "mine"\n\n[mcp_servers.metacomputer]\ncommand = "{CLI}"\nargs = ["mcp-lazy"]\n'
+        write(kept, own)
+        os.makedirs(ch)
+        os.symlink(kept, cfg)
+        p = go()
+        check("Codex: a config.toml that is a link stays one, the file it leads to as it was, and the lines to add are said",
+              os.path.islink(cfg) and open(kept).read() == own and p.returncode == 0
+              and len(warned(p, cfg, "is a link", *lines)) == 1, (os.path.islink(cfg), p.returncode, p.stdout[-700:]))
+        os.path.islink(cfg) or (os.remove(cfg), os.symlink(kept, cfg))
+        write(kept, own + "\n".join(lines) + "\n")
+        p = go()
+        check("...once you've added them, there's nothing more to say", os.path.islink(cfg) and p.returncode == 0
+              and not warned(p, cfg) and "may take up to 600 s" in p.stdout, (p.returncode, p.stdout[-700:]))
+        old = own.replace(CLI, os.path.join(LAB, "bin", "vc"))          # a path earlier versions registered
+        write(kept, old)
+        p = go()
+        check("...and a registration in it that earlier versions made is left too, said, the step unfinished",
+              os.path.islink(cfg) and open(kept).read() == old and p.returncode == 1 and warned(p, "couldn't point"),
+              (os.path.islink(cfg), p.returncode, p.stdout[-700:]))
+        os.remove(cfg)
+        # The step's own Python, with something else happening once it has worked out the new file (before it writes that).
+        shim, prelude = os.path.join(t, "python3-shim"), os.path.join(t, "prelude.py")
+        write(shim, "#!/bin/sh\n"
+                    f'case " $* " in "-I - "*" settings "*|" -I - "*" settings "*) shift 2; exec "{sys.executable}" "{prelude}" "$@" ;; esac\n'
+                    f'exec "{sys.executable}" "$@"\n', 0o755)
+        trust = '\n[projects."/tmp/a-project"]\ntrust_level = "trusted"\n'
+        then = {"a change": f"open({cfg!r}, 'a').write({trust!r})", "a failure": "os.replace = full"}
+        for what, do in then.items():
+            write(prelude, "import os, sys, tomllib\n"
+                           "real = tomllib.loads\n\n\n"
+                           "def full(*a, **k):\n    raise OSError(28, 'No space left on device')\n\n\n"
+                           "def loads(s):\n"
+                           "    got = real(s)\n"
+                           "    if 'tool_timeout_sec = ' in s:\n"
+                           f"        {do}\n"
+                           "    return got\n\n\n"
+                           "tomllib.loads = loads\n"
+                           "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\n")
+            write(cfg, own)
+            p = go(MCOMP_BREW_PYTHON=shim)
+            if what == "a change":
+                check("Codex: what it saves in config.toml while the step changes that isn't lost: the file is left, said, to "
+                      "run again", open(cfg).read() == own + trust and len(warned(p, cfg, "changed", "./install.sh --only-codex")) == 1,
+                      (open(cfg).read(), p.stdout[-700:]))
+            else:
+                check("Codex: a config.toml that can't be replaced stays as it was, and nothing is left beside it",
+                      open(cfg).read() == own and len(warned(p, cfg, *lines)) == 1
+                      and [n for n in os.listdir(ch) if "config.toml" in n] == ["config.toml"], (os.listdir(ch), p.stdout[-700:]))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def test_agent_choices():
     """Each run sets up the agents installed on this Mac (Claude Code, Codex), and remembers --no-claude / --no-codex
     until --claude / --codex; with neither installed, the command is still linked and it says how to add one later."""
@@ -3646,6 +3820,7 @@ test_get_from_any_folder()
 test_get_health_kept_vm()
 test_get_health_other_default()
 test_get_homebrew_and_confirm()
+test_questions_left_unanswered()
 test_get_existing()
 test_get_confirm_provenance()
 test_get_confirm_local_state()
@@ -3666,6 +3841,7 @@ test_settings_checked_where_used()
 test_build_settings_first()
 test_build_tools_stamps()
 test_install_existing()
+test_uninstall_vault_program()
 test_install_tools_and_space()
 test_vm_dir()
 test_vnc_password()
@@ -3675,6 +3851,7 @@ test_setup_in_checkout()
 test_codex_step()
 test_codex_skill_links()
 test_codex_config_edits()
+test_codex_config_file()
 test_agent_choices()
 test_build_vault_quiet()
 test_quiet_builds()

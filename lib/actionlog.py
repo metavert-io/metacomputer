@@ -47,12 +47,14 @@ import collections
 import copy
 import hashlib
 import hmac
+import io
 import itertools
 import json
 import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -83,6 +85,7 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import termsafe  # noqa: E402
+import wholeline  # noqa: E402
 import wirelimits  # noqa: E402
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
@@ -400,6 +403,24 @@ def _new_file(base, stem):
             pass
 
 
+class _File(io.FileIO):
+    """A log's file, open to append. A record goes in whole or not at all (OSError): after a part of one, which is what a
+    full disk takes, the rest of the log would read as changed."""
+    cut = None                  # where such a part starts, when it couldn't be taken back yet
+
+    def write(self, text):
+        if self.cut is not None:
+            os.ftruncate(self.fileno(), self.cut)
+            self.cut = None
+        size = os.fstat(self.fileno()).st_size
+        try:
+            wholeline.append(self.fileno(), text.encode("utf-8", LONE))
+        except OSError:
+            if os.fstat(self.fileno()).st_size != size:
+                self.cut = size
+            raise
+
+
 class ActionLog:
     """One session's log file. Thread-safe; every method is a no-op after a failure to sign."""
 
@@ -434,7 +455,7 @@ class ActionLog:
     def _begin(self, fd, path, name, key, head=ZERO, seq=0, listener=None):
         """Write to fd (path's, opened to append) from record seq on (head: the hash of the one before it)."""
         self.path, self.name, self.key = path, name, key
-        self.f = os.fdopen(fd, "a", buffering=1, encoding="utf-8", errors=LONE)
+        self.f = _File(fd, "a")
         self.lock = threading.Lock()
         self.head, self.seq, self.unsigned, self.last_sign = head, seq, 0, time.time()
         self.closed, self.sign_error = False, None
@@ -445,10 +466,12 @@ class ActionLog:
 
     # --- writing ------------------------------------------------------------
     def _announce(self, rec):
-        """The follower hears of each record before it's written: it signs a log only when it ends with one of the last
-        two it heard of. Never waits for it."""
+        """The follower hears of each record before it's written, and again of the one before it (it may have heard of others
+        since, which the disk had no room for): it signs a log only when it ends with one of the last two it heard of. Never
+        waits for it."""
+        said = f"{rec['seq'] - 1} {rec['prev']}\n" if rec["seq"] else ""
         try:
-            os.write(self.tell, f"{rec['seq']} {rec['hash']}\n".encode())      # (whole or not at all: under PIPE_BUF)
+            os.write(self.tell, f"{said}{rec['seq']} {rec['hash']}\n".encode())     # (whole or not at all: under PIPE_BUF)
         except BlockingIOError:
             pass                    # it's far behind; the next record's hash covers this one
         except OSError:
@@ -514,7 +537,10 @@ class ActionLog:
             time.sleep(5)
             with self.lock:
                 if not self.closed and self.unsigned and time.time() - self.last_sign >= EVERY_S:
-                    self._sign()
+                    try:
+                        self._sign()
+                    except OSError:                     # (the disk is full: the log is as it was, and signed later)
+                        self.last_sign = time.time()
 
     def call(self, call_id, tool, args, client=None):
         """client: the hub's note on whose call it is (kind, pid, agent pid, project, driver session)."""
@@ -635,13 +661,23 @@ def _start_follower(path, key):
 
 def _actions_sink():
     """Whether a sink takes the opt-in `actions` family now, by a look at its file alone: events.py takes a command that's
-    over in a moment too long to load, and _record_events, in the follower, asks it for each record."""
-    folder = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer")
+    over in a moment too long to load, and _record_events, in the follower, asks it for each record. Only an ordinary file of
+    this user's is read, as events.py does, and nothing is waited for: a pipe there may never end."""
+    folder, fd = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer"), None
     try:
-        with open(os.path.join(folder, "events.json"), encoding="utf-8") as f:
-            return any("actions" in (s.get("families") or ()) for s in json.load(f)["sinks"].values())
+        fd = os.open(os.path.join(folder, "events.json"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            return False
+        with open(fd, encoding="utf-8", closefd=False) as f:
+            entries = json.load(f)["sinks"].values()
+        fams = [s.get("families") for s in entries if isinstance(s, dict)]      # (an entry may be anything: a hand edit)
+        return any(isinstance(x, list) and "actions" in x for x in fams)
     except Exception:                   # (none, or a file events.py can't read either)
         return False
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _record_events():
@@ -670,7 +706,7 @@ def follow(path, key, source=0):
     the writer is gone. Meanwhile, with a sink for them, it sends an event for each record it finds in the file. Then it
     finishes the log, unless its writer did, and ends once the last events are sent, or can't be for now."""
     tell, events = _record_events()
-    heads, said, part, got = collections.deque(maxlen=2), b"", b"", -1
+    heads, said, at, got = collections.deque(maxlen=2), b"", 0, -1
     with open(os.open(path, os.O_RDWR | os.O_APPEND), "r+b") as f:     # (its writer's, whatever is at its path later)
         while True:
             behind = tell is not None and heads and got < heads[-1][0]      # (announced: written in a moment)
@@ -680,7 +716,9 @@ def follow(path, key, source=0):
                 *whole, said = (said + data).split(b"\n")
                 heads.extend((int(n), h.decode()) for n, h in (x.split() for x in whole[-2:]))
             if tell is not None:                    # an event for each record written since
-                *whole, part = (part + f.read()).split(b"\n")
+                f.seek(at)                          # (after the last whole one: its writer takes part of one back)
+                *whole, _part = f.read().split(b"\n")
+                at += sum(len(x) + 1 for x in whole)
                 try:
                     for rec in map(_record, whole):
                         got += 1                    # (its number: a record a line, from 0)

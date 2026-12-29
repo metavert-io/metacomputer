@@ -42,15 +42,22 @@ class TransportError(AdapterError):
 
 
 def check_host(host):
-    """An IPv4 or IPv6 address, or a DNS name: nothing else (no user@, no port, no option-like text)."""
+    """An IPv4 or IPv6 address, or a DNS name: nothing else (no user@, no port, no option-like text, no %zone: that's
+    an interface of this Mac's, and Python takes any character in it, a NUL too, which ends an argument in what
+    lib/remote.py target prints). An IPv4 address written as an IPv6 one (::ffff:127.0.0.1) is judged, and used, as the
+    IPv4 address it is."""
     if not isinstance(host, str) or not host:
         raise TransportError("SSH_HOST is empty: the computer's address (an IP address or a DNS name)")
+    if "%" in host:
+        raise TransportError(f"SSH_HOST {host[:80]!r} is a scoped address (%zone): give the computer's own address or a "
+                             "DNS name")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         if host.startswith("-") or not HOST_NAME.fullmatch(host) or host.replace(".", "").isdigit():
             raise TransportError(f"SSH_HOST {host!r} isn't an IP address or a DNS name") from None
         return host
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local:
         raise TransportError(f"SSH_HOST {host} isn't a computer's own address (loopback, link-local or multicast)")
     return str(ip)

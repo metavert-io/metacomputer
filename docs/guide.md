@@ -177,9 +177,9 @@ metacomputer restart
 
 One Claude Code session controls the VM at a time. While another session has
 acted in the last 10 minutes, a second session's actions and shell runs are
-refused (reads still work), and `stop`, `reset`, `restore`, `baseline` and
-`test` refuse unless given `--override`. Claude asks you before taking over;
-`metacomputer release` hands the VM over.
+refused (reads still work), and `stop`, `reset`, `restore`, `baseline`,
+`build --replace` and `test` refuse unless given `--override`. Claude asks you
+before taking over; `metacomputer release` hands the VM over.
 
 ### Use desktop apps
 
@@ -1106,11 +1106,11 @@ metacomputer vm delete staging --delete-vault   # its vault folder too (only a V
 ```
 
 It deletes the VM, its baseline and `config/vms/staging.env`; it keeps its volumes
-(`--delete-volumes` deletes the ones only it attaches, each asking again), its vault
-folder (`--delete-vault`), its logs and SSH keys. It refuses while the VM has
-checkpoints, and refuses the VM this checkout uses without `--vm`, a running VM or
-one a session holds unless you add `--force`. `--yes` never confirms it; without a
-terminal, `--confirm staging` does. The typed name guards against a slip, not
+(`--delete-volumes` deletes the ones only it attaches, each asking again; a folder
+volume is only forgotten), its vault folder (`--delete-vault`), its logs and SSH keys.
+It refuses while the VM has checkpoints, and refuses the VM this checkout uses without
+`--vm`, a running VM or one a session holds unless you add `--force`. `--yes` never
+confirms it; without a terminal, `--confirm staging` does. The typed name guards against a slip, not
 against a program: anything that can run a command in a terminal can type it, so
 Claude passes `--confirm` only for a VM you named for deletion. It never deletes
 another VM's VM, baseline or copies, or a folder that is or holds another VM's; it
@@ -1367,7 +1367,7 @@ plain process that `start` and `stop` manage.
 **Events** ([docs/events.md](events.md)):
 - Best effort and at least once: a receiver that's down long enough can miss events, and a receiver should drop repeats by `id`.
 - Against a program running as you, sink changes are detected and announced, not prevented.
-- Rate limits hold back bursts (10 per family in 10 minutes; a phone also 30 an hour) and sum them up later.
+- Rate limits hold back bursts (10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also 30 an hour) and sum them up later.
 
 **Recording:** the sound in whole-desktop recordings is within about 50 ms of
 the picture. That's fine for watching; nudge it in an editor if a sound must

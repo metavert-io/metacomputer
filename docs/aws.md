@@ -366,7 +366,8 @@ runs: use a VM on your Mac for work you wouldn't put on AWS's machines.
 The launch carries the build's operation and its zone as its ClientToken: a launch whose answer was lost is sent again, and EC2
 answers with the instance the first sending made, never a second one. The journal names the operation before the
 launch is sent, so a launch that got no answer at all is found by its tag by the next step (the failed build's clean-up,
-`vm delete`, `cloud teardown`). A failed build deletes exactly what its own operation made (its instance, subnet,
+`vm delete`, `cloud teardown`). An instance that EC2 answered the launch with but doesn't show yet is looked for in the same
+way, never taken for gone. A failed build deletes exactly what its own operation made (its instance, subnet,
 network ACL and security group, and the network if it made it and nothing else uses it), each read by its id and tags
 first (a subnet and network ACL of its operation's too when its security group is gone already);
 `--keep-on-failure` stops its instance instead. A launch with no answer that showed nowhere when its computer was deleted
@@ -480,6 +481,10 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   24 hours it bills by the second: run `cloud teardown aws` (or one of those) once it's due. `cloud doctor aws` fails
   while one it couldn't release is due. Until then, a new macOS VM uses it again with no new charge, once EC2 has
   scrubbed it.
+- **A host that keeps no VM of yours but wasn't ended goes on billing**, and so may one whose end was cut off (Ctrl-C, a
+  closed terminal). It happens when the last create there failed or was killed, or the last VM was deleted without the
+  credentials. Each command that asks EC2 says so, with what the host bills and `metacomputer host remove ec2-mac-N`,
+  which ends it.
 - A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again,
   and only one tagged as metacomputer's (`metacomputer=dedicated-host`) that no setup has a live claim on (below): a
   release EC2 refuses (it answers which) leaves it for the next command. Running it again is safe.
@@ -490,7 +495,9 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   Mac or another; once the instance is on it, EC2 lists the instance there, which keeps both away. A setup that ends or
   fails lets go of its claim; one cut off leaves it to lapse.
 - `metacomputer host remove ec2-mac-1` ends a host this checkout made that keeps none of its computers (a setup whose
-  VM build failed, say), the same way, and a setup that was cut off too, before its settings were written.
+  VM build failed, say), the same way, and a setup that was cut off too, before its settings were written. When what
+  the setup made can't be ended (EC2 refuses it, or doesn't answer), the command fails, says why and what may still run
+  and bill, and keeps the host's record: run it again, or the next command that asks EC2 tries again.
 - **A setup that's cut off** (a dropped terminal, a kill) leaves its record (`.run-hosts/NAME/remote.json`), which names
   its process (its pid, when it started, and your Mac). Once that process is gone, the next command that asks EC2, or
   `host remove NAME`, ends what it made, as for a setup that failed. While it runs, or when your Mac can't tell (another

@@ -34,6 +34,7 @@ import uuid
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wholeline  # noqa: E402  (a line is added whole, or not at all)
 import wirelimits  # noqa: E402  (JSON depth and size limits, shared with the hub and its clients)
 
 MAX_LESSONS = 12                    # at most this many reach the instructions
@@ -289,7 +290,7 @@ def append_entry(entry, env=None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
             raise NotPrivate(f"{os.path.join(d, LEDGER)} isn't a private file of this user's")
-        os.write(fd, (json.dumps(entry, ensure_ascii=True) + "\n").encode())
+        wholeline.append(fd, (json.dumps(entry, ensure_ascii=True) + "\n").encode())
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -336,7 +337,7 @@ def append_lesson_event(log_dir, rec):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             raise NotPrivate(f"{p} isn't a file of this user's")
-        os.write(fd, (json.dumps(rec, ensure_ascii=True) + "\n").encode())
+        wholeline.append(fd, (json.dumps(rec, ensure_ascii=True) + "\n").encode())
         os.fsync(fd)
     finally:
         os.close(fd)
