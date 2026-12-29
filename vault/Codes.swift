@@ -817,12 +817,20 @@ extension UnlockServer {
             if let pr = target.profile { rq["profile"] = pr }
             if let bp = target.browserPID { rq["browser_pid"] = bp }
         }
+        // The same once more, right before the value is written to ssh (Guest.ssh's release): asking the provider about a
+        // computer elsewhere comes between dispatchTime and that, and takes up to half a minute.
+        var late = false
+        let release: () -> String? = { [self] in
+            late = cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)
+            return late ? "the request expired, or what allowed it ended, before the value was sent" : nil
+        }
         func step(_ request: [String: Any], _ value: [UInt8]?, _ timeout: TimeInterval) -> [String: Any] {
             codeInFlight = cr.id
             defer { codeInFlight = nil }
             do {
-                return target.human ? try runner.human(t, request: request, value: value, timeout: timeout)
-                                    : try runner.fill(t, request: request, value: value, timeout: timeout)
+                let rel = value == nil ? nil : release
+                return target.human ? try runner.human(t, request: request, value: value, timeout: timeout, deadline: cr.expires, release: rel)
+                                    : try runner.fill(t, request: request, value: value, timeout: timeout, deadline: cr.expires, release: rel)
             } catch let e as VaultError { return failed(e.message) } catch { return failed("the step in the VM failed") }
         }
         if cr.kind == "code" {
@@ -859,6 +867,11 @@ extension UnlockServer {
         }
         guard let left = dispatchTime() else { return codeResult(cr) }
         var r = step(rq, cr.value, left)
+        if late {
+            // Nothing went to the VM, so the request isn't used: it expired, or it waits for the person (dispatchTime says which).
+            guard !stopping else { return lockedResult("the vault locked before the value was sent") }
+            return dispatchTime() == nil ? codeResult(cr) : denied("nothing was sent: `metacomputer secrets fill --request \(cr.id)` tries again")
+        }
         let landed = (rq["final_origins"] as? [String]) ?? [cr.site]
         if r["ok"] as? Bool == true && !originOK(r, cr.kind == "link" ? landed : [cr.site]) {
             r = failed(cr.kind == "link" ? "the link led to another site (not shown); check the page" : "the VM reported a site outside the request's site")

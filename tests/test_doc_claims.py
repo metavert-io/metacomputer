@@ -5132,7 +5132,12 @@ CLAIMS = [
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
      lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)),
+     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES) and raw(CODES).count("deadline: cr.expires") == 2),
+    ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
+     lambda m: "late = cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)" in raw(CODES)
+     and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
     ("SECURITY.md", r"and stopping it \(Ctrl-C, a signal, its wrapper killed\) withdraws it",
@@ -6132,7 +6137,7 @@ CLAIMS = [
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
      and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
-     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
+     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",
      lambda m: 'if secrets_pay_is_end "$@"; then exec "$VAULT_BIN" pay "$@"; fi' in raw("bin/metacomputer")

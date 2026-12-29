@@ -326,9 +326,10 @@ final class GuestRunner {
 
     /// ssh to the pinned endpoint as user with key, running `remote`, with `input` on its stdin. `release`, when given, is
     /// asked last, after every slow step (the provider's check included), right before `input` goes to ssh: a reason
-    /// stops it there, with nothing sent (a purchase whose time ran out meanwhile).
+    /// stops it there, with nothing sent (a purchase whose time ran out meanwhile). ssh ends at `timeout` from when it
+    /// starts, or at `deadline` when that's sooner (the provider's check counts against it).
     func ssh(_ t: GuestTarget, user: String, key: String, remote: String, input: [UInt8], timeout: TimeInterval,
-             maxStdout: Int = 1 << 20, release: (() -> String?)? = nil) throws -> ProcResult {
+             deadline: Moment? = nil, maxStdout: Int = 1 << 20, release: (() -> String?)? = nil) throws -> ProcResult {
         let b = t.binding
         guard let pin = pinnedHostKeyOptions(binding: b) else {
             throw VaultError("the pinned host key for VM \(t.vm) is damaged: bind it again", code: Exit.error)
@@ -353,23 +354,23 @@ final class GuestRunner {
         }
         let args = sshBaseOptions(key: key, port: b.ssh_port, remote: b.isRemote, proxy: proxy) + pin
             + ["-T", "-o", "ClearAllForwardings=yes", "-o", "LogLevel=ERROR", "\(user)@\(b.sshDestination)", remote]
-        let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)
+        let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)
         if let why = r.refused { throw VaultError(why, code: Exit.denied) }
         return r
     }
 
     /// The desktop account (sealed browser sessions).
-    func opsSSH(_ t: GuestTarget, remote: String, input: [UInt8], timeout: TimeInterval, maxStdout: Int = 1 << 20,
+    func opsSSH(_ t: GuestTarget, remote: String, input: [UInt8], timeout: TimeInterval, deadline: Moment? = nil, maxStdout: Int = 1 << 20,
                 release: (() -> String?)? = nil) throws -> ProcResult {
-        try ssh(t, user: t.binding.guest_user, key: t.binding.ops_key_path, remote: remote, input: input, timeout: timeout, maxStdout: maxStdout,
-                release: release)
+        try ssh(t, user: t.binding.guest_user, key: t.binding.ops_key_path, remote: remote, input: input, timeout: timeout, deadline: deadline,
+                maxStdout: maxStdout, release: release)
     }
 
     /// One request to the VM's secret-fill, as the fill account. The value (if any) goes
     /// only to ssh's standard input.
     /// `minWithhold`: an answer holding the value is withheld only when the value is at least this long. A card's short
     /// parts (a month, a security code) can turn up in a site's address by chance; the answer is cut to fixed forms anyway.
-    func fill(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, minWithhold: Int = 1,
+    func fill(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, deadline: Moment? = nil, minWithhold: Int = 1,
               release: (() -> String?)? = nil) throws -> [String: Any] {
         guard let user = t.binding.fill_user, let key = t.binding.fill_key_path else {
             return ["ok": false, "status": "error",
@@ -385,7 +386,7 @@ final class GuestRunner {
         var inputBytes = Array(encoded) + [0x0A]
         wipe(&encoded)
         defer { wipe(&inputBytes) }
-        let r = try ssh(t, user: user, key: key, remote: secretFillCommand, input: inputBytes, timeout: timeout, release: release)
+        let r = try ssh(t, user: user, key: key, remote: secretFillCommand, input: inputBytes, timeout: timeout, deadline: deadline, release: release)
         var stderr = String(decoding: r.stderr, as: UTF8.self)
         if let v = valueString, !v.isEmpty { stderr = stderr.replacingOccurrences(of: v, with: "[redacted]") }
         if r.cancelled { return ["ok": false, "status": "cancelled", "reason": requesterLeftReason] }

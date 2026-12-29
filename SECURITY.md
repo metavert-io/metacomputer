@@ -3818,7 +3818,8 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   `fill --request`.
 - **Time and approval are checked at every step.** Right before anything goes to the VM (the check, the value), the
   request must not have expired, and an approval that came from a rule must still be covered by a live rule: a rule
-  that expired or was removed while the request waited sends it back to waiting for `approve ID`. No step in the VM
+  that expired or was removed while the request waited sends it back to waiting for `approve ID`. Both are looked at
+  once more as the value is written to ssh, after a computer's provider was asked about it. No step in the VM
   may take longer than the request has left (its ssh is ended then, and the request expires), and requests expire on
   time even while the unlock process waits on a question or a dialog, or on a step in the VM for another request
   (checked several times a second), or on a client's request arriving: each request must arrive whole within 10

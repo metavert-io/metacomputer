@@ -1103,6 +1103,61 @@ def run(td, procs):
           and r2.returncode == 2 and "too long to be shown whole" in r2.stdout + r2.stderr and state(rid) is None and len(calls()) == n7,
           (made.stdout[-200:], made.stderr[-200:], r.stdout[-200:], r2.returncode, r2.stdout[-300:]))
     client("deny", rid)
+    # Behind its provider's tunnel, a computer's provider is asked before every connection, the one that carries the value too,
+    # and may take a while to answer. (This stand-in is asked before the check, for the check and for the value: it waits with
+    # its third answer while far-hold is there.)
+    asked, hold, far = (os.path.join(td, x) for x in ("far-asked", "far-hold", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                         f"if [ $(wc -l < {asked}) -eq 3 ]; then while [ -e {hold} ]; do sleep 0.1; done; fi\n"
+                         "echo '{\"id\": \"far-0001\"}'\n")
+    os.chmod(far, 0o755)
+    open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+    rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                   "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                   sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a computer behind its provider's tunnel", rc == 0, out)
+
+    def ends_meanwhile(start):
+        """The code START(SECONDS) sends to farvm while something it needs lasts SECONDS: that ends while the provider is asked,
+        right before the value would go. Its exit code and answer, and the times the value went (None: not brought about; it
+        gets longer when a busy Mac let it end before then)."""
+        for life in (4, 10, 24):
+            if os.path.exists(asked):
+                os.remove(asked)
+            open(hold, "w").close()
+            n = len(calls())
+            p = start(life)
+            wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == 3, 60)
+            there = p.poll() is None and [x.get("mode") for x in calls()[n:]] == ["check"]
+            if there:
+                time.sleep(life + 0.5)
+            os.remove(hold)
+            o, e = p.communicate(timeout=90)
+            outputs.append(o + e)
+            if there:
+                return p.returncode, js(o), len(value_calls(n, CODE))
+            client("deny", js(o).get("request_id", "00000000"))
+        return None, {}, None
+
+    def send(*argv):
+        p = subprocess.Popen([BIN, "code", "--vm", "farvm", *argv, "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        p.stdin.write(CODE + "\n")
+        p.stdin.close()
+        p.stdin = None
+        return p
+
+    def under_a_rule(life):
+        client("rule", "add", "code", "--site", SITE3, "--from", "stdin", "--expires", f"{life}s")
+        return send("--site", SITE3, "--human")
+    rc, j, went = ends_meanwhile(lambda life: send("--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{life}s"))
+    check("a code whose request expires while the provider is asked, right before the value would go: nothing is sent, and it's expired",
+          went == 0 and rc == 6 and j.get("state") == "expired", (rc, j, went))
+    rc, j, went = ends_meanwhile(under_a_rule)
+    check("...nor when the rule that let it go ahead ends then: the request waits for you", went == 0 and rc == 7
+          and (state(j.get("request_id")) or {}).get("needs_approval") is True, (rc, j, went))
+    client("deny", j.get("request_id", "00000000"))
     # Expiry holds during a step: a step can't outlast the request's time. (This one would take a minute; the request gets
     # longer when a busy Mac let it expire before the step began.)
     begun, step = os.path.join(stubdir, "slow-started"), None

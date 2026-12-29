@@ -896,7 +896,7 @@ func humanFillRemote() -> String { "exec /usr/bin/python3 -I -c " + shellQuote(h
 extension GuestRunner {
     /// One human-mode request (check, or fill with the value on ssh's stdin), as the desktop account. The answer is
     /// held to the form a page-mode fill's is (GuestRunner.fill), with the same rules: nothing the VM chose goes on.
-    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, minWithhold: Int = 1,
+    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, deadline: Moment? = nil, minWithhold: Int = 1,
                release: (() -> String?)? = nil) throws -> [String: Any] {
         var req = request
         var valueString: String?
@@ -906,7 +906,7 @@ extension GuestRunner {
         var inputBytes = Array(encoded) + [0x0A]
         wipe(&encoded)
         defer { wipe(&inputBytes) }
-        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, release: release)
+        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, deadline: deadline, release: release)
         var stderr = String(decoding: r.stderr, as: UTF8.self)
         if let v = valueString, !v.isEmpty { stderr = stderr.replacingOccurrences(of: v, with: "[redacted]") }
         if r.cancelled { return ["ok": false, "status": "cancelled", "reason": requesterLeftReason] }
