@@ -177,7 +177,7 @@ func sessionLoadScript(user: String, profile: String) -> String {
 struct Grant {
     let kind: String
     let name: String
-    var gen: String
+    let gen: String
     let claudePID: pid_t?
     let claudeStart: Double?
 }
@@ -415,16 +415,18 @@ final class UnlockServer {
                     + " on VM \(vm), asked by \(who.describe)",
                   action: "Type \(name) in the vault's terminal to allow", project: who.project,
                   data: ["op": kind, "name": name, "site": site ?? "", "request_id": id])
+        // A use that's only ever allowed for itself: its question offers nothing wider.
+        let only = singleUse || identityProvider ? (use == "pay" ? "purchase" : "use") : nil
         // A purchase's question names every site that gets a card part, the total, what approving means and the rules.
         let q = question.components(separatedBy: "\n").prefix(use == "pay" ? payQuestionLines : 4).map { clean($0, max: 500) }.joined(separator: "\n")
             + "\n  Request \(id): or approve it from any terminal with `metacomputer secrets approve \(id)` (Touch ID or your login password)"
             + (identityProvider ? "\n  An identity provider's sign-in (or one that may hold one): what you allow covers this one use." : "")
-            + (singleUse && !identityProvider ? (use == "pay" ? "\n  A purchase: what you allow covers this one purchase." : "\n  A one-time code or link: what you allow covers this one use.") : "")
+            + (singleUse && !identityProvider ? (use == "pay" ? "\n  A purchase: what you allow covers this one purchase." : "\n  What you allow covers this one use.") : "")
         var prompt: String?
         if terminalOK && requirePresence {
-            prompt = presencePrompt(q, name: name, id: id, purchase: use == "pay")
+            prompt = presencePrompt(q, name: name, id: id, only: only)
         } else if terminalOK {
-            prompt = approvalPrompt(q, name: name, purchase: use == "pay")
+            prompt = approvalPrompt(q, name: name, only: only)
         } else {
             say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.")
         }
@@ -441,7 +443,7 @@ final class UnlockServer {
                 say("  (an identity provider's sign-in: allowed for this use only)")
                 return oneUse
             case _ where singleUse && scope != .use:
-                say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (a one-time code or link: allowed for this use only)")
+                say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (allowed for this use only)")
                 return oneUse
             case .unlock:
                 if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: nil, claudeStart: nil)) }
@@ -564,9 +566,10 @@ final class UnlockServer {
                 p.autoLocalAuth = false
             }
             if prompt != nil, !promptOpen, stdinOpen {
-                eprintRaw(p.use == "pay"
-                    ? (requirePresence ? "  (still waiting) the dialog or the passphrase confirms this purchase; anything typed refuses: "
-                       : "  (still waiting) Type \(name) to allow this one purchase; anything else refuses: ")
+                let one = p.use == "pay" ? "purchase" : "use"
+                eprintRaw(p.singleUse || p.identityProvider
+                    ? (requirePresence ? "  (still waiting) the dialog or the passphrase confirms this \(one); anything typed refuses: "
+                       : "  (still waiting) Type \(name) to allow this one \(one); anything else refuses: ")
                     : requirePresence
                     ? "  (still waiting) \(name), \(name) session or \(name) unlock chooses how far it reaches; the dialog or the passphrase confirms; anything else refuses: "
                     : "  (still waiting) Type \(name) to allow (\(name) session / \(name) unlock); anything else refuses: ")
@@ -2362,13 +2365,14 @@ final class UnlockServer {
         if let problem = runner.listenerProblem(t) {
             return finish("session_save", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
         }
-        // Saving always asks (unless a standing approval covers it): the agent starts it, and a saved login is a credential.
+        // Every save asks, whatever was allowed before: the agent starts it, a saved login is a credential, and a save can put
+        // another profile, from another VM, in the place of one worth keeping.
         let question = old.map { "  Replace the sealed session \(name) (saved \($0.saved_at) from VM \($0.vm), profile \($0.profile)) with profile \(profile) from VM \(vm)?" }
             ?? "  Save Chrome profile \(profile) from VM \(vm) as the sealed session \(name)?"
         let was = sessionGen(old)
         let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: was, use: "session_save",
                         summary: (old == nil ? "save" : "replace the sealed session \(name) with") + " Chrome profile \(profile)" + (old == nil ? " as the sealed session \(name)" : ""),
-                        proposedID: req["request_id"] as? String)
+                        proposedID: req["request_id"] as? String, singleUse: true)
         let approval = o.how
         if !o.yes { return finish("session_save", fields, denied(o.why), who, approval: approval, requestID: o.requestID) }
         if let problem = runner.listenerProblem(t) {
@@ -2406,8 +2410,6 @@ final class UnlockServer {
                 p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
                                                approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
             }
-            // Standing answers go on covering the session through a save of its own; anything else that changes it ends them.
-            for i in grants.indices where grants[i].name == name && grants[i].kind.hasPrefix("session_") && grants[i].gen == was { grants[i].gen = gen }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
             return finish("session_save", fields, failed(e.message), who, approval: approval)

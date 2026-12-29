@@ -3531,7 +3531,7 @@ own sites; it never widens them. It's for the secret as it is then: a new value,
 NAME --approval each` and `delete` end it, and another secret given the name later asks.
 A secret replaced, deleted or made to ask while its question waits isn't used either: a
 yes given then is refused, and the use has to be asked for again. The same goes for a
-sealed session, except that a grant goes on through the session's own later saves.
+sealed session. A save of one asks every time: what you allow covers that save alone.
 
 A grant or a rule only decides whether to ask: a use that may ask is always checked in
 the VM first, and the value then goes only to the site the VM reported for that check,

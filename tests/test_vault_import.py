@@ -1011,6 +1011,14 @@ def run(td, procs):
     again = asks()
     check("...and so does an answer that stood for it (`NAME unlock`), also when both were saved in the same second", rc == 0 and saved() == first
           and stood == (True, False) and again, (rc, first, saved(), stood, again))
+    stood = [asks()]
+    rc, out = tty([BIN, "session", "policy", "local", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
+    stood += [asks(), asks()]
+    rc2, _ = tty([BIN, "session", "delete", "local"], [("Vault passphrase", PASS + "\n")])
+    rc3, _ = tty([BIN, *put_local], [("Vault passphrase", PASS + "\n")])
+    stood.append(asks())
+    check("...session policy --approval each ends that answer, and says so; a session imported under a deleted one's name asks too",
+          rc == rc2 == rc3 == 0 and "approvals already given for it have ended" in out and stood == [False, True, False, True], (out[-300:], stood))
 
     # the loader itself, against a VM-side profile made here
     loader = shlex.split(load_cmd[load_cmd.index("exec python3"):])[4] if "exec python3" in load_cmd else ""

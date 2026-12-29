@@ -1888,6 +1888,17 @@ def answers_for_the_secret_as_it_was():
             and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
 
 
+def every_session_save_asks():
+    """A session save is a single use: approve() looks for no standing answer and no rule for one, and keeps none after it."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    save = s[s.index("    func opSessionSave("):s.index("    func opSessionLoad(")]
+    return (save.count('let o = approve("session_save", ') == 1 and 'proposedID: req["request_id"] as? String, singleUse: true)' in save
+            and save.index("if !o.yes {") < save.index("runner.opsSSH(")
+            and "        if !identityProvider && !singleUse {\n            if let g = gen, let how = granted(" in f
+            and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
+
+
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
     covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
@@ -6483,6 +6494,8 @@ CLAIMS = [
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",
      lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
                     r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "

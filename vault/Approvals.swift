@@ -361,7 +361,7 @@ final class PendingRequest {
     var localAuth: LocalAuthAttempt?    // the dialog in flight, if any: it names one scope, and only grants that one
     var autoLocalAuth = false           // the dialog `unlock --touch-id` showed by itself
     var waiters: [Int32] = []           // `approve ID` clients waiting for the dialog's answer
-    var singleUse = false               // a one-time code or link: only this use, never a grant
+    var singleUse = false               // a purchase, a one-time code, a new key, a session save: only itself, never a grant
     var forceLocalAuth = false          // the person is at this Mac (the code dialog): macOS's dialog shows at once
     var dialogSummary: String?          // what macOS's dialog says, when it may say more than `summary` (a given link's host)
 
