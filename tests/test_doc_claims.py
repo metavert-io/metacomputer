@@ -10521,7 +10521,7 @@ def capture_claims():
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`, `claude`, `task verify`\) while a value is held or shown, every long random string leaves out a run of\s+words, short numbers and extensions joined by `-`, `_`, `\.` or `/`",
          lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
-         and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate
+         and "_v, n = secretmask.mask_value(rest, strong=shown, words_ok=True)" in gate
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
