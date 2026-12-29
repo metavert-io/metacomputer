@@ -1089,7 +1089,7 @@ remote_net_status() {
   local outside="not asked (no credentials in this command)" guest
   case "${PROVIDER:-}" in ubuntu-vm) outside="none: only its own firewall (your server's host may add its own)" ;; esac
   if mc_pv_has net_status; then mc_pv_run net_status; return $?; fi
-  if remote_can_ask; then outside="$(remote_py egress --vm "$VM_NAME" 2>&1)" || outside="unknown: $(remote_why "$outside")"; fi
+  if remote_can_ask; then outside="$(remote_line egress --vm "$VM_NAME")" || outside="unknown: $outside"; fi
   guest="unknown (it doesn't answer)"; vm_running "$VM_NAME" && guest="$(remote_egress_guest)"
   printf '%s
 ' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}"     "  outside the computer ($(remote_where))  $outside" "  its own firewall, in force  $guest"
@@ -1604,14 +1604,15 @@ if v and v["approvals"]:
 EOF
 }
 
-remote_why() { # why lib/remote.py didn't do what it was asked: the last line of what it said (SAID), which tells it in one
-  local w; w="$(printf '%s\n' "$1" | tail -n 1)"; printf '%s' "${w#metacomputer: }"
+remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none: the last line it said, after any warning
+  local said rc=0; said="$(remote_py "$@" 2>&1)" || rc=1
+  said="${said##*$'\n'}"; printf '%s' "${said#metacomputer: }"; return "$rc"
 }
 remote_status() { # what its provider says of a computer elsewhere (JSON), or where it is and why that can't be had
   local off=--offline said; ! remote_can_ask || off=""
-  if said="$(remote_py status --vm "$VM_NAME" --json $off 2>&1)"; then printf '%s\n' "$said" | sed -n '/^{/p'; return 0; fi
+  if said="$(remote_line status --vm "$VM_NAME" --json $off)"; then printf '%s\n' "$said"; return 0; fi
   "$PY" -I -c 'import json, sys; print(json.dumps(dict(zip(("where", "host", "provider", "egress", "note"), (x or None for x in sys.argv[1:])))))' \
-    "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}" "${EGRESS:-internet}" "$(remote_why "$said")"
+    "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}" "${EGRESS:-internet}" "$said"
 }
 do_status() {
   local json=0; [ "${1:-}" = "--json" ] && json=1

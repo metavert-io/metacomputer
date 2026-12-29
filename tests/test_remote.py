@@ -6321,6 +6321,18 @@ def cli(td):
             line = next((ln for ln in r.stdout.splitlines() if "Oracle Cloud" in ln), "")
             check(f"{' '.join(argv)} with credentials for another region than the computer's: it says why its provider isn't "
                   "asked, and what to set", "us-ashburn-1" in line and "OCI_REGION" in line, (r.stdout[-900:], r.stderr[-300:]))
+        # One that is asked, by a Python that has a warning of its own to print first (an SDK's, say): only the answer is shown.
+        warns = os.path.join(td, "warns-python")
+        with open(warns, "w") as fh:
+            fh.write("#!/bin/bash\necho 'sdk.py:1: DeprecationWarning: this Python is old' >&2\n"
+                     "case \"$2\" in egress) echo internet ;; status) echo '{\"state\": \"stopped\", \"where\": \"Oracle Cloud\"}' ;; "
+                     "esac\n")
+        os.chmod(warns, 0o755)
+        got = {argv: b.run("--vm", "arm1", *argv, env=dict(env, OCI_PYTHON=warns)) for argv in (("net", "status"), ("status",))}
+        check("net status and status, the provider's Python printing a warning before its answer: only the answer is shown",
+              "  outside the computer (Oracle Cloud)  internet" in got["net", "status"].stdout.splitlines()
+              and "stopped" in got["status",].stdout and not any("DeprecationWarning" in r.stdout for r in got.values()),
+              [r.stdout[-600:] for r in got.values()])
         os.remove(os.path.join(b.co, ".run-vms", "arm1", "remote.json"))
         r = b.run("default", "hz1")
         rj = b.run("default", "hz1", "--json")
