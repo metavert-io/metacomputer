@@ -1614,10 +1614,18 @@ def quoted_checks():
         got = [end for end in (",", ", x", ".", ")", "),", "`", "]", "}", ":", "!", " x", "==,") if not tasksmod.credential_in(named + end)]
         check("a key given by name is found whatever punctuation follows it", not got, got)
         held = ["postgres://app:pass4tests" + at for at in ("@db.example.com/x", "@localhost.example.com/x", "@localhost,db.example.com/x",
-                                                            "@localhost@db.example.com/x", "@127.0.0.1.example.com/x")]
+                                                            "@localhost@db.example.com/x", "@127.0.0.1.example.com/x", "@,/?host=db.example.com")]
         held += ["postgres://app:" + "aB3dE5fG7h" + "@db.example.com/x", "postgres://$USER:pass4tests@db.example.com/x"]
         got = [h for h in held if not tasksmod.credential_in(h)]
         check("a password for another machine is, whatever its address starts with", not got, got)
+        text = "postgres://" + "${}" * 42 + ":pass4tests@db.example.com/x"
+        try:
+            r = subprocess.run([sys.executable, "-c", "import sys, tasks; print(tasks.credential_in(sys.argv[1]))", text], timeout=30,
+                               cwd=os.path.join(LAB, "lib"), capture_output=True, text=True)
+            got = r.stdout.strip() or r.stderr[-300:]
+        except subprocess.TimeoutExpired:
+            got = "no answer in 30 seconds"
+        check("an address with many parts for a script to fill in is judged at once", got == "True", got)
     finally:
         b.close()
     tasksmod, tdir, rec = frozen_task("oldkey")

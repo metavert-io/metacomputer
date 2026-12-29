@@ -89,7 +89,7 @@ SECRET_SHAPES = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b[Bb]earer\s
 NAMED_KEY = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 # postgres://{user}:{password}@host, :$PASSWORD@, :${PASSWORD:-x}@, :$(cat file)@ or :%(password)s@: a script fills it in, so
 # it holds none (the name before it may be filled in the same way).
-FILLED_IN = re.compile(r"://(?:\$\{[^{}\s]*\}|[^\s:/@])*:(?:\$?\{[^{}\s]*\}|\$\w+|\$\([^()\s]*\)|%\(\w+\)s)@")
+FILLED_IN = re.compile(r"://(?:\$\{[^{}\s]*\}|(?!\$\{[^{}\s]*\})[^\s:/@])*:(?:\$?\{[^{}\s]*\}|\$\w+|\$\([^()\s]*\)|%\(\w+\)s)@")
 LOOPBACK = re.compile(r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?!\.?[\w-])", re.I)
 
 
@@ -301,7 +301,8 @@ def stands_for_none(address):
     if not m:
         return False
     pw = m.group(1).partition(":")[2]
-    return (all(LOOPBACK.match(h) for h in m.group(2).split(",") if h)
+    hosts = [h for h in m.group(2).split(",") if h]
+    return ((hosts and all(LOOPBACK.match(h) for h in hosts))
             or (pw.isascii() and pw.isalpha() and secretmask.reads_as_name(pw)))
 
 
