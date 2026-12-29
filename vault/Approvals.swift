@@ -229,6 +229,13 @@ extension Payload {
         r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }
     }
 
+    /// Put in a rule that was confirmed, unless what it names isn't what it was then (`was`, by named(by:)): whether it was.
+    mutating func addRule(_ rule: UnattendedRule, was: String?) -> Bool {
+        guard named(by: rule) == was else { return false }
+        rules = (rules ?? []).filter { $0.live } + [rule]
+        return true
+    }
+
     /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
     /// was allowed for the one never covers the other. The ids of those that still held.
     mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
@@ -283,6 +290,11 @@ func stillCoveredWords(_ rules: [UnattendedRule]) -> String {
         "\nRule \(r.id) (\(r.what)) still covers it without asking, for Claude Code sessions in \(tildePath(r.project)), until \(r.expires): "
             + "`metacomputer secrets rule remove \(r.id)` ends it."
     }.joined()
+}
+
+/// Why a rule that was confirmed isn't made: what it names has changed since (Payload.addRule).
+func ruleNotMade(_ rule: UnattendedRule) -> String {
+    "\(rule.secret ?? rule.session ?? "it") was replaced, deleted or changed after this was asked for: ask again"
 }
 
 let maxRuleSeconds = 30 * 86400
@@ -919,7 +931,9 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
                                         expires: exp, confirmed: "passphrase")
             guard let rule else { throw VaultError(why ?? "can't make that rule") }
             guard rule.confirmText == shown else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }
-            try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
+            var added = false
+            try updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }
+            guard added else { throw VaultError("no rule made: " + ruleNotMade(rule), code: Exit.denied) }
             var rec = rule.record
             rec["op"] = "rule_add"
             rec["result"] = "ok"

@@ -3702,7 +3702,7 @@ metacomputer secrets rule list | rule remove ID
   dialog to show whole (over 400 characters, a very long project path) is refused there:
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
   it's shown, and refuses to store anything that differs. A secret or session replaced,
-  deleted or changed while the dialog waits gets no rule: ask again.
+  deleted or changed before the rule is written gets none, confirmed either way: ask again.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
   making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
 - A rule that names a secret goes with it: `delete` removes it and says so, and so does

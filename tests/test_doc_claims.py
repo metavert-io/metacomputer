@@ -6526,12 +6526,14 @@ CLAIMS = [
                    for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
      and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
      and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
-    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed while the dialog waits gets no rule: ask again\.",
-     lambda m: 0 < raw(SERVER).find("let was = (try? load())?.named(by: rule)") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
-     < raw(SERVER).find(": (try? load())?.named(by: rule) != was ? denied(") < raw(SERVER).find("p.rules = (p.rules ?? []).filter { $0.live } + [rule]")
+    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
+     lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
+     < raw(SERVER).find("updateVault(paths, key) { p in added = p.addRule(rule, was: was) }")
+     and "updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }" in raw("vault/Approvals.swift")
+     and "        guard named(by: rule) == was else { return false }\n" in raw("vault/Approvals.swift")
      and 'r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }' in raw("vault/Approvals.swift")),
     ("SECURITY.md", r"and a yes that comes just then makes no rule\.",
-     lambda m: 0 < raw(SERVER).find("let stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.rules = (p.rules ?? []).filter { $0.live } + [rule]")),
+     lambda m: 0 < raw(SERVER).find("var stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.addRule(rule, was: was)")),
     ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
                     r"that itself",
      lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")

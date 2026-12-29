@@ -17,6 +17,7 @@ name typed at the unlock terminal, the system dialog, or the passphrase approves
 Run: python3 tests/test_vault_approvals.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build [MCOMP_VAULT_REL_BIN=/path/to/release-build] python3 tests/test_vault_approvals.py
 """
+import fcntl
 import glob
 import hashlib
 import json
@@ -1627,6 +1628,50 @@ def run(td, procs):
             break
     check("rule add for a secret that's deleted while macOS's dialog waits: a yes makes no rule for whatever has its name next", in_time
           and (deleted, rc) == (0, 2) and "ask again" in err and not made, (in_time, deleted, rc, out, err, made))
+
+    # What a rule names is looked at where the rule is written: another command of the owner's can have the vault's lock when the yes
+    # comes. The suite holds it here, and puts the vault as `delete` left it in place once the rule waits for its turn.
+    vfile, vlock = os.path.join(vdir, "vault.json"), os.path.join(vdir, "vault.lock")
+
+    def put(data):
+        with open(vfile + ".next", "wb") as f:
+            f.write(data)
+        os.chmod(vfile + ".next", 0o600)
+        os.replace(vfile + ".next", vfile)
+
+    def waits_for_lock(pid):
+        return wait_for(lambda: "vault.lock" in subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-Fn"], capture_output=True,
+                                                               text=True).stdout, 20)
+    setpw("brief", [SITE])
+    stored = open(vfile, "rb").read()
+    secured("delete", "brief")
+    deleted = open(vfile, "rb").read()
+    turn = {}
+    for how in ("dialog", "passphrase"):
+        put(stored)
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow"))
+        args = ["rule", "add", "--secret", "brief", "--project", proj1, "--for", "1h"]
+        with open(vlock, "ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            if how == "dialog":
+                proc = background(*args)
+            else:
+                p = ts.Pty([BIN, *args, "--passphrase"], env)
+                p.expect("Vault passphrase")
+                p.send(PASS + "\n")
+            waited = bool(waits_for_lock(u.pid if how == "dialog" else p.pid))
+            put(deleted)
+        if how == "dialog":
+            rc, out, err = finish(proc)
+        else:
+            rc = p.wait(30)
+            p.close()
+            err = p.text()
+            outputs.append(err)
+        turn[how] = waited, rc, "ask again" in err, rules_now()
+        lock(u)
+    check("a rule whose secret is deleted while the rule waits to be written: none is made, confirmed in macOS's dialog or with the "
+          "passphrase", all(x == (True, 2, True, []) for x in turn.values()), turn)
 
     # --- every output ----------------------------------------------------------------------------------------
     text = open(alog).read()

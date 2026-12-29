@@ -860,6 +860,7 @@ final class UnlockServer {
         if !project.isEmpty, let why = ruleFolderProblem(project) { return failed("--project \(tildePath(project)): \(why)") }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
+        var was: String? = nil              // what the rule names, as it is now (a secret or a sealed session; other rules name neither)
         if isMint {
             // A mint rule (Mint.swift): the kind (set up), its targets, the name patterns and the destinations (which must exist).
             guard secret == nil, site == nil, session == nil, let kind = req["mint_kind"] as? String, validMintKind(kind),
@@ -895,6 +896,7 @@ final class UnlockServer {
             // One rule, built now with its absolute expiry; the dialog shows exactly its stored fields, and it's stored as is.
             built = buildRule(p, use: "", secret: secret, site: site, session: session, project: project,
                               expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
+            was = built.0.flatMap { p.named(by: $0) }
         }
         let (rule, why) = built
         guard let rule else { return failed(why ?? "can't make that rule") }
@@ -915,7 +917,6 @@ final class UnlockServer {
             return denied("this rule can't be shown whole in macOS's dialog (\(text.count) characters, at most \(maxConfirmText)), so it can't be "
                           + "confirmed there: add --passphrase to confirm it in your own terminal, where it's shown in full")
         }
-        let was = (try? load())?.named(by: rule)
         say("\(clockTime())  rule asked for: \(text) (from \(who.describe)); asking macOS for Touch ID or the login password")
         let la = startLocalAuth(text)
         let deadline = Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining()))))
@@ -931,13 +932,17 @@ final class UnlockServer {
             }
         }
         // A yes makes the rule only while the program that asked is still there (its command may have been stopped because the
-        // rule was wrong), the vault isn't locking and what the rule names is what it was: looked at again now, right before
-        // it's written.
-        let stopped: [String: Any]? = requesterGone() ? ["ok": false, "status": "cancelled", "reason": requesterLeftReason]
+        // rule was wrong), the vault isn't locking and what the rule names is what it was: looked at where the rule is written,
+        // so nothing the owner does meanwhile (`delete`, `set`) comes in between.
+        var stopped: [String: Any]? = requesterGone() ? ["ok": false, "status": "cancelled", "reason": requesterLeftReason]
             : stopping ? lockedResult("the vault locked before the rule was made")
             : !la.ok ? denied("not confirmed: \(la.why). Add --passphrase to confirm with the vault passphrase in your own terminal instead")
-            : (try? load())?.named(by: rule) != was ? denied("\(secret ?? session ?? "it") was replaced, deleted or changed after this was asked for: ask again")
             : nil
+        if stopped == nil {
+            var added = false
+            do { try updateVault(paths, key) { p in added = p.addRule(rule, was: was) } } catch { return failed("cannot write the vault") }
+            if !added { stopped = denied(ruleNotMade(rule)) }
+        }
         if let stopped {
             var rec = rule.record
             rec["op"] = "rule_add"
@@ -948,9 +953,6 @@ final class UnlockServer {
             say("          -> no rule (\(rec["reason"] ?? "not confirmed"))")
             return stopped
         }
-        do {
-            try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
-        } catch { return failed("cannot write the vault") }
         if let q = try? load() { writeCaptureSites(paths, q) }
         var rec = rule.record
         rec["op"] = "rule_add"
