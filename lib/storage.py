@@ -5702,7 +5702,7 @@ def start_supervisor(vm_pid, vm_start, root_fds, folders, stats):
             why = supervise(r, vm_pid, vm_start, root_fds)
             if why:
                 last = dict(read_json(watch_stats_path()) or stats, stuck=why.startswith(NO_PROGRESS))
-                if vm_gone(vm_pid, vm_start):
+                if last["stuck"] and vm_gone(vm_pid, vm_start):    # (any other reason came up while the VM ran)
                     try:
                         atomic_json(watch_stats_path(), last, mode=0o644)
                     except OSError:

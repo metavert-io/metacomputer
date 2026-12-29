@@ -3083,7 +3083,7 @@ def test_start_after_crash():
 def test_last_pass_missing():
     """The watcher of a read-write folder ended without its last pass (killed, cut short, out of time): whoever lets the
     storage go makes that pass, or the next start does. Nothing that the VM wrote becomes the Mac's own by that."""
-    told = os.path.join(os.environ["MCOMP_EVENTS_DIR"])
+    told = os.environ["MCOMP_LOG_DIR"]                  # (events.jsonl)
 
     def failures():
         out = 0
@@ -3284,14 +3284,22 @@ def test_fail_closed():
         root, vm = watcher_fixture(f"wsup{how}")
         w = None
         try:
-            env = dict(os.environ, MCOMP_WATCH_STALL_MAX="2")
-            w = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "storage.py"), "watch"], env=env,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            told = os.path.join(TMP, f"told-{how}")
+            env = dict(os.environ, MCOMP_WATCH_STALL_MAX="2", MCOMP_EVENTS_DIR=told, MCOMP_LOG_DIR=told)
+            with open(told + ".log", "w") as log:
+                w = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "storage.py"), "watch"], env=env, stdout=log, stderr=log)
             up = until(lambda: (storage.read_json(storage.watch_stats_path()) or {}).get("pid") == w.pid)   # its first pass
             check(f"(the watcher is running before it's {how})", up and w.poll() is None, up)
             w.send_signal(signal.SIGKILL if how == "killed" else signal.SIGSTOP)
             check(f"a watcher that's {how} is caught by its supervisor, which stops the VM",
                   vm_ends(vm, 20))
+
+            def reported():
+                events = "".join(open(os.path.join(d, f), errors="replace").read() for d, _, fs in os.walk(told) for f in fs)
+                return [bool((storage.read_json(storage.watch_stats_path()) or {}).get("failed")),
+                        "storage protection failed" in open(told + ".log").read(), "storage_protection_failed" in events]
+            until(lambda: all(reported()), 20)
+            check("...and it's reported: in the watcher's state, its log and an event", all(reported()), reported())
         finally:
             watcher_cleanup(vm, w)
 
