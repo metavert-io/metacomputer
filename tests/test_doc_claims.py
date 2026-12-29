@@ -7073,6 +7073,11 @@ CLAIMS = [
                     r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
                     r"and what changed, and names apart whatever allows more than before\.",
      lambda m: replace_keeps_settings()),
+    ("docs/guide.md", r"Type again what the secret is: its `--kind`, and all its\s+sites \(`--origin`\) or an API key's `--api-host`; a card needs only its "
+                      r"`--kind`\. Everything else stays",
+     lambda m: 'let kind = a.last("kind") ?? ""\n    guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw' in raw("vault/Commands.swift")
+     and 'guard let h = a.last("api-host")?.lowercased(), matches(h, ' in raw("vault/Commands.swift")
+     and "guard isPay || !origins.isEmpty else { throw usageError(" in raw("vault/Commands.swift") and replace_keeps_settings()),
     ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
                     r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
      lambda m: same_account_keeps_id()),
