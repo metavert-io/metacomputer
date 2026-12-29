@@ -1009,9 +1009,10 @@ def spool_event(obj, mtime):
 
 
 def _open_dir(name, dir_fd=None, create=False):
-    """A directory as a file descriptor: never through a link, and only if it's a directory of ours
-    (fixed to 0700). None if it isn't. Everything after works relative to this descriptor, so swapping the
-    path for something else afterwards changes nothing."""
+    """A directory as a file descriptor: never through a link, and only if it's a directory of ours, closed to
+    others (what they may do is taken away; what we may do stays as it is). None if it isn't, or can't be closed.
+    Everything after works relative to this descriptor, so swapping the path for something else afterwards
+    changes nothing."""
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     try:
         fd = os.open(name, flags, dir_fd=dir_fd)
@@ -1033,7 +1034,11 @@ def _open_dir(name, dir_fd=None, create=False):
         os.close(fd)
         return None
     if st.st_mode & 0o077:
-        os.fchmod(fd, 0o700)
+        try:
+            os.fchmod(fd, st.st_mode & 0o700)
+        except OSError:
+            os.close(fd)
+            return None
     return fd
 
 
@@ -1146,7 +1151,8 @@ def drain_spool(cfg):
     dfd = _open_dir(spool_dir())
     if dfd is None:
         if os.path.lexists(spool_dir()):
-            note_error(f"spool {spool_dir()} is a link, not a folder, or not yours; not reading it")
+            note_once(f"spool-unusable:{spool_dir()}", f"spool {spool_dir()} isn't read: it's a link, not a folder of yours, "
+                      "can't be read, or is open to others and can't be closed to them")
         return 0, 0
     done = rejected = 0
     left = []

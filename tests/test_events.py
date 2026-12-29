@@ -1494,6 +1494,30 @@ def closed_spool():
               and said() == ["b", "c", "d", "from the spool"] and "a.json" not in os.listdir(d()),
               (meanwhile, waits, said(), there[-1].stderr, noted()[-300:]))
 
+    def locked(*_):
+        raise OSError(30, "Read-only file system")
+    with own_folders("open-spool"):
+        drop("a.json")
+        sent, chmod, fds = [], os.fchmod, len(os.listdir("/dev/fd"))
+        os.fchmod = locked
+        try:
+            for mode in (0o755, 0o555):
+                os.chmod(d(), mode)
+                sent += [events.emit("task", "finished", f"{mode:o}", deliver_now=False) for _ in range(2)]
+        finally:
+            os.fchmod = chmod
+        fds, waits = len(os.listdir("/dev/fd")) - fds, os.listdir(d())
+        check("...also while it's open to others and can't be closed to them: that's said once, and no file is left open",
+              all(sent) and said() == ["755", "755", "555", "555"] and "a.json" in waits and noted().count(d()) == 1
+              and fds <= 0, (sent, said(), waits, fds, noted()[-300:]))
+        events.emit("task", "finished", "closed", deliver_now=False)
+        mode, waits = os.stat(d()).st_mode & 0o777, os.listdir(d())
+        os.chmod(d(), 0o755)
+        events.drain()
+        check("...and one that was closed for writing stays so when it's closed to others", mode == 0o500 and "a.json" in waits
+              and said()[4:] == ["closed", "from the spool"] and os.stat(d()).st_mode & 0o777 == 0o700,
+              (oct(mode), waits, said()))
+
     def full(path, *a, **kw):
         if path == ".quarantine":
             raise OSError(28, "No space left on device")
