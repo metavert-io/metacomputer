@@ -312,8 +312,11 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": text}})
     elif name == "die":
         sys.exit(0)
-    elif name == "deaf":
-        time.sleep(3600)                 # stops reading: what the hub writes next fills the pipe
+    elif name == "deaf":                 # stops reading: what the hub writes next fills the pipe (while what started it lives)
+        up = os.getppid()
+        while os.getppid() == up:
+            time.sleep(0.1)
+        break
     elif name == "expire":
         ok(mid, "the capability manifest expired for this session", err=True)
     elif name == "listchange":
@@ -5217,7 +5220,7 @@ def actionlog_checks():
     saved, mcp_hub.WRITE_TIMEOUT_S = mcp_hub.WRITE_TIMEOUT_S, 1.0
     try:
         h = client(r, "sdk")
-        h.call("whoami", {})
+        driver = h.call("whoami", {}).structured.get("driver_pid")
         relay, box = r.hub.up, {}
 
         def one(i, name, args):
@@ -5243,6 +5246,8 @@ def actionlog_checks():
           "same, with one result for each call", again and relay.returncode == -signal.SIGKILL
           and all(x.is_error for x in box.values()) and v.get("ok") and v.get("final") and v.get("cut_off")
           and len(per_call) >= 3 and set(per_call.values()) == {1}, (again, relay.returncode, box, v, per_call))
+    check("…and the stand-in driver that stopped reading isn't left behind", driver and wait_until(lambda: not owners.alive(driver), 5),
+          driver)
     h.close()
     r.stop()
     clear_claims()
