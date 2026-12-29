@@ -297,7 +297,8 @@ Mac started for it: never one that only has its name, which another Mac may have
 moment its create returned (and found by its operation's mark), then its firewall and key by the ids journaled as
 each create returned (and by their mark), and nothing else; `--keep-on-failure` records the server as kept, with its
 firewall and key, and powers it off, and says it's still billed in full until it's deleted (a Droplet whose create
-never finished here gets its firewall then: DigitalOcean applies one only after the launch). A create whose answer
+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the
+launch). A create whose answer
 was lost (the connection dropped, or the provider failed) leaves only its operation in the journal: the clean-up
 looks for its mark again for about a minute, and if nothing shows, it says a server may exist that it can't name,
 keeps the journal (and the firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made

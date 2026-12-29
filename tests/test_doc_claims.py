@@ -4604,8 +4604,10 @@ CLAIMS = [
      and '(("nsg", "made_nsg"), ("key", "made_key"))' in py_top_fn("lib/remote.py", "own_parts")
      and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
      and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
-    ("docs/remote.md", r"a Droplet whose create never finished here gets its firewall then: DigitalOcean applies one only after the launch",
-     lambda m: 'a.api.attach_firewall(st["nsg"], st["instance"], s["VM_NAME"], st["op"])' in py_top_fn("lib/remote.py", "put_firewall_on")
+    ("docs/remote.md", r"a Droplet whose create\s+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the\s+launch",
+     lambda m: in_order(py_top_fn("lib/remote.py", "put_firewall_on"), 'if marked_for(a.api.nsg_owner(fw), name, st["op"]):',
+                        'a.api.attach_firewall(fw, st["instance"], name, st["op"])')
+     and "if not marked_for(who, name, op):" in py_top_fn("lib/remote.py", "check_firewall")
      and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
      and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",

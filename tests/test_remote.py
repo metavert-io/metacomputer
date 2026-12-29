@@ -2734,6 +2734,20 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   "recorded all the same", (rc, out) == (0, "stopped\n") and fw in err and "vm delete box" in err
                   and next(iter(h.servers.values()))["status"] == "off"
                   and remote_mod.read_state(st0["RUN_DIR"]).get("nsg") == fw, (rc, out, err))
+            # Kept, and the firewall that was made for it is marked for something else by now: that one's left as it is.
+            for whose, marks in (("another operation", ("c7" * 16, "box")), ("another computer", ("b9" * 16, "web"))):
+                h, api, st0 = box("digitalocean")
+                h.lose_answer.add(("POST", "droplets"))
+                raises(remote_mod.cmd_create, st0, args(op="b9" * 16))
+                fw = next(iter(h.fws))
+                mark_fw(h, "digitalocean", fw, *marks)
+                h.calls.clear()
+                rc, out, err = as_main(remote_mod.cmd_abort, st0, args(op="b9" * 16, keep=True))
+                check(f"DigitalOcean: kept, and the firewall made for it is now {whose}'s: it isn't put on it, and that's said, "
+                      "with what to do; it's stopped all the same", (rc, out) == (0, "stopped\n") and not h.fws[fw]["droplet_ids"]
+                      and not [c for c in h.calls if c[0] != "GET" and c[1].startswith("firewalls")] and fw in err
+                      and "vm delete box" in err and "apply firewall" not in err
+                      and next(iter(h.servers.values()))["status"] == "off", (rc, out, err, acted(h)))
             # One whose launch finished: its firewall is on it already, and nothing is sent for it again.
             h, api, st0 = box("digitalocean")
             remote_mod.cmd_create(st0, args(op="b9" * 16))

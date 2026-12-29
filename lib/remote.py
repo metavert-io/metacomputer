@@ -958,18 +958,33 @@ def delete_op_parts(s, st, a, op, others):
     return gone
 
 
+def marked_for(who, name, op):
+    """Whether a firewall's marks, as its API's nsg_owner read them now (`who`; None: it isn't there), are computer
+    `name`'s and operation `op`'s (or that one's first digits, where the provider keeps only those)."""
+    comp, mark = who or (None, None)
+    return comp == name and bool(mark) and op.startswith(str(mark))
+
+
 def put_firewall_on(s, st, a):
     """A kept instance's firewall, put on it where the provider does that after the launch (its API's attach_firewall): a
-    launch that never finished here never got that far. One it can't be put on is stopped all the same: said."""
+    launch that never finished here never got that far. Only while it's still marked for this computer and operation, as
+    before any change to one (check_firewall). An instance whose firewall can't be put on it is stopped all the same:
+    said."""
     if not hasattr(a.api, "attach_firewall"):
         return
+    name, label, fw = s["VM_NAME"], a.manifest["label"], st["nsg"]
+    do = f"Before you start it, apply firewall {fw} to it in {label}'s console, or delete it"
     try:
-        a.api.attach_firewall(st["nsg"], st["instance"], s["VM_NAME"], st["op"])
+        if fw in (a.api.instance_nsgs(st["instance"], [fw]) or ()):
+            return      # on it already: it came with the launch
+        if marked_for(a.api.nsg_owner(fw), name, st["op"]):
+            a.api.attach_firewall(fw, st["instance"], name, st["op"])
+            return
+        why, do = f"firewall {fw} isn't there any more, or is marked for something else now", "Delete it"
     except Exception as e:  # noqa: BLE001  (whatever it was, the instance is still to be stopped)
-        name, label = s["VM_NAME"], a.manifest["label"]
-        print(f"metacomputer: {name}'s own firewall couldn't be put on it at {label} ({no_creds(e)}): nothing outside "
-              f"{name} holds what goes in or out of it. Before you start it, apply firewall {st['nsg']} to it in {label}'s "
-              f"console, or delete it: metacomputer vm delete {name}", file=sys.stderr)
+        why = no_creds(e)
+    print(f"metacomputer: {name}'s own firewall couldn't be put on it at {label} ({why}): nothing outside {name} holds what "
+          f"goes in or out of it. {do}: metacomputer vm delete {name}", file=sys.stderr)
 
 
 def cmd_abort(s, args):
@@ -1099,7 +1114,7 @@ def check_firewall(s, st, a):
         raise NotOwned(f"{name}'s firewall {fw} at {label} was made by an earlier version of metacomputer and carries no "
                        f"operation, so nothing here can tell it's still this computer's: no rule was changed (delete "
                        f"it and make it again: metacomputer vm delete {name})")
-    if comp != name or not mark or not op.startswith(str(mark)):
+    if not marked_for(who, name, op):
         raise NotOwned(f"{label}'s firewall {fw}, recorded for {name}'s operation {op[:12]}, is now marked for "
                        f"{said(a, comp)!r}'s operation {said(a, str(mark or 'none')[:12])}: no rule was changed, and the "
                        f"record stays. Look at it: {look_for(a, name, op)}")
