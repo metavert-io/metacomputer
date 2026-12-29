@@ -539,6 +539,19 @@ mc_take() { # USAGE MIN MAX "FLAGS" "VALUE-OPTIONS" ARGS...: each argument a fla
   [ "$n" -ge "$min" ] || mc_usage_error "usage: metacomputer $u"
   MC_TAKEN=1 SA_FLAGS="$flags" SA_VALS="$vals" SA_WORDS="$n" SA_MAX="$max"
 }
+# --task NAME is a folder in results/, never results/ itself or one anywhere else on the Mac (as `web`'s is:
+# lib/browser_tools.py task_name).
+mc_task_folder() { # USAGE ARGS...
+  local u="$1" a prev=""; shift
+  for a in "$@"; do
+    if [ "$prev" = --task ] && [ -n "$a" ]; then
+      case "/$a/" in //*|*/../*) prev="" ;; esac
+      case "$a" in *[!./]*) ;; *) prev="" ;; esac
+      [ -n "$prev" ] || mc_usage_error "--task names a folder in results/, like my-check: no leading / and no ..; usage: metacomputer $u"
+    fi
+    prev="$a"
+  done
+}
 mc_strict() { # CMD ARGS...
   local c="${1:-help}" sub; [ $# -gt 0 ] && shift
   local g="--yes --discard-unsynced --override"     # parse_flags's, wherever a command reads them
@@ -561,8 +574,10 @@ mc_strict() { # CMD ARGS...
     recordings)      mc_take "recordings [--sync] [N]" 0 1 "--sync" "" "$@"
                      for sub in "$@"; do [ "$sub" = --sync ] || [[ "$sub" =~ ^[0-9]{1,9}$ ]] \
                        || mc_usage_error "usage: metacomputer recordings [--sync] [N]   (N: how many, a number)"; done ;;
-    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@" ;;
-    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@" ;;
+    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@"
+                     mc_task_folder "get GUEST_PATH [HOST_DIR] [--task NAME]" "$@" ;;
+    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@"
+                     mc_task_folder "shot [HOST_PATH] [--task NAME]" "$@" ;;
     contact-sheet)   mc_take "contact-sheet MP4 [OUT.png]" 1 2 "" "" "$@" ;;
     inspect)         mc_take "inspect [system|windows|processes|ports|files|browser|all ...] [--minutes N] [--top N] [--json]" \
                        0 7 "--json" "--minutes --top" "$@" ;;

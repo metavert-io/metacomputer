@@ -332,6 +332,7 @@ def run(td):
     same_name_checks(td)
     spelled_apart_checks(td)
     any_names(td)
+    task_folder_checks(td)
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
     return 1 if FAILS else 0
@@ -898,6 +899,39 @@ def command_checks(td):
           and os.listdir(os.path.join(td, "col2")) == ["a.bin"], (probs, os.listdir(os.path.join(td, "col2"))))
     ok, probs = harness.collect_guest([sys.executable, prod, "quiet"], os.path.join(td, "col3"), lim)
     check("collection: a whole copy is complete, with nothing to report", ok and probs == [], probs)
+
+
+def task_folder_checks(td):
+    """get and shot --task NAME write into a folder of results/ (`web --task`'s rule: lib/browser_tools.py task_name)."""
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w") as tf:
+        add_file(tf, "x", b"theirs\n")
+    env = fake_vm(td, payload.getvalue())
+    results, away = os.path.join(LAB, "results"), os.path.join(td, "elsewhere")
+    out = os.path.relpath(away, results)
+
+    def cli(*args, **more):
+        r = subprocess.run([CLI, *args], env=dict(env, **more), capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+    cmds = (("get", "~/x"), ("shot",))
+    got = {cmd: cli(*cmd, "--task", out) for cmd in cmds}
+    check("get and shot --task: a name that leads out of results/ is refused before anything runs", all(
+        rc == 2 and "a folder in results/" in said for rc, said in got.values()) and not os.path.exists(away), got)
+    got = {(cmd, name): cli(*cmd, "--task", name, MCOMP_PARSE_ONLY="1") for cmd in cmds
+           for name in (away, "a/../" + out, "..", "../elsewhere", "a/..", ".", "./", "a/../b")}
+    check("...however it does, and one that is results/ itself", all(
+        rc == 2 and "a folder in results/" in said for rc, said in got.values()), got)
+    names = ("mcomp-20270102-030405-shop", "my check 2", "shop/first", "v1..2", "..notes", "")
+    got = {(cmd, name): cli(*cmd, "--task", name, MCOMP_PARSE_ONLY="1") for cmd in cmds for name in names}
+    check("...and any other name is taken, as `web` takes it", all(rc == 99 for rc, _ in got.values()), got)
+    mine = f"mcomp-import-test-{os.getpid()}"
+    try:
+        rc, said = cli("get", "~/x", "--task", mine + "/first")
+        check("...into its own folder there, private to this account", rc == 0
+              and files_under(os.path.join(results, mine)) == {"first/files/x": b"theirs\n"}
+              and stat.S_IMODE(os.stat(os.path.join(results, mine)).st_mode) == 0o700, (rc, said))
+    finally:
+        shutil.rmtree(os.path.join(results, mine), ignore_errors=True)
 
 
 def keep_checks(td):
