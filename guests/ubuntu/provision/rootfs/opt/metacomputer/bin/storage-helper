@@ -26,9 +26,11 @@ opened folder, its flags set before it gets there. When one item fails, the othe
 taken off again by the mounts themselves, not by their paths.
 """
 import ctypes
+import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -457,13 +459,25 @@ def vfs_root():
 def host_holds_read_only(sfd):
     """For a read-only share: try, as root and through the raw virtiofs mount (which is read-write
     in this guest), to create a file. The Mac must refuse it; a guest's own read-only bind mount
-    alone wouldn't stop root in the VM."""
+    alone wouldn't stop root in the VM. A read-only file system is that. A denial can come from the
+    folder's own mode instead, on a share whose subfolders can be written: its owner may always
+    set its mode, so the Mac must refuse to set the one it has, too. Any other error (a full
+    disk, say) tells nothing: Refused."""
     probe_name = f".metacomputer-ro-check-{os.getpid()}-{time.time_ns()}"
     try:
         fd = os.open(probe_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
                      dir_fd=sfd)
-    except OSError:
-        return True
+    except OSError as e:
+        if e.errno == errno.EROFS:
+            return True
+        if e.errno not in (errno.EACCES, errno.EPERM):
+            raise Refused("couldn't check that the Mac holds this folder read-only (making a test file in it: "
+                          f"{os.strerror(e.errno)}); not mounting it")
+        try:
+            os.fchmod(sfd, stat.S_IMODE(os.fstat(sfd).st_mode))
+        except OSError as e2:
+            return e2.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
+        return False
     os.close(fd)
     try:
         os.unlink(probe_name, dir_fd=sfd)
@@ -479,9 +493,12 @@ def attach_folder(vfd, it, pw, done):
     except OSError as e:
         raise Refused(f"{name}: the Mac's shared folder {it['share']!r} isn't in the VM's share ({os.strerror(e.errno)})")
     try:
-        if not it["rw"] and not host_holds_read_only(sfd):
-            raise Refused(f"{name}: the Mac doesn't hold this folder read-only (a test file could be created in it); "
-                          "not mounting it")
+        try:
+            held = it["rw"] or host_holds_read_only(sfd)
+        except Refused as e:
+            raise Refused(f"{name}: {e}")
+        if not held:
+            raise Refused(f"{name}: the Mac doesn't hold this folder read-only (the VM could change it); not mounting it")
 
         def bind(at):       # (a bind mount takes its flags on a remount)
             sys_mount(f"/proc/self/fd/{sfd}", at, None, MS_BIND)

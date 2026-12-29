@@ -7776,6 +7776,11 @@ CLAIMS = [
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
      lambda m: "or vm_gone(vm_pid, vm_start)" in py_top_fn("lib/storage.py", "watch_loop")
      and "return procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "vm_gone")),
+    ("docs/storage.md", r"tries to create a file in each read-only folder, and refuses to mount the folder if the Mac lets it, or if that "
+                        r"fails for a reason that doesn't tell \(a full disk, an error\), naming it",
+     lambda m: (lambda f: 0 < f.find("if e.errno == errno.EROFS:\n            return True") < f.find("(errno.EACCES, errno.EPERM):\n"
+                "            raise Refused(") < f.find("os.fchmod(sfd, ") < f.rfind("return False"))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "host_holds_read_only"))),
     ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` makes that pass, or "
                         r"the next `start`: whatever changed in the folder since the VM booted counts as the VM's then\. What still "
                         r"can't be checked is said, and `start` refuses to attach that folder read-write until it can be",

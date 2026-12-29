@@ -150,7 +150,9 @@ and its files stay.
 holds it read-only; the VM's own read-only mount is a second layer. At every start the
 VM's helper, as root and through the raw virtiofs mount (which the VM could remount
 however it liked), tries to create a file in each read-only folder, and refuses to
-mount the folder if the Mac lets it.
+mount the folder if the Mac lets it, or if that fails for a reason that doesn't tell (a
+full disk, an error), naming it. (A VM built before this takes any failure for a yes, until
+`metacomputer build --replace`.)
 
 **Read-write** (`:rw`) is for handing work back and forth. It's an explicit opt-in, and:
 - **One VM at a time.** A lock, like a disk volume's. Between what VMs and running

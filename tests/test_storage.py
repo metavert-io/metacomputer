@@ -6460,6 +6460,60 @@ def test_status_untrusted_guest():
     check("odd storage reports from the VM never break `status`", not bad, bad)
 
 
+def test_host_read_only_told():
+    """In the VM: the Mac holds a folder read-only only when it's that which keeps a file from being made in it. A full disk,
+    an error, or the folder's own mode keeps one out too, of a share the VM could write to later or further down."""
+    h, d = helper(), os.path.join(TMP, "ro-told")
+    os.makedirs(os.path.join(d, "sub"))
+    real = os.open, os.fchmod
+
+    def told(create=None, mode=None):
+        """host_holds_read_only with the errors given for the file's creation and for a change of the folder's mode."""
+        def fails(call, err):
+            def f(p, *a, **k):
+                if err and (call is real[1] or str(p).startswith(".metacomputer-ro-check-")):
+                    raise OSError(err, os.strerror(err))
+                return call(p, *a, **k)
+            return f
+        fd = real[0](d, os.O_RDONLY)
+        os.open, os.fchmod = fails(real[0], create), fails(real[1], mode)
+        try:
+            return h.host_holds_read_only(fd)
+        except h.Refused as e:
+            return "refused: " + str(e)
+        finally:
+            os.open, os.fchmod = real
+            os.close(fd)
+    check("a share that takes a file isn't read-only, and the file is taken out again", told() is False and os.listdir(d) == ["sub"])
+    check("one that says it's a read-only file system is", told(errno.EROFS) is True)
+    check("one that denies the file and any change of the folder is too", told(errno.EACCES, errno.EPERM) is True
+          and told(errno.EPERM, errno.EROFS) is True)
+    for e in (errno.ENOSPC, errno.EIO, errno.EMFILE, errno.EDQUOT):
+        got = told(e)
+        check(f"a file that can't be made for another reason ({errno.errorcode[e]}) tells nothing: refused, naming it",
+              str(got).startswith("refused: ") and os.strerror(e) in got, got)
+    os.chmod(d, 0o555)
+    try:
+        got = told()
+    finally:
+        os.chmod(d, 0o755)
+    check("a folder of mode 0555 in a share the VM can write to isn't read-only (its subfolders can be written)", got is False, got)
+    h2, k, box, home = guest_box("ro-told")
+    h2.host_holds_read_only, h.Refused = h.host_holds_read_only, h2.Refused      # (the helper's own, on this stand-in)
+    plan = guest_plan_of(home, "b/x", "a/x")
+    os.open, was = (lambda p, *a, **k_: (_ for _ in ()).throw(OSError(errno.ENOSPC, "No space left on device"))
+                    if str(p).startswith(".metacomputer-ro-check-") else real[0](p, *a, **k_)), os.open
+    try:
+        h2.attach(plan)
+        got = ""
+    except h2.Refused as e:
+        got = str(e)
+    finally:
+        os.open = was
+    check("...and an attach where it can't be told is refused whole, naming the volume, nothing left mounted",
+          got.startswith("docs: ") and "read-only" in got and not k.on, (got, k.on))
+
+
 def main():
     try:
         test_parsing()
@@ -6515,6 +6569,7 @@ def main():
         test_start_again()
         test_start_cant_look()
         test_guest_mounts()
+        test_host_read_only_told()
         test_s3_deleted_whole()
         test_s3_turns_file()
         test_s3_sync_meets_delete()
