@@ -323,9 +323,10 @@ again, and its first sync brings the bucket's files back.
     VM or in the bucket, is renamed on the other side in the same sync. With both copies on
     disks that keep two such names apart, each is a file of its own. What can't go across (a
     file that's being written just then or can't be read, one whose name something else has on
-    the other side, or a file or folder that can't be renamed there because it's locked, or the
-    folder it's in is) is left as it is, a folder with all that's in it. A sync says how many
-    files that is, `volume sync` names them (up to twenty), and the next sync tries again.
+    the other side, or a file or folder that can't be changed, renamed or deleted there
+    because it's locked, or the folder it's in is) is left as it is, a folder with all that's
+    in it, and the rest is synced. A new locked file goes across like any other; its copy
+    isn't locked. A sync says how many files that is, `volume sync` names them (up to twenty), and the next sync tries again.
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
   an older one on the Mac going to the backup folder below), every `S3_SYNC_INTERVAL`

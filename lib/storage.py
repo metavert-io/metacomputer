@@ -870,10 +870,10 @@ def runner_dir(path):
 def strict_dir(path, what, unknown):
     """(spelling, identity or None) of a folder nothing may be shared from (what it is, and what isn't known when it
     can't be read), read strictly, by the identity rule's own reading (lib/vms.py absolute() and physical(), called, not
-    copied): absolute (~ is the account's home), no .., every link at every level followed, anything that can't be read refused. Then the nearest folder of it that exists,
-    as the kernel spells it (canon), plus the part that doesn't exist yet: a location not made yet, under a linked
-    parent, is judged where it really is. StorageError otherwise: these folders are listed so this fails closed,
-    never a guessed spelling."""
+    copied): absolute (~ is the account's home), no .., every link at every level followed, anything that can't
+    be read refused. Then the nearest folder of it that exists, as the kernel spells it (canon), plus the part that
+    doesn't exist yet: a location not made yet, under a linked parent, is judged where it really is. StorageError
+    otherwise: these folders are listed so this fails closed, never a guessed spelling."""
     acct = safedelete.account_home()
     try:
         p = vms.absolute(path, acct, what)
@@ -2920,8 +2920,9 @@ def copy_from_fd(sfd, dfd, name, st, budget=None, clone=True):
     """Copy the open file sfd to a new file name in the folder dfd: an APFS clone of the descriptor when it can
     (fclonefileat), else its data parts (sparse-aware), no more than the size st gave, only when the space it
     takes (its allocated blocks) leaves the reserve free there, and at most budget bytes. The source is never
-    looked up by path again. Returns ("clone" or "copy", bytes written)."""
-    if clone and _fclone(sfd, dfd, name):
+    looked up by path again. A clone of a locked file is locked too, and could neither be finished nor put in place, so
+    that one's data is copied. Returns ("clone" or "copy", bytes written)."""
+    if clone and not getattr(st, "st_flags", 0) & LOCKED and _fclone(sfd, dfd, name):
         return "clone", 0
     need = min(st.st_blocks * 512, st.st_size)
     room = free_bytes_at(dfd) - reserve_bytes()
@@ -3962,7 +3963,7 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
     """The descriptor of the folder rootfd/parts..., every component opened without following links. With
     create, a missing one is made (0755), given the quarantine attribute when asked; with stage (a folder on the
     same filesystem that no VM sees), it's made and marked there first and then renamed into place, so it never
-    appears without the attribute. None when a component is missing (without create), a link, or not a folder."""
+    appears without the attribute. None when a component is missing (without create) or can't be made (the folder is locked, say), a link, or not a folder."""
     fd = os.dup(rootfd)
     try:
         for c in parts:
@@ -3981,8 +3982,12 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
                             ensure_quarantine_fd(tfd)
                         rename_excl(stage, tmp, fd, c)
                         nfd, tfd = tfd, None
-                    except FileExistsError:
+                    except OSError as e:                # (one there by now, or a folder that nothing can be made in)
                         os.rmdir(tmp, dir_fd=stage)
+                        if isinstance(e, PermissionError):
+                            return None
+                        if not isinstance(e, FileExistsError):
+                            raise
                     finally:
                         if tfd is not None:
                             os.close(tfd)
@@ -3991,6 +3996,8 @@ def _dir_at(rootfd, parts, create=False, quarantine=False, stage=None, prefix=No
                         os.mkdir(c, 0o755, dir_fd=fd)
                     except FileExistsError:
                         pass
+                    except PermissionError:
+                        return None
                 if nfd is None:
                     try:
                         nfd = os.open(c, DIR_NOFOLLOW, dir_fd=fd)
@@ -4081,7 +4088,8 @@ class Exchange:
         expect, None for none). A file bound for the shared copy is made in its staging folder (no VM sees it),
         given the quarantine attribute through the descriptor this process holds, and only then renamed into
         the shared copy in one step. Returns the new file's signature on dst, or None when it's left for the next
-        exchange (something changed meanwhile, it can't be read, or the place is taken by a folder or a link)."""
+        exchange (something changed meanwhile, it can't be read, the place is taken by a folder or a link, or what's
+        there, or its folder, is locked or can't be written to)."""
         parts = rel.split("/")
         name = parts[-1]
         sdir = _dir_at(self.root[src], parts[:-1])
@@ -4102,7 +4110,7 @@ class Exchange:
                 return None
             ddir = _dir_at(self.root[dst], parts[:-1], create=True, quarantine=to_vm,
                            stage=self.stage if to_vm else None, prefix=self.prefix)
-            if ddir is None or _lstat_sig(ddir, name) != (list(expect) if expect else None):
+            if ddir is None or _lstat_sig(ddir, name) != (list(expect) if expect else None) or self.held(ddir, name):
                 return None
             tdir = self.stage if to_vm else ddir
             tmp = self.prefix + uuid.uuid4().hex[:12]
@@ -4123,7 +4131,7 @@ class Exchange:
                         return None
                     os.rename(tmp, name, src_dir_fd=tdir, dst_dir_fd=ddir)
             except OSError as e:
-                if e.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTEMPTY, errno.ENOTDIR):
+                if e.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTEMPTY, errno.ENOTDIR, errno.EPERM, errno.EACCES):
                     return None
                 raise
             tmp = None
@@ -4138,6 +4146,14 @@ class Exchange:
             for fd in (tfd, sfd, ddir, sdir):
                 if fd is not None:
                     os.close(fd)
+
+    def held(self, dfd, name):
+        """Whether what's called name in the open folder dfd, or the folder, shows that nothing can be put there (stays_put)."""
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except OSError:
+            st = None
+        return bool(stays_put(st, dfd))
 
     def carry(self, src, dst, rel, want, expect):
         """copy(), noted for both sides. A file that's left for the next exchange is named, unless it's gone by now."""
@@ -4164,7 +4180,7 @@ class Exchange:
             os.close(fd)
 
     def delete(self, side, rel, want):
-        """Remove the file at rel on side, if it's still want. True when it's gone."""
+        """Remove the file at rel on side, if it's still want. True when it's gone; not when it, or its folder, is locked."""
         parts = rel.split("/")
         d = _dir_at(self.root[side], parts[:-1])
         if d is None:
@@ -4179,6 +4195,8 @@ class Exchange:
                 os.unlink(parts[-1], dir_fd=d)
             except FileNotFoundError:
                 return True
+            except PermissionError:
+                return False
             self.deleted[side] += 1
             return True
         finally:
@@ -4186,7 +4204,7 @@ class Exchange:
 
     def set_aside(self, side, rel, want, taken):
         """Rename the file at rel on side to NAME.conflictN.EXT (a name neither copy has). Returns the new
-        relative path, or None."""
+        relative path, or None (it changed, or it or its folder is locked)."""
         parts = rel.split("/")
         stem, ext = os.path.splitext(parts[-1])
         d = _dir_at(self.root[side], parts[:-1])
@@ -4204,6 +4222,8 @@ class Exchange:
                     rename_excl(d, parts[-1], d, new)
                 except FileExistsError:
                     continue
+                except PermissionError:
+                    return None
                 return newrel
             return None
         finally:
@@ -5079,7 +5099,7 @@ def cmd_volume_sync(a):
     for c in r["conflicts"][:20]:
         print(f"    conflict: {esc(c)} (both copies kept)")
     for c in r.get("skipped", []):
-        print(f"    not synced: {esc(c)} (it's being changed or can't be read, it or its folder is locked and can't be renamed, or "
+        print(f"    not synced: {esc(c)} (it's being changed or can't be read, it or its folder is locked or can't be written to, or "
               "something else has its name on the other side; the next sync tries again)")
     return 0 if r["ok"] else 1
 

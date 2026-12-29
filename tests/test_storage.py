@@ -4607,6 +4607,58 @@ def test_s3_rename_not_made():
           (tree(shared), tree(sync), r))
 
 
+def test_s3_locked_files():
+    """A locked file in the VM's copy goes up like any other. One that the bucket changed or deleted, or whose folder is locked,
+    stays as it is and is named; everything else is synced, and that one too once it's unlocked."""
+    print("\nlocked files in the VM's copy of an S3 volume")
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+    rec, shared, sync = s3_stage("locked")
+    old = {n: "old\n" for n in ("changed.txt", "deleted.txt", "both.txt", "box/there.txt", "box/away.txt", "other.txt")}
+    os.makedirs(os.path.join(shared, "box"))
+    for n, text in old.items():
+        open(os.path.join(shared, n), "w").write(text)
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("locked"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    open(os.path.join(shared, "both.txt"), "w").write("the VM's\n")
+    os.utime(os.path.join(shared, "both.txt"), (1, 1))                  # (the older one: it would be set aside)
+    for n in ("new.txt", "appended.txt"):
+        open(os.path.join(shared, n), "w").write("new\n")
+    flags = {"changed.txt": stat.UF_IMMUTABLE, "deleted.txt": stat.UF_IMMUTABLE, "both.txt": stat.UF_IMMUTABLE,
+             "new.txt": stat.UF_IMMUTABLE, "appended.txt": stat.UF_APPEND, "box": stat.UF_IMMUTABLE}
+    bucket = ('case "$1" in bisync) D="$2"; echo "the bucket\'s" > "$D/changed.txt"; rm "$D/deleted.txt" "$D/box/away.txt"\n'
+              'echo changed > "$D/other.txt"; echo new > "$D/box/in.txt"; mkdir "$D/box/sub"; echo new > "$D/box/sub/deep.txt"\n'
+              'echo new > "$D/beside.txt" ;; esac\nexit 0\n')
+    for n, fl in flags.items():
+        os.chflags(os.path.join(shared, n), fl)
+    try:
+        # (both sides have changed it before the sync starts)
+        open(os.path.join(sync, "both.txt"), "w").write("the bucket's\n")
+        tries = [(sync_with(rec, s, resync=False)[0], tree(shared), tree(sync)) for s in (bucket, "exit 0\n")]
+        kept = all(os.lstat(os.path.join(shared, n)).st_flags & fl for n, fl in flags.items())
+        free = not any(os.lstat(os.path.join(sync, n)).st_flags & storage.LOCKED for n in tries[0][2])
+    finally:
+        for n in flags:
+            os.chflags(os.path.join(shared, n), 0)
+    vm = {**old, "both.txt": "the VM's\n", "new.txt": "new\n", "appended.txt": "new\n", "other.txt": "changed\n", "beside.txt": "new\n"}
+    up = {**vm, "changed.txt": "the bucket's\n", "both.txt": "the bucket's\n", "box/in.txt": "new\n", "box/sub/deep.txt": "new\n"}
+    del up["deleted.txt"], up["box/away.txt"]
+    check("a new locked file goes up, and all that isn't locked is synced both ways", all(r["ok"] and b == up for r, _, b in tries),
+          [(r.get("summary"), b) for r, _, b in tries])
+    check("...what's locked in the VM's copy stays there as it is, locked, and its copy on the Mac isn't", kept and free
+          and all(a == vm for _, a, _ in tries), (kept, free, [a for _, a, _ in tries]))
+    left = ["both.txt", "box/away.txt", "box/in.txt", "box/sub/deep.txt", "changed.txt", "deleted.txt"]
+    check("...and every sync names it", all(sorted(r.get("skipped", [])) == left and "6 file(s) not synced" in r["summary"]
+                                           for r, *_ in tries), [(r.get("skipped"), r.get("summary")) for r, *_ in tries])
+    tmp = [n for d in (storage.stage_folder(rec), sync, shared) for n in os.listdir(d) if n.startswith(storage.STAGE_TMP)]
+    check("...with nothing half made left behind", tmp == [], tmp)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    done = {**up, "both.conflict1.txt": "the VM's\n"}
+    check("unlocked, the next sync takes them across, both versions kept where both sides had changed", r["ok"] and not r["skipped"]
+          and tree(shared) == tree(sync) == done, (r.get("summary"), tree(shared), tree(sync)))
+
+
 def test_s3_left_is_named():
     """What a sync leaves for the next one is counted and named: a file that's being written while it's read, also when that's over
     by the time the sync ends (the bucket hasn't got it), and one that can't be read."""
@@ -6772,6 +6824,7 @@ def main():
         test_s3_renamed_by_case()
         test_s3_renamed_on_both()
         test_s3_rename_not_made()
+        test_s3_locked_files()
         test_s3_left_is_named()
         test_s3_two_names_in_bucket()
         test_s3_nothing_yet()
