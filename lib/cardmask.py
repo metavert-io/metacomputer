@@ -249,7 +249,8 @@ def _split_card_spans(text, groups):
             small[-1] = (small[-1][0], *g[1:])
         elif text[g[0] - 1:g[0]] + text[g[1]:g[1] + 1] != "[]":
             small.append(g)
-    spans, near = [(g[0], g[1]) for run in _divided(small) for g in run], []
+    alone = [g for g in small if text[g[0] - 1:g[0]] == text[g[1]:g[1] + 1] == '"']       # (all of what a row says or shows)
+    spans, near = [(g[0], g[1]) for some in (small, alone) for run in _divided(some) for g in run], []
     for g in [*small, None]:
         if near and (g is None or g[0] - near[-1][1] > BESIDE_MAX or not _BESIDE.fullmatch(text, near[-1][1], g[0])):
             spans += [(p[0], p[1]) for run in _beside(near) for p in run]
