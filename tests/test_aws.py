@@ -18,8 +18,8 @@ offers). No VM, no network, no AWS account.
   hop limit of 1, no key pair, no instance profile, an encrypted disk; a lost answer sent again with the same token (one
   instance), a mismatch refused, throttling waited out, a failed create never sent twice; the metadata service turned
   off after the first boot, read back, and again at start if it came back; egress set and read back; delete and
-  teardown (subnet, network ACL, security group, a tagged Elastic IP and key pair, the network), each safe to run
-  again; doctor's checks; rates.
+  teardown (subnet, network ACL, security group, a tagged Elastic IP, the network), each safe to run again; doctor's
+  checks; rates.
 - Refusals: no credentials (named, never shown), a region or size it doesn't have, an instance without metacomputer's
   tag, one tagged for another operation (lib/remote.py's owned()), errors scrubbed of the keys, the API hosts on
   lib/provider_http.py's allowlist.
@@ -1984,15 +1984,16 @@ def teardown(td):
         check("...the failed build's clean-up finds it by its operation's tag and deletes it, with its parts",
               all(i["state"] == "terminated" for i in h.ins.values()) and not h.subnets
               and not [g for g in h.sgs.values() if g["groupName"] != "default"], [i["state"] for i in h.ins.values()])
-        # vm delete of a set-up computer, with a key pair tagged for it; then again.
+        # vm delete of a set-up computer, with a key pair somebody tagged with its name; then again.
         R.write_state(rd, {})
         R.cmd_create(s, type("A", (), {"op": OP3})())
         st = R.read_state(rd)
         h.keys["key-1"] = {"id": "key-1", "name": "someone", "tags": {"metacomputer": "box"}}
         h.busy[st["nsg"]] = 1
         R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())
-        check("vm delete: its instance, subnet, network ACL, group, a key pair tagged for it and the network, all gone",
-              h.ins[st["instance"]]["state"] == "terminated" and not h.subnets and not h.keys and not h.vpcs
+        check("vm delete: its instance, subnet, network ACL, group and the network, all gone; a key pair that only has its "
+              "name stays (no build makes one)",
+              h.ins[st["instance"]]["state"] == "terminated" and not h.subnets and list(h.keys) == ["key-1"] and not h.vpcs
               and not [a for a in h.acls.values() if not a["default"]], (list(h.subnets), h.keys, h.vpcs))
         R.write_state(rd, dict(R.read_state(rd), instance=st["instance"], op=OP3, nsg=st["nsg"]))
         rc = R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())

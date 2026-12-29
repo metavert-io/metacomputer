@@ -549,7 +549,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   profile. `after_first_boot` (`lib/remote.py after-first-boot`, run by scripts/remote-build.sh right after the first
   boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
   (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
-  and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
+  and the operations' tags (`delete_groups`; what's tagged for the computer listed once), each step safe to repeat; an
   unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look;
   `cloud status` and `cloud teardown` cover every region something recorded here was made in (`other_regions`, the hook
   `regions_here`), and a command printed for a region names it (`cloud_command`, `AWSAPI.cloud`). A security

@@ -714,10 +714,6 @@ class AWSAPI(API):
     def nsgs_of_op(self, name, op):
         return [g["id"] for g in self._groups(name, op)]
 
-    def nsg(self, name):
-        gs = self._groups(name)
-        return gs[0]["id"] if gs else None
-
     def nsg_names(self):
         """The computers that have a security group of metacomputer's in this region (made with, or for, an instance)."""
         return [g["computer"] for g in self._groups()]
@@ -948,14 +944,6 @@ class AWSAPI(API):
             return False
         self.call("DeleteKeyPair", {"KeyPairId": kid}, missing_ok=True)
         return True
-
-    def delete_keys(self, name):
-        n = 0
-        for k in self.keys():
-            if k["computer"] == name:
-                self.call("DeleteKeyPair", {"KeyPairId": k["id"]}, missing_ok=True)
-                n += 1
-        return n
 
     def boot_volumes(self):
         """Disks of metacomputer's left without an instance (each is deleted with its instance: none, normally)."""
@@ -1286,10 +1274,6 @@ class AWS(VPS):
     STOP_WAIT_S = 900               # EC2 gives the guest minutes to shut down before it stops it anyway: waited for
     takes_key = False               # no key pair: the first boot's accounts get their keys from the user-data
     thing = "instance"
-    # Its security groups (and the subnet and network ACL made with each) are acted on only as the computer's record
-    # names them: by the ids recorded, and by the marks of the operations recorded for it, each read by its id and its
-    # tags checked (lib/remote.py)
-    groups_by_record = True
     GROUPS_IN_CONSOLE = "VPC > Security groups, tag metacomputer, in the region; then its subnet and network ACL"
     # `cloud setup` and a create may add what's missing of the region's shared network (its gateway, its route out),
     # which every computer there uses: every one of them waits during a handoff (lib/remote.py, lib/handoff_gate.py).
@@ -1503,19 +1487,6 @@ class AWS(VPS):
                                f"(metacomputer --vm {name} stop) and look at who changed its metadata options; start "
                                "turns it off again") from None
         return out
-
-    def delete(self, name):
-        st = self._state(name)
-        if self.api.instance(st["instance"]) is not None:
-            self.api.terminate(st["instance"])
-            self.api.wait_state(st["instance"], "TERMINATED", timeout=900)
-        self.delete_groups(name, st)
-
-    @staticmethod
-    def recorded_ops(st):
-        """Every operation this Mac's record says it started for the computer (lib/remote.py keeps them: `ops`)."""
-        ops = [o for o in (st.get("op"), st.get("launching"), *(st.get("ops") or [])) if isinstance(o, str)]
-        return [o for o in dict.fromkeys(ops) if OP.fullmatch(o)]
 
     def delete_groups(self, name, st):
         """The computer's security groups, with the subnet and network ACL made with each, as its record names them and

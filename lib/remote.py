@@ -619,8 +619,8 @@ def cmd_create(s, args):
     t0 = time.time()
     st = {k: v for k, v in st.items() if k not in JOURNAL_KEYS}
     # Every operation started for this computer stays named in its record (`ops`, not journal keys: never cleared by a
-    # later try), so what one of them made and couldn't delete (its group, at a provider whose groups go only by the
-    # record: groups_by_record) is found by its mark again at vm delete, never by the computer's name.
+    # later try), so what one of them made and couldn't delete (its firewall, its key) is found by its mark again at vm
+    # delete, never by the computer's name.
     ops = [o for o in (st.get("ops") or []) if isinstance(o, str) and OP_RE.fullmatch(o) and o != op][-(MAX_OPS - 1):] + [op]
     try:
         # The journal, durable before anything is billed: the operation, and whose account it launches in.
@@ -811,25 +811,19 @@ def update_unresolved(change):
 
 def forget_parts(a, computer, op):
     """What an unresolved launch's operation made besides its server (its firewall, its key), deleted once the launch
-    is settled: by the operation's mark where the provider has one, else everything of the computer's (its record here
-    is gone already)."""
+    is settled: by the operation's mark, never by the computer's name (its record here is gone already)."""
     if hasattr(a.api, "nsgs_of_op"):
         for g in a.api.nsgs_of_op(computer, op):
             delete_group(a, g, computer, op)
         delete_op_leftovers(a, computer, op)
         for k in (a.api.keys_of_op(computer, op) if hasattr(a.api, "keys_of_op") else ()):
             a.api.delete_key_by_id(k, computer)
-    elif not a.api.instances(computer):
-        a.api.delete_nsg(computer)
 
 
 def delete_group(a, gid, name, op):
-    """Deletes the security group (firewall) `gid` of computer `name`'s operation `op`. Where the provider's groups are
-    acted on only as the record names them (its adapter's groups_by_record), it goes only while, read by its id, it's
-    tagged for that computer and that operation."""
-    if getattr(a, "groups_by_record", False):
-        return a.api.delete_nsg_by_id(gid, name, op)
-    return a.api.delete_nsg_by_id(gid, name)
+    """Deletes the security group (firewall) `gid` of computer `name`'s operation `op`: only while, read by its id, it's
+    marked for that computer and that operation."""
+    return a.api.delete_nsg_by_id(gid, name, op)
 
 
 def delete_op_leftovers(a, name, op):
@@ -1194,18 +1188,11 @@ def cmd_delete(s, args):
         a.delete(name)          # what was made for the recorded one: its firewall and its key
         print(f"deleted the {thing} and its disk ({label})" if recorded is not None else
               f"its {thing} was gone already at {label}", file=sys.stderr)
-    if unresolved_op is None:
-        if getattr(a, "groups_by_record", False):
-            # Groups acted on only by the record (groups_by_record): only the groups its record names (the ids it
-            # recorded, and the marks of the operations this Mac started for it), each read by its id and tagged for it
-            # and that operation: never one found by its name (another Mac's computer of the same name, or one being
-            # made, is left as it is). Such an adapter's delete() does it with the recorded instance: never twice.
-            if not st.get("instance"):
-                a.delete_groups(name, st)
-        else:
-            a.api.delete_nsg(s["VM_NAME"])
-        if hasattr(a.api, "delete_keys"):
-            a.api.delete_keys(s["VM_NAME"])   # its first-boot key (a provider that takes one)
+    if unresolved_op is None and not st.get("instance"):
+        # Only the firewalls and keys its record names (the ids it recorded, and the marks of the operations this Mac
+        # started for it), each read by its id: never one found by its name (another Mac's computer of the same name, or
+        # one being made, is left as it is). delete() did it with a recorded instance: never twice.
+        a.delete_groups(name, st)
     # else: the firewall and key a server that may exist would be using stay, with the record (cloud teardown)
     left = still_there(a, a.api.instances(s["VM_NAME"]))
     if left:
@@ -1630,11 +1617,10 @@ def cmd_cloud(args):
             if pending:
                 raise Refused(f"a computer is being made in metacomputer's network at {a.manifest['label']} (its "
                               f"security group is there): {', '.join(sorted(pending))}. When its build has ended, or "
-                              "if it was cut off: metacomputer vm delete NAME, then this again"
-                              + (". A group no computer's record on this Mac names (another Mac's, or one whose "
-                                 "record is gone) is never deleted on its name: delete it in "
-                                 f"{a.manifest['label']}'s console ({a.GROUPS_IN_CONSOLE}) once you know it's no one's"
-                                 if getattr(a, "groups_by_record", False) else ""))
+                              "if it was cut off: metacomputer vm delete NAME, then this again. A group no computer's "
+                              "record on this Mac names (another Mac's, or one whose record is gone) "
+                              f"is never deleted on its name: delete it in {a.manifest['label']}'s console "
+                              f"({a.GROUPS_IN_CONSOLE}) once you know it's no one's")
             out = {"provider": a.name, **delete_shared(a), "unresolved_settled": settled,
                    "unresolved_left": [e["op"] for e in kept], **extra}
             if getattr(a, "REGIONAL_API", False):

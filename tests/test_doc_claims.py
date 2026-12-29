@@ -4549,7 +4549,7 @@ CLAIMS = [
      and 'found.update(owned_all(a, rows, name, op, "listed for"))' in py_top_fn("lib/remote.py", "reconcile")
      and "found, unresolved = reconcile(s, st, a, op)" in py_top_fn("lib/remote.py", "cmd_abort")
      and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")
-     and "return a.api.delete_nsg_by_id(gid, name)" in py_top_fn("lib/remote.py", "delete_group")
+     and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
@@ -4838,13 +4838,14 @@ CLAIMS = [
      lambda m: 'if cur["state"] == "RUNNING" and guest_up is False:' in vps_class()
      and "stopped or started. Check it" in vps_class() and 'self.api.action(st["instance"], "START")' in vps_class()
      and vps_class().index("stopped or started. Check it") < vps_class().index('self.api.action(st["instance"], "START")')),
-    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\)",
-     lambda m: 'self.api.delete_nsg_by_id(st["nsg"], name)' in vps_class()
-     and 'self.api.delete_key_by_id(st["key"], name)' in vps_class()),
+    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\), then any other firewall or key marked for an operation this\s+Mac started for it: never one that only has its name",
+     lambda m: deletes_by_record()),
+    ("SECURITY.md", r"the\s+clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,\s+never one that only has its name",
+     lambda m: deletes_by_record() and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")),
     ("SECURITY.md", r"`vm delete` refuses such a computer until you say you've\s+looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a\s+teardown finds what it made",
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
      and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
+     and 'if unresolved_op is None and not st.get("instance"):' in py_top_fn("lib/remote.py", "cmd_delete")
      and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
@@ -6779,7 +6780,7 @@ CLAIMS = [
      < raw("providers/oci/adapter.py").split("def make_nsg(", 1)[1].index("self.oci.wait_until(")),
     ("SECURITY.md", r"`net egress` and `vm delete` act only on the OCIDs the computer's record\s+names, each read by its id and still tagged for this computer and one of its recorded operations",
      lambda m: "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
-     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups") and __import__("cloud").ADAPTERS["oci"].groups_by_record
+     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups")
      and hasattr(cloud_provider("oci").SDK, "nsg_owner") and hasattr(cloud_provider("oci").SDK, "nsgs_of_op")
      and "self.api.nsg_egress(self.recorded_group(name), egress)" in raw("providers/oci/adapter.py")
      and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
@@ -7588,6 +7589,21 @@ def pipeline(point):
     import hubguards
     from hubguards import registry
     return [hubguards.name_of(st) for st in getattr(registry, point)]
+
+
+def deletes_by_record():
+    """The hourly providers' firewalls and keys are deleted by what a computer's record names (its ids, its operations'
+    marks), and no facade there can look one up, or delete one, by the computer's name alone."""
+    c = vps_class()
+    api = raw("lib/cloud/vps.py")
+    return ('recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)' in c
+            and 'recorded("key", "made_key") + api.keys_of_op(name, *ops)' in c
+            and "self.delete_groups(name, st)" in c and "ops = self.api, self.recorded_ops(st)" in c
+            and "if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):" in api
+            and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
+            and not any(f"def {f}(self, name)" in raw(f"providers/{p}/adapter.py") for f in ("nsg", "delete_nsg", "delete_keys")
+                        for p in ("hetzner", "digitalocean", "vultr", "aws", "oci"))
+            and not any(x in raw("lib/remote.py") for x in ("delete_nsg(", "delete_keys(")))
 
 
 def in_order(names, *want):

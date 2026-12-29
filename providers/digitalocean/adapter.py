@@ -190,12 +190,6 @@ class DigitalOceanAPI(API):
                  "droplets": len(f.get("droplet_ids") or [])}
                 for f in self._fw_list() if fw_owner(f.get("name"))[0]]
 
-    def nsg(self, name):
-        for f in self._fw_list():
-            if fw_owner(f.get("name"))[0] == name:
-                return f["id"]
-        return None
-
     def nsg_owner(self, fw):
         """(computer, operation prefix) the firewall with this id is named for, or None when it's gone."""
         d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
@@ -213,12 +207,12 @@ class DigitalOceanAPI(API):
             fws[fw] = (self.call("GET", f"/firewalls/{fw}", missing_ok=True) or {}).get("firewall") or {}
         return [fw for fw, f in fws.items() if int(iid) in (f.get("droplet_ids") or ()) or tags & set(f.get("tags") or ())]
 
-    def nsgs_of_op(self, name, op):
-        return [f["id"] for f in self._fw_list() if fw_owner(f.get("name")) == (name, op[:12])]
+    def nsgs_of_op(self, name, *ops):
+        return [f["id"] for f in self._fw_list() if fw_owner(f.get("name")) in [(name, op[:12]) for op in ops]]
 
-    def keys_of_op(self, name, op):
+    def keys_of_op(self, name, *ops):
         return [str(k["id"]) for k in self._all("/account/keys", "ssh_keys")
-                if (k.get("name") or "") == f"metacomputer-{name}-{op[:12]}"]
+                if (k.get("name") or "") in [f"metacomputer-{name}-{op[:12]}" for op in ops]]
 
     def _settled(self, fw, droplet=None):
         def ok():
@@ -360,18 +354,8 @@ class DigitalOceanAPI(API):
     def nsg_names(self):
         return [f["computer"] for f in self.firewalls()]
 
-    def delete_nsg(self, name):
-        gone = [f["id"] for f in self._fw_list() if fw_owner(f.get("name"))[0] == name]
-        for fw in gone:
-            self.call("DELETE", f"/firewalls/{fw}", missing_ok=True)
-        return bool(gone)
-
-    def delete_nsg_by_id(self, fw, name):
-        d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
-        if d is None or fw_owner(d["firewall"].get("name"))[0] != name:
-            return False
+    def _delete_firewall(self, fw):
         self.call("DELETE", f"/firewalls/{fw}", missing_ok=True)
-        return True
 
     # the first-boot key
     @staticmethod
@@ -408,14 +392,6 @@ class DigitalOceanAPI(API):
         self.call("DELETE", f"/account/keys/{int(kid)}", missing_ok=True)
         return True
 
-    def delete_keys(self, name):
-        pat, n = self._key_of(name), 0
-        for k in self._all("/account/keys", "ssh_keys"):
-            if pat.fullmatch(k.get("name") or ""):
-                self.call("DELETE", f"/account/keys/{int(k['id'])}", missing_ok=True)
-                n += 1
-        return n
-
 
 class DigitalOcean(VPS):
     """Droplets metacomputer makes at DigitalOcean."""
@@ -428,6 +404,7 @@ class DigitalOcean(VPS):
     SOFT_STOP = "api"            # DigitalOcean's shutdown action presses the guest's power button (ACPI)
     thing = "Droplet"
     RESOLVER_EXCEPTION = True    # its resolver is a private VPC address: DNS to exactly that, read during the setup
+    GROUPS_IN_CONSOLE = "Networking > Firewalls, named metacomputer-NAME.OPERATION"
 
     @staticmethod
     def look_for(name, op):

@@ -311,11 +311,22 @@ class API:
         """What metacomputer has at this provider besides servers (cloud status): firewalls and keys, by name."""
         return {"firewalls": self.firewalls(), "ssh_keys": self.keys()}
 
-    # Each driver: instances, instance, public_ip, image, launch, action, terminate, nsg, make_nsg, nsg_egress,
-    # nsg_rules, egress_of, firewalls, delete_nsg, delete_nsg_by_id, nsg_names, make_key, keys, delete_key_by_id,
-    # delete_keys, and instance_nsgs(iid, known): the ids of the firewalls the provider applies to a server now, however
-    # they were put on it and whatever they're called (None: the server is gone). `known`: ids to read one by one too,
-    # where a listing can lag behind.
+    def delete_nsg_by_id(self, fw, name, *ops, legacy=False):
+        """Deletes the firewall with this id only while it's marked, read now, for computer `name` and one of the
+        operations `ops` (nsg_owner: the operation, or its first 12 digits); one that carries none, as an earlier version
+        made them, only with `legacy`. Returns whether it did."""
+        comp, mark = self.nsg_owner(fw) or (None, None)
+        if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):
+            return False
+        self._delete_firewall(fw)
+        return True
+
+    # Each driver: instances, instance, public_ip, image, launch, action, terminate, make_nsg, nsg_owner, nsg_egress,
+    # nsg_rules, egress_of, firewalls, _delete_firewall, nsg_names, make_key, keys, delete_key_by_id; nsgs_of_op(name, *ops)
+    # and keys_of_op(name, *ops): the ids of what's marked for computer `name` and one of these operations, listed once;
+    # and instance_nsgs(iid, known): the ids of the firewalls the provider applies to a server now, however they were put
+    # on it and whatever they're called (None: the server is gone). `known`: ids to read one by one too, where a listing
+    # can lag behind. Nothing looks a firewall or a key up by the computer's name alone: it may be another Mac's.
 
 
 scrub_errors(API, API.scrubber)
@@ -548,14 +559,28 @@ class VPS(RemoteVM):
         if self.api.instance(st["instance"]) is not None:
             self.api.terminate(st["instance"])
             self.api.wait_state(st["instance"], "TERMINATED", timeout=900)
-        # By the ids recorded when they were made first (a provider's listings can lag behind: one's did, found live),
-        # then whatever else is listed under its name.
-        if st.get("nsg"):
-            self.api.delete_nsg_by_id(st["nsg"], name)
-        if st.get("key"):
-            self.api.delete_key_by_id(st["key"], name)
-        self.api.delete_nsg(name)
-        self.api.delete_keys(name)
+        self.delete_groups(name, st)
+
+    @staticmethod
+    def recorded_ops(st):
+        """Every operation this Mac's record says it started for the computer (lib/remote.py keeps them: `ops`)."""
+        ops = [o for o in (st.get("op"), st.get("launching"), *(st.get("ops") or [])) if isinstance(o, str)]
+        return [o for o in dict.fromkeys(ops) if OP.fullmatch(o)]
+
+    def delete_groups(self, name, st):
+        """The computer's firewalls and first-boot keys, as its record names them, and nothing found by its name alone
+        (another Mac may be making a computer of that name): by the ids it recorded (a provider's listings can lag behind:
+        one's did, found live), then any marked for `name` and one of the operations recorded for it (one whose create
+        answer, or whose clean-up, was lost). A firewall goes only while it carries one of those operations; one that an
+        earlier version made carries none, and goes only by the id recorded as this computer's own."""
+        api, ops = self.api, self.recorded_ops(st)
+
+        def recorded(*fields):
+            return [st[f] for f in fields if isinstance(st.get(f), str) and st[f]]
+        for fw in dict.fromkeys(recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)):
+            api.delete_nsg_by_id(fw, name, *ops, legacy=fw == st.get("nsg"))
+        for key in dict.fromkeys(recorded("key", "made_key") + api.keys_of_op(name, *ops)):
+            api.delete_key_by_id(key, name)
 
     def set_egress(self, name, allow):
         raise NotSupported(self.name, "egress allowlist", f"{self.manifest['label']}'s computers have no allowlist of "

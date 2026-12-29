@@ -165,12 +165,6 @@ class HetznerAPI(API):
                  "applied_to": len(f.get("applied_to") or [])}
                 for f in self._all("/firewalls", "firewalls", {"label_selector": TAG})]
 
-    def nsg(self, name):
-        for f in self._all("/firewalls", "firewalls", {"label_selector": f"{TAG}={name}"}):
-            if (f.get("labels") or {}).get(TAG) == name:
-                return str(f["id"])
-        return None
-
     def make_nsg(self, name, egress, op, on_made=None):
         """A new firewall of this operation's (never one found by name): its id goes to on_made as soon as the
         create returns, before its actions are waited for."""
@@ -196,14 +190,15 @@ class HetznerAPI(API):
         s = self._get_server(iid)
         return None if s is None else [str(f["id"]) for f in (s.get("public_net") or {}).get("firewalls") or []]
 
-    def nsgs_of_op(self, name, op):
-        """The firewalls marked with this computer and operation (one whose create answer was lost is found so)."""
+    def nsgs_of_op(self, name, *ops):
+        """The firewalls marked with this computer and one of these operations (one whose create answer was lost is found
+        so)."""
         return [str(f["id"]) for f in self._all("/firewalls", "firewalls", {"label_selector": f"{TAG}={name}"})
-                if (f.get("labels") or {}).get(OP_TAG) == op]
+                if (f.get("labels") or {}).get(OP_TAG) in ops]
 
-    def keys_of_op(self, name, op):
+    def keys_of_op(self, name, *ops):
         return [str(k["id"]) for k in self._all("/ssh_keys", "ssh_keys", {"label_selector": f"{TAG}={name}"})
-                if (k.get("labels") or {}).get(OP_TAG) == op]
+                if (k.get("labels") or {}).get(OP_TAG) in ops]
 
     def nsg_egress(self, fw, egress):
         d = self.call("POST", f"/firewalls/{int(fw)}/actions/set_rules", {"rules": rules(egress)},
@@ -231,19 +226,6 @@ class HetznerAPI(API):
                     raise
                 return False
         self.wait(gone, 120, "deleting the firewall (still in use)", step=5)
-
-    def delete_nsg(self, name):
-        fw = self.nsg(name)
-        if fw:
-            self._delete_firewall(fw)
-        return bool(fw)
-
-    def delete_nsg_by_id(self, fw, name):
-        d = self.call("GET", f"/firewalls/{int(fw)}", missing_ok=True)
-        if d is None or (d["firewall"].get("labels") or {}).get(TAG) != name:
-            return False
-        self._delete_firewall(fw)
-        return True
 
     # the first-boot key
     def keys(self):
@@ -273,14 +255,6 @@ class HetznerAPI(API):
         self.call("DELETE", f"/ssh_keys/{int(kid)}", missing_ok=True)
         return True
 
-    def delete_keys(self, name):
-        n = 0
-        for k in self._all("/ssh_keys", "ssh_keys", {"label_selector": f"{TAG}={name}"}):
-            if (k.get("labels") or {}).get(TAG) == name:
-                self.call("DELETE", f"/ssh_keys/{int(k['id'])}", missing_ok=True)
-                n += 1
-        return n
-
     def inventory(self):
         out = super().inventory()
         # A server's primary IPv4 address bills on its own; metacomputer's are deleted with their servers.
@@ -301,6 +275,7 @@ class Hetzner(VPS):
     DEFAULT_REGION = "fsn1"
     EXTRA_PER_HOUR = IPV4_PER_HOUR
     SOFT_STOP = "api"            # Hetzner's shutdown presses the guest's power button (ACPI)
+    GROUPS_IN_CONSOLE = "the project's Firewalls, label metacomputer"
 
     @staticmethod
     def look_for(name, op):

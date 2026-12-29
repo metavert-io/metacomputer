@@ -2924,7 +2924,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   computer is being made in it. At Hetzner Cloud, DigitalOcean and Vultr a server is made by one call, never retried;
   its firewall and first-boot key are made first, under that provider's lock, each by this operation's own create
   (never one a listing shows) and recorded by id the moment that create returns, before anything configures it; the
-  clean-up and `vm delete` delete those exact ones. A stopped server there is billed in full, which `vm create`, `stop` and
+  clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,
+  never one that only has its name. A stopped server there is billed in full, which `vm create`, `stop` and
   `status` say: only deleting it stops the charges. Vultr neither asks a guest to shut down nor sees one that powered
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on

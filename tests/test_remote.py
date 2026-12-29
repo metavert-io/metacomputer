@@ -1186,6 +1186,22 @@ def plant_fw(h, prov, name, op):
     return fid
 
 
+def plant_key(h, prov, name, op):
+    """Another operation's first-boot key for computer `name`, put straight into a stand-in."""
+    kid = h._id()
+    h.keys[kid] = {"id": kid, "name": f"metacomputer-{name}-{op[:12]}", "labels": {"metacomputer": name, "metacomputer-op": op},
+                   "ssh_key" if prov == "vultr" else "public_key": f"ssh-ed25519 AAAA{op[:8]} admin"}
+    return kid
+
+
+def mark_fw(h, prov, fid, op, name="box"):
+    """What a provider's console can do: the firewall `fid` of a stand-in marked for this computer and operation (None:
+    without one, as an earlier version made them)."""
+    h.fws[fid]["description" if prov == "vultr" else "name"] = f"metacomputer-{name}" + (f".{op[:12]}" if op else "")
+    if prov == "hetzner":
+        h.fws[fid]["labels"] = {"metacomputer": name, **({"metacomputer-op": op} if op else {})}
+
+
 def put_on(h, prov, sid, fws):
     """What a provider's console can do: exactly these firewalls on the server `sid` of a stand-in."""
     if prov == "vultr":
@@ -1289,7 +1305,7 @@ def vps_drivers():
             why = raises(a.create, "other", **args, kind=AdapterError)
             check(f"{label}: create refuses a bad {bad}, saying why, before anything is made",
                   why and not h.servers.get("other"), why)
-        st = {"box": dict(r)}
+        st = {"box": dict(r, op="ab" * 16)}         # its record: what create gave back, and the operation (lib/remote.py)
         comp = {"box": {"VM_NAME": "box", "PROVIDER": prov, "EGRESS": "internet"}}
         s = cls(api=api, computers=comp, states=st)
         rules = api.nsg_rules(r["nsg"])
@@ -2687,6 +2703,60 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   [c[1].split("/")[-1] for c in h.calls if c[0] != "GET"] == ["actions"], acted(h))
         parts.append(part_kept_unfinished)
 
+        def part_delete_by_record():
+            # What vm delete takes at the provider besides the server: the firewalls and keys that the computer's record
+            # names (their ids, and the marks of the operations this Mac started for it), never one that only has its name.
+            # Another Mac with the same account may be making a computer of that name, its server not there yet.
+            mine, theirs, earlier = "aa" * 16, "bb" * 16, "cc" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls = cloud.ADAPTERS[prov]
+                label = cls.manifest["label"]
+                for what in ("a computer that's set up", "a build that was cut off before it had a server"):
+                    h, api, st0 = box(prov)
+                    if what.startswith("a build"):
+                        h.deny_create = (403, "forbidden", "not now")
+                        raises(remote_mod.cmd_create, st0, args(op=mine))
+                    else:
+                        remote_mod.cmd_create(st0, args(op=mine))
+                    other = plant_fw(h, prov, "box", theirs), plant_key(h, prov, "box", theirs)
+                    # An earlier try of this Mac's, whose clean-up didn't finish: its record names that operation.
+                    plant_fw(h, prov, "box", earlier), plant_key(h, prov, "box", earlier)
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    remote_mod.write_state(st0["RUN_DIR"], dict(j, ops=[earlier, *j["ops"]]))
+                    h.calls.clear()
+                    rc = remote_mod.cmd_delete(st0, args(checked_provider=False))
+                    check(f"{label}: vm delete of {what}: its own firewall and key go, and an earlier try's; the ones another "
+                          "Mac made for a computer of the same name stay",
+                          rc == 0 and not h.servers and (list(h.fws), list(h.keys)) == ([other[0]], [other[1]]),
+                          (rc, list(h.fws), list(h.keys), other))
+                    listings = [c[1] for c in h.calls if c[0] == "GET" and c[1] in ("firewalls", "ssh_keys", "ssh-keys",
+                                                                                    "account/keys")]
+                    check(f"{label}: ...each kind listed once, however many tries the record names", len(listings) == 2, listings)
+                    if what.startswith("a build"):
+                        why = raises(remote_mod.cmd_cloud, type("A", (), {"provider": prov, "action": "teardown", "json": True,
+                                                                          "forget": None})(), kind=remote_mod.Refused)
+                        check(f"{label}: ...and cloud teardown leaves that firewall too, saying where to look at one that no "
+                              "computer's record here names", why and "box" in why and "never deleted on its name" in why
+                              and getattr(cls, "GROUPS_IN_CONSOLE", "?") in why and list(h.fws) == [other[0]], why)
+                # A firewall that carries no operation (an earlier version's): only the one recorded as its own goes.
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=mine))
+                mark_fw(h, prov, next(iter(h.fws)), None)
+                other = plant_fw(h, prov, "box", theirs)
+                mark_fw(h, prov, other, None)
+                remote_mod.cmd_delete(st0, args(network_too=True, checked_provider=False))
+                check(f"{label}: firewalls with no operation on them: vm delete takes only the one recorded as this computer's",
+                      not h.servers and list(h.fws) == [other], (list(h.fws), other))
+                # The recorded one, marked for another operation now: it isn't this computer's any more.
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=mine))
+                own = next(iter(h.fws))
+                mark_fw(h, prov, own, theirs)
+                remote_mod.cmd_delete(st0, args(network_too=True, checked_provider=False))
+                check(f"{label}: the recorded firewall marked for another operation now: vm delete leaves it",
+                      not h.servers and list(h.fws) == [own], list(h.fws))
+        parts.append(part_delete_by_record)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)
@@ -2784,12 +2854,12 @@ def vps_journal():
                   rc == 0 and not [c for c in h.calls if c[0] == "DELETE" and ghost["id"] in c[1]], h.calls[-5:])
             # A firewall left without its server (a build cut off): teardown refuses; then it's deleted.
             api = h_api
-            api.make_nsg("pending", "internet", op="f" * 32)
+            pending = api.make_nsg("pending", "internet", op="f" * 32)
             why = raises(remote_mod.cmd_cloud, type("A", (), {"provider": prov, "action": "teardown", "json": True})(),
                          kind=remote_mod.Refused)
             check(f"{label}: cloud teardown while a computer's firewall is there without its server: refused",
                   why and "being made" in why, why)
-            api.delete_nsg("pending")
+            api.delete_nsg_by_id(pending, "pending", "f" * 32)
             api.make_key("old", "d4" * 16, KEY + " other")
             remote_mod.cmd_cloud(type("A", (), {"provider": prov, "action": "teardown", "json": True})())
             check(f"{label}: ...and once nothing is being made, it deletes first-boot keys left over", not h.keys, h.keys)
@@ -4085,10 +4155,14 @@ def elsewhere():
             s, h = box(prov), StandInREST(prov)
             api = use(h)
             run(remote_mod.cmd_create, s, args(op=OP))
-            real = api.delete_keys
-            api.delete_keys = lambda name: (_ for _ in ()).throw(AdapterError("the connection dropped"))
+            real = api.delete_key_by_id
+
+            def dropped(kid, name):
+                real(kid, name)
+                raise AdapterError("the connection dropped")
+            api.delete_key_by_id = dropped
             _rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
-            api.delete_keys = real
+            api.delete_key_by_id = real
             gone = left(h)
             rc, _o, _e, why2 = run(remote_mod.cmd_delete, s, args())
             check(f"{label}: a delete cut off after the server ended (this Mac saw it end): the next one finishes it",

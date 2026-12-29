@@ -288,7 +288,8 @@ way, and halts nothing: `stop --force` halts it through Vultr, as your explicit 
 save nothing, and leave a guest Vultr thinks runs: `status` says so, and `stop --force`, then `start`, restarts it).
 Whatever the provider, **a stopped server is billed in full**: `vm create`, `stop` and `status` say so. `vm delete NAME`
 deletes the server with its disk, its firewall and its key, by the ids recorded when they were made (DigitalOcean's
-listings can lag a few seconds behind what was just made), then anything else marked with its name.
+listings can lag a few seconds behind what was just made), then any other firewall or key marked for an operation this
+Mac started for it: never one that only has its name, which another Mac may have made for a computer of its own.
 
 **A build that fails** deletes what that build made, as on Oracle Cloud: the server, read by the id journaled the
 moment its create returned (and found by its operation's mark), then its firewall and key by the ids journaled as
@@ -374,7 +375,8 @@ status` lists the servers, firewalls and keys metacomputer made there (Hetzner: 
 doctor` checks the token and the firewall that's on each computer now (one, SSH only in; out, public addresses or
 nothing; taken off it, or with another beside it, that check fails), `cloud setup`
 checks the token (there's no shared network to make), and `cloud teardown` deletes first-boot keys left over, once no
-server is left and no computer is being made (its firewall there without its server).
+server is left and no computer is being made (its firewall there without its server; one that no computer's record on this
+Mac names stays there too, and teardown says where to look).
 
 ## The setup, wherever it runs
 
