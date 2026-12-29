@@ -90,6 +90,11 @@ def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
+def _int(v):
+    """Whether v is a whole number, as an id is: in Python true and false are 1 and 0 too, and they're no window's."""
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
     state there: app_of, window_pid, window_title, snapshots (what it learned, capped; cleared for a new driver
@@ -111,8 +116,8 @@ class Targets:
             pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
             if pid and isinstance(name, str) and name:
                 self._remember(self.app_of, pid, name[:200], MAX_APPS)
-            wid = obj.get("window_id")
-            if pid and isinstance(wid, int) and not isinstance(wid, bool):
+            wid = obj.get("window_id") if _int(obj.get("window_id")) else None
+            if pid and wid is not None:
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
                 title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
                 titles = getattr(self, "window_title", None)
@@ -122,10 +127,9 @@ class Targets:
                     self._remember(titles, wid, (app[:400].strip().lower(), title[:2000].strip().lower()),
                                    MAX_WINDOW_PIDS)
             sid = obj.get("snapshot_id")
-            if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or isinstance(wid, int)):
+            if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or wid is not None):
                 app = obj.get("app_name") if isinstance(obj.get("app_name"), str) else None
-                self._remember(self.snapshots, sid, (pid, wid if isinstance(wid, int) else None,
-                                                     app[:200] if app else None), MAX_SNAPSHOTS)
+                self._remember(self.snapshots, sid, (pid, wid, app[:200] if app else None), MAX_SNAPSHOTS)
             for v in obj.values():
                 if isinstance(v, (dict, list)):
                     self.learn_apps(v, depth + 1, by_name)
@@ -177,8 +181,9 @@ class Targets:
         """The driver's window list with app names and titles, for resolving a target named by app or title
         (resolve_named), as one record built once: NamedList(seq, windows, complete, asked_at). seq (the call it's
         for: call_seq) and asked_at (when it was asked for: what it shows is no older than that) are taken before the
-        request is sent; windows is None when it can't be read; complete says every window is listed, none skipped, no
-        name or title cut short (when it isn't, a name may match a window the hub didn't see, or saw only part of).
+        request is sent; windows is None when it can't be read; complete says every window is listed, none skipped, each
+        with its number, no name or title cut short (when it isn't, a name may match a window the hub didn't see, or saw
+        only part of).
         Read once per call; stored in one assignment under _named_lock (never held across the request). A caller reads
         the list, its completeness and its time from the one record it got, never from the cache again: concurrent
         calls replace it. Bounded: at most MAX_WINDOW_PIDS windows, names and titles cut short (they're only matched,
@@ -199,12 +204,11 @@ class Targets:
                 if not isinstance(w, dict) or not (isinstance(w.get("pid"), int) and not isinstance(w.get("pid"), bool)):
                     complete = False                 # a window the hub can't place could be the one a name matches
                     continue
-                z = w.get("z_index")
+                z, wid = w.get("z_index"), w.get("window_id") if _int(w.get("window_id")) else None
                 app, title = str(w.get("app_name") or ""), str(w.get("title") or "")
-                if len(app) > 400 or len(title) > 2000:
-                    complete = False                 # cut short: the driver matches the whole name, the hub can't
-                out.append({"pid": w["pid"], "window_id": w.get("window_id") if isinstance(w.get("window_id"), int) else None,
-                            "app": app[:400], "title": title[:2000],
+                if wid is None or len(app) > 400 or len(title) > 2000:
+                    complete = False                 # no number to place it by, or cut short: the driver matches it all
+                out.append({"pid": w["pid"], "window_id": wid, "app": app[:400], "title": title[:2000],
                             "on_screen": w.get("is_on_screen") is not False, "z": z if _num(z) else None,
                             "order": order})
         rec = NamedList(seq, out, complete and out is not None, asked)

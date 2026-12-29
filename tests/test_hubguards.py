@@ -335,6 +335,14 @@ def targets_checks():
     check("learn_apps: pid -> app, window -> pid, and whose tokens a read handed out", h.app_of.get(10) == "Mousepad"
           and h.window_pid.get(1) == 10 and h.snapshots.get("s00000001") == (10, 1, "Mousepad"),
           (h.app_of, h.window_pid, h.snapshots))
+    b = TargetsHub([win(1, 10, "Mousepad"), win(True, 20, "Thunar")])
+    b.learn_apps({"window_id": True, "snapshot_id": "s0000000b", "app_name": "Thunar", "steps": [
+        {"window_id": True, "pid": 20, "snapshot_id": "s0000000c"}]})
+    rec = b.named_record()
+    check("true or false where a window's number should be is no number, never window 1 or 0: whose tokens a read handed out "
+          "isn't known then, and a list with such a window isn't whole", "s0000000b" not in b.snapshots
+          and b.snapshots.get("s0000000c") == (20, None, None) and [w["window_id"] for w in rec.windows] == [1, None]
+          and rec.complete is False, (dict(b.snapshots), rec))
     for i in range(targets.MAX_SNAPSHOTS + 5):
         h.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1, "window_id": 1})
     check("what it learns is capped, oldest out first", len(h.snapshots) == targets.MAX_SNAPSHOTS)
@@ -550,6 +558,24 @@ def coordinate_checks():
     coordinate.ask_layout(Stand(coord_on=True), c2)
     check("a screenshot read asks for its layout right before it goes; one without a screenshot doesn't",
           callable(c.pre) and c2.pre is None)
+    class Shots(coordinate.Coordinate, Stand):
+        _remember = staticmethod(targets.Targets._remember)
+
+        def capture_after(self, rec):
+            self.asked.append("list")
+    shots = Shots(layouts=collections.OrderedDict(), zooms=collections.OrderedDict())
+    picture, frame = {"content": [{"type": "image"}]}, {"x": 0, "y": 0, "width": 9, "height": 9}
+    for wid in (True, 1):
+        got = {"window_id": wid, "window_bounds": frame, "screenshot_width": 9, "screenshot_height": 9,
+               "screenshot_frame_valid": True}
+        for tool, sc, args in (("get_window_state", got, {}), ("run_steps", {"observation": {"state": got}}, {}),
+                               ("zoom", {}, {"window_id": wid, "x1": 1, "y1": 1, "x2": 5, "y2": 5})):
+            shots.note_layout(tool, picture, sc, "s", args, {"windows": None})
+            kept = len(shots.layouts) + len(shots.zooms)
+            check(f"a picture ({tool}) of window {json.dumps(wid)} is " + ("one of no window: nothing is kept for window 1"
+                  if wid is True else "kept for window 1"), bool(kept) == (wid is not True), (shots.layouts, shots.zooms))
+            shots.layouts.clear()
+            shots.zooms.clear()
     h = Stand(act_seq=4)
     coordinate.acted(h, call_of("click"))
     check("an acting call that passed every guard makes a window list read before it stale", h.act_seq == 5)
@@ -1533,6 +1559,12 @@ def pacing_and_tracing_checks():
     t.trace_call("click", {"pid": 1}, "s")
     t.trace_result("click", {}, "s")
     check("a trace that fails skips the record, never the call", len(t.notes) == 2)
+    kept = []
+    t = T(tracer=Stand(wants=lambda s: True, call=lambda n, a, s, app: kept.append(app)),
+          window_pid={1: 10}, app_of={1: "Chromium", 10: "Chromium"}, snapshots={})
+    for a in ({"pid": 1}, {"window_id": 1}, {"pid": True}, {"window_id": True}):
+        t.trace_call("click", a, "s")
+    check("a traced step's app comes from its pid or its window's; true is neither", kept == ["Chromium", "Chromium", "", ""], kept)
 
 
 class MarksHub(hidden_marks.HiddenMarks, Stand):
