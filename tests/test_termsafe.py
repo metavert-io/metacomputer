@@ -220,8 +220,9 @@ def cli_checks():
         with open(cfg, "w") as f:
             f.write(f'VM_NAME=fake-termsafe-vm\nLUME="{bindir}/lume"\nSSH_DIR="{td}/ssh"\nSSH_PORT=1\n'
                     f'RUN_DIR="{td}/run"\nLOG_DIR="{td}/logs"\nACTION_LOG=off\n'
-                    # record start below reads what the VM's recorder answers, which only guest mode does
-                    'RECORD_TO=guest\n')
+                    # record start below reads what the VM's recorder answers, which only guest mode does. (Its folder
+                    # goes here too: config/defaults.env sets every setting, so one in the environment doesn't count.)
+                    f'RECORD_TO=guest\nRECORD_DIR="{td}/rec"\n')
         env = dict(os.environ, PATH=bindir + os.pathsep + os.environ.get("PATH", ""), MCOMP_CONFIG=cfg,
                    MCOMP_EVENTS_DIR=os.path.join(td, "events"))
         cli = os.path.join(LAB, "bin", "metacomputer")
@@ -237,21 +238,20 @@ def cli_checks():
               "the terminal", rc == 1 and "\x1b" not in out and "wasn't a count" in out, (rc, out[-200:]))
         r = subprocess.run([cli, "input-reset", "--check"], env=env, capture_output=True, text=True, timeout=60)
         check("…nor a pipe (--check too)", r.returncode == 1 and "\x1b" not in r.stdout + r.stderr, repr(r.stdout + r.stderr))
-        rc, out = on_pty([cli, "record", "start", "clip1"], dict(env, RECORD_DIR=os.path.join(td, "rec")))
+        rc, out = on_pty([cli, "record", "start", "clip1"], env)
         check("record start on a terminal: the recorder's answer is escaped", "\x1b]52" not in out and "\x1b[2J" not in out
               and "\\x1b]52" in out and "recording the guest desktop" in out, (rc, out[-300:]))
         state = os.path.join(td, "run", "manual-recording")
         with contextlib.suppress(FileNotFoundError):
             os.remove(state)
-        renv = dict(env, RECORD_DIR=os.path.join(td, "rec2"), FAKE_REC="slow")
+        renv = dict(env, FAKE_REC="slow")
         rc, out, seen, ended = on_pty([cli, "record", "start", "clip2"], renv, marker="recording stream:y")
         with contextlib.suppress(FileNotFoundError):
             os.remove(state)
         check("record start streams the recorder's words, escaped, as they come (not held until it ends)",
               seen is not None and ended - seen > 2 and "\x1b[2J" not in out and "\\x1b[2J" in out and rc == 0,
               (seen, ended, rc, out[-200:]))
-        rc, out = on_pty([cli, "record", "start", "clip3"], dict(renv, RECORD_DIR=os.path.join(td, "rec3"),
-                                                                  FAKE_REC_RC="1"))
+        rc, out = on_pty([cli, "record", "start", "clip3"], dict(renv, FAKE_REC_RC="1"))
         check("…and the recorder's own exit status still decides (a failed start says so)",
               rc != 0 and "could not start recording" in out, (rc, out[-200:]))
         # status: a gateway that looks alive, so the guest's own report is read and shown

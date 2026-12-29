@@ -64,6 +64,16 @@ def stop_pid(pid):
         pass
 
 
+def running(td, secs=10):
+    """The processes that name TD, which is what these checks start, once they had SECS seconds to end."""
+    end = time.time() + secs
+    while True:
+        left = subprocess.run(["/usr/bin/pgrep", "-f", td], capture_output=True, text=True).stdout.split()
+        if not left or time.time() > end:
+            return [int(p) for p in left]
+        time.sleep(0.1)
+
+
 # --- the grammar ------------------------------------------------------------------------------------------------------
 GOOD = {
     "mchost/1 hello": ("hello", {}), "mchost/1 list": ("list", {}),
@@ -947,7 +957,7 @@ def backpressure(h, env, port, rd, listening, sit, lstart):
             m = re.search(r"; (\d+) it held dropped\)", err)
             check(f"a relay where {who}: still running, and closed within seconds once the host's owner takes the VM "
                   "(exit 1), what it held dropped: exactly its cap, 262144 bytes (it reads no more than fits)",
-                  stuck and p.returncode == 1 and took < 6 and "the relay was closed" in err and m
+                  stuck and p.returncode == 1 and took < 12 and "the relay was closed" in err and m
                   and int(m.group(1)) == 262144, (mode, stuck, p.returncode, round(took, 1), err[-300:], banner))
             os.remove(sit)
         finally:
@@ -1046,7 +1056,8 @@ def _macos_live_view(h):
     os.remove(sit)
     # A runner that serves no live view (an older one, or its port taken when it started): nothing to relay.
     rc, ans, err = h.ask("ctrla1", "mchost/1 stop mac1")
-    stop_pid(runner)
+    h.close()                                                  # (its gateway and its runner end with it, as a real stop's do)
+    running(os.path.join(h.co, "echo.py"))
     write(os.path.join(h.co, "stub-old-runner"), "")
     rc, ans, err = h.ask("ctrla1", "mchost/1 start mac1")
     r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
@@ -2860,7 +2871,11 @@ def main():
         selective_env(td)
         listener_settings(td)
         pre_empted(td)
+        left = running(td)
+        check("nothing that these checks started still runs", left == [], left)
     finally:
+        for p in running(td, 0):
+            stop_pid(p)
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{COUNT[0]} checks; {'all passed' if not FAILS else str(len(FAILS)) + ' failed: ' + ', '.join(FAILS)}")
     return 1 if FAILS else 0

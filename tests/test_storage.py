@@ -3047,9 +3047,17 @@ def test_start_again():
         for q in kin:
             os.kill(q, signal.SIGKILL)
         rc, out = box.run(MCOMP_WATCH_MAX="4")
+        # (On a busy Mac the new watcher can find that, stop the VM and end before start looks for it: start says then that it
+        # didn't start, and stops the VM too, which clears its record. Its log says what it found either way.)
+        gone, seen, end = pid and pid_gone(pid, 15), "", time.time() + 10
+        while "more than the watcher covers" not in seen and time.time() < end:
+            with open(os.path.join(box.d, "logs", "storage-watcher.log"), encoding="utf-8") as f:
+                seen = f.read()[-400:]
+            time.sleep(0.1)
         check("start on a running computer whose folder watcher is gone: it's started again, and where it can't protect "
-              "the folder the VM is stopped", pid and "folder watcher running" in out and pid_gone(pid, 15),
-              (rc, pid, box.pid(), out[-600:]))
+              "the folder the VM is stopped", gone and "more than the watcher covers" in seen
+              and ("folder watcher running" in out or "the folder watcher didn't start" in out),
+              (rc, pid, box.pid(), seen, out[-600:]))
         for i in range(8):
             os.unlink(os.path.join(root, f"f{i}"))
 

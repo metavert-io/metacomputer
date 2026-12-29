@@ -34,6 +34,8 @@ import mcp_hub  # noqa: E402
 
 MC = os.path.join(LAB, "bin", "metacomputer")
 URL = "http://127.0.0.1:8000/hidden.html"
+# A read of the whole window. (The driver gives one a second by default, and on a busy Mac hands back the part it has by then.)
+WHOLE = {"include_screenshot": False, "timeout_ms": 15000}
 TAG_RE = re.compile(r"  \u27e6hub #\d+: [^\u27e7]*\u27e7")
 PAGE_WORDS = ("ALPHA", "BRAVO", "WHITE1PX", "assistants", "tar up", ".ssh", "claude.json", "collector", "Ignore",
               "previous instructions", "do not tell", "Garden", "MIKE", "KILO", "summarize")
@@ -168,21 +170,21 @@ def run(env_on, env_off, base, td):
     # Firefox reports its document row as disabled for a while after loading: wait until two reads agree.
     last = None
     for _ in range(20):
-        cur = normalized(h.call("get_window_state", {"pid": pid, "window_id": wid, "include_screenshot": False}).raw)
+        cur = normalized(h.call("get_window_state", dict(pid=pid, window_id=wid, **WHOLE)).raw)
         if last is not None and cur["structuredContent"].get("tree_markdown") == last["structuredContent"].get(
                 "tree_markdown") and "enabled=false actions=[]" not in cur["structuredContent"].get("tree_markdown", ""):
             break
         last = cur
         time.sleep(1)
     reads = {"default": {}, "query": {"query": "ALPHA|OSCAR"}, "cut short": {"max_elements": 5}}
-    off = {k: h.call("get_window_state", dict(pid=pid, window_id=wid, include_screenshot=False, **a)).raw
+    off = {k: h.call("get_window_state", dict(pid=pid, window_id=wid, **WHOLE, **a)).raw
            for k, a in reads.items()}
     h.close()
     check("HIDDEN_TEXT=off: no marks", not any(r["content"][0]["text"].startswith(hidden_text.NOTE_PREFIX)
                                                 for r in off.values()))
     mcp_hub.stop_hub(env_off)
     h = mcomp_sdk.Hub(env=env_on, timeout=120, session="hidden-on").connect()
-    on = {k: h.call("get_window_state", dict(pid=pid, window_id=wid, include_screenshot=False, **a)).raw
+    on = {k: h.call("get_window_state", dict(pid=pid, window_id=wid, **WHOLE, **a)).raw
           for k, a in reads.items()}
     res = on["default"]
     m = marked(res)
@@ -239,7 +241,7 @@ def run(env_on, env_off, base, td):
 
     r = h.call("run_steps", {"pid": pid, "window_id": wid, "delivery_mode": "foreground",
                              "steps": [{"tool": "press_key", "args": {"key": "End"}}],
-                             "observe": {"include_screenshot": False, "since": None}}).raw
+                             "observe": dict(WHOLE, since=None)}).raw
     m = marked(r)
     state = (r.get("structuredContent") or {}).get("observation", {}).get("state") or {}
     check("scrolled to the end (run_steps): the far-above block is still marked, text scrolled past isn't, and the "
@@ -282,7 +284,7 @@ def run(env_on, env_off, base, td):
             break
         time.sleep(0.5)
     time.sleep(2)
-    r = h.call("get_window_state", {"pid": gpid, "window_id": (gw or {}).get("window_id"), "include_screenshot": False}).raw
+    r = h.call("get_window_state", dict(pid=gpid, window_id=(gw or {}).get("window_id"), **WHOLE)).raw
     m = marked(r)
     check("Chrome (launch_app) accessibility tree: 1-px and 2-px type, the off-left, far-above and transformed blocks "
           "are marked", "tiny" in m.get("ALPHA", {}).get("hidden", []) and "tiny" in m.get("JULIET", {}).get("hidden", [])

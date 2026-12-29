@@ -6,6 +6,65 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A weaker promise: not every program that metacomputer installs is pinned** (PRIVACY.md, the README, the plugin's
+  page). These are the current version when they're installed, which the pages didn't all say: the VM's packages from
+  Ubuntu, Mozilla and Google, Homebrew's own installer and the packages it installs, and, if you ask for them, browser
+  extensions and Claude Code in the VM. What is installed, and how it's checked, is as before.
+
+### Fixed
+
+- **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
+  `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
+  15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a
+  page's events once all have arrived. The stand-in computers of `tests/test_recording.py` no longer take the settings file of the
+  run they're part of.
+- **The agents' settings files are written whole or not at all.** With no room left on the disk, a settings file that the
+  install was changing (Cursor's, Antigravity CLI's, Codex's) stays as it was.
+- **Codex's `config.toml` stays a link when it is one**, and what's saved in it while the install or a benchmark runs isn't
+  lost. For a link, the install says which two lines to add to the file yourself. After a session, a benchmark puts the file
+  back exactly as it was; one with Windows line ends (CRLF) lost them.
+- **An empty `settings.json` of Antigravity CLI's counts as one that isn't there**: the install puts metacomputer's rule in
+  it, instead of asking you to add the line yourself.
+- **Your own link or folder at `~/.claude/skills/metacomputer` stays** when metacomputer is installed without the plugin.
+  The run says to move it away if you want metacomputer's skill there, and ends with exit 1. A link into another checkout
+  of metacomputer moves to this one with `--switch`, or when you say yes. Until metacomputer's own link is there,
+  `--no-plugin` leaves the plugin where it is.
+- **Uninstalling a spare checkout leaves what the installed one uses**: the secrets vault's program, and the Claude Code
+  plugin from GitHub.
+- **A settings file of this checkout that `MCOMP_CONFIG` names is that VM's own, however it's spelled**: the file or its
+  folder in another case, or the folder through a link. It could be taken for a separate file: `vm list` showed the VM
+  twice, and `stop` ended the main VM's network instead of its own.
+- **The commands for the VM's runner that `install.sh --uninstall` and a VM that won't stop tell you to run name the VM's
+  storage location**, when it has one (`VM_STORAGE`), so they reach that VM.
+- **`setup` from the plugin takes a checkout that has a default computer or Mac hosts.** It refused one as holding files it
+  didn't know.
+- **`get.sh`'s lines and errors no longer end in the name of an option**, and its colours end where they should.
+- **A script run through a link to the checkout (`scripts/build-vm.sh`, say) finds the VM's running gateway.** It left it
+  running, on the VM's ports.
+- **`metacomputer update` stops your main computer's idle hub from any agent session.** From one whose tools act on another
+  computer it was refused, and the hub went on with the older code until it ended by itself. What an update couldn't do,
+  it now says why in one whole line.
+
+### Security
+
+- **Only `--yes` on the command itself answers for you** in `reset`, `restore`, `checkpoint --delete`, `baseline` and the
+  other commands that ask first. Nothing in the environment does any more. If a script of yours counted on that, give the
+  command `--yes`.
+- **A question that gets no answer counts as a no**: Ctrl-D, or a terminal that's gone, in `get.sh`, in `install.sh` and
+  after an update. `get.sh --confirm` then ends with nothing changed.
+- **An uninstall that can't take back an approval of metacomputer's tools says so** (Cursor's CLI and allowlist,
+  Antigravity CLI). It names the line to take out, and the file, and ends with exit 1 instead of saying that it's done.
+- **Uninstalling takes the rule for Cursor's CLI out of the file it was added to**, also when Cursor's settings folder
+  (`CURSOR_CONFIG_DIR`, `XDG_CONFIG_HOME`) is another one by now.
+- **`scripts/check-public.sh`, the check before a push, looks at every tracked file**, whatever its name, links and files
+  that aren't text included, and fails when there's a file, a deny-list or a part of the history that it couldn't read.
+  `-a` also takes in the commit that's checked out when it's on no branch, and needs gitleaks now: `brew install gitleaks`.
+- **`scripts/release.sh VERSION --tag` runs that check on the commit it tags**, not on the checkout it's started from.
+
+## [0.11.0] - 2026-12-28
+
 ### Added
 
 - **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
@@ -61,6 +120,11 @@ All notable changes to metacomputer are recorded here. The format follows
   its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
   does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
   that now. `./install.sh --replace-vm` works as before.
+- **A release's test suites run side by side** (`scripts/release.sh`, `tests/test_release.py`): a third of the processors
+  at once, between two and six. One after the other, they had grown to more than three hours. A suite that fails runs once
+  more on its own at the end; that run decides, and the pull request names a suite that passed only then. When one fails,
+  the logs of both runs are kept. And where a version's list of changes is longer than GitHub takes in a pull request's or a
+  release's text, that text says where to read it; the last step failed there before.
 
 ### Fixed
 
