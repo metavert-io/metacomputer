@@ -593,6 +593,16 @@ def offline_rows(td, cardmask, M):
             {"name": "Expiry", "children": [{"name": "Month", "children": [{"name": "Nights", "value": "2"}]}]}]
     changed = [v for v in kept if mask(v, act) != (v, 0)]
     check("...but not where neither is, or with no expiry named before it", not changed, changed)
+    # Parts right beside each other are one number however it's divided; each can show twice (a value and its text, a field and its row).
+    beside = [[4242, "4242", 4242, "4242"], ["4242", "42 42", "4242", "4242"], {"card": ["424242", "424242", "4242"]}, {"a": "42424", "b": 242424, "c": "24242"},
+              [1, ["4000", "05665", "566", "5556"], "x"], [True, 55555, 55555, 554444], "424242 and 424242 and 4242", "Card:   424242      424242      4242", "42424 to 242424 - 24242"]
+    left = [got for v in beside for x in (v, {"t": json.dumps(v)} if isinstance(v, list) else v) for got in [json.dumps(mask(x, act)[0])] if re.search(r"\d{3}", got)]
+    check("while a purchase is open, the parts of a card number right beside each other are masked however it's divided, as numbers and strings, "
+          "with a space in a part or a short word between them", not left, left)
+    kept = [{"frame": {"h": 424, "w": 242, "x": 424, "y": 242, "n": 1}}, {"h": 4242, "w": 424, "x": 4242, "y": 4242}, ["42424", None, "242424", "24242"],
+            [{"id": 424242}, {"id": 424242}, {"id": 4242}], "$4242, Order 424242, 424 left, 242 sold, 424 seen", ["42424", "242424", "24243"]]
+    changed = [v for v in kept if mask(v, act) != (v, 0)]
+    check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 
 def offline_masks(td, cardmask, M):

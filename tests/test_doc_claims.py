@@ -689,7 +689,7 @@ def card_expiry_forms():
 
 def card_parts_apart():
     """A card number divided over a form's fields is masked in each way a form does it, in a text's rows and in a list's; the rows'
-    references stay, and so do numbers divided another way."""
+    references stay, and so do numbers divided another way, unless they're right beside each other."""
     import cardmask
 
     def seen(parts, first=97):
@@ -698,7 +698,9 @@ def card_parts_apart():
         got = [json.dumps(cardmask.mask_value(v, CARD_HINTS)[0]) for v in (text, listed)]
         return [sum(p in g for p in parts) for g in got], all(f"[{i}]" in got[0] and f'"element_index": {i},' in got[1] for i in range(first, first + len(parts)))
     return (all(seen(p) == ([0, 0], True) for p in (("4000", "0566", "5566", "5556"), ("3782", "822463", "10005"), ("3056", "930902", "5904")))
-            and seen(("400", "056", "655", "665", "556")) == ([5, 5], True))
+            and seen(("4000", "05665", "566", "5556")) == ([4, 4], True)
+            and all(cardmask.mask_value(v, CARD_HINTS)[1] for v in (["4000", "05665", 566, "5556"], "4000 and 05665 and 566 and 5556"))
+            and not cardmask.mask_value({"x": 4000, "y": 566, "w": 5566, "h": 5556}, CARD_HINTS)[1])
 
 
 def card_rows_after_label(rows):
@@ -6788,7 +6790,9 @@ CLAIMS = [
     ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
      lambda m: card_digits_by_chance()),
     ("SECURITY.md", r"a card number whose parts are apart, divided as a\s+form's fields have it \(in fours, or 4-6-5 and 4-6-4 "
-                    r"digits\), near each other in a text or each all of a value in nearby\s+fields and rows",
+                    r"digits\), near each other in a text or each all of a value in nearby\s+fields and rows, "
+                    r"or divided in any way into parts of 3 to 6 digits right beside each other \(in a text with separators and\s+at most one short word "
+                    r"between them, or as neighbours in one object or list, but not its position and size\)",
      lambda m: card_parts_apart()),
     ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`, `112030`, a month or a year\s+"
                     r"alone; not a whole date\) as the value of a field or a row named like one",

@@ -18,7 +18,8 @@ isn't caught: pattern masking can't stop a VM that means to hide one.)
 While a purchase is open (the vault's <vault folder>/purchases-active.json, which holds shapes and a fingerprint, never a
 part), for the VM it's open on:
 - a card number whose parts are apart, divided as a form's fields have it (in fours, or 4-6-5 and 4-6-4 digits): close
-  together in one text, or each all of a value in nearby fields and rows. A row's reference ([123]) is no part, and other
+  together in one text, or each all of a value in nearby fields and rows; and one divided in any other way into parts right
+  beside each other (separators and a short word between them, or neighbours in one object or list). A row's reference ([123]) is no part, and other
   numbers that only add up to a card's (prices, order numbers) stay;
 - anything shaped like an expiry (MM/YY, not inside a path or a fraction), and the value of a field named like one
   (expiry, exp_month, expiration_year ...) in the other forms such a field holds one in (2030-11, 112030, 11 30; not a
@@ -197,9 +198,28 @@ def _card_spans(text, groups, alone=True):
 
 
 # How a card number is divided when its parts are apart, as a form's fields and a card's print have it, in digits: another run of
-# numbers (prices, order numbers) is no card's, even where it passes the card check, as one in ten does.
+# numbers (prices, order numbers) is no card's, even where it passes the card check, as one in ten does. Right beside each other
+# they are one however it's divided: with nothing but separators and one short word between them in a text, or as neighbours in one
+# object or list (its position and size are none).
 _DIVIDED = ("4444", "465", "464", "44443")
 PARTS_APART = 160                       # how many characters can stand between two of the parts
+
+
+_BESIDE = re.compile(r"[\W_]*(?:[^\W\d_]{1,3}[\W_]*)?")
+BESIDE_MAX = 16                         # ...so many characters at most
+_PLACE_KEYS = {"x", "y", "w", "h", "width", "height", "left", "top", "right", "bottom"}
+
+
+def _beside(parts):
+    """The runs of 2 to 6 parts, each right beside the next, that make a card number."""
+    for a in range(len(parts) - 1):
+        digits = parts[a][2]
+        for b in range(a + 1, min(a + 6, len(parts))):
+            digits += parts[b][2]
+            if len(digits) > 19:
+                break
+            if is_card(digits) and real_iin(digits):
+                yield parts[a:b + 1]
 
 
 def _divided(parts):
@@ -224,7 +244,13 @@ def _split_card_spans(text, groups):
             small[-1] = (small[-1][0], *g[1:])
         elif text[g[0] - 1:g[0]] + text[g[1]:g[1] + 1] != "[]":
             small.append(g)
-    return [(g[0], g[1]) for run in _divided(small) for g in run]
+    spans, near = [(g[0], g[1]) for run in _divided(small) for g in run], []
+    for g in [*small, None]:
+        if near and (g is None or g[0] - near[-1][1] > BESIDE_MAX or not _BESIDE.fullmatch(text, near[-1][1], g[0])):
+            spans += [(p[0], p[1]) for run in _beside(near) for p in run]
+            near = []
+        near.append(g)
+    return spans
 
 
 def _active_card_spans(text, groups):
@@ -724,31 +750,35 @@ def _mask_string(s, active, kinds=()):
 
 def _parts_apart(value):
     """While a purchase is open: where the parts of a card number stand, each all of a string (a form's four fields, as rows),
-    near each other as the value is read, or as numbers right beside each other in one object or list: [(what holds it, where)]."""
-    said, numbers, passed = [], [], 0           # [(start and end in the strings' characters, digits, its places)]
-    walk = [zip(itertools.repeat([value]), (0,))]
+    near each other as the value is read, or as strings and numbers right beside each other in one object or list: [(what holds
+    it, where)]."""
+    said, places, passed = [], [], 0            # [(start and end in the strings' characters, digits, its places)]
+    walk = [(zip(itertools.repeat([value]), (0,)), [])]
     while walk:
-        holder, k = next(walk[-1], (None, None))
+        items, near = walk[-1]                  # (near: the parts right before this one, in the same object or list)
+        holder, k = next(items, (None, None))
+        v = None if holder is None else holder[k]
+        digits = v.replace(" ", "") if isinstance(v, str) and len(v) <= 24 and v.isascii() else ""
+        if isinstance(v, int) and 100 <= v <= 999999 and not (isinstance(holder, dict) and field_name(k) in _PLACE_KEYS):
+            digits = str(v)
+        if 3 <= len(digits) <= 6 and digits.isdigit():
+            near.append((holder, k, digits))
+        elif near:
+            places += [part[:2] for run in _beside(near) for part in run]
+            near.clear()
         if holder is None:
             walk.pop()
-            continue
-        v = holder[k]
-        if isinstance(v, (dict, list)):
-            walk.append(zip(itertools.repeat(v), v if isinstance(v, dict) else range(len(v))))
+        elif isinstance(v, (dict, list)):
+            walk.append((zip(itertools.repeat(v), v if isinstance(v, dict) else range(len(v))), []))
         elif isinstance(v, str):
-            part = v.strip() if len(v) <= 12 and v.isascii() else ""
-            if 3 <= len(part) <= 6 and part.isdigit():
-                by, at = said[-1][3][-1] if said and said[-1][2] == part else (None, "")
+            if 3 <= len(digits) <= 6 and digits.isdigit():
+                by, at = said[-1][3][-1] if said and said[-1][2] == digits else (None, "")
                 if by is holder and (field_name(at) in ROW_KEYS) != (field_name(k) in ROW_KEYS):
                     said[-1][3].append((holder, k))                     # (a row's name and value that say the same are one)
                 else:
-                    said.append((passed, passed + len(v), part, [(holder, k)]))
+                    said.append((passed, passed + len(v), digits, [(holder, k)]))
             passed += len(v)
-        elif isinstance(v, int) and 100 <= v <= 999999:
-            if numbers and numbers[-1][3][0][0] is not holder:
-                numbers.append((0, 0, "", [(holder, k)]))
-            numbers.append((0, 0, str(v), [(holder, k)]))
-    return [place for parts in (said, numbers) for run in _divided(parts) for part in run for place in part[3]]
+    return places + [place for run in _divided(said) for part in run for place in part[3]]
 
 
 def mask_value(value, active=(), kinds=()):
