@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -153,6 +154,21 @@ def main():
              "chrome --password-store=basic --type=renderer", "vim notes: a b")
     check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p) == mac.mask(p)
                                                           for p in plain), [guest.command_line(p) for p in plain])
+
+    # A process can write anything over its command line: only white space, say, where its program's file can't be read.
+    files = {"/proc/uptime": "100.0 50.0", "/proc/7/stat": "7 (x) S 1 " + "0 " * 30, "/proc/7/cmdline": "\t\n\0"}
+    real_os, real_read = guest.os, guest.read
+    guest.os = types.SimpleNamespace(getuid=os.getuid, sysconf=os.sysconf, listdir=lambda _p: ["7", "self"], stat=lambda _p: os.stat(LAB),
+                                     readlink=lambda p: os.readlink(os.path.join(LAB, "not-there")))
+    guest.read = lambda path, default="": files.get(path, default)
+    try:
+        rows = guest._proc_rows()[0]
+    except IndexError as e:
+        rows = repr(e)
+    finally:
+        guest.os, guest.read = real_os, real_read
+    check("inspect: a process whose command line is white space only is a row like the others", isinstance(rows, dict)
+          and rows[7]["name"] == "x" and rows[7]["exe"] == "", rows)
 
     # web: the report, progress messages and errors
     import browser_tools

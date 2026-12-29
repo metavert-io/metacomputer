@@ -185,7 +185,7 @@ def _proc_rows():
         try:
             exe = os.readlink(f"/proc/{p}/exe")
         except OSError:
-            exe = cmd.replace("\0", " ").split()[0]
+            exe = (cmd.replace("\0", " ").split() or [""])[0]
         rows[int(p)] = {
             "exe": exe,
             "pid": int(p), "ppid": int(r[1]), "state": r[0],
