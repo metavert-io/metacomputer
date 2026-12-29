@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,26 @@ def main():
           shown["curl\0-u\0bob:hunter2 two\0u"] == "curl -u bob:<masked> u" and shown["mysql\0--password\0hunter2 two\0db"]
           == "mysql --password <masked> db" and shown["curl\0-H\0Authorization: Bearer hunter2"]
           == "curl -H Authorization: Bearer <masked>", shown)
+    # A value goes on after a quote or a space in it: as an argument, and in one text with its quotes or without them.
+    q, longer = "'", {}
+    for args in (("curl", "-H", 'Authorization: Digest username="bob", realm="x", response="hunter2"'), ("curl", "-H", 'Cookie: a="x"; s=hunter2'),
+                 ("curl", "-H", "X-Api-Key: hunter2 two"), ("curl", "-H", 'Authorization: "a b" hunter2'), ("curl", "--user=bob:hunter2 two"),
+                 ("curl", "-ubob:hunter2 two"), ("curl", "-u", "bob:hunter2 two"), ("curl", "-u", 'bob:a" hunter2'), ("x", "--password=a 'b' hunter2"),
+                 ("x", "TOKEN=a 'b' hunter2 two"), ("curl", "-d", '{"password": "a\\"b hunter2", "n": 1}')):
+        text = " ".join(args)
+        for line in ("\0".join(args), text, shlex.join(args), "sh\0-c\0" + shlex.join(args), "sh -c " + shlex.quote(shlex.join(args))):
+            longer[line] = guest.command_line(line)
+    for text in ('curl -u "bob:hunter2 two"', "sh -c 'curl -u \"bob:a hunter2\"'", 'sh -c "curl -u \\"bob:a hunter2\\" x"', "curl -u 'bob':'a hunter2'",
+                 "curl -u bob:'a hunter2'", 'curl -u "bob:a hunter2', 'x --password "a hunter2', "x --password='a'\"b hunter2\"", 'x TOKEN="a\\" hunter2" y',
+                 "curl -H 'X-Api-Key: a'\\'' hunter2' u", "curl '-H'Cookie:'a hunter2'", "x 'token='a' hunter2'",
+                 'x "--password" "a hunter2" y', 'curl "-u" "bob:a hunter2" y', "x --password ''\"'\"'a hunter2'"):
+        longer[text], longer["sh -c", text] = guest.command_line(text), guest.command_line("sh\0-c\0" + text)
+    check("inspect: ...all of it, where a quote or a space is in it", not any("hunter2" in v or "two" in v for v in longer.values()),
+          {k: v for k, v in longer.items() if "hunter2" in v or "two" in v})
+    check("...and what's after the quote that closes it stays", guest.command_line("sh -c 'curl -u \"bob:a b\" u' v") == "sh -c 'curl -u \"bob:<masked> u' v"
+          and guest.command_line("curl -H 'Cookie: a=b; c' u") == "curl -H 'Cookie: <masked> u"
+          and guest.command_line('x --password "a b" db') == "x --password <masked> db",
+          [guest.command_line(t) for t in ("sh -c 'curl -u \"bob:a b\" u' v", "curl -H 'Cookie: a=b; c' u", 'x --password "a b" db')])
     plain = ("ssh -p 22 -u https://example.com/a", "firefox --profile /home/u/x --author me", "python3 -m http.server 8000",
              "chrome --password-store=basic --type=renderer", "vim notes: a b")
     check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p)

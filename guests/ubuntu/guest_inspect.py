@@ -25,26 +25,43 @@ SKIP_DIRS = {"turn-"}  # per-action recording folders: many small files
 
 # --- helpers ----------------------------------------------------------------
 _TOKEN = re.compile(r"[A-Za-z0-9_\-+=]{32,}")
-_NAME = r"(?:pass(?:word|wd|phrase|code)?|token|secret|(?:api|secret|access|private)[_-]?key|auth)"
-_VALUE = r"""(?:"[^"]*"|'[^']*'|\S)+"""
-_SECRET_ARG = re.compile(rf"""(?i)({_NAME}["']?[=:]\s*){_VALUE}""")
-_OPTION = rf"--?[\w.-]*{_NAME}"                                                        # (its value is the next argument)
-_SECRET_OPTION = re.compile(rf"(?i){_OPTION}")
-_OPTION_VALUE = re.compile(rf"(?i)((?<![\w-]){_OPTION}\s+)(?!{_OPTION}\s){_VALUE}")
-_WHOLE_ARG = re.compile(rf"(?is)\A(-{{0,2}}[\w.-]*{_NAME}=).+")                         # (its value may have spaces)
-_USER_OPTION = r"(?:-[uU]|--(?:proxy-)?user)"
-_USER_ARG = re.compile(r"(?s)\A([^:]*:)(?!//).+")                                      # NAME:PASSWORD
-_USER_VALUE = re.compile(rf"""((?<![\w-]){_USER_OPTION}(?:\s+|=)?["']?[^\s:"']*:)(?!//)[^\s"']+""")
-_HEADER = re.compile(r"""(?i)(\b(?:(?:proxy-)?authorization|cookie)["']?\s*[:=]\s*["']?"""
-                     r"""(?:(?:bearer|basic|digest|token|negotiate)\s+)?)[^\s"'][^"']*""")
-_ADDRESS = re.compile(r"(://[^\s/?#@:]*:)[^\s/?#]*(?=@)|(https?://)[^\s/?#@:]+(?=@)")    # NAME:PASSWORD@host, TOKEN@host
+_NAME = r"(?:pass(?:word|wd|phrase|code)?|token|secret|(?:api|secret|access|private)[_-]?key|auth(?:orization)?|cookie)"
+_OPTION = rf"--?[\w.-]*{_NAME}"
+# What a secret follows, with the quote right before it: NAME= and NAME: (a header, a setting, JSON's "NAME":), --NAME and
+# a space, -u ACCOUNT: (in quotes of its own, or not).
+_KEY = re.compile(rf"""(?i)(["']?)(?<![\w.-])(?:[\w.-]*{_NAME}(\\*["'])?\s*([=:])\s*|{_OPTION}(\\*["'])?\s+(?!{_OPTION}\s)"""
+                  rf"""|(?:-u|--(?:proxy-)?user)(?:\s+|=)?(?:\\*(["'])([^:]{{0,128}}?)|(?!\\*["'])([^\s:]{{0,128}})):(?!//))""")
+_SCHEME = re.compile(r"""(?i)["']?(?:bearer|basic|digest|negotiate)\s+(?=\S)""")
+_ADDRESS = re.compile(r"(://[^\s/?#@:]*:)[^\s/?#]*(?=@)|(https?://)[^\s/?#@:]+(?=@)")    # ACCOUNT:PASSWORD@host, TOKEN@host
+_CLOSED = {q: re.compile(rf"""[^"'\\]*{q}(?=\s|\Z)""") for q in "\"'"}                      # (no other quote or \\ in it)
+
+
+def _value_end(s, m):
+    """Where the secret after _KEY's match m ends: with the quote that closes the one before it, or the one it begins with.
+    With s where that can't be told: an argument that is the setting, a line whose quotes are gone, quotes in quotes."""
+    key_quote, json_quote, sign, option_quote, own_quote, quoted_name, name = m.groups()
+    i, closed = m.end(), json_quote or option_quote
+    quote = own_quote or (key_quote if not closed else "")
+    if not quote and s[i:i + 1] in ("'", '"') and (sign != ":" or closed):
+        quote, i = s[i], i + 1
+    if m.start() == 0 or not quote or re.search("[\"']", (quoted_name or "") + (name or "")):
+        return len(s)
+    end = _CLOSED[quote].match(s, i)
+    return end.end() if end else len(s)
 
 
 def mask(s: str) -> str:
-    s = _ADDRESS.sub(lambda m: (m.group(1) or m.group(2)) + "<masked>", s)
-    for rx in (_HEADER, _USER_VALUE, _OPTION_VALUE, _SECRET_ARG):
-        s = rx.sub(r"\1<masked>", s)
-    return _TOKEN.sub(lambda m: m.group(0)[:4] + "…<masked>", s)
+    s, out, i = _ADDRESS.sub(lambda m: (m.group(1) or m.group(2)) + "<masked>", s), [], 0
+    while m := _KEY.search(s, i):
+        scheme = "auth" in m.group().lower() and _SCHEME.match(s, m.end())
+        out += [s[i:scheme.end() if scheme else m.end()], "<masked>"]
+        i = _value_end(s, m)
+    return _TOKEN.sub(lambda m: m.group(0)[:4] + "…<masked>", "".join(out) + s[i:])
+
+
+_SECRET_OPTION = re.compile(rf"(?i){_OPTION}")                        # (its value is the next argument)
+_USER_OPTION = re.compile(r"-[uU]|--(?:proxy-)?user")
+_USER_ARG = re.compile(r"(?s)\A([^:]*:)(?!//).+")                      # ACCOUNT:PASSWORD
 
 
 def command_line(cmd: str) -> str:
@@ -55,10 +72,10 @@ def command_line(cmd: str) -> str:
     for arg in cmd.split("\0"):
         if _SECRET_OPTION.fullmatch(before) and not _SECRET_OPTION.fullmatch(arg):
             args.append("<masked>")
-        elif re.fullmatch(_USER_OPTION, before):
+        elif _USER_OPTION.fullmatch(before):
             args.append(mask(_USER_ARG.sub(r"\1<masked>", arg)))
         else:
-            args.append(mask(_WHOLE_ARG.sub(r"\1<masked>", arg)))
+            args.append(mask(arg))
         before = arg
     cmd = " ".join(args)
     return cmd if len(cmd) <= 200 else re.sub(r"\S+\Z", "", cmd[:200]) + "…"

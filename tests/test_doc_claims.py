@@ -10341,7 +10341,9 @@ def capture_claims():
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
         ("docs/guide.md", r"the value of a password, token or key option \(`--password X`, `api_key=X`\),\s+`-u NAME:X`, "
                           r"`Authorization` and `Cookie` headers, and `NAME:X@` in an address",
-         lambda m: "for rx in (_HEADER, _USER_VALUE, _OPTION_VALUE, _SECRET_ARG):" in raw("guests/ubuntu/guest_inspect.py")),
+         lambda m: "while m := _KEY.search(s, i):" in raw("guests/ubuntu/guest_inspect.py")),
+        ("docs/guide.md", r"The rest of the\s+line is masked too where `inspect` can't tell where such a value ends",
+         lambda m: "return end.end() if end else len(s)" in raw("guests/ubuntu/guest_inspect.py")),
         ("SECURITY.md", r"a\s+command line that `inspect` cuts in the VM ends before the word it's cut in",
          lambda m: '"command": command_line(cmd),' in raw("guests/ubuntu/guest_inspect.py")
          and 're.sub(r"\\S+\\Z", "", cmd[:200])' in raw("guests/ubuntu/guest_inspect.py")

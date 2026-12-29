@@ -791,8 +791,9 @@ helper processes, CPU and memory, listening ports, recent files, downloads
 (`.part` means still running), the default browser and whether a recording is
 running. In command lines it masks what it knows as a secret: long key-like words,
 the value of a password, token or key option (`--password X`, `api_key=X`),
-`-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address. A
-program that takes a password any other way (`mysql -pX`) still shows it.
+`-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address. The rest of the
+line is masked too where `inspect` can't tell where such a value ends. A program that takes a password
+any other way (`mysql -pX`) still shows it.
 
 ### Watch or take over
 
