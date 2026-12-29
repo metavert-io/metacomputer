@@ -60,16 +60,27 @@ def scrub_exception(e, scrub):
     """The one place an exception is made fit to print once it leaves the provider's facade or its adapter (every
     method of both goes through it: scrub_errors): a ProviderError's message and code, and every exception's text,
     through `scrub` (the API's: its token and anything credential-shaped replaced). Whatever the provider said that
-    went into it, in a refusal, an action's error, a timeout's description or anything else, comes out scrubbed. An
-    OSError keeps its own fields (its text is the system's, not the provider's)."""
+    went into it, in a refusal, an action's error, a timeout's description or anything else, comes out scrubbed. The
+    system's own OSError keeps its fields; one without an error number was worded by a program, and is scrubbed."""
     if isinstance(e, ProviderError):
         e.message, e.code = scrub(e.message), scrub(e.code, 80)
-    if not isinstance(e, OSError):
+    if not isinstance(e, OSError) or e.errno is None:
         e.args = tuple(scrub(x, 1000) if isinstance(x, str) else x for x in e.args)
     return e
 
 
 def _scrubbing(fn, scrubber):
+    if inspect.isgeneratorfunction(fn):         # (its errors come while it's read, not when it's called)
+        @functools.wraps(fn)
+        def lines(self, *a, **k):
+            try:
+                yield from fn(self, *a, **k)
+            except Exception as e:  # noqa: BLE001  (as below)
+                scrub_exception(e, scrubber(self))
+                raise
+        lines.scrubs_errors = True
+        return lines
+
     @functools.wraps(fn)
     def run(self, *a, **k):
         try:

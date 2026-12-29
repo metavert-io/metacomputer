@@ -1479,6 +1479,79 @@ def vps_drivers():
           'if [ -z "$OWNER" ]; then\n  rm -f /root/.ssh/authorized_keys /root/.ssh/authorized_keys2\n  passwd -l root' in bootstrap)
 
 
+def provider_answers_unread():
+    """What a provider sends that isn't an answer to read (an error page to a stream, something that isn't HTTP) never
+    travels in the connection's error, whose text is this Mac's; and the scrubbing of what leaves a facade also covers
+    an error that isn't the system's and a method that hands on lines as they come."""
+    print("\nlib/provider_http.py: errors without the provider's text")
+    import http.client
+    import provider_http
+    from cloud import vps
+    raw = f"<h1>denied\x1b[2J</h1> Bearer {SYNTH_TOKEN} dop_v1_{'0123456789abcdef' * 4}"
+    url = "https://api.vercel.com/v2/x"
+
+    class Conn:
+        """An HTTPS connection whose answer is `status` with `raw` as its body, or raises `error`."""
+        status, error, sock = 401, None, None
+
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            pass
+
+        def getresponse(self):
+            if Conn.error:
+                raise Conn.error
+            left = [raw.encode()]
+            return type("R", (), {"status": Conn.status, "read": lambda self, n=-1: left.pop() if left else b""})()
+
+        def close(self):
+            pass
+    orig, opener = http.client.HTTPSConnection, provider_http._OPENER
+    http.client.HTTPSConnection = Conn
+
+    def quotes(why):
+        return not why or why.startswith("WRONG") or "denied" in why or SYNTH_TOKEN in why or "\x1b" in why
+    try:
+        why = raises(lambda: list(provider_http.stream("GET", url, {})), kind=OSError)
+        check("a stream answered with an HTTP error says which, and nothing of what came with it",
+              not quotes(why) and "HTTP 401" in why, why)
+        Conn.error = http.client.BadStatusLine(raw)
+        provider_http._OPENER = type("O", (), {"open": lambda self, *a, **k: Conn().getresponse()})()
+        for what, call in (("send", lambda: provider_http.send("POST", url, {}, b"{}")),
+                           ("a kept connection", lambda: provider_http.Session().send("POST", url, {}, b"{}")),
+                           ("a stream", lambda: list(provider_http.stream("GET", url, {})))):
+            why = raises(call, kind=OSError)
+            check(f"an answer that isn't HTTP is a connection that failed ({what}), without its text",
+                  not quotes(why) and "api.vercel.com" in why, why)
+        Conn.error = ConnectionResetError(54, "Connection reset by peer")
+        why = raises(lambda: list(provider_http.stream("GET", url, {})), kind=OSError)
+        check("...and what the system says of a connection stays", "Connection reset by peer" in (why or ""), why)
+    finally:
+        http.client.HTTPSConnection, provider_http._OPENER = orig, opener
+    e = vps.scrub_exception(OSError(f"proxy: {raw}"), vps.static_scrub)
+    check("an OSError whose text isn't the system's is scrubbed like any other error", "dop_v1_" not in str(e)
+          and "\x1b" not in str(e), str(e))
+    e = vps.scrub_exception(FileNotFoundError(2, "No such file or directory", "/Users/u/k"), vps.static_scrub)
+    check("...and one of the system's keeps its fields", (e.errno, e.strerror, e.filename)
+          == (2, "No such file or directory", "/Users/u/k"), repr(e))
+
+    class Lines:
+        def lines(self):
+            yield "one"
+            raise RuntimeError(f"cut off: {raw}")
+    vps.scrub_errors(Lines, lambda self: vps.static_scrub)
+    got = []
+
+    def read():
+        for x in Lines().lines():
+            got.append(x)
+    why = raises(read, kind=RuntimeError)
+    check("a facade's method that hands on lines as they come raises only scrubbed errors too", got == ["one"]
+          and why and "cut off" in why and "dop_v1_" not in why and "\x1b" not in why, (got, why))
+
+
 def apt_mirror_rewrite():
     """provision.sh's apt sources on a provider's computer: a mirror that resolves to a private address (DigitalOcean's
     mirrors.digitalocean.com, inside DigitalOcean: found live) is replaced by Ubuntu's archive (ports for arm64); a
@@ -5552,6 +5625,7 @@ def main():
     idle_stop_use()
     oci_driver()
     vps_drivers()
+    provider_answers_unread()
     vps_journal()
     audit_fixes()
     network_race()

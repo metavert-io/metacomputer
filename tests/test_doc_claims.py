@@ -4886,7 +4886,10 @@ CLAIMS = [
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
     ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
      lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
-     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")),
+     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
+     and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")
+     and "r.read(" not in py_top_fn("lib/provider_http.py", "stream")),
     ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer",
      lambda m: "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_egress")
      and "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_resolvers")
