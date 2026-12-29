@@ -177,6 +177,8 @@ Two limits:
   never deletes anything in an existing checkout. A checkout in that folder is
   used only if it's a clean checkout of github.com/metavert-io/metacomputer on
   its default branch that holds nothing but the project's files, logs, run state,
+  which computer is your default and the records of Mac hosts and their computers
+  (`config/default-vm`, `config/hosts/`, `.hosted/`, `.run-hosts/`),
   verified downloads (`.cache/ubuntu-*`, `cua-driver-*`, `mozilla`, `google`,
   and in `.cache/rclone-v*` rclone's signed sums, its keys and the pinned zip)
   and a `config/local.env` whose settings only set values (storage's

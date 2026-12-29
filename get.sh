@@ -460,13 +460,16 @@ few() {
     | LC_ALL=C awk 'length($0) { if (++n <= 3) l = l (n > 1 ? ", " : "") $0 } END { printf "%s", l (n > 3 ? " and " n - 3 " more" : "") }'
 }
 # The names on stdin are files in DIR that git ignores. Data is accepted: logs, recordings and notes, run state, verified
-# downloads, and settings that only set values (env_is_data). Anything else is something the installer could run or would
-# replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't know.
+# downloads, settings that only set values (env_is_data), which computer is the default, and the records of Mac hosts and
+# their computers (a name or fields each, checked where they're read, never run). Anything else is something the installer
+# could run or would replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't
+# know.
 data_problems() { # DIR
   local d="$1" p="" bad="" e why
   while IFS= read -r e; do
     case "$e" in
       ''|logs/*|results/*|recordings/*|screenshots/*|.run/*|local/*|.run-vms/*|logs-vms/*) ;;
+      config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;
       .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
       .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
       config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$(few <<<"$e") $why" ;;

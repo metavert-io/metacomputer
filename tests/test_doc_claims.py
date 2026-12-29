@@ -5713,6 +5713,11 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"which computer is your default and the records of Mac hosts and their computers "
+                        r"\(`config/default-vm`, `config/hosts/`, `\.hosted/`, `\.run-hosts/`\)",      # (accepted: nothing runs or sources them)
+     lambda m: "config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;" in sh_function("get.sh", "data_problems")
+     and not any(re.search(r"(?:^|[;&|{(])\s*(?:\.|source|mc_source_strict)\s[^\n]*(?:hosts/|default-vm|DEFAULT_FILE|\.hosted)", raw(p), re.M)
+                 for p in ("install.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "bin/metacomputer"))),
     ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
                         r"before anything in the checkout runs",
      lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')

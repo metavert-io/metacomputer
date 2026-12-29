@@ -2020,7 +2020,9 @@ def test_get_confirm_new_copy():
             git("-C", d, "update-index", "--skip-worktree", "bin/metacomputer")
             for name in ("logs/build 1.log", "logs-vms/side/x.log", "results/é/r.json", "recordings/2026 é/a\nb.mp4", "screenshots/s.png",
                          ".run/state.json", ".run-vms/side/pid", ".cache/ubuntu-20261017/img", ".cache/cua-driver-0.53.0/x.tgz",
-                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md"):
+                         ".cache/rclone-v1.75.2/SHA256SUMS", ".DS_Store", "docs/.DS_Store", "local/notes.py", "mine.pem", ".vnc-pass", "CLAUDE.local.md",
+                         "config/default-vm", "config/default-vm-macos", "config/.default-vm.Ab12Cd", "config/hosts/studio.env",
+                         ".hosted/ab12cd/vms.json", ".hosted/ab12cd/.lock", ".run-hosts/mac-1/remote.json"):
                 write(os.path.join(d, *name.split("/")), "mine\n")
             write(os.path.join(d, "config", "local.env"), 'BROWSERS="firefox chrome"\nVM_MEMORY=4GB\n')
             write(os.path.join(d, "config", "vms", "side.env"), "VM_NAME=side\nVM_CPU=2\n")
@@ -2038,7 +2040,8 @@ def test_get_confirm_new_copy():
             write(os.path.join(d, ".gitmodules"), '[submodule "sub"]\n\tpath = logs/sub\n\turl = x\n\tfetchRecurseSubmodules = true\n')
             git("-C", d, "add", "-f", "logs/sub")
             commit_all(d, "mine")
-        fine = [("an earlier release, with settings, recordings, caches, logs and notes", released, jobs.submit(run, "used", used)),
+        fine = [("an earlier release, with settings, a default computer, Mac hosts, recordings, caches, logs and notes", released,
+                 jobs.submit(run, "used", used)),
                 ("a clone of its last commit only", released,
                  jobs.submit(run, "shallow", clone=("--depth", "1", "--branch", "v0.2.0", f"file://{repo}"))),
                 ("a clone of one branch", released, jobs.submit(run, "single", clone=("--single-branch", repo))),

@@ -1391,7 +1391,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   stops it. Existing checkouts with local changes or on a branch of their own are left
   alone and said to run unchecked. With `--confirm` nothing in an existing checkout is
   ever deleted: only a clean checkout of the project's repository holding nothing but
-  tracked files, logs, run state, verified downloads and value-only settings is used;
+  tracked files, logs, run state, which computer is the default, the records of Mac hosts,
+  verified downloads and value-only settings is used;
   git settings beyond a plain clone's, hooks, unknown files, build outputs, other
   `.cache` entries, a Lume storage location inside it (tested with VMs stored in its
   `.cache`, with and without `--no-build`, and with its path in another case) and settings that
@@ -1400,7 +1401,7 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keeps quiet about a file that isn't the project's, or makes git read or run something else (by a name in
   another case or letter too, where the disk takes it for the one git opens), are refused with nothing of
   them run, and a copy or a comparison that fails, warns or is of another commit stops setup. An earlier release in
-  use (settings, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
+  use (settings, a default computer, Mac hosts, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
   repository among its logs, and the default branch before any release go ahead, their files kept. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
