@@ -155,18 +155,26 @@ def _runs(text, groups):
         i = j + 1
 
 
+_TWICE = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)                 # what the card check counts for every second digit
+
+
 def _card_spans(text, groups, alone=True):
     """[start, end) spans of card numbers: digit groups joined by separators, any run of whole groups of card length,
-    standing on its own (alone False: whatever is around it)."""
+    standing on its own (alone False: whatever is around it). The card check is taken from sums made once for the run, so a
+    text of single digits doesn't take it anew at each of them."""
     spans = []
     for run in _runs(text, groups):
+        digits = "".join(g[2] for g in run)
+        if len(digits) < 12 or (len(run) == 1 and len(digits) > 19):
+            continue
+        starts = list(itertools.accumulate((len(g[2]) for g in run), initial=0))
+        ends = {at: b for b, at in enumerate(starts[1:])}
+        sums = [list(itertools.accumulate((_TWICE[int(d)] if i % 2 == odd else int(d) for i, d in enumerate(digits)), initial=0)) for odd in (0, 1)]
         for a in range(len(run)):
-            digits = ""
-            for b in range(a, len(run)):
-                digits += run[b][2]
-                if len(digits) > 19:
-                    break
-                if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):
+            i = starts[a]
+            for j in range(i + 12, min(i + 19, len(digits)) + 1) if digits[i] in CARD_START else ():
+                b = ends.get(j)
+                if b is not None and (sums[j % 2][j] - sums[j % 2][i]) % 10 == 0 and (not alone or _bounded(text, run[a][0], run[b][1])):
                     spans.append((run[a][0], run[b][1]))
     return spans
 
@@ -345,28 +353,47 @@ def _row_spans(text, active):
     return spans
 
 
-def _name_spans(text, fp):
-    try:
-        salt, want, words = fp["salt"], fp["sha256"], int(fp["words"])
-    except (KeyError, TypeError, ValueError):
-        return []
-    if not (1 <= words <= 8):
-        return []
-    toks = list(_WORD.finditer(text))
-    spans = []
-    for i in range(len(toks) - words + 1):
-        win = toks[i:i + words]
-        # Between the words: spaces and punctuation ("J. Example"), never letters or digits.
-        if any(not _joinable(text[win[k].end():win[k + 1].start()]) for k in range(words - 1)):
-            continue
-        norm = " ".join(t.group().lower() for t in win)
-        if hashlib.sha256((salt + norm).encode()).hexdigest() == want:
-            spans.append((win[0].start(), win[-1].end()))
+def _name_spans(text, names):
+    """What in text is one of these names (salt, SHA-256, how many words)."""
+    said, spans = [w.lower() for w in _WORD.findall(text)] if names else [], []
+    for n in {n for _salt, _want, n in names}:
+        runs = [" ".join(words) for words in zip(*(said[k:] for k in range(n)))]
+        each = set(runs)                        # (a text has the same words again and again)
+        found = {one for salt, want, words in names if words == n for one in each if hashlib.sha256((salt + one).encode()).hexdigest() == want}
+        at = [m.span() for m in _WORD.finditer(text)] if found else []
+        for i in (i for i, one in enumerate(runs) if one in found):
+            # Between the words: spaces and punctuation ("J. Example"), never letters or digits.
+            if all(_joinable(text[at[k][1]:at[k + 1][0]]) for k in range(i, i + n - 1)):
+                spans.append((at[i][0], at[i + n - 1][1]))
     return spans
 
 
+@functools.lru_cache(maxsize=4)
 def _cvc_rx(n):
     return re.compile(r"(?<![0-9A-Za-z\[/#.,?&%\-])[0-9]{" + str(n) + r"}(?![0-9A-Za-z\]%]|[.,][0-9])")
+
+
+class _Shapes:
+    """What to look for while purchases are open, each shape once: a hub keeps the masks of every purchase it has seen."""
+
+    def __init__(self, active):
+        self.exp = any(h.get("exp") for h in active)
+        self.codes = [n for n in (3, 4) if any(h.get("cvc_len") == n for h in active)]
+        zips = [h.get("zip_shape") for h in active]
+        self.zips = list(dict.fromkeys(z for z in zips if isinstance(z, str) and re.fullmatch(r"[9A -]{2,12}", z)))
+        self.names = []
+        for fp in (h.get("name") for h in active):
+            try:
+                name = (fp["salt"], fp["sha256"], int(fp["words"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 1 <= name[2] <= 8 and name not in self.names:
+                self.names.append(name)
+
+
+def _shapes(active):
+    """The open purchases as mask and mask_value take them (a list of dicts) as _Shapes; () when none is open."""
+    return active if isinstance(active, _Shapes) else _Shapes(active) if active else ()
 
 
 def _in_groups(text, find):
@@ -379,11 +406,19 @@ def mask(text, active=(), as_json=False):
     text a backslash's letters can be the text's own, so what's found with them or without them is masked."""
     if not isinstance(text, str) or not text or (len(text) < 12 and not active):
         return text, 0                      # (no card number is shorter, and an answer can hold 200,000 short strings)
+    active, digits = _shapes(active), sum(map(text.count, string.digits))
+    if digits < 12 and not active:
+        return text, 0
     looks = [apart_json(text)] if as_json else list(dict.fromkeys((apart(text), uncoloured(text))))
-    total = 0
+    total, groups = 0, {}
 
     def found(find, *how):
         return [s for look in looks for s in find(look, *how)]
+
+    def cards(find, look):
+        if look not in groups:                  # (once for the text as it is now: a mask in it makes another)
+            groups[look] = _groups(look)
+        return find(look, groups[look])
 
     def hide(spans, as_what):
         nonlocal text, looks, total
@@ -391,57 +426,60 @@ def mask(text, active=(), as_json=False):
             looks = [_replace(look, spans, as_what)[0] for look in looks]
             text, n = _replace(text, spans, as_what)
             total += n
-    if active and len(looks) > 1:               # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
+    if active and len(looks) > 1 and digits >= 12:      # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
         coded, own = looks
-        hide([(s, e) for s, e in _in_groups(own, _active_card_spans) if own[s:e] != coded[s:e]], CARD_MASK)
-    hide(found(_in_groups, _card_spans), CARD_MASK)
+        hide([(s, e) for s, e in cards(_active_card_spans, own) if own[s:e] != coded[s:e]], CARD_MASK)
+    if digits >= 12:
+        hide([s for look in looks for s in cards(_card_spans, look)], CARD_MASK)
+    if active and digits >= 12:
+        hide([s for look in looks for s in cards(_active_card_spans, look)], CARD_MASK)
+    if active and digits and not as_json and ("\n" in text or ' (description "' in text):      # (JSON's strings are masked each as a text)
+        for as_what in {how: 0 for how, _span in found(_row_spans, active) if how}:
+            hide([span for how, span in found(_row_spans, active) if how == as_what], as_what)
+    if active and digits >= 12:
+        hide([s for look in looks for s in cards(_split_card_spans, look)], CARD_MASK)
+    if active and active.exp and digits:
+        hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
+        hide(found(_cue_spans, _EXP_NAMED, _EXP_NAME), EXP_MASK)
     if active:
-        hide(found(_in_groups, _active_card_spans), CARD_MASK)
-        if not as_json:                         # (JSON's strings are masked each as a text)
-            for as_what in {how: 0 for how, _span in found(_row_spans, active) if how}:
-                hide([span for how, span in found(_row_spans, active) if how == as_what], as_what)
-    for hint in active:
-        hide(found(_in_groups, _split_card_spans), CARD_MASK)
-        if hint.get("exp"):
-            hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
-            hide(found(_cue_spans, _EXP_NAMED, _EXP_NAME), EXP_MASK)
-        if isinstance(hint.get("name"), dict):
-            hide(found(_name_spans, hint["name"]), NAME_MASK)
-        shape = hint.get("zip_shape")
-        if isinstance(shape, str) and shape and re.fullmatch(r"[9A -]{2,12}", shape):
+        hide(found(_name_spans, active.names), NAME_MASK)
+        for shape in active.zips:
             hide(found(_shape_spans, _zip_regex(shape), _ZIP_CUE) if "A" in shape
                  else found(_cue_spans, _zip_regex(shape, loose=True), _ZIP_CUE), ZIP_MASK)
-        cl = hint.get("cvc_len")
-        if cl in (3, 4):
-            hide(found(_cue_spans, _cvc_rx(cl), _CVC_CUE), CVC_MASK)
+        for n in active.codes if digits else ():
+            hide(found(_cue_spans, _cvc_rx(n), _CVC_CUE), CVC_MASK)
     return text, total
 
 
 def _field_mask(kinds, v, active, beside=False):
     """The mask for a scalar value of a field (or an object) that names these card parts, by the first whose shape it has;
     else None. beside: the name isn't its own (it's an object's around it), so of an expiry only what looks like one counts."""
-    if isinstance(v, bool) or v is None:
+    if isinstance(v, bool) or v is None or not active:
         return None
     s = str(int(v)) if isinstance(v, float) and v.is_integer() else (str(v) if isinstance(v, (int, str)) else None)
     if s is None:
         return None
     s = s.strip().strip("\"'").strip()          # (a value in quotes is that value)
     for kind in kinds:
-        for hint in active:
-            if kind == "cvc" and hint.get("cvc_len") in (3, 4) and re.fullmatch(r"[0-9]{%d}" % hint["cvc_len"], s):
-                return CVC_MASK
-            if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
-                if _zip_regex(hint["zip_shape"]).fullmatch(s):
-                    return ZIP_MASK
-            if kind == "exp" and hint.get("exp") and (_EXP_BESIDE if beside else _EXP_VALUE).fullmatch(s):
-                return EXP_MASK
+        if kind == "cvc" and len(s) in active.codes and _GROUP.fullmatch(s):
+            return CVC_MASK
+        if kind == "zip" and any(_zip_regex(shape).fullmatch(s) for shape in active.zips):
+            return ZIP_MASK
+        if kind == "exp" and active.exp and (_EXP_BESIDE if beside else _EXP_VALUE).fullmatch(s):
+            return EXP_MASK
     return None
 
 
 def _key_kinds(key):
     """Which card parts a field's name says it holds."""
+    return _key_says(key)[0] if isinstance(key, str) and len(key) <= 64 else _key_says.__wrapped__(key)[0]
+
+
+@functools.lru_cache(maxsize=4096)
+def _key_says(key):
+    """(the card parts a field's name says it holds, the name as field_name has it): an answer's rows have the same few."""
     k = re.sub(r"[^a-z0-9]", "", str(key).lower())
-    return tuple(kind for kind, rx, _cue in _KINDS if rx.search(k))
+    return tuple(kind for kind, rx, _cue in _KINDS if rx.search(k)), field_name(key)
 
 
 def _object_kinds(d, said_in=_CUE_KEYS):
@@ -626,8 +664,10 @@ def mask_value(value, active=(), kinds=()):
     """A JSON value with card details masked in every string (keys too) and every number shaped like a card number, at
     any depth, without recursion. kinds: the card parts the field it's in names. Returns (value, count); raises
     Unfinished past MAX_NODES."""
+    active = _shapes(active)
     count = [0]
     seen = [0]
+    known = {}                      # {a short string: what the masks make of it}: an answer has the same ones again and again
 
     def scalar(v, kinds=(), near=()):
         seen[0] += 1
@@ -639,9 +679,13 @@ def mask_value(value, active=(), kinds=()):
                 count[0] += 1
                 return fm
         if isinstance(v, str):
-            out, n = _mask_string(v, active, kinds)
-            count[0] += n
-            return out
+            got = known.get(v) if not kinds else None
+            if got is None:
+                got = _mask_string(v, active, kinds)
+                if not kinds and len(v) <= 64 and len(known) < 100_000:
+                    known[v] = got
+            count[0] += got[1]
+            return got[0]
         if isinstance(v, int) and not isinstance(v, bool) and is_card(str(abs(v))):
             count[0] += 1
             return CARD_MASK
@@ -709,7 +753,7 @@ def mask_message(msg, active=()):
     it on."""
     if not isinstance(msg, dict):
         raise Unfinished("not a message")
-    total = 0
+    total, active = 0, _shapes(active)
     items = list(msg.items())
     msg.clear()
     for k, v in items:

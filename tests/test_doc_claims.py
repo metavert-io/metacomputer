@@ -6666,7 +6666,8 @@ CLAIMS = [
     ("SECURITY.md", r"Always: a run of 12-19 digits that starts like a card number \(2-6\) and passes the card\s+check, whole or in groups with up to three separators of any kind between them, standing on its own",
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
-     and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
+     and "for j in range(i + 12, min(i + 19, len(digits)) + 1) if digits[i] in CARD_START else ():" in raw("lib/cardmask.py")
+     and "(sums[j % 2][j] - sums[j % 2][i]) % 10 == 0 and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
      and "if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
@@ -7203,7 +7204,7 @@ CLAIMS = [
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
      lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
-     and "    if active:\n        hide(found(_in_groups, _active_card_spans), CARD_MASK)" in raw("lib/cardmask.py")),
+     and "    if active and digits >= 12:\n        hide([s for look in looks for s in cards(_active_card_spans, look)], CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),

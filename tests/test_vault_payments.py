@@ -856,6 +856,32 @@ def offline_masks(td, cardmask, M):
     finally:
         cardmask.MAX_NODES = old
     check("...and JSON text with more values than the check takes raises Unfinished, whatever holds it", got == ["not passed on", "not passed on", 1, 1], got)
+    # The hub holds a lock while it masks a message, with the masks of every purchase it has seen.
+    rnd = random.Random(25)
+    spaced = " ".join(rnd.choice("0123456789") for _ in range(400_000))
+    seen_ = [dict(act[0], name={"salt": f"s{i}", "sha256": hashlib.sha256(f"s{i}name number {i}".encode()).hexdigest(), "words": 3}) for i in range(40)]
+    window = {"elements": [{"element_index": i, "role": "link", "label": f"Row {i} of them", "value": f"{i % 97}.{i % 89}", "frame": {"h": 24, "w": 60, "x": i, "y": 51}} for i in range(3000)]}
+
+    def took(active):
+        value, began = json.loads(json.dumps(window)), time.process_time()
+        n = cardmask.mask_value(value, active)[1]
+        return time.process_time() - began, n
+    one, forty = (min(took(active) for _ in range(3)) for active in (seen_[:1], seen_))
+    check("a message takes no longer once forty purchases have been open than after one", one[1] == forty[1] == 0 and forty[0] < 4 * one[0] + 0.1, (one, forty))
+    luhn, asked = cardmask.luhn, []
+    cardmask.luhn = lambda digits: asked.append(1) or luhn(digits)
+    try:
+        n = cardmask.mask(spaced, act)[1]
+    finally:
+        cardmask.luhn = luhn
+    check("...and a long text of single digits doesn't take the card check at each of them", n > 100 and len(asked) < 1000, (n, len(asked)))
+
+    def checked(text):                                       # (what the card check itself says of every run of whole groups)
+        g = [(*m.span(), m.group()) for m in re.finditer("[0-9]+", text)]
+        return [(g[a][0], g[b][1]) for a in range(len(g)) for b in range(a, min(a + 19, len(g))) if cardmask.is_card("".join(x[2] for x in g[a:b + 1]))]
+    texts = [" ".join("".join(rnd.choice("0123456789") for _ in range(rnd.choice((1, 2, 4, 5)))) for _ in range(40)) for _ in range(300)]
+    other = [t for t in texts if cardmask._card_spans(t, cardmask._groups(t)) != checked(t)]
+    check("...and it finds what the card check finds", sum(len(checked(t)) for t in texts) > 1000 and not other, other[:2])
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]
     check("...and its other characters stay what they are", json.loads(got) == dict(icons, rows=["Security code", cardmask.CVC_MASK]), got)
