@@ -21,8 +21,9 @@ All notable changes to metacomputer are recorded here. The format follows
   have ended: with threads, each can leave a thread and two open files behind. **The live view now closes when the size of the
   computer's screen changes**, and can be opened again at once: with threads the server would stand still from then on, so it's
   started again. In `input-reset --json`, `live_view` has `settings` (`current`, `old` or `none`), `held` (a number) and `still`
-  (`true` or `false`) now, and no longer `allinput`. Tests: `tests/test_guests.py` ("the live view's restart
-  program"), `tests/test_handoff.py`, and on a real computer `tests/test_input_vm.py` L (30 clicks from
+  (`true` or `false`) now, and no longer `allinput`. A build that sets the live view's password again starts the new server once
+  the old one has ended, and ends one that doesn't within 3 seconds. Tests: `tests/test_guests.py` ("the live view's restart
+  program"), `tests/test_handoff.py`, `tests/test_install.py`, and on a real computer `tests/test_input_vm.py` L (30 clicks from
   a viewer that takes every picture while a film plays; the screen's size changed while someone watches).
 - **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
   `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
