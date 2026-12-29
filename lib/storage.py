@@ -852,7 +852,9 @@ def computers_folders():
     except safedelete.Refused:
         raise StorageError("the folders of this checkout's computers can't be read, so no folder of this Mac's goes into "
                            "a VM: it could hold their keys or a vault. Check config/local.env and config/vms/") from None
-    out = [(f"this computer's {k}", env(k)) for k in vms.FOLDER_KEYS if env(k)]
+    # This process's own, as scripts/lib.sh handed them on: never a settings file's text, where $HOME isn't put in yet.
+    out = [(f"this computer's {k.replace('VM_', '')}", os.environ["MCOMP_" + k]) for k in
+           ("SSH_DIR", "RUN_DIR", "LOG_DIR", "VM_VAULT_DIR", "VM_EVENTS_SPOOL") if os.environ.get("MCOMP_" + k)]
     for owner, ids in owners.items():
         if ids.get("UNREADABLE"):
             raise StorageError(f"{owner} can't be read, so where that computer keeps its keys and its vault isn't known and "
