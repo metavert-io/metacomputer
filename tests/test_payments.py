@@ -225,14 +225,14 @@ def build_copy(t):
         f.write("#!/bin/sh\nexit 1\n")
     os.chmod(os.path.join(stubs, "codesign"), 0o755)
 
-    def run():
+    def run(more=()):
         for p in (rec, rec + ".hash"):
             if os.path.exists(p):
                 os.remove(p)
         r = subprocess.run(["/bin/bash", os.path.join(root, "scripts", "build-vault.sh"), "--test",
                             os.path.join(t, "out", "mcomp-vault")], capture_output=True, text=True, timeout=180,
                            stdin=subprocess.DEVNULL, env={"PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
-                                                          "HOME": os.path.join(t, "home")})
+                                                          "HOME": os.path.join(t, "home"), **dict(more)})
         args = open(rec).read().split("\n") if os.path.exists(rec) else []
         h = re.search(r'buildSourceHash = "([0-9a-f]+)"', open(rec + ".hash").read()) if os.path.exists(rec + ".hash") else None
         return r, args, h.group(1) if h else None
@@ -280,6 +280,14 @@ def build_checks():
             with open(os.path.join(vd, name), "w") as f:
                 f.write("notes\n")
             subprocess.run(["git", "-C", root, "add", "-f", os.path.join(vd, name)], check=True, capture_output=True)
+        # What's tracked is this checkout's to say, also when a git hook of another repository started the build.
+        other = os.path.join(t, "another-repository")
+        subprocess.run(["git", "init", "-q", other], check=True, capture_output=True)
+        tracked(".DS_Store")
+        r6, args6, _ = run({"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other})
+        check("a file git tracks in a rail's vault/ is refused too when the caller's environment names another repository",
+              r6.returncode != 0 and not args6 and "vault/.DS_Store isn't a Swift file" in r6.stderr, (r6.returncode, r6.stderr[-400:]))
+        subprocess.run(["git", "-C", root, "rm", "-q", "-f", os.path.join(vd, ".DS_Store")], check=True, capture_output=True)
         # Refusals, each before swiftc runs: a link, a core file's name, a file that isn't Swift, no declared type.
         cases = [("a rail's Swift file that's a link", lambda: os.symlink(os.path.join(root, "vault", "Util.swift"),
                                                                            os.path.join(root, "payments", "ap2", "vault", "Linked.swift")),
