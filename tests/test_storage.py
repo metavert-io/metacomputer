@@ -3625,16 +3625,28 @@ def test_s3_sync_meets_delete():
 
     def cannot(v, wait=True):
         raise storage.StorageError("its lock can't be opened")
-    storage.take_turn = cannot
+    write, sure = storage.atomic_json, []
+
+    def writes(path, what):
+        if path == mine:                               # (is the volume's delete kept waiting meanwhile?)
+            with open(os.path.join(storage.state_home(), "locks", ".lock")) as f:
+                try:
+                    flock(f, storage.fcntl.LOCK_EX | storage.fcntl.LOCK_NB)
+                    sure.append(False)
+                except BlockingIOError:
+                    sure.append(True)
+        return write(path, what)
+    storage.take_turn, storage.atomic_json = cannot, writes
     try:
         r3 = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0])
         kept = (open(mine).read(), storage.reg_load("volume", "sdagain")) == before
         r4 = storage.s3_sync(rec, rclone=rcl, security=FAKE_SEC_PATH[0])
     finally:
+        storage.atomic_json = write
         back()
-    check("...also by one that couldn't take its turn at all; such a sync of the volume itself is in its record of the last one",
-          kept and r3["ok"] is r4["ok"] is False and json.load(open(mine))["summary"] == r4["summary"]
-          == "not synced: its lock can't be opened", (kept, r3.get("summary"), r4.get("summary")))
+    check("...also by one that couldn't take its turn at all; such a sync of the volume itself is in its record of the last one, "
+          "written while the volume can't be deleted", kept and sure == [True] and r3["ok"] is r4["ok"] is False and json.load(open(mine))["summary"] == r4["summary"]
+          == "not synced: its lock can't be opened", (kept, sure, r3.get("summary"), r4.get("summary")))
 
     # A folder shared by the name and at the path of an S3 volume that was deleted in the same second.
     old, _, _ = s3_stage("sdkind")
@@ -3669,13 +3681,11 @@ def test_s3_sync_meets_delete():
     d, there = storage.s3_dir("sdlink"), os.path.join(TMP, "sdlink-moved")
     os.rename(d, there)
     os.symlink(there, d)
-    with open(os.path.join(there, "mine.txt"), "w") as f:
-        f.write("mine\n")
+    before = set(os.listdir(there))
     e = refusal(storage.cmd_volume_delete, Args(name="sdlink", yes=True))
-    check("a private folder that is a link: the link goes, and what it leads to isn't emptied; a sync that waited at the lock "
-          "in there finds it gone", r["ok"] and e is None and left(rec) == [False] * 3
-          and os.path.exists(os.path.join(there, "mine.txt")) and os.path.isdir(os.path.join(there, "sync"))
-          and not os.path.lexists(os.path.join(there, "sync.lock")), (e, left(rec), sorted(os.listdir(there))))
+    check("a private folder that is a link: the link goes, and nothing that it leads to but the lock file (a sync that waited at it "
+          "finds it gone)", r["ok"] and e is None and left(rec) == [False] * 3 and {"sync", "bisync", "stage.json", "sync.lock"}
+          <= before and before - set(os.listdir(there)) == {"sync.lock"}, (e, left(rec), sorted(before), sorted(os.listdir(there))))
 
 
 def test_s3_backups_unread():

@@ -59,7 +59,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
@@ -2586,10 +2586,11 @@ def cmd_volume_delete(a):
                 # What its syncs go by goes first: with the rest gone in part, and that still there, the next one would
                 # take the files that are missing in the sync copy for deleted, and delete them everywhere. The folder and
                 # the volume's record go last, in one step for a sync that comes now (take_turn).
-                # (Someone may have put a link in the folder's place: the link goes, what it leads to isn't emptied.)
+                # (Someone may have put a link in the folder's place: the link goes, and nothing that it leads to but the lock.)
                 try:
-                    rest = [] if os.path.islink(d) else [n for n in os.listdir(d) if n != "sync.lock"]
-                    safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), *(os.path.join(d, n) for n in rest))
+                    if not os.path.islink(d):
+                        safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),
+                                          *(os.path.join(d, n) for n in os.listdir(d) if n != "sync.lock"))
                     with GlobalLock():
                         safedelete.rmtree(os.path.join(d, "sync.lock"), d)
                         reg_delete("volume", a.name)
@@ -4712,9 +4713,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             except OSError:
                 pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
-            if (turn is not None or same_volume(rec)) and os.path.isdir(d):     # (else it's a new volume's)
-                atomic_json(os.path.join(d, "last-sync.json"), out)
-        except OSError:
+            # (without its turn, only while the volume is still this one, and can't be deleted: see take_turn)
+            with nullcontext() if turn is not None else GlobalLock():
+                if (turn is not None or same_volume(rec)) and os.path.isdir(d):
+                    atomic_json(os.path.join(d, "last-sync.json"), out)
+        except (OSError, HoldersUnknown):
             pass
         if out["conflicts"]:
             emit("task", "s3_conflict", f"S3 volume '{name}': {len(out['conflicts'])} file(s) changed on both sides; both "
