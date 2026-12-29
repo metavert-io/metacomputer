@@ -4341,7 +4341,7 @@ CLAIMS = [
                                       ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
-     and "tuple(c.casefold() for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
+     and "tuple(fold(c) for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
     ("SECURITY.md", r"When the runner's storage can't be known \(no runner, `config get` failing or listing none, a settings file of Lume's that can't be read, a location that can't be read\), the check refuses rather than skip it",
      lambda m: "@runner ERROR" in raw("scripts/lib.sh") and "listed no VM storage location" in raw("scripts/lib.sh")
      and "isn't installed" in fn_src("scripts/lib.sh", "mc_place_records") and "can't read $f" in fn_src("scripts/lib.sh", "mc_place_records")
@@ -7705,6 +7705,25 @@ CLAIMS = [
                         r"volume\s+too,\s+and\s+one\s+not\s+made\s+yet\s+is\s+judged\s+where\s+it\s+would\s+be,\s+its\s+parents'\s+links\s+"
                         r"followed",
      lambda m: runner_storage_protected()),
+    ("SECURITY.md", r"the\s+folders\s+each\s+of\s+its\s+computers\s+keeps\s+its\s+SSH\s+keys,\s+vault,\s+event\s+spool,\s+logs\s+and\s+"
+                    r"running\s+state\s+in,\s+wherever\s+its\s+settings\s+put\s+them\s+\(when\s+one's\s+settings\s+can't\s+be\s+read,\s+no\s+"
+                    r"folder\s+goes\s+in;\s+a\s+computer\s+whose\s+settings\s+file\s+lies\s+outside\s+`config/`\s+counts\s+only\s+while\s+"
+                    r"`MCOMP_CONFIG`\s+names\s+it\)",
+     lambda m: computers_folders_protected()),
+    ("docs/storage.md", r"When\s+a\s+volume's\s+or\s+reference\s+disk's\s+record\s+can't\s+be\s+read,\s+no\s+folder\s+is\s+shared\s+and\s+no\s+"
+                        r"disk\s+volume\s+or\s+reference\s+disk\s+is\s+made\s+until\s+it's\s+fixed\s+or\s+moved\s+away",
+     lambda m: "for rec in reg_all(kind, strict=True):" in py_top_fn("lib/storage.py", "image_dirs")
+     and 'for r in reg_all("volume", strict=True) if r.get("kind") == "s3"' in py_top_fn("lib/storage.py", "protected_paths")
+     and 'for rec in reg_all("volume", strict=True):' in py_top_fn("lib/storage.py", "destination")
+     and "rec = read_json_strictly(path, follow=True)" in py_top_fn("lib/storage.py", "reg_load")),
+    ("docs/storage.md", r"until\s+then\s+it's\s+only\s+in\s+a\s+file\s+without\s+a\s+name,\s+one\s+for\s+each\s+run,\s+that's\s+gone\s+when\s+the\s+"
+                        r"run\s+ends",
+     lambda m: "with tempfile.TemporaryFile(dir=state) as out:" in py_top_fn("lib/storage.py", "run_rclone")
+     and "subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT" in py_top_fn("lib/storage.py", "run_rclone")
+     and "return rc, scrub(text" in py_top_fn("lib/storage.py", "run_rclone")),
+    ("docs/storage.md", r"the\s+folders\s+each\s+computer\s+of\s+this\s+checkout\s+keeps\s+its\s+SSH\s+keys,\s+its\s+vault,\s+its\s+event\s+"
+                        r"spool,\s+its\s+logs\s+and\s+its\s+running\s+state\s+in",
+     lambda m: computers_folders_protected()),
     ("SECURITY.md", r"VMs\s+\(`~/\.lume`\s+and\s+every\s+storage\s+location\s+the\s+runner\s+lists,\s+so\s+a\s+VM's\s+own\s+"
                     r"`VM_STORAGE`\s+too:\s+at\s+one,\s+inside\s+one\s+or\s+holding\s+one;\s+when\s+the\s+runner's\s+list\s+can't\s+be\s+"
                     r"read,\s+or\s+a\s+location\s+in\s+it\s+isn't\s+absolute,\s+has\s+`\.\.`\s+in\s+it\s+or\s+can't\s+be\s+read,\s+no\s+"
@@ -7819,7 +7838,8 @@ CLAIMS = [
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
     ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
                         r"With both copies on disks that keep two such names apart, each is a file of its own\. "
-                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it\. A sync says how many files "
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it, and the rest is synced\. "
+                        r"A new locked file goes across like any other; its copy isn't locked\. A sync says how many files "
                         r"that is, `volume sync` names them \(up to twenty\), and the next sync tries again",
      lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
                 and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
@@ -7828,12 +7848,15 @@ CLAIMS = [
                 and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
                     "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
                 and "self.skipped += sorted(rel for rel in left " in f
+                and f.count("\n            except PermissionError:\n") == 1 == f.count("\n                except PermissionError:\n")
+                and "errno.ENOTDIR, errno.EPERM, errno.EACCES):\n                    return None" in f and "or self.held(ddir, name):" in f
                 and f.count("self.copy(") == 1 and f.count("self.carry(") == 2
                 and "        elif not self.gone(src, rel):\n            self.skipped.append(rel)\n" in f
                 and "                else:\n                    self.skipped.append(rel)\n            else:\n                self.carry(" in f)(
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
      and (lambda f: '"--fix-case"' in f and "skipped = list(dict.fromkeys(ex.skipped + back.skipped))" in f
           and 'out["skipped"] = skipped[:20]' in f and "{len(skipped)} file(s) not synced" in f)(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if clone and not getattr(st, "st_flags", 0) & LOCKED and _fclone' in py_top_fn("lib/storage.py", "copy_from_fd")
      and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
     ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
                         r"64 MB/s takes\. `start` says when it's still at it",
@@ -7920,7 +7943,7 @@ CLAIMS = [
                         r"`task\.s3_sync_failed` says so, and nothing syncs the volume until `stop`, or until you run `metacomputer "
                         r"start` again",
      lambda m: (lambda f: "folders = [it for it in st.get(\"items\", []) if writable_folder(it)]" in f
-                and "        if folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
+                and "        elif folders:\n            fail_closed(" in f and "        else:\n            sync_ended(syncs, " in f
                 and f.count("fail_closed(") == 1)(py_top_fn("lib/storage.py", "cmd_watch"))
      and '"s3_sync_failed"' in py_top_fn("lib/storage.py", "sync_ended")
      and "stop_vm(" not in py_top_fn("lib/storage.py", "sync_ended")
@@ -7946,7 +7969,39 @@ CLAIMS = [
      and (lambda f: 0 < f.find("except OSError") < f.find("if not _as_listed(dfd, name, st):\n                return None") < f.find("raise"))(
          py_top_fn("lib/storage.py", "_on_entry"))),
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
-     lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
+     lambda m: "or vm_gone(vm_pid, vm_start)" in py_top_fn("lib/storage.py", "watch_loop")
+     and "return procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "vm_gone")),
+    ("docs/storage.md", r"tries to create a file in each read-only folder, and refuses to mount the folder if the Mac lets it, or if that "
+                        r"fails for a reason that doesn't tell \(a full disk, an error\), naming it",
+     lambda m: (lambda f: 0 < f.find("if e.errno == errno.EROFS:\n            return True") < f.find("(errno.EACCES, errno.EPERM):\n"
+                "            raise Refused(") < f.find("os.fchmod(sfd, ") < f.rfind("return False"))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "host_holds_read_only"))),
+    ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` checks that folder late, "
+                        r"or the next `start` that attaches it read-write\. By then nothing tells what the VM made there from what you "
+                        r"did, so what's new or changed since the VM booted gets the quarantine attribute, yours too, and nothing is "
+                        r"deleted, moved or rewritten: links that lead out, sockets, FIFOs and what's locked are named, for you to look "
+                        r"at\. If what was there before isn't known any more, all of it counts as new",
+     lambda m: (lambda f: all(x not in f for x in ("_remove_at", "_note_at", "unlink", "rename", "os.write", "rmdir", "protect_fd"))
+                and "prev.get(r) != _sig(st)" in f and f.count("left.append(") == 4)(py_top_fn("lib/storage.py", "mark_new"))
+     and (lambda f: "if isinstance(snap, dict) else {})" in f and f.count("os.unlink(") == 1 and "os.unlink(note)" in f)(
+         py_top_fn("lib/storage.py", "check_late"))),
+    ("docs/storage.md", r"`stop` leaves a folder alone that the watcher got stuck in or that another VM has by now; that's said, and the "
+                        r"check waits, through starts without the folder too, for one that attaches it read-write\. `start` refuses that "
+                        r"while the check can't be made\. If another folder is in its place by then, that's named",
+     lambda m: (lambda p_, r_: 0 < p_.find("note_unchecked(late_folders(st, watcher_stop()))") < p_.find("clear_state()")
+                < p_.find("acquire(items, vm, lab, a.pid)") < p_.find("check_late(it)") < p_.find("snapshot(") < p_.find("not starting: volume")
+                and 0 < r_.find("release_locks(") < r_.find('get("stuck")') < r_.find('with reserved([], "check", [it]):') < r_.find("check_late(it)"))(
+         *(py_top_fn("lib/storage.py", f) for f in ("cmd_prepare", "cmd_release")))
+     and "another folder is at" in py_top_fn("lib/storage.py", "check_late")),
+    ("docs/storage.md", r"After a crash, `start` waits for its last pass before it looks at what's in the folder, and the new run gets "
+                        r"a watcher of its own",
+     lambda m: (lambda p_: 0 < p_.find("watcher_stop()") < p_.find("clear_state()") < p_.find("snapshot("))(
+         py_top_fn("lib/storage.py", "cmd_prepare"))
+     and "if pid and began(pid) >= began(lume_pid()):" in py_top_fn("lib/storage.py", "watcher_start")),
+    ("docs/storage.md", r"Told to end before that \(`kill`, `pkill`\), it goes on too",
+     lambda m: (lambda w: "for sig in (signal.SIGTERM, signal.SIGINT):\n        signal.signal(sig, lambda *_: None)" in w
+                and "stop.update(" not in w and w.index("signal.signal(sig") < w.index("open(watcher_pid_path()"))(
+         py_top_fn("lib/storage.py", "cmd_watch"))),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "
@@ -9905,7 +9960,7 @@ def runner_storage_protected():
     read strictly (runner_dir: lib/vms.py's absolute() and physical(), then the nearest existing folder's kernel
     spelling plus the rest), and the runner the settings name (runner_bin)."""
     rs, pp, rd = (py_top_fn("lib/storage.py", "runner_storage"), py_top_fn("lib/storage.py", "protected_paths"),
-                  py_top_fn("lib/storage.py", "runner_dir"))
+                  py_top_fn("lib/storage.py", "strict_dir"))
     return ("mc_place_records" in rs and "if p.returncode != 0 or errors or not paths:" in rs and "raise StorageError(" in rs
             and "lume = runner_bin()" in rs and 'env_.pop("LUME", None)' in rs
             and 'v = labconfig.strict_setting("LUME")' in py_top_fn("lib/storage.py", "runner_bin")
@@ -9916,11 +9971,26 @@ def runner_storage_protected():
             and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_choice")
             and "def settings_choice_checks(" in raw("tests/test_vm_storage.py")
             and "trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]" in pp
+            and "return strict_dir(path, " in py_top_fn("lib/storage.py", "runner_dir")
             and "p = vms.absolute(path, acct, what)" in rd and "vms.physical(p, acct, what)" in rd
             and "except vms.Refused as e:\n        raise StorageError(" in rd and "os.path.abspath" not in rd
             and "if not path.startswith(\"/\"):" in py_top_fn("lib/vms.py", "absolute")
             and "can't have .. in it" in py_top_fn("lib/vms.py", "absolute")
             and "mc_lume_locations" in fn_src("scripts/lib.sh", "mc_place_records"))
+
+
+def computers_folders_protected():
+    """lib/storage.py: the folders every computer of this checkout keeps something private in (every key of lib/vms.py
+    FOLDER_KEYS, from the records every delete is checked against) are among those nothing is shared from, each read
+    strictly, and none is shared when they can't be known. A settings file elsewhere is in the records while MCOMP_CONFIG
+    names it."""
+    cf, pp = py_top_fn("lib/storage.py", "computers_folders"), py_top_fn("lib/storage.py", "protected_paths")
+    return ("owners = safedelete.records(lab_root())" in cf and "except safedelete.Refused:\n        raise StorageError(" in cf
+            and 'if ids.get("UNREADABLE"):\n            raise StorageError(' in cf
+            and "for k in vms.FOLDER_KEYS for v in ids.get(k, [])]" in cf and "for what, p in computers_folders()]" in pp
+            and all(f'"{k}"' in raw("lib/vms.py") for k in ("SSH_DIR", "VAULT_DIR", "EVENTS_SPOOL", "LOG_DIR", "RUN_DIR"))
+            and 'if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then' in fn_src("scripts/lib.sh", "mc_all_identity_records")
+            and "if mc_vm_files_hidden; then printf '%s\\0' \"config/vms/\" UNREADABLE 1; fi" in raw("scripts/lib.sh"))
 
 
 def vm_move_delete_resolves():

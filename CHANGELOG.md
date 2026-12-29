@@ -230,6 +230,10 @@ All notable changes to metacomputer are recorded here. The format follows
   a refusal (exit 2, `denied` in the audit log).
 - The `needs_you.approval_waiting` event for a session's load says "session load of NAME", with `session_load` in its
   data, also when it's for some of the session's sites or for another computer. It had internal words there.
+- **A locked file no longer stops an S3 volume's whole sync.** A new one is synced like any other. One that the bucket
+  changed or deleted is left as it is and named by `volume sync`; unlock it and the next sync takes it along.
+- **`volume test` during a sync no longer mixes up what the two read from rclone,** such as the list of files that changed
+  on both sides.
 
 ### Security
 
@@ -385,6 +389,28 @@ All notable changes to metacomputer are recorded here. The format follows
   account's login, that login's codes belong to no login from then on, as after `set --replace`. It's said and recorded.
 - **When the vault can't finish looking at which program listens on a computer's port, it sends nothing there.** What an
   unfinished look had found by then used to count.
+- **Every computer's keys, vault, event spool, logs and running state stay on the Mac,** wherever its settings put them.
+  A folder that is, holds or is in one of them can't be shared or packed into a reference disk; before, only this
+  computer's keys and the usual places were refused. A share like that you have already is refused at the next start:
+  share a folder of its own. When a settings file in `config/` can't be read, no folder is shared until it's fixed. A
+  computer whose settings file is elsewhere counts only while `MCOMP_CONFIG` names it.
+- **A volume's record that can't be read stops what depends on it.** It used to count as no volume. Now no folder is
+  shared and no disk volume or reference disk is made until it's fixed or moved away, and the message names the file.
+- **The folder watcher goes on when it's told to end while the virtual computer runs,** and a start right after a crash
+  gets a watcher of its own instead of counting on the old one.
+- **The last check of what the virtual computer wrote is made, however long it takes.** `stop` waits for it (minutes, for
+  a very large folder) and says so. If the watcher ended without it (a crash, a restart of the Mac), `stop` or the next
+  start that attaches the folder read-write checks it late: what's new or changed since the virtual computer started is
+  quarantined, your own changes too, and links that lead out, sockets, FIFOs and locked files are named for you to look
+  at. Nothing is deleted. Until that check can be made, this computer
+  doesn't attach the folder read-write.
+- **A folder attached read-only is refused unless the Mac's side refuses the change.** Any other error no longer counts
+  as a refusal. A virtual computer has this once it's rebuilt: `metacomputer build --replace`.
+- **Nothing is deleted while `config/vms/` can't be read,** and a link on the way to a folder in use is known by either
+  Unicode form of its name.
+- **What rclone prints isn't kept on the disk.** The file an earlier version left (`rclone-run.out`) goes with the
+  volume's next sync or test.
+- **Names and S3 settings are checked to their last character:** a line break at the end is refused.
 
 ## [0.11.0] - 2026-12-28
 

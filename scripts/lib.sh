@@ -151,6 +151,16 @@ mc_main_identity() { # the main VM's VM_NAME BASELINE_NAME SSH_DIR SSH_PORT VNC_
 mc_vm_files() { # the VM names config/vms/ has settings for, one per line
   local f; for f in "$MC_VMS_DIR"/*.env; do [ -f "$f" ] && basename "$f" .env; done; return 0
 }
+# Whether config/vms/ has, or may have, settings that mc_vm_files passes over: it's there and can't be both listed and
+# searched, or a settings file in it is a link that leads nowhere (a drive that isn't connected). What goes by every VM's
+# folders says so (UNREADABLE) and refuses.
+mc_vm_files_hidden() {
+  local f
+  [ -e "$MC_VMS_DIR" ] || [ -L "$MC_VMS_DIR" ] || return 1
+  if [ ! -d "$MC_VMS_DIR" ] || [ ! -r "$MC_VMS_DIR" ] || [ ! -x "$MC_VMS_DIR" ]; then return 0; fi
+  for f in "$MC_VMS_DIR"/*.env; do if [ -L "$f" ] && [ ! -e "$f" ]; then return 0; fi; done
+  return 1
+}
 # FILE: source a settings file here, strictly: the one way every settings file is read (the settings loaded for a
 # command, `vm list`'s rows, the identities of the other VMs). It must be a readable file that parses (bash -n), and
 # reading it must say nothing on stderr (a file it sources but can't read, a command that fails). Otherwise status 1
@@ -264,11 +274,12 @@ mc_place_records() {
 }
 # Every VM this checkout knows, as identity records (mc_identity_records), for lib/safedelete.py: what no recursive
 # delete may be or hold. The main VM's (config/local.env or the defaults, with the account's shared vault and spools),
-# every config/vms/ VM's (their fixed folders; an unreadable file is UNREADABLE, and nothing is deleted), the
+# every config/vms/ VM's (their fixed folders; an unreadable file, or folder, is UNREADABLE, and nothing is deleted), the
 # MCOMP_CONFIG file's when it's another one, and the vault folder and spool the environment names.
 mc_all_identity_records() {
   local n f vms_real
   mc_identity_records "the main VM ($([ -f "$MC_MAIN_CONFIG" ] && echo config/local.env || echo the defaults))" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for n in $(mc_vm_files); do mc_identity_records "config/vms/$n.env" vm "$n"; done
   if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then
     mc_given_config "$MCOMP_CONFIG"
@@ -328,6 +339,7 @@ mc_identity_input() {
     mc_shared_records self "${VAULT_DIR:-}" "${EVENTS_SPOOL:-}"
   fi
   [ "$1" = "$VM_NAME" ] || mc_identity_records "$2" main
+  if mc_vm_files_hidden; then printf '%s\0' "config/vms/" UNREADABLE 1; fi
   for k in $(mc_vm_files); do [ "$k" = "$VM_NAME" ] || mc_identity_records "config/vms/$k.env" vm "$k"; done
   mc_place_records
 }
