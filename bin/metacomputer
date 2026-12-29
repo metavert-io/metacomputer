@@ -632,6 +632,8 @@ mc_strict() { # CMD ARGS...
         *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear | egress internet|off]" ;;
       esac ;;
     put)             mc_take "put HOST_PATH... [--to GUEST_DIR] [--overwrite]" 1 99999 "--overwrite" "--to" "$@" ;;
+    ssh)             # its two accounts only: the driver's key (mcp) goes through the hub, the live view's through view
+                     case "${1-ops}" in ops|admin) ;; *) mc_usage_error "usage: metacomputer ssh [ops|admin] [CMD...]" ;; esac ;;
     security)        mc_take "security [apply] [--json]" 0 1 "--json" "" "$@"
                      [ $# -eq 0 ] || [ "$*" = --json ] || case " $* " in *" apply "*) ;; *)
                        mc_usage_error "usage: metacomputer security [apply] [--json]" ;; esac ;;
