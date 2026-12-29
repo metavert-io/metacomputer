@@ -1905,6 +1905,14 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
             check(f"...{what}", r.returncode == 4 and "mint resolve " + name in j.get("reason", "") and "Not a target" not in r.stdout
                   and not os.path.exists(store_file(store, name)) and e.get("state") == "unknown" and len(e.get("unknowns", [])) == 1
                   and "key_id" not in e["unknowns"][0] and rc == 0, (j, e, out[-200:]))
+        name = "cut/" + "L" * 60
+        json.dump({"outcome": "created", "key_id": "79", "target": "Not a target!", "value": "cutvalue" + rand(20)}, open(cut("answer.json"), "w"))
+        r, j = v.mint("cut-key", "--for", "spy", "--as", name)
+        os.remove(cut("answer.json"))
+        resolve(name)
+        why = j.get("reason", "")
+        check("a long answer comes whole: the command it names, and what comes after it", len(why) > 300 and f"`metacomputer secrets mint resolve {name}`" in why
+              and why.endswith("the key's id is 79)"), why)
         # A line break at the end is no part of an id or a name.
         json.dump({"outcome": "created", "key_id": "7900000001\n", "value": "cutvalue" + rand(20)}, open(cut("answer.json"), "w"))
         r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/LINE")

@@ -8165,8 +8165,10 @@ def sites_untold_checks(v):
                 lambda: "couldn't be told the capture rules' sites" in v.unlock.text()), v.unlock.text()[-900:])
             n = v.unlock.text().count("couldn't be told")
             rc, out = add(late[1])
-            check("...and a rule confirmed in macOS's dialog: the command that made it says so, and the unlock terminal too",
+            check("...and a rule confirmed in macOS's dialog: the command that made it says so to the end (what "
+                  "to run), and the unlock terminal too",
                   rc == 0 and "Rule " in out and "couldn't be told the capture rules' sites" in out
+                  and "`metacomputer secrets lock`, `metacomputer secrets unlock`" in out
                   and until(lambda: v.unlock.text().count("couldn't be told") > n), (out[-900:], v.unlock.text()[-500:]))
             os.rmdir(path)
             rc, out = add(late[2])
