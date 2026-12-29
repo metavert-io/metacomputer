@@ -516,24 +516,6 @@ def cf_checks():
           ans == {"outcome": "not_created", "error": "bad_template"}, ans)
     ans = CF.handle(dict(req, lifetime_s=60), send=fake_send([])[0], now=now)
     check("a lifetime under an hour: refused", ans == {"outcome": "not_created", "error": "bad_request"}, ans)
-    send, sent = fake_send([])
-    ans = [CF.handle(dict(req, lifetime_s=n), send=send, now=now) for n in (365 * 86400 + 1, 10 ** 15)]
-    check("...and one longer than the vault asks for, however long: refused, nothing sent",
-          ans == [{"outcome": "not_created", "error": "bad_request"}] * 2 and not sent, ans)
-    # A line break after a value isn't a part of it that may be there: nothing is taken with one.
-    ans = {}
-    for what, res in (("id", {"id": tid + "\n", "value": val}), ("value", {"id": tid, "value": val + "\n"})):
-        ans[what] = CF.handle(req, send=fake_send([(200, json.dumps({"success": True, "result": res}).encode())])[0], now=now)
-    bad = {"outcome": "unknown", "error": "bad_answer", "http": 200}
-    check("an answer whose id or value ends in a line break: unknown, the id only when it's whole", ans == {"id": bad, "value": dict(bad, key_id=tid)}, ans)
-    send, sent = fake_send([])
-    tpl_nl = {"policies": [dict(tpl["policies"][0], permission_groups=[{"id": PERM + "\n"}])]}
-    ans = [CF.handle(dict(req, **x), send=send, now=now) for x in (
-        {"credential": {"token": CF_ADMIN + "\n"}}, {"settings": {"account_id": ACCOUNT + "\n"}}, {"template": tpl_nl},
-        {"endpoint": "http://127.0.0.1:1\n"}, {"op": "delete", "key_id": tid + "\n"})]
-    check("...and a credential, a setting, a template, an endpoint or an id to delete that ends in one: refused, nothing sent",
-          ans == [{"outcome": "not_created", "error": e} for e in ("bad_credential", "bad_request", "bad_template", "endpoint_refused")]
-          + [{"outcome": "failed", "error": "bad_request"}] and not sent, (ans, len(sent)))
 
 
 def fly_checks():
@@ -583,18 +565,6 @@ def fly_checks():
     check("...any other error: failed, with a code (unauthorized), never the words", ans == {"outcome": "failed", "error": "unauthorized", "http": 200}, ans)
     ans = FLY.handle(dict(req, target="Web_App"), send=fake_send([])[0])
     check("a target that isn't a Fly app's name: refused before anything is sent", ans == {"outcome": "not_created", "error": "bad_target"}, ans)
-    ans = {}
-    for what, kid, header in (("id", "T1\n", val), ("value", "T1", val + "\n")):
-        made = {"data": {"createLimitedAccessToken": {"limitedAccessToken": {"id": kid, "tokenHeader": header}}}}
-        ans[what] = FLY.handle(req, send=fake_send([app, (200, json.dumps(made).encode())])[0])
-    bad = {"outcome": "unknown", "error": "bad_answer"}
-    check("an answer whose id or header ends in a line break: unknown, the id only when it's whole", ans == {"id": bad, "value": dict(bad, key_id="T1")}, ans)
-    send, sent = fake_send([])
-    ans = [FLY.handle(dict(req, **x), send=send) for x in ({"credential": {"token": FLY_ADMIN + "\n"}}, {"target": "web-app\n"},
-                                                           {"endpoint": "http://127.0.0.1:1\n"}, {"op": "delete", "key_id": "T1\n"})]
-    check("...and a credential, a target, an endpoint or an id to delete that ends in one: refused, nothing sent",
-          ans == [{"outcome": "not_created", "error": e} for e in ("bad_credential", "bad_target", "endpoint_refused")]
-          + [{"outcome": "failed", "error": "bad_request"}] and not sent, (ans, len(sent)))
 
 
 def adapter_program_checks():

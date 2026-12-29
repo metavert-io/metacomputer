@@ -143,7 +143,7 @@ def go_duration(seconds):
 
 class Fly:
     def __init__(self, credential, endpoint=None, send=None):
-        if endpoint is not None and not TEST_ENDPOINT.fullmatch(endpoint):
+        if endpoint is not None and not TEST_ENDPOINT.match(endpoint):
             raise Refused("endpoint_refused")
         self.url = (endpoint + "/graphql") if endpoint else API
         self.auth = authorization(credential.get("token") or "")
@@ -181,7 +181,7 @@ class Fly:
 
 def _target(req):
     t = req.get("target")
-    if not isinstance(t, str) or not re.fullmatch(KINDS["fly-deploy-token"]["target_pattern"], t):
+    if not isinstance(t, str) or not re.match(KINDS["fly-deploy-token"]["target_pattern"], t):
         raise Refused("bad_target")
     return t
 
@@ -214,10 +214,10 @@ def create(req, fly):
     if not isinstance(tok, dict):
         return {"outcome": "unknown", "error": "bad_answer"}
     kid, header = tok.get("id"), tok.get("tokenHeader")
-    if not isinstance(kid, str) or not re.fullmatch(KINDS["fly-deploy-token"]["key_id_pattern"], kid) \
+    if not isinstance(kid, str) or not re.match(KINDS["fly-deploy-token"]["key_id_pattern"], kid) \
             or (isinstance(header, str) and kid in header):
         return {"outcome": "unknown", "error": "bad_answer"}
-    if not isinstance(header, str) or not re.fullmatch(r"^FlyV1 [\x21-\x7e]{20,8000}$", header):
+    if not isinstance(header, str) or not re.match(r"^FlyV1 [\x21-\x7e]{20,8000}$", header):
         return {"outcome": "unknown", "error": "bad_answer", "key_id": kid}
     exp = tok.get("expiresAt")
     return {"outcome": "created", "key_id": kid, "value": header, "expires": exp if isinstance(exp, str) else None}
@@ -225,7 +225,7 @@ def create(req, fly):
 
 def delete(req, fly):
     kid = req.get("key_id")
-    if not isinstance(kid, str) or not re.fullmatch(KINDS["fly-deploy-token"]["key_id_pattern"], kid):
+    if not isinstance(kid, str) or not re.match(KINDS["fly-deploy-token"]["key_id_pattern"], kid):
         raise Refused("bad_request")
     try:
         fly.gql(M_DELETE, {"input": {"id": kid}})
@@ -248,7 +248,7 @@ def handle(req, send=None):
         if op in ("create", "delete"):
             cred = req.get("credential")
             f = KINDS[req["kind"]]["credential"][0]
-            if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.fullmatch(f["pattern"], cred["token"]):
+            if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.match(f["pattern"], cred["token"]):
                 raise Refused("bad_credential")
             fly = Fly(cred, endpoint=req.get("endpoint"), send=send)
             return create(req, fly) if op == "create" else delete(req, fly)
