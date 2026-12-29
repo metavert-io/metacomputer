@@ -839,7 +839,7 @@ def macos_opening_run(sig):
 
 # `macos baseline`, its computer and terminal stood in for: each step logged, in order. TTY: 1 at the user's own
 # terminal; OWNED: another session holds the computer (owners_check: exit 3); HANDOFF: the user has it (exit 4);
-# APPROVER: the one-time approval account is still in the VM; HOSTED: a VM on a Mac host.
+# APPROVER: the one-time approval account is still in the VM (255: SSH gave no answer); HOSTED: a VM on a Mac host.
 MACOS_BASELINE_HARNESS = r"""
 set -u
 LOG="$1"; RUN_DIR="$2"; LAB_ROOT="$3"
@@ -853,7 +853,10 @@ handoff_hold() { log "hold"; [ "${HANDOFF:-0}" = 0 ] || exit 4; }
 owners_check() { log "owners_check"; [ "${OWNED:-0}" = 0 ] || exit 3; }
 need_running() { log "need_running"; }
 gs_macos_consents_now() { echo "yes yes yes"; }
-gssh() { cat >/dev/null; case "$*" in "admin id "*) [ "${APPROVER:-0}" = 1 ]; return ;; esac; return 0; }
+gssh() {
+  cat >/dev/null
+  case "$*" in "admin id "*) case "${APPROVER:-0}" in 1) return 0 ;; 0) return 1 ;; *) return "$APPROVER" ;; esac ;; esac
+}
 gs_macos_approver_remove() { log "approver_remove"; }
 hub_stop() { log "hub_stop"; }
 do_baseline() { log "do_baseline OVERRIDE=${OVERRIDE:-0} $*"; }
@@ -909,6 +912,14 @@ def macos_baseline_checks():
     check("...from elsewhere: refused, naming it and where to run this, before anything changed", r.returncode == 3
           and "one-time approval account mcapprove is still in mctest-x" in r.stderr and kept
           and not any(x.startswith(("do_baseline", "hub_stop", "approver_remove")) for x in steps), (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=0, APPROVER=255)
+    check("...and a VM that doesn't say whether it's there is no no: refused the same way, never saying that it is there",
+          r.returncode == 3 and "didn't say whether the one-time approval account mcapprove is still in it" in r.stderr
+          and "in Terminal on this Mac's screen" in r.stderr and kept
+          and not any(x.startswith(("do_baseline", "hub_stop", "approver_remove")) for x in steps), (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=1, APPROVER=255)
+    check("...at the user's terminal: the removal looks again, before the baseline", r.returncode == 0 and "approver_remove" in steps
+          and steps.index("approver_remove") < steps.index("do_baseline OVERRIDE=1 --yes --override"), (r.returncode, steps))
     r, steps, kept = macos_baseline_run(TTY=0, OWNED=1, HOSTED=1)
     check("a VM on a Mac host, while another session here holds it: refused (exit 3) before the host is asked (its "
           "own check can't see this Mac's sessions)", r.returncode == 3 and not any(x.startswith("py ") for x in steps),

@@ -160,7 +160,7 @@ gs_macos_admin_password() {
 # on), the password typed on their cue, each consent ticked as Cua Driver's own check reports it, then the baseline.
 # From an agent: a handoff that asks the owner to run this in their own terminal.
 gs_macos_cli_approve() {
-  local a r s c line grant_at=-999 said="" now did_none=0
+  local a r s c line grant_at=-999 said="" now did_none=0 there=0
   vm_exists "$VM_NAME" || die "no VM '$VM_NAME' (metacomputer vm create NAME --os macos)"
   if ! user_tty; then
     # An agent (or a script): the approvals are the owner's. A handoff tells them what to run and waits for it.
@@ -203,7 +203,9 @@ gs_macos_cli_approve() {
   fi
   if ! gs_macos_help_has type && ! gs_macos_help_has paste; then did_none=1; fi
   # A one-time account that an approval cut short left switched on is this one's to switch off.
-  ! gs_macos_approver_there || GS_MACOS_APPROVER_ON=1
+  # (A VM that doesn't say whether it's there hasn't said no.)
+  gs_macos_approver_there || there=$?
+  [ "$there" = 1 ] || GS_MACOS_APPROVER_ON=1
   while :; do
     read -r a r s c <<<"$(gs_macos_consents_now) x"
     now="$a$r$s"
@@ -350,7 +352,7 @@ gs_macos_say_switch_hosted() { # PANE
 # as the approval's own baseline does (gs_macos_after_setup); from anywhere else (an agent; a host's agent for its
 # controller) it stops while the user or another session has the computer. Either way before anything is changed.
 gs_macos_cli_baseline() {
-  local a r s c over=0 there=0
+  local a r s c over=0 there=0 now
   if user_tty; then over=1; handoff_hold_unless_user; else handoff_hold; owners_check; fi
   if [ "${PROVIDER:-}" = mac-host ]; then
     "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" || return $?
@@ -365,7 +367,11 @@ gs_macos_cli_baseline() {
   # in the VM's window); from anywhere else, refused.
   gs_macos_approver_there || there=$?
   if [ "$there" != 1 ]; then
-    [ "$there" != 0 ] || [ "$over" = 1 ] || die "the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
+    if [ "$over" != 1 ]; then
+      now="the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME"
+      [ "$there" = 0 ] || now="$VM_NAME didn't say whether the one-time approval account $GS_MACOS_APPROVER is still in it"
+      die "$now: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
+    fi
     gs_macos_approver_remove      # (a VM that doesn't say whether it's there stops it)
   fi
   rm -f "$(gs_macos_approved_marker "$RUN_DIR")"

@@ -553,7 +553,10 @@ AT_COPY = """if a[:1] == ["clone"] and a[2:3] == ["mac1-baseline"]:
 """
 # The setup admin's commands about the one-time account run in the stand-in guest (its programs only). A signal at the
 # terminal ends ssh and not what it runs there, as with a VM.
-GUEST_ADMIN = r"""if user != "cua" and "mcapprove" in cmd:
+GUEST_ADMIN = r"""if cmd == "id mcapprove" and os.path.exists(os.environ["FAKE_ACCOUNTS"] + ".silent"):
+    os.unlink(os.environ["FAKE_ACCOUNTS"] + ".silent")       # (SSH that fails once: no answer from the VM)
+    sys.exit(255)
+if user != "cua" and "mcapprove" in cmd:
     import signal, subprocess
     if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -876,6 +879,25 @@ def approver_checks():
               (got, left, asked, b.guest.words(), t.text[-500:]))
         t.type("q\n")
         t.finish()
+
+        # An SSH that fails isn't the VM's no: the account may be there, so leaving looks again and switches it off.
+        b.off()
+        b.set_consents(NONE_ON)
+        b.guest.reset()
+        b.guest.change(users={"mcapprove": {"password": "an-old-one", "admin": True, "shell": "/bin/zsh", "hidden": True,
+                                            "auth": []}})
+        write(env, open(env).read().replace("MACOS_SETUP_HELP=none", "MACOS_SETUP_HELP=type"))
+        silent = b.guest.state + ".silent"
+        write(silent, "")
+        was = b.guest.account()
+        t = b.approve()
+        asked = not os.path.exists(silent)
+        t.type("q\n")
+        got, left = t.finish(), b.guest.account()
+        write(env, open(env).read().replace("MACOS_SETUP_HELP=type", "MACOS_SETUP_HELP=none"))
+        check("an account that a killed approval left, and a VM that gives no answer about it at first: it's switched off all "
+              "the same when the next approval is left", was["on"] and asked and got == 1 and not left["on"] and not left["admin"],
+              (was, asked, got, left, t.text[-500:]))
 
         # Into the baseline goes no account that can be used, whichever approval left it.
         for help_, note in (("none", "its own"), ("type", "one that a killed approval left, with another setup help")):
