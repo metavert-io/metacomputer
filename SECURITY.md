@@ -1473,12 +1473,16 @@ with the kind only, never page text), and acting calls aimed at that window (by 
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
 or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
-or a `--why captcha` handoff you handed back). An element token counts for its own read's window
+or a `--why captcha` handoff you handed back). That goes for every tool that isn't a read, a
+menu (`invoke_menu`) and a tool the hub doesn't know included, except the ones that press, type
+and pick nothing in a window: `bring_to_front`, `set_window_frame`, `kill_app`, `launch_app`,
+`move_cursor`, `page` and `browser_prepare`. An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
-`get_browser_state` bound its target to. While any window is marked, `run_script`, a page
-tool whose target the hub didn't see bound and an element token whose read it can't place (one
-out of its memory, or a read that named no window) are refused too: the hub can't place them.
+`get_browser_state` bound its target to. While any window is marked, `run_script`,
+`replay_trajectory`, a page tool whose target the hub didn't see bound and an element token whose
+read it can't place (one out of its memory, or a read that named no window) are refused too: the
+hub can't place them.
 A call that names only a process reaches that process's marked windows. Which process a marked
 window belongs to comes from the read, from what the hub knew or from the call it was read in, else
 from the driver's window list; when none of them says, such a call is refused whatever process it
@@ -1538,12 +1542,14 @@ stays refused there (`bot_check`, with a `reason`): an element token on the chec
 the whole read that handed the token out showed it (the hub keeps these rows for the last 64
 reads), `set_value` on those rows, pixel input aimed at the window or at the desktop (clicks,
 drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
-with x and y: the hub can't tell where the widget is), `run_script`, page input there by the
-page tools (by ref or at a point: the hub can't tell which of a page's refs is the widget), and
-whatever it can't place (an element token from a read it didn't see whole showing the check, or
+with x and y: the hub can't tell where the widget is), `run_script`, `replay_trajectory`, page
+input there by the page tools (by ref or at a point: the hub can't tell which of a page's refs is
+the widget), and whatever it can't place (an element token from a read it didn't see whole
+showing the check, or
 on a row that read couldn't place; an element named by role, name, index or page ref; a step,
-name or page target it can't resolve). The widget's rows are each row a mark matched and every
-row inside it; every row it sits in, up to and including the page's own document; and, unless
+name or page target it can't resolve; a tool it doesn't know). The widget's rows are each row a
+mark matched and every row inside it; every row it sits in, up to and including the page's own
+document; and, unless
 the matched row is itself a frame or document (the widget's own frame, named for the check: then
 nothing around it is added, so the form it sits in stays usable), every row of the widget's own
 frame when it sits in a frame or document inside the page, or else (a check drawn in the page
@@ -1552,9 +1558,10 @@ document. The page's own fields outside those stay usable. The hub reads a row
 in the driver's role names on either system (`check box`, `heading 2`, `AXCheckBox`), with a
 name, a value or neither; a line it can't read as a row makes only that line and the rows under
 it unplaceable, and so does a row number on two lines, one no line has, or one past the highest.
-Scrolling and moving the cursor stay allowed, and so do a page's scroll, navigating it and
-answering its dialog. The clearance ends, and the next read that shows a check marks the window
-again, when the window's title or site changes, a text the marks match appears that wasn't
+Scrolling and moving the cursor stay allowed, and so do the program's menus (they aren't in the
+page), a page's scroll, navigating it and answering its dialog. The clearance ends, and the next
+read that shows a check marks the window again, when the window's title or site changes, a text
+the marks match appears that wasn't
 there (the image challenge's frame, say), the kind changes, the window goes, a new driver
 runtime starts, 30 minutes have passed since the hand-back, or `BOT_CHECK` changes; a whole read
 without the check ends it too. The hub's own reconnect after an input reset (the handoff's own

@@ -5,8 +5,8 @@ window_reads) that shows a CAPTCHA or a bot check gets the hub's note telling th
 event (needs_you.captcha); with BOT_CHECK=on the window is marked, and acting calls that could reach it (by window,
 element token (the token's own read's window too), pid, an app or title that could resolve to it, each run_steps step by
 the step model, each drag of parallel_mouse_drag, a page tool's target by the window it was bound to) are refused, as
-are run_script and a page tool the hub can't place while any window is marked, until a whole read of it no longer shows
-the check, or any get_window_state does after a handoff opened. When the person ends a `handoff --why captcha` with
+are a script, a replay and a page tool the hub can't place while any window is marked, until a whole read of it no longer
+shows the check, or any get_window_state does after a handoff opened. When the person ends a `handoff --why captcha` with
 Hand back or `handoff done` (owners.handed_back: the handoff record, which only their own routes end as done), each
 window marked then, whose check the hub saw in a whole read, is cleared by them instead (bot_handed_back): a read that
 still shows the same check (its kind, the window's title and site, the check's wording) gets a note rather than a mark,
@@ -22,7 +22,8 @@ import hub_notes
 import owners
 import secretmask
 from hubguards import Refusal, fails_closed, name_of
-from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, TOKEN_RE, names_target, window_keys
+from hubguards.controller import READ_ONLY
+from hubguards.targets import KEY_TOOLS, TOKEN_RE, names_target, window_keys
 
 BOT_MARK_MAX_S = 1800              # a human check's mark lasts at most this long (BOT_CHECK); so does a hand-back's clearance
 BOT_CHECK_HINT = "metacomputer handoff --why captcha; when it returns, read the window again"
@@ -49,8 +50,11 @@ SNAPSHOT_RE = re.compile(r"s[0-9a-f]{8}")
 PAGE_INPUT = ("browser_click", "browser_type", "browser_pointer", "browser_select", "browser_set_input_files",
               "browser_download")
 PAGE_TOOLS = PAGE_INPUT + ("browser_navigate", "browser_dialog")
-# The acting calls the bot check looks at.
-ACTING = tuple(sorted(INPUT_TOOLS)) + ("set_value", "run_steps", "run_script") + PAGE_TOOLS
+# The acting calls the bot check doesn't look at: they press, type and pick nothing in a window. They show or move one (the
+# person who does the check needs to see it), end a program or open one, move the agent's cursor, or read a page and
+# attach the page tools. Every other tool that isn't a read is looked at, one the hub doesn't know included.
+NOT_LOOKED_AT = ("bring_to_front", "set_window_frame", "kill_app", "launch_app", "move_cursor", "page", "browser_prepare")
+SCRIPT_TOOLS = ("run_script", "replay_trajectory")     # they make calls of their own, which the hub can't place
 UNPLACED = {"unplaced": True}      # a part of a call the hub can't place (a page tool's unknown target, a drag's window)
 # A read of a window in a call's answer (window_reads): the window (None: it can't tell) and its pid, the read as
 # get_window_state answers one, whether it's of the whole window, and whether it lifts a mark after a handoff when it
@@ -308,8 +312,9 @@ class HumanChecks:
         request, is unchanged since and was recorded before the list was asked for (the record's asked_at); anything
         newer stays. The snapshot is taken in that same hold, so a window moving from cleared to marked meanwhile is in
         one of the two (bot_target, bot_cleared_target decide on it alone). In it, a window whose process no read said
-        has the one the list shows; None stays when the list doesn't say either, and counts as any."""
-        if name not in ACTING:
+        has the one the list shows; None stays when the list doesn't say either, and counts as any. None too for a call
+        the bot check doesn't look at: a read, or one of NOT_LOOKED_AT."""
+        if name in READ_ONLY or name in NOT_LOOKED_AT:
             return None
         now = time.time()
         with self.bot_lock:
@@ -346,12 +351,12 @@ class HumanChecks:
         else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window (any pid,
         when nothing says whose window it is), or an
         app or title that could resolve to one (every match, off-screen ones too); a part it can't place (call_specs, an
-        element token whose read it can't place), pixel input aimed at the desktop (desktop_pixels) and run_script reach
-        every marked window."""
-        if name not in ACTING or not marks:
+        element token whose read it can't place), pixel input aimed at the desktop (desktop_pixels) and a script or a
+        replay (SCRIPT_TOOLS) reach every marked window."""
+        if not marks:
             return None
         first = next(iter(marks.items()))
-        if name == "run_script":
+        if name in SCRIPT_TOOLS:
             return first[0], first[1][0]              # a script can reach any window: the hub can't place its calls
         if any(desktop_pixels(t, a, batch) for t, a, _s, batch in self.call_parts(name, args)):
             return first[0], first[1][0]              # pixel input on the desktop lands on whatever window is there
@@ -395,11 +400,11 @@ class HumanChecks:
         person handled (cleared, rows: bot_cleared and bot_rows as bot_snapshot took them), else None. Each part of the
         call (each run_steps step, by step_windows) is placed by bot_target's rules (cleared_reach), and what it does
         there decides (cleared_why); pixel input aimed at the desktop could land anywhere, so it counts for every
-        cleared window, and so does run_script."""
-        if name not in ACTING or not cleared:
+        cleared window, and so do a script and a replay (SCRIPT_TOOLS)."""
+        if not cleared:
             return None
         w, c = next(iter(cleared.items()))
-        if name == "run_script":
+        if name in SCRIPT_TOOLS:
             return w, c["kind"], "unclear", c["at"]   # its calls can't be placed or told apart from the widget
         for tool, a, specs, batch in self.call_parts(name, args):
             if desktop_pixels(tool, a, batch):
@@ -442,10 +447,11 @@ class HumanChecks:
         showed them: bot_rows, botcheck.widget_rows); "pixels" for pixel input (the hub can't tell where the widget is)
         and a click with neither a point nor an element (it lands wherever the pointer is); "unclear" for an element
         named any other way (a role, name, index or page ref: a page tool's input there), a token from a read the hub
-        didn't see whole showing the check or a row that read couldn't place, or set_value with no element. Scrolling
-        and pointer moves (FREE_TOOLS, a page's scroll), keys sent to the focused element, and navigating or answering
-        a page's dialog stay allowed: those aren't policed (SECURITY.md "Human checks on screen"). rows: bot_rows as
-        this call is decided on (bot_cleared_target's snapshot)."""
+        didn't see whole showing the check or a row that read couldn't place, set_value with no element, or a tool the
+        hub doesn't know. Scrolling and pointer moves (FREE_TOOLS, a page's scroll), keys sent to the focused element, a
+        menu (it isn't in the page), and navigating or answering a page's dialog stay allowed: those aren't policed
+        (SECURITY.md "Human checks on screen"). rows: bot_rows as this call is decided on (bot_cleared_target's
+        snapshot)."""
         if tool in FREE_TOOLS or not isinstance(a, dict):
             return None
         if tool in PAGE_TOOLS:
@@ -477,9 +483,7 @@ class HumanChecks:
             return None
         if tool in CLICK_TOOLS:
             return "pixels"
-        if tool == "set_value":
-            return "unclear"
-        return None
+        return None if tool == "invoke_menu" else "unclear"
 
 
 def window_of(sc, args):
@@ -587,7 +591,8 @@ def desktop_pixels(tool, a, batch=None):
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def gate(hub, call):
     """ACTING: an acting call that could reach a window marked for a human check is refused, and so is one that could
-    reach the widget of a check the person handled (bot_cleared_target); both decided on one snapshot (bot_snapshot)."""
+    reach the widget of a check the person handled (bot_cleared_target); both decided on one snapshot (bot_snapshot).
+    The few that press nothing in a window aren't looked at (NOT_LOOKED_AT)."""
     name, args = call.name, call.args
     snap = hub.bot_snapshot(name) if hub.bot_mode == "on" else None
     if snap is None:

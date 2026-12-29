@@ -5498,12 +5498,16 @@ CLAIMS = [
      and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
      and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
      < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
+    ("SECURITY.md", r"That goes for every tool that isn't a read, a menu \(`invoke_menu`\) and a tool the hub doesn't know "
+                    r"included, except the ones that press, type and pick nothing in a window: `([^.]+)`\. An element token",
+     lambda m: tuple(re.split(r"`, `|` and `", m[1])) == human_checks_mod().NOT_LOOKED_AT
+     and "if name in READ_ONLY or name in NOT_LOOKED_AT:" in hub_fn("bot_snapshot")),
     ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
-                    r"any window is marked, `run_script`, a page tool whose target the hub didn't see bound and an "
-                    r"element token whose read it can't place \(one out of its memory, or a read that named no window\) "
-                    r"are refused too",
+                    r"any window is marked, `run_script`, `replay_trajectory`, a page tool whose target the hub didn't see "
+                    r"bound and an element token whose read it can't place \(one out of its memory, or a read that named no "
+                    r"window\) are refused too",
      lambda m: bot_routes_placed()),
     ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
                     r"and y, directly or in a batch\): it lands on whatever window is there",
@@ -5620,8 +5624,9 @@ CLAIMS = [
     ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
      lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
      and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
-    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
-     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed, and so do the program's menus",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")
+     and 'return None if tool == "invoke_menu" else "unclear"' in hub_fn("cleared_why")),
     ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
      lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
      and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
@@ -7598,11 +7603,10 @@ def hc_fn(name):
 def bot_routes_placed():
     """The bot check places every route to a window: an element token by its own read's window beside window_id
     (spec_windows, read by bot_target and cleared_reach), parallel_mouse_drag by its drags, a page tool by the window its
-    target was bound to (learn_target from get_browser_state), and run_script or a page target it can't place reach
-    every marked or cleared window."""
+    target was bound to (learn_target from get_browser_state), and a script, a replay or a page target it can't place
+    reach every marked or cleared window."""
     hc = human_checks_mod()
-    return (all(t in hc.ACTING for t in ("run_script", "parallel_mouse_drag", "browser_click", "browser_type",
-                                         "browser_navigate", "browser_pointer", "browser_select"))
+    return (hc.SCRIPT_TOOLS == ("run_script", "replay_trajectory")
             and "out.append(snap[1])" in hub_fn("spec_windows") and "self.spec_windows(spec)" in hub_fn("bot_target")
             and "self.spec_windows(spec)" in hub_fn("cleared_reach")
             and "return drag_specs(args)" in hub_fn("call_specs")
@@ -7610,7 +7614,7 @@ def bot_routes_placed():
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
             and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
-            and 'if name == "run_script":' in hub_fn("bot_target") and 'if name == "run_script":' in hub_fn("bot_cleared_target")
+            and "if name in SCRIPT_TOOLS:" in hub_fn("bot_target") and "if name in SCRIPT_TOOLS:" in hub_fn("bot_cleared_target")
             and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")
             and hc.drag_specs({"drags": [{"window_id": 7}, {}]}) == [{"window_id": 7}, hc.UNPLACED]
             and all(hc.desktop_pixels(t, {"scope": "desktop"}) for t in hc.CLICK_TOOLS))

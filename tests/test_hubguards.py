@@ -1309,6 +1309,62 @@ def bot_race_checks():
           20 in hub.bot_marks and 30 not in hub.bot_marks, dict(hub.bot_marks))
 
 
+def bot_reach_checks():
+    """What the gate says to one call on a stand-in hub whose window 7 (a browser's, process 50) shows a check, or shows
+    one the person handled; window 8 is another program's."""
+    print("human_checks.py: which calls could reach a window that shows a check, or one whose check the person handled")
+    now = time.time()
+
+    def listed(wid, pid, app, title):
+        return {"pid": pid, "window_id": wid, "app": app, "title": title, "on_screen": True, "z": wid, "order": wid}
+    both = [listed(7, 50, "Google-chrome", "Sign in"), listed(8, 60, "Mousepad", "notes")]
+
+    def hub_with(cleared=False, windows=both):
+        hub = BotHub(listed=windows, listed_at=now)
+        if cleared:
+            hub.bot_cleared[7] = {"kind": "recaptcha", "pid": 50, "at": now, "title": "", "site": None,
+                                  "matches": frozenset(), "mode": "on", "since": now}
+        else:
+            hub.bot_marks[7] = ("recaptcha", 50, now)
+        return hub
+
+    def says(name, args, cleared=False, hub=None):
+        """None when the call goes on, "marked" when it's refused for a window that shows a check, else the reason it's
+        refused on a window whose check the person handled."""
+        out = human_checks.gate(hub or hub_with(cleared), call_of(name, args))
+        return None if out is None else out.structured.get("reason", "marked") if out.structured["code"] == "bot_check" else out
+    at7, at8 = {"pid": 50, "window_id": 7}, {"pid": 60, "window_id": 8}
+    menu = {"path": ["View", "Reload"]}
+    got = [says("invoke_menu", dict(at7, **menu)), says("invoke_menu", dict(at8, **menu)),
+           says("a_later_tool", at7), says("a_later_tool", at8), says("a_later_tool", {}), says("replay_trajectory", {"dir": "/x"})]
+    check("a menu picked in a window that shows a check is refused like any acting call aimed there, a tool the hub doesn't "
+          "know too, and so is a replay (its calls can't be placed); in another window, or naming none, they go on",
+          got == ["marked", None, "marked", None, None, "marked"], got)
+    named = getattr(human_checks, "NOT_LOOKED_AT", ())
+    got = {t: (says(t, at7), says(t, at7, cleared=True)) for t in named + ("get_window_state", "verify_state")}
+    check("...what only shows, moves or closes a window, opens a program, moves the cursor, or reads and attaches the page "
+          "tools goes on there", set(got.values()) == {(None, None)} and set(named) == {
+              "bring_to_front", "set_window_frame", "kill_app", "launch_app", "move_cursor", "page", "browser_prepare"}, got)
+    with open(os.path.join(LAB, "config", "driver-mcp-cache.json"), encoding="utf-8") as f:
+        tools = json.load(f)["tools"]["tools"]
+    passed = [t["name"] for t in tools if "window_id" in t["inputSchema"].get("properties", {})
+              and t["name"] not in controller.READ_ONLY and says(t["name"], at7) != "marked"]
+    check("...and every other tool of the driver's that names a window and isn't a read is refused there",
+          sorted(passed) == sorted(set(named) - {"kill_app", "launch_app", "move_cursor"}), passed)
+    got = [says(t, a, cleared=True) for t, a in (("invoke_menu", dict(at7, **menu)), ("replay_trajectory", {"dir": "/x"}),
+                                                 ("a_later_tool", at7), ("a_later_tool", at8))]
+    check("on a window whose check the person handled, a menu goes on (it isn't in the page); a replay and a tool the hub "
+          "doesn't know are refused as unclear", got == [None, "unclear", "unclear", None], got)
+    hub = hub_with()
+    hub.bot_marks.clear()
+    says("invoke_menu", at7, hub=hub)
+    idle = hub.asked
+    hub = hub_with()
+    says("launch_app", {"name": "mousepad"}, hub=hub)
+    check("no window list is asked for when no window is marked, nor for a tool it doesn't look at",
+          idle is None and hub.asked is None, (idle, hub.asked))
+
+
 def chrome_guard_checks():
     print("chrome_guard.py: the Chrome guard")
     check("strictest: guarded over unknown over not guarded", chrome_guard.strictest([(False, None), (None, "token"),
@@ -3834,6 +3890,7 @@ def main():
     key_guard_checks()
     human_checks_checks()
     bot_race_checks()
+    bot_reach_checks()
     chrome_guard_checks()
     devices_checks()
     pacing_and_tracing_checks()
