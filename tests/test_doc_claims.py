@@ -682,6 +682,20 @@ def card_expiry_forms():
     return all(hidden(v) == 1 for v in named + [{"text": "11/30"}]) and not any(hidden(v) for v in stay)
 
 
+def card_parts_apart():
+    """A card number divided over a form's fields is masked in each way a form does it, in a text's rows and in a list's; the rows'
+    references stay, and so do numbers divided another way."""
+    import cardmask
+
+    def seen(parts, first=97):
+        text = "\n".join(f'- [{i}] entry "" value="{p}"' for i, p in enumerate(parts, first))
+        listed = [{"element_index": i, "role": "entry", "value": p} for i, p in enumerate(parts, first)]
+        got = [json.dumps(cardmask.mask_value(v, CARD_HINTS)[0]) for v in (text, listed)]
+        return [sum(p in g for p in parts) for g in got], all(f"[{i}]" in got[0] and f'"element_index": {i},' in got[1] for i in range(first, first + len(parts)))
+    return (all(seen(p) == ([0, 0], True) for p in (("4000", "0566", "5566", "5556"), ("3782", "822463", "10005"), ("3056", "930902", "5904")))
+            and seen(("400", "056", "655", "665", "556")) == ([5, 5], True))
+
+
 def card_rows_after_label(rows):
     """A number in a row without a name takes that of a label before it, up to so many rows back, in text and in a list; a
     row with a name of its own, or one further down, keeps its number, unless its description names the part."""
@@ -6767,7 +6781,10 @@ CLAIMS = [
      and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
      lambda m: card_digits_by_chance()),
-    ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`,\s+`112030`, a month or a year "
+    ("SECURITY.md", r"a card number whose parts are apart, divided as a\s+form's fields have it \(in fours, or 4-6-5 and 4-6-4 "
+                    r"digits\), near each other in a text or each all of a value in nearby\s+fields and rows",
+     lambda m: card_parts_apart()),
+    ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`, `112030`, a month or a year\s+"
                     r"alone; not a whole date\) as the value of a field or a row named like one",
      lambda m: card_expiry_forms()),
     ("SECURITY.md", r"each of these as all that a row shows when its\s+description names it, or when it has no name of its own and "

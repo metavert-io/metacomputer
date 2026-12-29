@@ -17,8 +17,9 @@ isn't caught: pattern masking can't stop a VM that means to hide one.)
 
 While a purchase is open (the vault's <vault folder>/purchases-active.json, which holds shapes and a fingerprint, never a
 part), for the VM it's open on:
-- a card number split across fields or rows: groups of 3-6 digits close together in one text, or in neighbouring values
-  of one JSON object or list (strings or numbers);
+- a card number whose parts are apart, divided as a form's fields have it (in fours, or 4-6-5 and 4-6-4 digits): close
+  together in one text, or each all of a value in nearby fields and rows. A row's reference ([123]) is no part, and other
+  numbers that only add up to a card's (prices, order numbers) stay;
 - anything shaped like an expiry (MM/YY, not inside a path or a fraction), and the value of a field named like one
   (expiry, exp_month, expiration_year ...) in the other forms such a field holds one in (2030-11, 112030, 11 30; not a
   whole date), after such a name in text too;
@@ -51,6 +52,7 @@ import bisect
 import collections
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -168,22 +170,35 @@ def _card_spans(text, groups, alone=True):
     return spans
 
 
-def _split_card_spans(text, groups, gap_max=160):
-    """While a purchase is open: a number split across fields or rows (never inside encoded data): 2-6 groups of 3-6 digits,
-    each within gap_max characters of the one before, that together make a card number. Each of those groups is masked."""
-    small = [g for g in groups if 3 <= len(g[2]) <= 6 and not g[3] and _bounded(text, g[0], g[1])]
-    spans = []
-    for a in range(len(small)):
-        digits = ""
-        for b in range(a, min(a + 6, len(small))):
-            if b > a and small[b][0] - small[b - 1][1] > gap_max:
-                break
-            digits += small[b][2]
-            if len(digits) > 19:
-                break
-            if b > a and is_card(digits) and real_iin(digits):
-                spans += [(g[0], g[1]) for g in small[a:b + 1]]
-    return spans
+# How a card number is divided when its parts are apart, as a form's fields and a card's print have it, in digits: another run of
+# numbers (prices, order numbers) is no card's, even where it passes the card check, as one in ten does.
+_DIVIDED = ("4444", "465", "464", "44443")
+PARTS_APART = 160                       # how many characters can stand between two of the parts
+
+
+def _divided(parts):
+    """The runs of parts (start, end, digits, ...) that make a card number, divided as one is and near each other."""
+    sizes = "".join(str(len(p[2])) for p in parts)              # (3 to 6 digits each: one character)
+    for how in _DIVIDED:
+        i = sizes.find(how)
+        while i >= 0:
+            run = parts[i:i + len(how)]
+            digits = "".join(p[2] for p in run)
+            if is_card(digits) and real_iin(digits) and all(b[0] - a[1] <= PARTS_APART for a, b in zip(run, run[1:])):
+                yield run
+            i = sizes.find(how, i + 1)
+
+
+def _split_card_spans(text, groups):
+    """While a purchase is open: the parts of a card number split across fields or rows (never inside encoded data). A row's
+    reference ([123]) is none of them, and a row's name and value that say the same are one."""
+    small = []
+    for g in [g for g in groups if 3 <= len(g[2]) <= 6 and not g[3] and _bounded(text, g[0], g[1])]:
+        if small and small[-1][2] == g[2] and text[small[-1][1]:g[0]] == '" value="':
+            small[-1] = (small[-1][0], *g[1:])
+        elif text[g[0] - 1:g[0]] + text[g[1]:g[1] + 1] != "[]":
+            small.append(g)
+    return [(g[0], g[1]) for run in _divided(small) for g in run]
 
 
 def _active_card_spans(text, groups):
@@ -574,6 +589,35 @@ def _mask_string(s, active, kinds=()):
     return mask(s, active)
 
 
+def _parts_apart(value):
+    """While a purchase is open: where the parts of a card number stand, each all of a string (a form's four fields, as rows),
+    near each other as the value is read, or as numbers right beside each other in one object or list: [(what holds it, where)]."""
+    said, numbers, passed = [], [], 0           # [(start and end in the strings' characters, digits, its places)]
+    walk = [zip(itertools.repeat([value]), (0,))]
+    while walk:
+        holder, k = next(walk[-1], (None, None))
+        if holder is None:
+            walk.pop()
+            continue
+        v = holder[k]
+        if isinstance(v, (dict, list)):
+            walk.append(zip(itertools.repeat(v), v if isinstance(v, dict) else range(len(v))))
+        elif isinstance(v, str):
+            part = v.strip() if len(v) <= 12 and v.isascii() else ""
+            if 3 <= len(part) <= 6 and part.isdigit():
+                by, at = said[-1][3][-1] if said and said[-1][2] == part else (None, "")
+                if by is holder and (field_name(at) in ROW_KEYS) != (field_name(k) in ROW_KEYS):
+                    said[-1][3].append((holder, k))                     # (a row's name and value that say the same are one)
+                else:
+                    said.append((passed, passed + len(v), part, [(holder, k)]))
+            passed += len(v)
+        elif isinstance(v, int) and 100 <= v <= 999999:
+            if numbers and numbers[-1][3][0][0] is not holder:
+                numbers.append((0, 0, "", [(holder, k)]))
+            numbers.append((0, 0, str(v), [(holder, k)]))
+    return [place for parts in (said, numbers) for run in _divided(parts) for part in run for place in part[3]]
+
+
 def mask_value(value, active=(), kinds=()):
     """A JSON value with card details masked in every string (keys too) and every number shaped like a card number, at
     any depth, without recursion. kinds: the card parts the field it's in names. Returns (value, count); raises
@@ -602,27 +646,11 @@ def mask_value(value, active=(), kinds=()):
             return CARD_MASK
         return v
 
-    def join_siblings(items):
-        """While a purchase is open: neighbouring values of one object or list that are each 3-6 digits and together a
-        card number; returns the indexes to mask."""
-        idx = []
-        digs = []
-        for i, v in items:
-            s = str(v) if isinstance(v, int) and not isinstance(v, bool) else (v.replace(" ", "") if isinstance(v, str) else None)
-            digs.append((i, s if s is not None and s.isdigit() and 3 <= len(s) <= 6 else None))
-        for a in range(len(digs)):
-            joined = ""
-            for b in range(a, min(a + 6, len(digs))):
-                if digs[b][1] is None:
-                    break
-                joined += digs[b][1]
-                if len(joined) > 19:
-                    break
-                if b > a and is_card(joined) and real_iin(joined):
-                    idx += [digs[k][0] for k in range(a, b + 1)]
-        return set(idx)
-
     root = [value]
+    for holder, k in _parts_apart(value) if active and isinstance(value, (dict, list)) else ():
+        if holder[k] != CARD_MASK:              # (the parts of two numbers that overlap)
+            holder[k] = CARD_MASK
+            count[0] += 1
     # (what holds a value, where, the card parts named above it: by a field, for all that's in it, or by an object's own
     # words, for all that's in its value's fields; and the parts such words name for the nodes below that object, which
     # count for their values and their names alone, up to a node with a name of its own)
@@ -645,13 +673,8 @@ def mask_value(value, active=(), kinds=()):
                 nk = scalar(key) if isinstance(key, str) else key
                 v[nk] = x
                 pairs[nk] = key                 # two keys masked alike: the last one's value stays
-            split = join_siblings([(nk, v[nk]) for nk in v.keys()]) if active else set()
             for nk, key in pairs.items():
                 if key in skip:
-                    continue
-                if nk in split:
-                    v[nk] = CARD_MASK
-                    count[0] += 1
                     continue
                 if active:                      # (the nearest first; each once, however many objects deep)
                     field, deep = field_name(key), isinstance(v[nk], (dict, list))
@@ -663,13 +686,9 @@ def mask_value(value, active=(), kinds=()):
                 else:
                     stack.append((v, nk, (), ()))
         elif isinstance(v, list):
-            split = join_siblings(list(enumerate(v))) if active else set()
             rows = [_row_words(x) for x in v] if active else ()
             for i in range(len(v)):
-                if i in split:
-                    v[i] = CARD_MASK
-                    count[0] += 1
-                elif active and isinstance(v[i], (dict, list, str)):
+                if active and isinstance(v[i], (dict, list, str)):
                     own = _LETTER.search(rows[i]) and not _DATE_PART.fullmatch(rows[i])
                     stack.append((v, i, kinds, near if own else near + _named_by(rows[max(0, i - ROWS_AFTER):i])))
                 else:                           # (a number beside others can be a position)

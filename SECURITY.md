@@ -5418,10 +5418,11 @@ that tried a part ends (above), the vault leaves the hub its shapes in `purchase
 removed when none is left, and ignored once its time has passed): the security code's length, the postal code's shape and a salted fingerprint of the name,
 never a part. The hub then masks aggressively in that VM's results: any run of 12 or more digits, whole or in groups with
 up to three separators between them, whatever is around it and whether or not it passes the card check (a long id or a
-timestamp is masked too while the purchase is open; that's the trade), a card number split across nearby text or
-neighbouring values of one object or list, anything shaped like an expiry (`11/30`), and its other forms (`2030-11`,
-`112030`, a month or a year alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in
-a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
+timestamp is masked too while the purchase is open; that's the trade), a card number whose parts are apart, divided as a
+form's fields have it (in fours, or 4-6-5 and 4-6-4 digits), near each other in a text or each all of a value in nearby
+fields and rows, anything shaped like an expiry (`11/30`), and its other forms (`2030-11`, `112030`, a month or a year
+alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in a field
+named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
 after such a name in text (`CVC:123` and `Security code=123` too), each of these as all that a row shows when its
 description names it, or when it has no name of its own and one of the four rows before it is a label that names it, a
 postal code with letters anywhere, and the name's words (initials and punctuation between them don't matter). A name counts

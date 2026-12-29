@@ -645,8 +645,8 @@ def offline_masks(td, cardmask, M):
           not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
     # A field with no name of its own shows under its label, a row before it: in the driver's text and in its flat list.
 
-    def read(rows, box=None):
-        rows = [(i, *row, "")[:5] for i, row in enumerate(rows, 20)]
+    def read(rows, box=None, first=20):
+        rows = [(i, *row, "")[:5] for i, row in enumerate(rows, first)]
         lines = [f'{" " * 8}- [{i}] {role} "{name}"' + (f' value="{value}"' if value else "") + (f' (description "{more}")' if more else "") + " [actions=[]]"
                  for i, role, name, value, more in rows]
         listed = [dict({"actions": [], "element_index": i, "element_token": f"s0000000b:{i}", "frame": box or {"h": 24, "w": 60, "x": 45, "y": 51}, "role": role},
@@ -673,6 +673,26 @@ def offline_masks(td, cardmask, M):
     changed = [v for v in apart_ if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
     check("...but not one with another name, one further down, a place on the screen, an amount, or a row that says more",
           not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
+    # A card number typed into fields of their own: its parts are in as many rows, and the rows' indexes are none of them.
+    four, three = ("4000", "0566", "5566", "5556"), ("3782", "822463", "10005")
+    typed = [read([("entry", name, part) for name, part in zip(names, parts)], first=first) for first in (20, 97, 998)
+             for names, parts in ((("Card number, digits 1 to 4", "", "", ""), four), (("Card number", "", ""), three), (four, four))]
+    typed += [{"a": "4000", "meta": {"id": 1}, "b": "0566", "c": ["5566", {"d": "5556"}]}, {"exp": "12/30", "a": "4242", "meta": {}, "b": "4242", "c": "4242", "d": "4242"},
+              {"fields": [{"id": f"n{i}", "value": part} for i, part in enumerate(four)], "ok": True}, [{"type": "text", "text": part} for part in four]]
+    left = [v for v in typed for x in (v, {"t": json.dumps(v)}) if re.search("4000|0566|5566|5556|4242|3782|822463|10005", json.dumps(cardmask.mask_value(json.loads(json.dumps(x)), act)[0]))]
+    check("while a purchase is open, a card number whose parts are in fields of their own is masked, whatever stands between them: in a "
+          "window's text (rows from [97] up too), in its list and in nested values", not left, left)
+    far = "The order comes in one box, and the shop sends a mail once it left. " * 3
+    other = [{"tree": "\n".join(f'- [{i}] link "Next" [actions=[jump]]' for i in range(1, 1200))},
+             {"elements": [{"element_index": i, "frame": {"h": 424, "w": 242, "x": 424, "y": 242}, "role": "link"} for i in range(4242, 4246)]},
+             {"rows": [{"id": 4242, "name": "One"}, {"id": 4242}, {"id": 4242}, {"id": 4242}]}, {"h": 4242, "w": 424, "x": 4242, "y": 4242},
+             {"t": "3 for $412.50, Order 48213, Item 5512, 351 reviews, Ref 4021, Item 990, $4242, Order 424242, 424 left, 242 sold, 424 seen"},
+             {"rows": [{"text": p} for p in ("4000", "0566", "5566", "5557")]}, {"years": [{"name": str(y)} for y in range(2024, 2036)]},
+             {"rows": [{"name": far, "value": p} for p in four]}, {"rows": [{"text": p} for p in ("4242", "42", "4242", "424242")]},
+             {"lines": [{"item": "Order", "value": "4000-0566"}, {"item": "Total", "value": "$55.66"}, {"item": "Phone", "value": "555-0100"}]}]
+    changed = [v for v in other if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but no row's index, no place or size on the screen, no years, prices or order numbers, and no parts far from each other",
+          not changed, [json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act))[:300] for v in changed])
     import base64 as b64
     # Whether a field holds an image is told by its bytes: never by its name, or by a type beside it (the VM writes both).
     CARD = "4242 4242 4242 4242"
