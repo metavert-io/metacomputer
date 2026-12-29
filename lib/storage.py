@@ -2450,6 +2450,19 @@ def checkpoint_vms(snaps):
     return {os.path.basename(os.path.dirname(m)) for m, _ in snaps}
 
 
+def kept_versions(name):
+    """The older versions of files that an S3 volume's syncs kept (its backup folder), in words; "" for none."""
+    n = size = 0
+    for d, _, files in os.walk(os.path.join(s3_dir(name), "backup")):
+        for f in files:
+            try:
+                size += os.lstat(os.path.join(d, f)).st_size
+            except OSError:                         # (gone just now)
+                continue
+            n += 1
+    return f"{n} older version{'' if n == 1 else 's'} of files that its syncs kept ({human(size)})" if n else ""
+
+
 def cmd_volume_delete(a):
     rec = reg_load("volume", check_name(a.name))
     if not rec:
@@ -2499,6 +2512,10 @@ def cmd_volume_delete(a):
                     os.close(lockf)
                     raise StorageError(f"volume '{a.name}' is syncing right now; try again when it's done")
             try:
+                kept = kept_versions(a.name)
+                confirm(f"Remove volume '{a.name}'? "
+                        + (f"Gone with it for good: {kept}, in {os.path.join(d, 'backup')}, which may be nowhere else. " if kept else "")
+                        + f"Its keys go too; the bucket and the local copy ({rec.get('path', '')}) stay", a.yes)
                 remove_stage(rec)
                 for what in ("access_key_id", "secret_access_key"):
                     rc = subprocess.run([SECURITY, "delete-generic-password", "-s", keychain_service(a.name), "-a", what],
@@ -2522,6 +2539,7 @@ def cmd_volume_delete(a):
     if rec.get("kind") == "s3":
         print("  " + (f"! its keys couldn't be taken out of the Keychain (security exited {keys_kept}): delete the items named "
                       f"\"metacomputer S3 volume {a.name}\" in Keychain Access" if keys_kept else "its keys are gone from the Keychain")
+              + (f"; gone with its private folder: {kept}" if kept else "")
               + f"; the bucket and the local copy ({esc(rec.get('path', ''))}) are untouched")
     if rec.get("kind") in FOLDER_KINDS:
         print(f"volume '{a.name}' removed; the folder {esc(rec.get('path', ''))} and its files are untouched")

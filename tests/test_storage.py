@@ -3375,6 +3375,49 @@ def test_s3_deleted_whole():
     delete("sdelleft")
 
 
+def test_s3_delete_asks():
+    """An S3 volume's delete asks first, like a disk volume's: the older versions of files that its syncs kept go with it, and may
+    be nowhere else. It says how many, before and after."""
+    def there(rec):
+        return [bool(storage.reg_load("volume", rec["name"])), os.path.isdir(storage.stage_folder(rec)),
+                os.path.isdir(storage.s3_dir(rec["name"])), os.path.isdir(rec["path"])]
+
+    def new(name):
+        rec, _, sync = s3_stage(name)
+        os.makedirs(sync)
+        return rec
+    rec = new("sask")
+    e = refusal(storage.cmd_volume_delete, Args(name="sask", yes=False))
+    check("volume delete of an S3 volume asks first (without a terminal it needs --yes), with all of it still there", e is not None
+          and "Remove volume 'sask'" in e and "--yes" in e and "older version" not in e and there(rec) == [True] * 4, (e, there(rec)))
+    rec = new("sask2")
+    backup = os.path.join(storage.s3_dir("sask2"), "backup")
+    os.makedirs(os.path.join(backup, "docs"))
+    for n, text in (("good.txt", "x" * 1000), ("docs/plan.txt", "y" * 1048)):
+        open(os.path.join(backup, n), "w").write(text)
+    asked, real = [], storage.confirm
+
+    def say_no(prompt, yes):
+        asked.append((prompt, yes, there(rec)))
+        raise storage.StorageError("cancelled")
+    storage.confirm = say_no
+    try:
+        e = refusal(storage.cmd_volume_delete, Args(name="sask2", yes=False))
+    finally:
+        storage.confirm = real
+    check("...naming the older versions its syncs kept (how many, how much, where), and what stays; a no leaves all of it",
+          e == "cancelled" and len(asked) == 1 and all(w in asked[0][0] for w in ("2 older versions", "2.0 KiB", backup, rec["path"]))
+          and asked[0][1:] == (False, [True] * 4) and there(rec) == [True] * 4, (e, asked, there(rec)))
+    if not storage.reg_load("volume", "sask2"):
+        rec = new("sask3")
+        os.makedirs(os.path.join(storage.s3_dir("sask3"), "backup", "docs"))
+        for n in ("good.txt", "docs/plan.txt"):
+            open(os.path.join(storage.s3_dir("sask3"), "backup", n), "w").write("z")
+    e, said = said_by(storage.cmd_volume_delete, Args(name=rec["name"], yes=True))
+    check("...and it says what went, once it's gone", e is None and "2 older versions" in said and rec["path"] in said
+          and there(rec) == [False, False, False, True], (e, said))
+
+
 def test_s3_two_stages():
     """Recheck P1 #1 and #2 (F1, F9): rclone works only on a private sync copy; the shared copy is reached
     through its own checked descriptor, and what comes from the bucket is quarantined before it has its name
@@ -5121,6 +5164,7 @@ def main():
         test_start_cant_look()
         test_guest_mounts()
         test_s3_deleted_whole()
+        test_s3_delete_asks()
         test_s3_two_stages()
         test_s3_exchange()
         test_s3_space_claims()

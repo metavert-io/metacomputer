@@ -1104,11 +1104,11 @@ metacomputer vm delete staging --delete-vault   # its vault folder too (only a V
 ```
 
 It deletes the VM, its baseline and `config/vms/staging.env`; it keeps its volumes
-(`--delete-volumes` deletes the ones only it attaches, each asking again), its vault
-folder (`--delete-vault`), its logs and SSH keys. It refuses while the VM has
-checkpoints, and refuses the VM this checkout uses without `--vm`, a running VM or
-one a session holds unless you add `--force`. `--yes` never confirms it; without a
-terminal, `--confirm staging` does. The typed name guards against a slip, not
+(`--delete-volumes` deletes the ones only it attaches, each asking again; a folder
+volume is only forgotten), its vault folder (`--delete-vault`), its logs and SSH keys.
+It refuses while the VM has checkpoints, and refuses the VM this checkout uses without
+`--vm`, a running VM or one a session holds unless you add `--force`. `--yes` never
+confirms it; without a terminal, `--confirm staging` does. The typed name guards against a slip, not
 against a program: anything that can run a command in a terminal can type it, so
 Claude passes `--confirm` only for a VM you named for deletion. It never deletes
 another VM's VM, baseline or copies, or a folder that is or holds another VM's; it

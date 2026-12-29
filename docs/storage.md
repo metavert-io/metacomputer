@@ -354,7 +354,8 @@ again, and its first sync brings the bucket's files back.
   from the Keychain (the bucket and the local copy stay).
 - **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
   volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the
-  backups). The bucket and the local copy stay. When that folder can't be deleted, or only in
+  backups). The bucket and the local copy stay. It asks first, and says how many older
+  versions of files are in the backups: they may be nowhere else. When that folder can't be deleted, or only in
   part, the volume stays too and the command says so: run it again. What the syncs go by goes
   first, so one that comes in between takes no missing file for a deleted one. A new S3 volume
   isn't made while the private folder of an earlier one by that name is still there.

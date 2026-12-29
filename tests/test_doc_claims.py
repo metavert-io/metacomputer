@@ -7093,6 +7093,11 @@ CLAIMS = [
      lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
                 < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
                 < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
+    ("docs/storage.md", r"It asks first, and says how many older versions of files are in the backups: they may be nowhere else",
+     lambda m: (lambda f: 0 < f.find("kept = kept_versions(a.name)") < f.find("confirm(f\"Remove volume '{a.name}'? \"")
+                < f.find("remove_stage(rec)") < f.find('"delete-generic-password"') < f.find("safedelete.rmtree("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and 'os.path.join(s3_dir(name), "backup")' in py_top_fn("lib/storage.py", "kept_versions")),
     ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
                         r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
                         r"volume isn't made while the private folder of an earlier one by that name is still there",
