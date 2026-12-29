@@ -2374,6 +2374,7 @@ def doctor_checks(td):
     write(os.path.join(closed, "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
     write(os.path.join(d, "sites", "open", "a.conf"), "PermitTTY yes\n")
     write(os.path.join(d, "sites", "shut", "b.conf"), "AcceptEnv BASH_ENV SHLVL\n")
+    write(os.path.join(d, "ferm\u00e9", "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
 
     def levels(text=None, args=None):
         if text is not None:
@@ -2416,6 +2417,16 @@ def doctor_checks(td):
         ('Match User "a#b",* #x\n  PermitTTY yes\n', None, [], "a # inside quotes isn't a comment"),
         ("Match User * Address 10.0.0.0/8 # by address\n  PermitTTY yes\n", None, ["stop"],
          "an Address criterion before a comment: refused"),
+        ("AcceptEnv BASH_ENV SHLVL\nMatch User '*, #x' Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n", None, ["stop"],
+         "a # inside single quotes isn't a comment: the Address after it is a criterion"),
+        ('AcceptEnv BASH_ENV SHLVL\nMatch User *,\\" Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n', None, ["stop"],
+         "a quote after a backslash opens nothing: the Address after it is a criterion"),
+        ("Match Group 'Domain Users'\n  PermitTTY yes\n", None, [], "a group's name with a space, in single quotes"),
+        ('Match Group "CORP\\Domain Users"\n  PermitTTY yes\n', None, [], "a backslash in a name (a directory's group)"),
+        (f"Match User={me} Group=staff\n  PermitTTY yes\n", None, [], "criteria written with = (User=NAME)"),
+        ("Match User=* Address=10.0.0.0/8\n  PermitTTY yes\n", None, ["stop"], "an Address criterion written with ="),
+        (f"Include {d}/ferm\u00e9/*.conf\n", None, ["stop"],
+         "an Include of a folder this account can't list, with a letter in its name that sshd writes in numbers"),
         ("UseDNS yes\n", None, ["stop"], "UseDNS yes (sshd may match the controller by its resolved name)"),
         ("UseDNS yes\nAcceptEnv BASH_ENV SHLVL\nMatch Host 192.0.2.*\n  AcceptEnv LANG LC_*\n", None, ["stop", "stop"],
          "re-check 4's: UseDNS yes with a Match Host block (both refused)"),
@@ -2425,15 +2436,30 @@ def doctor_checks(td):
         ("AuthorizedKeysCommand /usr/bin/true\nAuthorizedKeysCommandUser nobody\n", None, ["check"], "AuthorizedKeysCommand"),
         ("AuthorizedKeysFile /etc/keys/%u\n", None, ["check"], "AuthorizedKeysFile elsewhere"),
         (None, ["-f", os.path.join(d, "missing.conf")], ["stop"], "a settings file that isn't there (sshd -T fails)"))
-    os.chmod(closed, 0)
-    os.chmod(os.path.join(d, "sites", "shut"), 0)
+    shut = (closed, os.path.join(d, "sites", "shut"), os.path.join(d, "ferm\u00e9"))
+    for folder in shut:
+        os.chmod(folder, 0)
     try:
         for text, args, want, why in cases:
             got, found = levels(text, args)
             check(f"host doctor, by sshd -T: {why} -> {want or 'nothing'}", got == want, found)
     finally:
-        os.chmod(closed, 0o700)
-        os.chmod(os.path.join(d, "sites", "shut"), 0o700)
+        for folder in shut:
+            os.chmod(folder, 0o700)
+    # A Match line's words: sshd says which name it held a User criterion against, and that's the word this check reads.
+    names = ("*", "'*'", "'a b',*", '"a b",*', "a\\ b,*", "a\\\\,*", 'a\\",*', "a\\',*", '"a\\"b",*', "'a\\'b',*", '"a\\ b",*',
+             "a\\b,*", "CORP\\x,*", "'a\"b',*", '"a\'b",*', "a'b c'd,*", "'b #a',*", 'a#b,*', "\u00e9,*", "'',*")
+    write(os.path.join(d, "words.conf"), "".join(f"Match User {n} # {i}\n  PermitTTY yes\n" for i, n in enumerate(names)))
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "hk")], check=True)
+    r = subprocess.run(["/usr/sbin/sshd", "-T", "-ddd", "-f", os.path.join(d, "words.conf"), "-h", os.path.join(d, "hk"), "-C",
+                        f"user={me},host=192.0.2.7,addr=192.0.2.7"], capture_output=True, text=True)
+    held = re.findall(rf"^debug1: user {me} matched 'User (.*)' at line \d+$", r.stderr, re.M)
+    # (sshd's debug lines write a backslash twice, and a byte that isn't printable ASCII in octal)
+    held = [os.fsdecode(re.sub(rb"\\(\\|[0-7]{3})", lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 8)]), h.encode()))
+            for h in held]
+    read = [doctor._words(f"User {n} # {i}") for i, n in enumerate(names)]
+    check(f"a Match line's words, read as this Mac's sshd reads them: {len(names)} ways to write a name",
+          read == [["User", h] for h in held] and len(held) == len(names), [(a, b) for a, b in zip(read, held) if a[1:] != [b]] or r.stderr[-300:])
     got = [f["level"] for f in doctor.sshd_findings("/nonexistent/sshd", [], user=me)]
     check("...and an sshd -T that can't run is a stop (never a guess)", got == ["stop"], got)
     for title, ok in (("/usr/sbin/sshd -D -e -f /a -f /b -oAcceptEnv=X -p 2222", ("/usr/sbin/sshd", ["-f", "/a", "-f", "/b", "-o", "AcceptEnv=X"])),

@@ -293,43 +293,57 @@ def dump(program, args, user, conn=None):
     return settings, missed, [(line, crit) for crit, line in syntax], included
 
 
+def _plain(text):
+    """TEXT from sshd's debug lines as its settings file has it: sshd writes a backslash twice there, and a byte that
+    isn't printable ASCII as a backslash and three octal digits (its vis.c). For reading only: what's shown is sshd's."""
+    return os.fsdecode(re.sub(rb"\\(\\|[0-7]{3})", lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 8) & 255]),
+                              os.fsencode(text)))
+
+
 def _words(text):
-    """TEXT's words as sshd splits a settings line (misc.c argv_split, which it parses Match lines with): spaces apart,
-    double quotes kept together and taken off, a backslash keeping the next character, and nothing from an unquoted
-    word that starts with # on (a comment)."""
-    words, cur, quoted, have, i = [], [], False, False, 0
+    """TEXT's words as sshd splits a settings line (misc.c argv_split, which it parses Match lines with): blanks apart,
+    what's in single or double quotes kept together and the quotes taken off, a backslash dropped only before a quote,
+    another backslash or, outside quotes, a space, and nothing from an unquoted word that starts with # on (a comment).
+    Unknown when a quote isn't closed (sshd refuses such a line)."""
+    words, cur, quote, i = [], None, "", 0
     while i < len(text):
-        ch = text[i]
-        if ch == "\\" and i + 1 < len(text):
-            cur.append(text[i + 1])
-            have, i = True, i + 2
-            continue
-        if ch == '"':
-            quoted, have = not quoted, True
-        elif ch in " \t" and not quoted:
-            if have:
-                words.append("".join(cur))
-            cur, have = [], False
-        elif ch == "#" and not quoted and not have:
-            break                                    # a comment, to the end of the line
+        ch, nxt = text[i], text[i + 1:i + 2]
+        if cur is None:
+            if ch in " \t":
+                i += 1
+                continue
+            if ch == "#":
+                break                                # a comment, to the end of the line
+            cur = []
+        if ch == "\\" and nxt and (nxt in "'\"\\" or (nxt == " " and not quote)):
+            cur.append(nxt)
+            i += 1
+        elif not quote and ch in " \t":
+            words.append("".join(cur))
+            cur = None
+        elif not quote and ch in "'\"":
+            quote = ch
+        elif ch == quote:
+            quote = ""
         else:
             cur.append(ch)
-            have = True
         i += 1
-    if have:
+    if quote:
+        raise Unknown("a Match line of sshd's settings has a quote that isn't closed")
+    if cur is not None:
         words.append("".join(cur))
     return words
 
 
 def _keywords(criteria):
-    """The criteria's names in a Match line (as sshd printed it: names, then values), read as sshd reads them
-    (_words: an inline comment isn't criteria)."""
-    words = _words(criteria)
+    """The criteria's names in a Match line (as sshd printed it: names, then values, or NAME=VALUE), read as sshd reads
+    them (_words: an inline comment isn't criteria)."""
+    words = _words(_plain(criteria))
     names, i = [], 0
     while i < len(words):
-        k = words[i].lower()
+        k, given, _ = words[i].lower().partition("=")
         names.append(k)
-        i += 1 if k == "all" else 2
+        i += 1 if given or k == "all" else 2
     return names
 
 
@@ -348,6 +362,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
         else:
             which = f"{program} {' '.join(args or [])}"[:200]
         settings, missed, blocks, included = dump(program, args or [], user, conn)
+        blocks = [(line, crit, set(_keywords(crit))) for line, crit in blocks]
     except Unknown as e:
         return [{"level": "stop", "what": f"{e}: the host isn't taken", "unsure": True}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
@@ -379,14 +394,14 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
             stop(f"Include {pattern[:120]} has a wildcard in a folder's name: folders this account can't list may hold "
                  "files root's sshd reads, which can't be checked")
     for pattern in missed:
-        if not _listable(pattern):
+        if not _listable(_plain(pattern)):
             stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "
                  "what it says can't be checked")
-    for line, crit in blocks:
+    for line, crit, names in blocks:
         # One -C evaluation speaks only for this connection: a block by address, host, port or anything else but User
         # and Group (fixed for this account, so sshd evaluated them exactly) makes the answer depend on the connection,
         # whether it held for this one (it may hide what another gets) or not (another may get what it sets).
-        if set(_keywords(crit)) - {"user", "group", "all"}:
+        if names - {"user", "group", "all"}:
             stop(f"a Match block (line {line}: Match {crit[:80]}) depends on the connection (criteria other than User "
                  "and Group): what another connection to this account gets can't be told from this one, so a host "
                  "with one isn't taken (docs/hosts.md)")

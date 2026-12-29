@@ -4063,20 +4063,21 @@ CLAIMS = [
                    for x in ("if proof:", 'if ans.get("env_from_client"):', "if stops:", "if not checks:"))
      and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
      and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken", "unsure": True}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if names - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(_plain(pattern)):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
      and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
     ("SECURITY.md", r"any `Match` block by something other than `User` or `Group` \(matched for this connection or\s+not",
-     lambda m: "for line, crit in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "words = _words(criteria)" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
-     and 'elif ch == "#" and not quoted and not have:' in py_top_fn("lib/hostkit/doctor.py", "_words")
+     lambda m: "blocks = [(line, crit, set(_keywords(crit))) for line, crit in blocks]" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "for line, crit, names in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "words = _words(_plain(criteria))" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
+     and "a Match line's words, read as this Mac's sshd reads them" in raw("tests/test_hosts.py")
      and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",
      lambda m: 'if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+     and "if not _listable(_plain(pattern)):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(such an sshd is taken for\s+"
                     r"Remote Login's\): use stock Remote Login, or a listener whose command line shows its `-f`",
      lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
