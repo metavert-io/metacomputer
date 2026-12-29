@@ -659,14 +659,16 @@ def _set_aside(text):
     return _JSON_PIECES.sub(piece, text)
 
 
+_QUOTE = re.compile('"')
+
+
 def _in_strings(text, spans):
     """Of JSON text: these places without the quotes between strings that they go over, and what's outside of the strings."""
     out = []
     for s, e in spans:
-        for m in re.finditer('"', text[s:e]):
-            at = s + m.start()
-            before = at
-            while before > 0 and text[before - 1] == "\\":
+        for m in _QUOTE.finditer(text, s, e):
+            at = before = m.start()
+            while text[before - 1] == "\\":
                 before -= 1
             if (at - before) % 2 == 0:            # (not a quote of the string's own)
                 out.append((s, at))
@@ -799,19 +801,25 @@ def _as_json(s, active, kinds):
     if obj is None:
         return None
     text = _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
-    cards = _cards_in_json(text, active)        # (first: a mask of some of its parts would hide it)
-    text = _edited(text, cards)
-    obj, n = mask_value(_parsed(text, object_pairs_hook=_every_field) if cards else obj, active, kinds, every=True)
+    cards = _cards_in_json(text, active)
+    obj, n = mask_value(obj, active, kinds, every=True)
+    n += len(cards)
     if n:
-        edits = []
+        edits = []                              # (what either finds in the text as it came: a mask of some of a number's parts would hide the rest)
         for m, old, new in itertools.zip_longest(_JSON_LEAF.finditer(text), _leaves(_parsed(text, object_pairs_hook=_every_field)), _leaves(obj)):
             if m is None or old is None and m[0] != "null":
                 raise Unfinished("its values can't be told apart")
             if isinstance(new, str) and str(new) != str(old):
-                edits.append((*m.span(), json.dumps(new, ensure_ascii=m[0].isascii())))
-        text = _edited(text, edits)
+                s_, e_ = m.span()
+                i = bisect.bisect_left(cards, (s_,))
+                inside = i < len(cards) and cards[i][0] < e_
+                while i < len(cards) and cards[i][0] < e_:
+                    del cards[i]
+                    n -= 1                      # (counted already)
+                edits.append((s_, e_, json.dumps(CARD_MASK if inside else new, ensure_ascii=m[0].isascii())))
+        text = _edited(text, sorted(edits + cards))
     out, more = mask(_set_aside(text), active, as_json=True)
-    n += len(cards) + more
+    n += more
     return (out.translate(_BACK), n) if n else (s, 0)
 
 

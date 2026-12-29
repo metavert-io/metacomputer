@@ -639,6 +639,10 @@ def offline_rows(td, cardmask, M):
     left = [got for a in ((), act) for got in [mask(over, a)[0]] if re.search("4242|500080", got) or len(json.loads(got)["m"]) != 4 or len(json.loads(got)["n"]) != 4]
     check("...and one over several numbers and strings of a list, each of them on its own, so it's still JSON with as many values", not left, left)
     quiet_ = [odd % ("321", "4242", "17.41", "7"), '{"a": 1.10, "a": 2e400}', "[1, 2", '{"at": 1735401234567, "x": 0.1234567890123456, "p": 1.7354e12}']
+    left = [(t, mask(t, act)) for part in ("41", "4242") for t in ['{"n": 1, "m": ["%s"], "after": "Total 12"}' % '","'.join((part,) * 12)] if mask(t, act) != (t.replace(part, M), 12)]
+    check("...each of a long run of strings too, and what's after it stays", not left, left)
+    left = [got for t in ('{"n": [424242,"424242","4242"]}', '{"n": [4242,"4242",4242,"4242 ok"]}') for got in [mask(t, act)[0]] if re.search("42", got)]
+    check("...and all of a number of which the first parts make one too", not left, left)
     check("...while text with nothing to hide stays as it came", all(mask(v, ()) == (v, 0) for v in quiet_), [mask(v, ()) for v in quiet_])
     same = '{"cvc": "321", "cvc": "654", "4242 4242 4242 4242": 1, "4000 0566 5566 5556": 2}'
     check("...and of fields written twice, or hidden alike, each keeps its place", mask(same, act) == (f'{{"cvc": "{C}", "cvc": "{C}", "{M}": 1, "{M}": 2}}', 4), mask(same, act))
