@@ -250,6 +250,17 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def checkpoint_lists_strict():
+    """lib/storage.py reads a checkpoint's manifest in one place, strictly (ckpt_read: none is {}, one that can't be read raises),
+    and bin/metacomputer ends a restore, or a checkpoint's delete, that can't have the list, before it asks."""
+    read = py_top_fn("lib/storage.py", "ckpt_read")
+    return ("read_json_strictly(path" in read and "if man is ABSENT:\n        return {}" in read and "raise ckpt_unknown(path" in read
+            and all("ckpt_read(" in f and "read_json(" not in f for f in (
+                py_top_fn("lib/storage.py", n) for n in ("cmd_checkpoint", "snapshots_of", "delete_disk")))
+            and all(0 < f.find('vols="$(storage_py checkpoint list "$') < f.find(')" || die "checkpoint ') < f.find("confirm ") for f in (
+                fn_src("bin/metacomputer", n) for n in ("do_checkpoint", "do_restore"))))
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -7022,6 +7033,9 @@ CLAIMS = [
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
           < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
+                        r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
+     lambda m: checkpoint_lists_strict()),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
                         r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "

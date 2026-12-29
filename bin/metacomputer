@@ -1953,7 +1953,7 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   vm_change_lock "metacomputer checkpoint"
   if [ "${1:-}" = "--delete" ]; then
     ckpt_name "${2:-}"; vm_exists "$CKPT_PREFIX$2" || die "no checkpoint '$2' (metacomputer checkpoints)"
-    local vols; vols="$(storage_py checkpoint list "$2" 2>/dev/null)"
+    local vols; vols="$(storage_py checkpoint list "$2")" || die "checkpoint '$2' wasn't deleted: which volumes it holds can't be told (above)"
     confirm "Delete checkpoint '$2'${vols:+ (and its snapshot of volumes: $vols)}?"
     handoff_hold_unless_override     # a checkpoint of the computer the user has: not meanwhile, held until it's gone
     runner_delete "$CKPT_PREFIX$2" >/dev/null || die "checkpoint '$2' wasn't deleted (above)"
@@ -2001,8 +2001,8 @@ pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.loa
     || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
   [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
   while IFS= read -r n; do
-    vols="$(storage_py checkpoint list "$n" 2>/dev/null)"
-    echo "$n${vols:+   (with volumes: $vols)}"
+    if vols="$(storage_py checkpoint list "$n")"; then echo "$n${vols:+   (with volumes: $vols)}"
+    else echo "$n   (its volumes can't be told: above)"; fi
   done <<< "$names"
 }
 
@@ -2013,7 +2013,7 @@ do_restore() { # NAME [--yes] [--override]
   vm_exists "$CKPT_PREFIX$name" || die "no checkpoint '$name' (metacomputer checkpoints)"
   if vm_exists "$VM_NAME"; then vm_known_or_die "$VM_NAME" "replacing it with checkpoint '$name'"; fi
   owners_check
-  local vols; vols="$(storage_py checkpoint list "$name" 2>/dev/null)"
+  local vols; vols="$(storage_py checkpoint list "$name")" || die "checkpoint '$name' wasn't restored: which volumes it holds can't be told (above)"
   confirm "Replace the working VM '$VM_NAME' with checkpoint '$name'? Its current state is discarded${vols:+, and volumes $vols go back to the checkpoint too} (host recordings and results are kept$(unsynced_note))"
   handoff_hold_unless_override
   RESTORE_VOLUMES="${vols:+$name}" restore_from "$CKPT_PREFIX$name" "checkpoint '$name'" restored

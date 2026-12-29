@@ -2385,16 +2385,19 @@ def safe_parse(text, kind):
 
 
 def snapshots_of(name):
-    """(checkpoint manifest path, snapshot file) for every checkpoint that holds this volume."""
+    """(checkpoint manifest path, snapshot file) for every checkpoint that holds this volume. Refused (ckpt_read) while one
+    of the manifests, or a folder of them, can't be read: it may hold it too."""
+    def unread(e):
+        if not isinstance(e, FileNotFoundError):       # (no checkpoints yet, or one that goes just now)
+            raise ckpt_unknown(e.filename, e.strerror)
     out = []
     root = os.path.join(state_home(), "checkpoints")
-    for d, _, fs in os.walk(root):
+    for d, _, fs in os.walk(root, onerror=unread):
         for f in fs:
             if f.endswith(".json"):
-                m = read_json(os.path.join(d, f))
-                for v in (m or {}).get("volumes", []):
-                    if v.get("name") == name:
-                        out.append((os.path.join(d, f), v.get("snapshot")))
+                for v in ckpt_volumes(ckpt_read(os.path.join(d, f))):
+                    if v["name"] == name:
+                        out.append((os.path.join(d, f), v["snapshot"]))
     return out
 
 
@@ -2493,19 +2496,18 @@ def delete_disk(a, rec, snaps):
     # The checkpoints' lists and the volume's record are rewritten or removed too (a link may lead to their folder).
     for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:
         unlink_walked(os.path.realpath(path), look=True)
+    mans = {m: ckpt_read(m) for m in sorted({m for m, _ in snaps})}
     if keep:
         confirm(f"Remove volume '{a.name}'{extra}, keeping its image file {rec['path']} (no longer a volume, no longer "
                 "protected)?", a.yes)
     else:
         confirm(f"Delete volume '{a.name}' ({rec['path']}){extra}? Its files are gone for good", a.yes)
         unlink_walked(rec["path"], rec)
-    for m in sorted({m for m, _ in snaps}):
-        man = read_json(m) or {}
-        for v in man.get("volumes", []):
-            if v.get("name") == a.name and v.get("snapshot"):
+    for m, man in mans.items():
+        for v in ckpt_volumes(man):
+            if v["name"] == a.name:
                 unlink_walked(v["snapshot"])
-        man["volumes"] = [v for v in man.get("volumes", []) if v.get("name") != a.name]
-        atomic_json(m, man)
+        atomic_json(m, dict(man, volumes=[v for v in ckpt_volumes(man) if v["name"] != a.name]))
     unlink_walked(sidecar_path(rec))
 
 
@@ -2892,25 +2894,47 @@ def ckpt_item_at(man):
 
 
 def ckpt_volumes(man):
-    return [v for v in (man or {}).get("volumes", []) if isinstance(v, dict) and v.get("name") and v.get("path")]
+    return man.get("volumes", [])
+
+
+def ckpt_unknown(path, why):
+    return StorageError(f"which volumes a checkpoint holds can't be told: {path} can't be read ({why}); nothing was changed. "
+                        "Make it readable again (chmod u+rwX), or put it back from a backup. If it's lost, move it away: that "
+                        "checkpoint is one without volumes then, and their snapshots stay beside their images (hidden files, "
+                        "with .ckpt- in the name)")
+
+
+def ckpt_read(path):
+    """A checkpoint's manifest: the volumes it holds and where their snapshots are; {} for a checkpoint without one. One
+    that's there and can't be read, or isn't one, is refused, never taken for none: a restore would leave its volumes as
+    they are, and a delete their snapshots."""
+    try:
+        man, why = read_json_strictly(path, follow=True), "it isn't a checkpoint's list of volumes"
+    except (OSError, ValueError) as e:
+        man, why = None, getattr(e, "strerror", None) or "it's damaged"
+    if man is ABSENT:
+        return {}
+    vols = man.get("volumes") if isinstance(man, dict) else None
+    if not isinstance(vols, list) or not all(isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k] for k in
+                                                                         ("name", "path", "snapshot")) for v in vols):
+        raise ckpt_unknown(path, why)
+    return man
 
 
 def cmd_checkpoint(a):
     vm = vm_name()
     man_path = ckpt_manifest(vm, a.name)
     if a.op == "list":
-        man = read_json(man_path)
-        print(" ".join(v["name"] for v in (man or {}).get("volumes", [])))
+        print(" ".join(v["name"] for v in ckpt_volumes(ckpt_read(man_path))))
         return 0
     # Every operation takes the checkpoint's lock first, then reads its manifest (which nothing else can change
     # now), then reserves exactly the volumes that manifest names, and checks them, before changing anything.
     if a.op == "delete":
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
-            man = read_json(man_path) or {}
+            man = ckpt_read(man_path)
             with reserved(ckpt_volumes(man), "checkpoint-delete-volumes"):
-                for v in man.get("volumes", []):
-                    if v.get("snapshot"):
-                        unlink_walked(v["snapshot"])
+                for v in ckpt_volumes(man):
+                    unlink_walked(v["snapshot"])
                 try:
                     os.unlink(man_path)
                 except FileNotFoundError:
@@ -2928,15 +2952,15 @@ def cmd_checkpoint(a):
         if not vols:
             raise StorageError("--with-volumes: VOLUMES lists no disk volumes for this VM")
         with reserved([], "checkpoint", [ckpt_item(vm, a.name)]):
-            old = read_json(man_path) or {}
+            old = ckpt_read(man_path)
             with reserved(vols + [v for v in ckpt_volumes(old) if v["name"] not in {r["name"] for r in vols}],
                           "checkpoint-volumes"):
                 return save_checkpoint(vols, vm, a.name, man_path)
     if a.op == "restore":
         with reserved([], "restore", [ckpt_item(vm, a.name)]):
-            man = read_json(man_path)
-            if not man:
-                return 0
+            man = ckpt_read(man_path)
+            if not man:      # (bin/metacomputer asks for a restore only of the volumes it found listed)
+                raise StorageError(f"checkpoint '{a.name}' has no list of volumes, so none was rolled back")
             with reserved(ckpt_volumes(man), "restore-volumes"):
                 return restore_checkpoint(man)
     raise StorageError("usage: storage.py checkpoint save|restore|delete|list NAME")
@@ -2946,10 +2970,8 @@ def save_checkpoint(vols, vm, name, man_path):
     """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done."""
     for rec in vols:                                # each reachable without links, and the image that was made
         os.close(open_image(rec, held=True))        # ...its record says which file that is now
-    old = read_json(man_path) or {}
-    for v in old.get("volumes", []):
-        if v.get("snapshot"):
-            unlink_walked(v["snapshot"])
+    for v in ckpt_volumes(ckpt_read(man_path)):
+        unlink_walked(v["snapshot"])
     out = []
     for rec in vols:
         snap = snapshot_path(rec["path"], vm, name)
@@ -2969,9 +2991,9 @@ def restore_checkpoint(man):
     vols = ckpt_volumes(man)
     for v in vols:
         try:
-            os.close(walk_file(v.get("snapshot", "")))
+            os.close(walk_file(v["snapshot"]))
         except OSError:
-            raise StorageError(f"volume '{v['name']}': its snapshot {v.get('snapshot')} is missing or can't be reached "
+            raise StorageError(f"volume '{v['name']}': its snapshot {v['snapshot']} is missing or can't be reached "
                                "without following a link")
         rec = reg_load("volume", v["name"])
         if rec and (rec.get("kind") != "disk" or fold(rec.get("path", "")) != fold(v["path"])

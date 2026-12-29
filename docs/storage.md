@@ -103,7 +103,10 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   hold exactly the volumes it names until every change is made (registry entries
   included), so they take turns, and no VM can attach a volume meanwhile; a restore checks
   that each volume is still the one in the checkpoint before it changes anything. A
-  `volume delete` takes the locks of the checkpoints that hold the volume too. Snapshots are copied from the
+  `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
+  that's there and can't be read stops each of them, `restore` before it asks, and every
+  `volume delete` (it may name that volume too): it's never taken for a checkpoint without
+  volumes. Snapshots are copied from the
   image's own descriptor (a link in its place is refused), sparse where they aren't clones,
   never past the size that was checked, and only with the free-space reserve left.
 

@@ -4064,6 +4064,64 @@ def test_checkpoint_order():
         os.environ["MCOMP_VOLUMES"] = ""
 
 
+def test_checkpoint_list_damaged():
+    """A checkpoint's list of volumes that's there and can't be read, or isn't one, is never taken for a checkpoint without
+    volumes: every step that goes by it refuses, naming the file, and leaves the volume, its snapshot and the list alone."""
+    def step(op, name):
+        return refusal(storage.cmd_checkpoint, Args(op=op, name=name))
+
+    def saved(name):
+        """A volume that says "now!", with a checkpoint (of the same name) of when it said "then": its record, the
+        checkpoint's list and what's in that."""
+        rec = make_volume(name)
+        with open(rec["path"], "r+b") as f:
+            f.write(b"then")
+        os.environ["MCOMP_VOLUMES"] = name
+        quiet(storage.cmd_checkpoint, Args(op="save", name=name))
+        with open(rec["path"], "r+b") as f:
+            f.write(b"now!")
+        man_path = storage.ckpt_manifest(storage.vm_name(), name)
+        return rec, man_path, open(man_path).read()
+
+    def holds(path):
+        return open(path, "rb").read(4) if os.path.exists(path) else None
+    try:
+        for i, (what, text) in enumerate((
+                ("cut short", lambda whole: whole[:len(whole) // 2]), ("emptied", lambda whole: ""), ("null", lambda whole: "null"),
+                ("holding something else", lambda whole: "[]"), ("with no volumes in it", lambda whole: "{}"),
+                ("that doesn't say where a snapshot is", lambda whole: whole.replace('"snapshot"', '"was"')), ("nobody may read", None))):
+            name = f"ckdam{i}"
+            rec, man_path, whole = saved(name)
+            snap = json.loads(whole)["volumes"][0]["snapshot"]
+            with open(man_path, "w") as f:
+                f.write(text(whole) if text else whole)
+            os.chmod(man_path, 0o600 if text else 0)
+            said = {op: step(op, name) for op in ("list", "restore", "save", "delete")}
+            said["volume delete"] = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+            if os.path.exists(man_path):
+                os.chmod(man_path, 0o600)
+            check(f"a checkpoint's list of volumes {what}: refused at each step that goes by it, naming the file, and nothing is "
+                  "changed", all(e and "CRASH" not in e and man_path in e for e in said.values()) and os.path.exists(man_path)
+                  and open(man_path).read() == (text(whole) if text else whole) and storage.reg_load("volume", name)
+                  and [holds(snap), holds(rec["path"])] == [b"then", b"now!"], (said, holds(snap), holds(rec["path"])))
+            with open(man_path, "w") as f:       # (put back: while it's damaged, no other volume can be deleted either)
+                f.write(whole)
+        rec, man_path, whole = saved("ckdam")
+        os.rename(man_path, man_path + ".away")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = storage.cmd_checkpoint(Args(op="list", name="ckdam"))
+        check("no list at all is a checkpoint without volumes", rc == 0 and out.getvalue().strip() == "", (rc, out.getvalue()))
+        e = step("restore", "ckdam")
+        check("...and volumes asked to be rolled back with it all the same are refused, never passed over", e is not None
+              and "CRASH" not in e, e)
+        os.rename(man_path + ".away", man_path)
+        e = step("restore", "ckdam")
+        check("...while with its list it's rolled back", e is None and holds(rec["path"]) == b"then", (e, holds(rec["path"])))
+    finally:
+        os.environ["MCOMP_VOLUMES"] = ""
+
+
 def test_space_pools():
     """Recheck 2 N4: APFS volumes in one container share one claim; a long copy re-checks free space."""
     a, b = TMP, "/System/Volumes/VM"          # the Data volume and the VM volume: one container, two devices
@@ -4365,6 +4423,7 @@ def main():
         test_delete_refused_whole()
         test_s3_staging()
         test_checkpoint_order()
+        test_checkpoint_list_damaged()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

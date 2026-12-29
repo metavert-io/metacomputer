@@ -353,7 +353,7 @@ def lifecycle_cases(td):
     cli = open(os.path.join(LAB, "bin", "metacomputer")).read()
     funcs = "".join(bash_function(cli, f) for f in (
         "parse_flags", "confirm", "ckpt_name", "unsynced_note", "stopped_or_die", "finish_recording", "save_and_stop", "restore_from",
-        "do_reset", "do_restore", "do_checkpoint", "do_baseline", "do_stop", "do_start", "storage_abort", "do_recordings",
+        "do_reset", "do_restore", "do_checkpoint", "do_checkpoints", "do_baseline", "do_stop", "do_start", "storage_abort", "do_recordings",
         "need_running", "vm_state_word", "do_task", "view_open"))
     # (do_security up to where it's done with the VM: what follows holds a program of its own)
     funcs += bash_function(cli, "do_security").split('  local req=""')[0] + "}\n"
@@ -481,6 +481,18 @@ def lifecycle_cases(td):
         r, done = run("do_restore c1 --yes", "stopped", None)
         check("...and restored from its checkpoint", "DELETE life-vm" in done and "LUME clone life-vm-ckpt-c1 life-vm" in done,
               (r.returncode, done, r.stderr[-300:]))
+        # A checkpoint whose volumes can't be told (their list can't be read): nothing is deleted or replaced. (+e, as the
+        # command itself runs.)
+        unread = ("set +eE; mc_storage_need() { :; }\n"
+                  'storage_py() { note "STORAGE $*"; [ "$2" != list ] || { echo "metacomputer: its list is damaged" >&2; return 1; }; }\n')
+        for what, body in (("restore", "do_restore c1 --yes"), ("checkpoint --delete", "do_checkpoint --delete c1 --yes")):
+            r, done = run(unread + body, "stopped", None)
+            check(f"{what} of a checkpoint whose list of volumes can't be read: refused, saying so, with nothing changed",
+                  r.returncode != 0 and "its list is damaged" in r.stderr and "volumes" in r.stderr.split("damaged", 1)[1]
+                  and [d for d in done if d.startswith(changes)] == ["STORAGE checkpoint list c1"], (r.returncode, done, r.stderr[-300:]))
+        r, done = run(unread + "do_checkpoints", "stopped", None)
+        check("...while checkpoints still names it, and says that its volumes can't be told", r.stdout.startswith("c1 ")
+              and "can't be told" in r.stdout and "its list is damaged" in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
         r, done = run("do_reset --yes", "running", vm.pid)
         check("...and a running one is synced and stopped first, then replaced",
               done[:3] == ["SYNC reset", "WATCHER-STOP", "VM-STOP life-vm"] and "DELETE life-vm" in done
