@@ -7775,6 +7775,10 @@ CLAIMS = [
          py_top_fn("lib/storage.py", "_on_entry"))),
     ("docs/storage.md", r"The watcher finishes only once the VM's process has certainly ended; while the Mac can't say, it goes on",
      lambda m: "procinfo.whether(vm_pid, vm_start) == procinfo.GONE" in py_top_fn("lib/storage.py", "watch_loop")),
+    ("docs/storage.md", r"Told to end before that \(`kill`, `pkill`\), it goes on too",
+     lambda m: (lambda w: "for sig in (signal.SIGTERM, signal.SIGINT):\n        signal.signal(sig, lambda *_: None)" in w
+                and "stop.update(" not in w and w.index("signal.signal(sig") < w.index("open(watcher_pid_path()"))(
+         py_top_fn("lib/storage.py", "cmd_watch"))),
     ("SECURITY.md", r"`volume delete` for every computer of this checkout's whose\s+checkpoints keep it",
      lambda m: shared_gated()),
     ("SECURITY.md", r"looks once when it starts, then closes every descriptor it has on that lock file,\s+so neither it "

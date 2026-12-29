@@ -846,8 +846,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   end of a pipe the watcher writes a byte to as it makes progress: the supervisor ends the
   VM's process when the pipe closes without the watcher's "finished" byte, when no byte comes
   for 60 s, or when a read-write folder's disk drops below the reserve (it checks twice a
-  second). The watcher does a last pass and exits when `stop` signals it or the VM's
-  process is gone.
+  second). The watcher does a last pass and exits once the VM's process is certainly gone; a
+  SIGTERM before that changes nothing.
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
   watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for

@@ -5636,11 +5636,13 @@ def cmd_watch(a):
         print("metacomputer: the folder watcher can't tell which process the VM is (its run process, pid "
               f"{vm_pid or 'unknown'}, has ended or can't be looked up), so it isn't watching", file=sys.stderr, flush=True)
         return 1
+    # Told to end (a kill, a cleanup), it goes on: the VM can still write. It ends when the VM's process has (watch_loop). A
+    # handler that does nothing, not SIG_IGN, which the programs it starts would inherit.
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: None)
+    stop = {"now": False}                       # set once the VM is gone: the syncs' thread ends with it
     with open(watcher_pid_path(), "w") as f:
         f.write(str(os.getpid()))
-    stop = {"now": False}
-    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
-    signal.signal(signal.SIGINT, lambda *_: stop.update(now=True))
     known, ours, roots = {}, {}, {}
     stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}}
     names = [it["name"] for it in folders]
@@ -5690,7 +5692,13 @@ def cmd_kill_vm(a):
 
 
 def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs=()):
+    """Pass after pass over the folders until the VM's process is certainly gone (one that can't be told about may be
+    running, and its folder is protected), then a last one."""
     import procinfo
+
+    def ended():
+        stop["now"] = stop["now"] or procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+        return stop["now"]
     last_write = 0
     if syncs:
         import threading
@@ -5711,8 +5719,7 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
     while True:
         t0 = time.monotonic()
         deadline = t0 + pass_limit()
-        # The VM's process is certainly gone: one that can't be told about may be running, and its folder is protected.
-        final = stop["now"] or procinfo.whether(vm_pid, vm_start) == procinfo.GONE
+        final = ended()
         for it in folders:
             fs = stats["folders"][it["name"]]
             before = dict(fs)
@@ -5743,7 +5750,7 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
         if final:
             return 0
         end = time.monotonic() + max(WATCH_EVERY, 5 * elapsed)
-        while time.monotonic() < end and not stop["now"]:
+        while time.monotonic() < end and not ended():
             beat()
             time.sleep(0.2)
 
@@ -5776,7 +5783,7 @@ def watcher_start():
 
 
 def watcher_stop(timeout=30):
-    """Stop the watcher after its last pass (the VM is off by now); returns its final stats."""
+    """Wait for the watcher's last pass, the VM being off (while it runs, the watcher goes on); returns its final stats."""
     pid = watcher_alive()
     if pid:
         import signal

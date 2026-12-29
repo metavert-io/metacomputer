@@ -1969,8 +1969,10 @@ def test_watcher_started_first():
         storage.MAX_WATCH_SAVED = storage.MAX_WATCH
         for i in range(12):
             os.mkfifo(os.path.join(root, f"p{i}"))
-        stats = storage.watcher_stop()
-        check("the watcher stops when asked", not storage.watcher_alive())
+        vm.kill()
+        vm.wait()
+        storage.watcher_stop()
+        check("the watcher stops when asked, the VM being gone", not storage.watcher_alive())
     finally:
         vm.kill()
         vm.wait()
@@ -2086,6 +2088,8 @@ def test_vm_cant_be_told():
             check("a start whose storage locks can't be moved to the VM's process fails (the VM is stopped): they'd soon "
                   "count as nobody's", rc != 0 and "lock" in out.getvalue(), (rc, out.getvalue()))
         finally:
+            vm.kill()
+            vm.wait()
             storage.watcher_stop()
             watcher_cleanup(vm)
     finally:
@@ -2818,6 +2822,48 @@ def vm_ends(vm, seconds):
         return True
     except subprocess.TimeoutExpired:
         return False
+
+
+def watching(**env_):
+    """`storage.py watch` in a process of its own, once its first pass is done."""
+    w = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "storage.py"), "watch"], env=dict(os.environ, **env_),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    up = until(lambda: any(f.get("last_scan") for f in ((storage.read_json(storage.watch_stats_path()) or {}).get("folders") or
+                                                        {}).values())
+               and storage.read_json(storage.watch_stats_path()).get("pid") == w.pid)
+    check("(the watcher is running)", up and w.poll() is None, up)
+    return w
+
+
+def quarantined(path):
+    return bool(storage.QUAR_OK.match(storage.get_xattr(path, storage.QUARANTINE) or b""))
+
+
+def test_watcher_told_to_end():
+    """The folder watcher told to end (a kill, a cleanup) while the VM runs goes on: it ends when the VM does."""
+    root, vm = watcher_fixture("wterm")
+    w = None
+    try:
+        w = watching()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            w.send_signal(sig)
+            new = os.path.join(root, f"after-{sig}")
+            with open(new, "w") as f:
+                f.write("written by the VM\n")
+            check(f"the watcher told to end ({signal.Signals(sig).name}) while the VM runs: what the VM writes next is still "
+                  "quarantined, and the VM runs on", until(lambda: quarantined(new)) and w.poll() is None and vm.poll() is None,
+                  (w.poll(), vm.poll()))
+        last = os.path.join(root, "last")
+        with open(last, "w") as f:
+            f.write("written right before the VM went\n")
+        vm.kill()
+        vm.wait()
+        st = {}
+        check("...and it ends by itself once the VM's process is gone, after a last pass, with no failure reported",
+              vm_ends(w, 15) and w.returncode == 0 and quarantined(last)
+              and "failed" not in (st := storage.read_json(storage.watch_stats_path())), (w.poll(), st))
+    finally:
+        watcher_cleanup(vm, w)
 
 
 def test_fail_closed():
@@ -6217,6 +6263,7 @@ def main():
         test_quoted_keys()
         test_copy_bounds()
         test_watch_bounds()
+        test_watcher_told_to_end()
         test_fail_closed()
         test_sync_without_watcher()
         test_host_side_stop()
