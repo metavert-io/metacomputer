@@ -445,6 +445,14 @@ def run_checks(td):
           and j.get("stdout") == "data" and j.get("stdout_bytes") == 4
           and j.get("stdout_sha256") == hashlib.sha256(b"data").hexdigest() and j.get("stdout_truncated") is False
           and isinstance(j.get("duration_s"), float), j)
+    key = "gh" + "p_" + "DummyTokenForTests0123456789abcdefABCD"        # (made up)
+    r = sh(td, "--json", "-c", f'echo "the key: {key}"; echo fine >&2')
+    j = js(r)
+    raw = f"the key: {key}\n".encode()
+    check("--json: the SHA-256 of a stream with something hidden in it is left out, the other stream's stays",
+          j.get("secrets_hidden") == 1 and key not in r.stdout and "stdout_sha256" not in j
+          and hashlib.sha256(raw).hexdigest() not in r.stdout and j.get("stdout_bytes") == len(raw)
+          and j.get("stderr_sha256") == hashlib.sha256(b"fine\n").hexdigest(), j)
     r = sh(td, "--json", "--max-output", "1024", "-c", "head -c 5000 /dev/zero | tr '\\0' a")
     j = js(r)
     check("--max-output caps a stream and says so", j.get("stdout_truncated") and j.get("stdout_bytes") == 5000

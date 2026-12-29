@@ -874,7 +874,7 @@ def masked_streams(o, streams):
     """{stdout|stderr: the bytes shown, masked} (SECURITY.md, "Keys a site makes (capture)"): every value the hub
     holds (a key a page showed, as its handle) and every key the detectors find, in each part before it's put together,
     whatever the bytes are (output that isn't UTF-8 is checked all the same: lib/capture_gate.py). Output that can't be
-    checked is withheld. (shown, how many hidden)."""
+    checked is withheld. Each stream gets "hidden": whether what's shown of it was changed. (shown, how many hidden)."""
     names = [k for k in ("stdout", "stderr") if streams.get(k)]
     parts = {k: shown_parts(streams[k]) for k in names}
     flat = [p.decode("utf-8", "surrogateescape") for k in names for p in parts[k]]
@@ -886,10 +886,13 @@ def masked_streams(o, streams):
     except Exception:       # noqa: BLE001  (capture_gate.Unknown, anything else: fail closed)
         MASK_INFO["withheld"] = True
         hint = capture_gate.stale_hint()
+        for k in names:
+            streams[k]["hidden"] = True
         return {k: (WITHHELD[:-1] + f" ({hint})\n".encode() if hint else WITHHELD) for k in names}, 1
     out = {}
     for k in names:
         st = streams[k]
+        st["hidden"] = masked[k] != parts[k]
         if st["truncated"]:
             left_out = st["bytes"] - len(st["head"]) - len(st["tail"])
             note = (f"\n[metacomputer sh: {left_out:,} bytes of {k} left out here; it was {st['bytes']:,} bytes in all. "
@@ -961,7 +964,9 @@ def finish(o, res, exit_code):
             st = streams.get(k)
             out[k] = shown[k].decode("utf-8", "replace") if st else ""
             if st:
-                out[k + "_bytes"], out[k + "_sha256"], out[k + "_truncated"] = st["bytes"], st["sha256"], st["truncated"]
+                out[k + "_bytes"], out[k + "_truncated"] = st["bytes"], st["truncated"]
+                if not st["hidden"]:            # (with something hidden in it, it would tell a right guess at that)
+                    out[k + "_sha256"] = st["sha256"]
         if hid:
             out["secrets_hidden"] = hid
         o["showing"] = True
