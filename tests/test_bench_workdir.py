@@ -27,9 +27,11 @@ of its own): never this checkout's main VM or a default computer, nor any while 
 of copy, with stand-ins for the agents and for metacomputer's command: a benchmark that's stopped (Ctrl-C, a kill, a closed
 terminal), or whose task ends in any other way, leaves no process of the agent's session behind.
 """
+import gzip
 import json
 import os
 import pty
+import resource
 import shutil
 import signal
 import stat
@@ -1029,6 +1031,37 @@ def test_run_folders():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_remetric():
+    """`bench.py remetric` on a disk with no room left: the run's results are as they were."""
+    td = tempfile.mkdtemp(prefix="mcomp-bench-remetric-")
+    try:
+        os.makedirs(os.path.join(td, "r", "a"))
+        path = os.path.join(td, "r", "results.jsonl")
+        recs = [{"task": t, "check": {"pass": True, "score": 1.0}, "session": {"wall_s": 1}, "metrics": {"cost_usd": 0.5},
+                 "note": "x" * 3000} for t in "abcdef"]
+        text = "".join(json.dumps(r) + "\n" for r in recs)
+        with open(path, "w") as f:
+            f.write(text)
+        with open(os.path.join(td, "r", "run.json"), "w") as f:
+            json.dump({"run_id": "r", "switches": {}}, f)
+        with gzip.open(os.path.join(td, "r", "a", "transcript.jsonl.gz"), "wt") as f:
+            f.write('{"type": "system", "t": 0.1}\n')
+        go = [sys.executable, "-B", os.path.join(LAB, "bench", "bench.py"), "remetric", "r"]
+        env = dict(os.environ, BENCH_RESULTS=td)
+        # (a file of this process can't grow past 8 KB: what a full disk does to a write, as an error)
+        r = subprocess.run(go, env=env, capture_output=True, text=True, timeout=60, preexec_fn=lambda: (
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN), resource.setrlimit(resource.RLIMIT_FSIZE, (8192, 8192))))
+        check("remetric that can't write all of the results leaves them as they were, and nothing of its own beside them",
+              r.returncode != 0 and open(path).read() == text and sorted(os.listdir(os.path.join(td, "r"))) == ["a", "results.jsonl", "run.json"],
+              (r.returncode, os.path.getsize(path), os.listdir(os.path.join(td, "r")), r.stderr[-200:]))
+        r = subprocess.run(go, env=env, capture_output=True, text=True, timeout=60)
+        got = [json.loads(ln) for ln in open(path)]
+        check("...and one that can writes every record", r.returncode == 0 and [x["task"] for x in got] == list("abcdef")
+              and got[1:] == recs[1:] and "turns" in got[0]["metrics"], (r.returncode, r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -1306,6 +1339,7 @@ def main():
     test_session_launchers_env()
     test_which_vm()
     test_run_folders()
+    test_remetric()
     test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()

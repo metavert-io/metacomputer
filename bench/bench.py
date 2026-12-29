@@ -865,15 +865,24 @@ def spent_so_far(recs, reservations):
     return spent, outstanding
 
 
-def write_meta(rdir, meta):
-    """run.json, replaced atomically (a reservation must never be lost to a half-written file)."""
-    p = os.path.join(rdir, "run.json")
+def write_whole(p, text):
+    """A file of a run, replaced by rename: what it held stays until all of the new one is on the disk."""
     tmp = p + f".tmp-{os.getpid()}"
-    with open(tmp, "w") as f:
-        json.dump(meta, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, p)
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def write_meta(rdir, meta):
+    """run.json (a reservation must never be lost to a half-written file)."""
+    write_whole(os.path.join(rdir, "run.json"), json.dumps(meta, indent=2))
 
 
 def main_vm():
@@ -1163,10 +1172,9 @@ def cmd_remetric(a):
             times.append(ev.pop("t", 0.0))
             events.append(ev)
         rec["metrics"] = metrics.analyze(events, times)
-        json.dump(rec, open(os.path.join(rdir, rec["task"], "result.json"), "w"), indent=2)
-    with open(os.path.join(rdir, "results.jsonl"), "w") as f:
-        for rec in recs:
-            f.write(json.dumps(rec) + "\n")
+        write_whole(os.path.join(rdir, rec["task"], "result.json"), json.dumps(rec, indent=2))
+    # (what the run has spent and which tasks are done is read from it when the run is resumed)
+    write_whole(os.path.join(rdir, "results.jsonl"), "".join(json.dumps(rec) + "\n" for rec in recs))
     print(report.write_summary(rdir))
 
 
