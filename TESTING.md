@@ -433,8 +433,11 @@ memory (its HTTP and its output stream).
   prints none of them.
 - The broker in this process with a stand-in, and `tunnel.py` as a program: the identity check, random bytes both
   ways, another sandbox's or a stopped one's connection refused (never started), the session extended only while a
-  connection is open, up to the plan's cap, quit; the credentials off every shell's environment; the guest's boot
-  script (the agent port's block before sshd), bootstrap and relay.
+  connection is open, up to the plan's cap, quit; what each end checks first (tests/broker_sockets.py, which Cloudflare's
+  suite runs too: a folder others can enter, a link, another account's program or one that can't be told, and nothing sent
+  to any of them) and a broker of an earlier version, which listens in `/tmp` (its connections go on, a start replaces it,
+  `vm delete` ends it); the credentials off every shell's environment; the guest's boot script (the agent port's block
+  before sshd), bootstrap and relay.
 
 ## Cloudflare Containers: `tests/test_cloudflare.py`
 
@@ -465,7 +468,7 @@ request's signature with its secret, written again in the test, not imported).
   checks from the record alone; `remote.py target` run with the credentials prints none of them, nor the key.
 - The broker in this process with a stand-in Worker, and `tunnel.py` as a program: the identity check, random bytes
   both ways, a connection that reached another Durable Object closed before a byte, another Worker's or a stopped
-  computer's refused (never started), its end; the guest's boot script (its capability check run over a stand-in
+  computer's refused (never started), its end, the checks of tests/broker_sockets.py; the guest's boot script (its capability check run over a stand-in
   /proc: a process of an account but root's holding one ends them all, sshd first), bootstrap, sshd on port 2222,
   provision.sh's cloudflare target.
 

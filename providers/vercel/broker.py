@@ -7,9 +7,9 @@ socket, which carries SSH connections and answers whether the sandbox is still t
                             come as one JSON object on its standard input, which is then closed)
 
 What it does, for one computer:
-- Listens on a Unix socket (0600, in a 0700 folder of this account's, /tmp/mcomp-UID-vercel/HASH.sock; a peer of
-  another account is refused). A request is one JSON line: {"op": "ping" | "check" | "relay" | "quit", "sandbox":
-  its sandbox's name}; the answer is one JSON line.
+- Listens on a Unix socket (0600, in a private folder of this account's: lib/brokersock.py; a peer of another account
+  is refused). A request is one JSON line: {"op": "ping" | "check" | "relay" | "quit", "sandbox": its sandbox's name};
+  the answer is one JSON line.
 - `check`: the computer's identity as Vercel has it now ({"id": "<sandbox>-<createdAt>"} when the sandbox of that name
   carries the computer's tags; another id otherwise): lib/proxywrap.py asks it (through tunnel.py check) right before
   each SSH connection, and refuses unless it's the one recorded when the computer was made.
@@ -25,19 +25,22 @@ What it does, for one computer:
 - It ends when the session has ended and no connection is open, on `quit` (vm delete, a new broker for the computer),
   and on SIGTERM. Its log (the computer's RUN_DIR/vercel-broker.log) never holds the token or the team's and project's
   IDs (the API's scrub).
-Standard library only, besides lib/provider_http.py and providers/vercel/api.py."""
+Standard library only, besides lib/brokersock.py, lib/provider_http.py and providers/vercel/api.py."""
 import base64
 import json
 import os
 import signal
 import socket
 import stat
-import struct
 import sys
 import threading
 import time
 
 LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib")
+if LIB not in sys.path:
+    sys.path.insert(0, LIB)
+from brokersock import ask, peer_uid, private  # noqa: E402
+
 RELAY = "/opt/metacomputer/vercel/relay"
 MAX_REQUEST = 4096
 TICK_S = 20
@@ -56,49 +59,6 @@ CHECK_CACHE_S = 3.0
 UP_CHUNK = 512 * 1024
 MAX_WRITE = 600 * 1024        # raw bytes a write carries: as base64 in JSON it stays under Vercel's 1 MB body limit
 STREAM_TIMEOUT_S = 300
-
-
-def peer_uid(conn):
-    """The uid of the process at the other end of a Unix socket, or None when it can't be told (which refuses it)."""
-    try:
-        if sys.platform == "darwin":
-            raw = conn.getsockopt(0, 0x001, 76)          # SOL_LOCAL, LOCAL_PEERCRED: struct xucred
-            version, uid = struct.unpack_from("II", raw, 0)
-            return uid if version == 0 else None         # (another version may have something else there)
-        raw = conn.getsockopt(socket.SOL_SOCKET, getattr(socket, "SO_PEERCRED", 17), 12)
-        return struct.unpack("iII", raw)[1]
-    except (OSError, struct.error):
-        return None
-
-
-def private_dir(d):
-    """The socket's folder: made 0700 if it isn't there; refused unless it's a real folder of this account's, 0700."""
-    try:
-        os.mkdir(d, 0o700)
-    except FileExistsError:
-        pass
-    st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        raise SystemExit(f"broker: {d} isn't a private folder of this account's (0700): refused")
-
-
-def ask(sock_path, req, timeout=5.0):
-    """One request to a broker: its answer (a dict), or None when nothing answers."""
-    try:
-        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        c.settimeout(timeout)
-        c.connect(sock_path)
-        c.sendall((json.dumps(req) + "\n").encode())
-        buf = b""
-        while not buf.endswith(b"\n") and len(buf) < 65536:
-            d = c.recv(4096)
-            if not d:
-                break
-            buf += d
-        c.close()
-        return json.loads(buf.decode()) if buf.strip() else None
-    except (OSError, ValueError):
-        return None
 
 
 class Broker:
@@ -387,7 +347,8 @@ class Broker:
 
     def serve(self):
         d = os.path.dirname(self.sock_path)
-        private_dir(d)
+        if not private(d, make=True):
+            raise SystemExit(f"broker: {d} isn't a private folder of this account's (0700): refused")
         if ask(self.sock_path, {"op": "ping"}, timeout=2) is not None:
             raise SystemExit("broker: another broker answers on this computer's socket: this one ends")
         try:
@@ -442,7 +403,6 @@ class Broker:
 
 def make_api(env):
     """The API with a kept-alive HTTPS connection per thread (a connection's many small writes) and the output stream."""
-    sys.path.insert(0, LIB)
     import cloud
     import provider_http
     api_mod = cloud.registry.module("vercel", "api")

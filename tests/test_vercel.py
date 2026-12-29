@@ -46,6 +46,7 @@ import time
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import broker_sockets  # noqa: E402
 import cloud  # noqa: E402
 import list_events  # noqa: E402
 import remote  # noqa: E402
@@ -332,8 +333,10 @@ def transport_and_policy():
     check("the vercel transport: tunnel.py relay to the broker's socket as the ProxyCommand, pinned as mcomp-NAME",
           ep["host"] == "box-sb" and ep["alias"] == "mcomp-box" and ep["transport"] == "vercel"
           and ep["proxy"] == [TUNNEL, "relay", "--sock", sock, "--sandbox", "box-sb"], ep)
-    check("...the socket in this account's own folder under /tmp, short enough for a Unix socket",
-          d == f"/tmp/mcomp-{os.getuid()}-vercel" and len(sock) < 100 and sock.startswith(d + "/"), sock)
+    check("...the socket in a folder of its own in this account's temporary folder, never the shared /tmp, and short enough "
+          "for a Unix socket", os.path.basename(d) == "mcomp-vercel" and not os.path.realpath(d).startswith("/private/tmp/")
+          and (sys.platform != "darwin" or os.path.dirname(d) == os.path.realpath(os.confstr(65537)))
+          and sock.startswith(d + "/") and len(sock) < 104, sock)
     t = transport.ssh_target(ep, "cua", wrapper=("/py", "/lib/proxywrap.py"))
     check("...run through lib/proxywrap.py, the host key under its alias", any(x.startswith("ProxyCommand=/py /lib/proxywrap.py -- ")
                                                                                and "tunnel.py relay" in x for x in t)
@@ -899,6 +902,9 @@ def broker():
         check("quit", bk.ask(sock, {"op": "quit"}) == {"ok": True})
         th.join(5)
         check("...it ended, its socket removed", not th.is_alive() and not os.path.exists(sock))
+        p = subprocess.run([sys.executable, os.path.join(LAB, "providers", "vercel", "broker.py"), "serve"], input=b"{}",
+                           capture_output=True, cwd="/", timeout=30)
+        check("broker.py: settings that aren't complete: nothing started (exit 2)", p.returncode == 2, p.stderr[-300:])
     finally:
         b.stopping.set()
         shutil.rmtree(d, ignore_errors=True)
@@ -1457,6 +1463,22 @@ def review_peer():
                   struct.pack("II", 0, 501) + rest, struct.pack("II", 0, 4294967294) + rest,
                   struct.pack("II", 1, os.getuid()) + rest, b"\0\0\0\0", None)] == [501, 4294967294, None, None, None])
 
+
+def sockets(td):
+    broker_sockets.who_answers(check, bk, TUNNEL, "--sandbox")
+    box, api = Box(os.path.join(td, "sockets")), RelayAPI()
+    a, st = vc.Vercel({"box": box.s}, {}, api=api_on(Stand())), {"instance": f"box-{api.created}", "op": OP}
+    remote.CREDS.clear()
+    remote.CREDS.update(CREDS)
+    try:
+        broker_sockets.earlier_version(
+            check, remote, bk, hooks, vc.broker_paths, box.s, st,
+            lambda cfg: bk.Broker(api, dict({"sandbox": "box", "idle_min": 15, "cap_min": 45}, **cfg)),
+            lambda: hooks.start_broker(remote, box.s, a, st))
+    finally:
+        remote.CREDS.clear()
+
+
 def credentials_off_env():
     print("\nthe credentials, off every other program's environment")
     for f in ("bin/metacomputer", "scripts/lib.sh", "scripts/remote-build.sh"):
@@ -1526,7 +1548,7 @@ def main():
         journal(td)
         broker()
         for part in (lambda: review_firewall(td), review_cleanup, review_lost_launch, review_delete_owner,
-                     unclear_answers, whose_project, review_idle, review_peer):
+                     unclear_answers, whose_project, review_idle, review_peer, lambda: sockets(td)):
             try:
                 part()
             except Exception as e:      # noqa: BLE001  (a scenario that can't run is a failure, never a crash)

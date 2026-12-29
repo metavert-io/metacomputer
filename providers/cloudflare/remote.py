@@ -146,21 +146,26 @@ def broker_sock(R, s):
     return cf.broker_paths(R.LAB, s["VM_NAME"])[1]
 
 
+def earlier_sock(R, s):
+    """The socket of a broker that an earlier version started for the computer, or None (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.earlier("cloudflare", R.LAB, s["VM_NAME"])
+
+
 def start_broker(R, s, a, st):
     """The computer's broker, with its key: one that answers for this computer already is kept (its connections stay);
-    one for another (a computer made again under the name) is ended first. The key and the Worker's address go on its
-    standard input, nothing else does."""
+    one for another (a computer made again under the name), or of an earlier version, is ended first. The key and the
+    Worker's address go on its standard input, nothing else does."""
+    import brokersock
     from . import broker as bk
-    sock = broker_sock(R, s)
+    sock, before = broker_sock(R, s), earlier_sock(R, s)
+    if before:
+        brokersock.end(before)
     ans = bk.ask(sock, {"op": "ping"}, timeout=3)
     if ans and ans.get("iid") == st.get("instance"):
         return "running"
     if ans:
-        bk.ask(sock, {"op": "quit"}, timeout=3)
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                break
-            time.sleep(0.2)
+        brokersock.end(sock)
     key = read_key(s)
     if not key or not st.get("url"):
         raise R.Refused(f"{s['VM_NAME']}'s connection broker needs its control Worker's key and address, which this Mac "
@@ -192,14 +197,9 @@ def start_broker(R, s, a, st):
 
 
 def stop_broker(R, s):
-    from . import broker as bk
-    sock = broker_sock(R, s)
-    if bk.ask(sock, {"op": "quit"}, timeout=3) is not None:
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                return True
-            time.sleep(0.2)
-    return False
+    import brokersock
+    ended = [brokersock.end(sock) for sock in (broker_sock(R, s), earlier_sock(R, s)) if sock]
+    return any(ended)
 
 
 # --- lifecycle -------------------------------------------------------------------------------------------------------
@@ -332,17 +332,13 @@ def create_lock(R, s):
     brokers), held from the check that no Worker of that name exists through the upload and its read-back: two creates
     here can't both upload one. Cloudflare's upload takes no condition, so a create on another Mac is caught only by
     the read-back (adapter.create)."""
+    import brokersock
     import flockwait
     d = cf.broker_paths(R.LAB, s["VM_NAME"])[0]
 
     @contextlib.contextmanager
     def lock(worker):
-        try:
-            os.mkdir(d, 0o700)
-        except FileExistsError:
-            pass
-        info = os.lstat(d)
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        if not brokersock.private(d, make=True):
             raise R.Refused(f"{d} isn't a private folder of this account's (0700): nothing was uploaded")
         fd = os.open(os.path.join(d, f"create-{worker}.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
@@ -609,6 +605,9 @@ def tunnel(R, args, ep):
     """The vault's binding of a computer behind the broker: the tunnel's program and arguments, the computer's identity
     and how the same program asks about it."""
     st = recorded(R, args, ep)
+    if ep["proxy"][3] != cf.broker_paths(R.LAB, args.vm)[1]:
+        raise R.Refused(f"{args.vm}'s connection broker is still an earlier version's: metacomputer --vm {args.vm} start "
+                        "replaces it, then bind again")
     return ep["proxy"], check_argv(R, args, ep), st["instance"]
 
 

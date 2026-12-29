@@ -49,6 +49,7 @@ import time
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import broker_sockets  # noqa: E402
 import cloud  # noqa: E402
 import list_events  # noqa: E402
 import remote  # noqa: E402
@@ -505,8 +506,10 @@ def transport_and_policy():
     check("the cloudflare transport: tunnel.py relay to the broker's socket as the ProxyCommand, pinned as mcomp-NAME",
           ep["host"] == "mc-box" and ep["alias"] == "mcomp-box" and ep["transport"] == "cloudflare"
           and ep["proxy"] == [TUNNEL, "relay", "--sock", sock, "--worker", "mc-box"], ep)
-    check("...the socket in this account's own folder under /tmp, short enough for a Unix socket",
-          d == f"/tmp/mcomp-{os.getuid()}-cloudflare" and len(sock) < 100 and sock.startswith(d + "/"), sock)
+    check("...the socket in a folder of its own in this account's temporary folder, never the shared /tmp, and short enough "
+          "for a Unix socket", os.path.basename(d) == "mcomp-cloudflare" and not os.path.realpath(d).startswith("/private/tmp/")
+          and (sys.platform != "darwin" or os.path.dirname(d) == os.path.realpath(os.confstr(65537)))
+          and sock.startswith(d + "/") and len(sock) < 104, sock)
     check("...the Worker's name defaults to metacomputer-NAME", transport.endpoint(computer("Box_1.x"))["host"] == "metacomputer-box-1-x")
     for bad in ("Mc", "-x", "a b", "x" * 60, "a_b"):
         check(f"...a Worker's name {bad!r} is refused", raises(transport.endpoint, computer("box", CLOUDFLARE_WORKER=bad)) is not None)
@@ -1423,6 +1426,18 @@ def broker_tests(td):
     check("broker.py: settings that aren't complete: nothing started (exit 2)", p.returncode == 2)
 
 
+def sockets(td):
+    broker_sockets.who_answers(check, bk, TUNNEL, "--worker")
+    box, do = Box(os.path.join(td, "sockets")), "d" * 64
+    hooks.new_key(box.s)
+    st = {"instance": cf.instance_id("metacomputer-box", do), "do_id": do, "op": OP,
+          "url": f"https://metacomputer-box.{SUB}.workers.dev"}
+    broker_sockets.earlier_version(
+        check, remote, bk, hooks, cf.broker_paths, box.s, st,
+        lambda cfg: bk.Broker(FakeWorker(do), dict({"worker": "metacomputer-box", "do": do}, **cfg)),
+        lambda: hooks.start_broker(remote, box.s, None, st))
+
+
 # --- credentials ---------------------------------------------------------------------------------------------------
 def credentials_off_env():
     print("\nthe credentials")
@@ -1640,11 +1655,13 @@ def _create_race():
             order.append((method, p.rsplit("/", 1)[-1]))
         return real3(method, p, qs, body, headers)
     c3.route = logged
+    import brokersock
+    import fcntl
+    # (a folder of this run's own: the account's would let two runs of this suite meet at the lock)
+    base, old_wait, old_place = tempfile.mkdtemp(prefix="mcomp-cf-lock-"), hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir
+    hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir = 0.3, lambda: base
     d = cf.broker_paths(remote.LAB, "race7")[0]
     lockf = os.path.join(d, "create-metacomputer-race7.lock")
-    old_wait = hooks.CREATE_LOCK_WAIT_S
-    hooks.CREATE_LOCK_WAIT_S = 0.3
-    import fcntl
     try:
         with hooks.create_lock(remote, s3)("metacomputer-race7"):
             fd = os.open(lockf, os.O_RDWR)
@@ -1665,11 +1682,8 @@ def _create_race():
         check("[P2-create] ...the lock in this account's private folder (0700), as the brokers' sockets are",
               info.st_uid == os.getuid() and (info.st_mode & 0o777) == 0o700 and os.path.isfile(lockf))
     finally:
-        hooks.CREATE_LOCK_WAIT_S = old_wait
-        try:
-            os.unlink(lockf)
-        except OSError:
-            pass
+        hooks.CREATE_LOCK_WAIT_S, brokersock.runtime_dir = old_wait, old_place
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def _stop_honest():
@@ -1879,6 +1893,10 @@ def main():
         hooks_tests(td)
         whose_account(td)
         broker_tests(td)
+        try:
+            sockets(td)
+        except Exception as e:      # noqa: BLE001  (a scenario that can't run is a failure, never a crash)
+            check("the brokers' sockets, checked to the end", False, f"{type(e).__name__}: {e}")
         credentials_off_env()
         guest(td)
         review_fixes()

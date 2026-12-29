@@ -8,9 +8,14 @@ SECURITY.md	refused by an nftables rule by uid \(`tcp dport 23456 meta skuid != 
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	p.stdin.write(json.dumps(cfg).encode())
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	env=R.child_env({"PYTHONDONTWRITEBYTECODE": "1"})
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	broker.py	raw = sys.stdin.buffer.read(65536)
-SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	if uid != os.getuid():
-SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	return uid if version == 0 else None
-SECURITY.md	a peer of another account, or one whose account can't be told, is refused\)	broker.py	os.umask(0o177)
+docs/vercel.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	if uid != os.getuid():
+docs/vercel.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	from brokersock import ask, peer_uid, private
+docs/vercel.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+docs/vercel.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if peer_uid(c) != os.getuid():\n        c.close()\n        return None, 
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	broker.py	os.umask(0o177)
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	broker.py	if not private(d, make=True):
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	adapter.py	return brokersock.paths("vercel", lab, check_name(vm))
+docs/vercel.md	`tunnel\.py` \(its path and contents\) and the socket's path at `secrets bind`	remote.py	return ep["proxy"], check_argv(R, args, ep), st["instance"]
 docs/vercel.md	Its snapshots never\s+expire by themselves \(`snapshotExpiration` 0\)	api.py	"persistent": True, "snapshotExpiration": 0
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	api.py	/network-policy"
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))

@@ -171,10 +171,16 @@ Nothing in a container is reachable from the internet. metacomputer reaches it t
   if deleting the Worker then fails.
 - **The broker** (`providers/cloudflare/broker.py`) runs on your Mac, one per computer, started by `start` (and the
   build) with the key on its standard input. It's the only program besides `lib/remote.py` that holds the key: ssh,
-  the hub, the vault and every helper never do. It listens on a private socket (`/tmp/mcomp-UID-cloudflare/HASH.sock`,
-  0600 in a 0700 folder; another account's process, or one whose account can't be told, is refused), carries SSH
-  connections, says whether the Worker still answers for this computer, and ends once the computer is stopped and
-  nothing is connected. It never starts a stopped computer.
+  the hub, the vault and every helper never do. It listens on a private socket (0600, in the 0700 folder
+  `mcomp-cloudflare` in your account's own temporary folder: `getconf DARWIN_USER_TEMP_DIR`), carries SSH connections,
+  says whether the Worker still answers for this computer, and ends once the computer is stopped and nothing is
+  connected. It never starts a stopped computer.
+- **Each end checks the other** before anything is said: the broker refuses another account's process, or one whose
+  account can't be told, and `tunnel.py` and metacomputer's own commands send nothing through a folder that others can
+  enter, or to a program that isn't shown to be your account's. A computer that has been running since before the
+  sockets were moved out of `/tmp` keeps the broker it has until the next `start`, which replaces it.
+- **The vault** pins `tunnel.py` (its path and contents) and the socket's path at `secrets bind`. After an update that
+  changes them, it refuses until you run `metacomputer --vm work secrets bind` again.
 - **Each connection**: ssh runs `providers/cloudflare/tunnel.py` as its ProxyCommand through `lib/proxywrap.py`, which
   first asks the broker for the computer's identity as its Worker says it now (this computer, the operation that made
   it, its Durable Object) and refuses unless it's the one recorded. The broker opens a websocket to the Worker, whose

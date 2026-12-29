@@ -5877,6 +5877,15 @@ CLAIMS = [
      lambda m: "    leave_group()\n    return run(argv[1:], parent=parent, check=check, want=want)" in raw("lib/proxywrap.py") and "os.setsid()" in raw("lib/proxywrap.py")
      and "if parent <= 1 or os.getppid() != parent or stop:" in raw("lib/proxywrap.py")
      and "_ = setsid()" in raw("vault/Guest.swift") and "WRAPPER = (sys.executable, os.path.join(LIB, \"proxywrap.py\"))" in raw("lib/remote.py")),
+    ("SECURITY.md", r"The socket is 0600, in a 0700 folder in the account's\s+own temporary folder, never the shared `/tmp`.*?"
+                    r"the programs that ask send nothing unless the folder is the account's alone and the program that answers is the\s+account's",
+     lambda m: 'os.path.join(runtime_dir(), f"mcomp-{kind}")' in raw("lib/brokersock.py")
+     and "own = os.confstr(_CS_DARWIN_USER_TEMP_DIR)" in raw("lib/brokersock.py")
+     and "return uid if version == 0 else None" in raw("lib/brokersock.py")
+     and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
+                  "if peer_uid(c) != os.getuid():", "c.sendall(")
+     and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
+                      "c, why = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")

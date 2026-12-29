@@ -56,21 +56,26 @@ def broker_sock(R, s):
     return vc.broker_paths(R.LAB, s["VM_NAME"])[1]
 
 
+def earlier_sock(R, s):
+    """The socket of a broker that an earlier version started for the computer, or None (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.earlier("vercel", R.LAB, s["VM_NAME"])
+
+
 def start_broker(R, s, a, st):
     """The computer's broker, running with this command's credentials: one that answers for this computer already is
-    kept (its connections stay); one for another (a computer made again under the name) is ended first. The
-    credentials go on its standard input, nothing else does."""
+    kept (its connections stay); one for another (a computer made again under the name), or of an earlier version, is
+    ended first. The credentials go on its standard input, nothing else does."""
+    import brokersock
     from . import broker as bk
-    sock = broker_sock(R, s)
+    sock, before = broker_sock(R, s), earlier_sock(R, s)
+    if before:
+        brokersock.end(before)
     ans = bk.ask(sock, {"op": "ping"}, timeout=3)
     if ans and ans.get("iid") == st.get("instance"):
         return "running"
     if ans:
-        bk.ask(sock, {"op": "quit"}, timeout=3)
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                break
-            time.sleep(0.2)
+        brokersock.end(sock)
     creds = {k: R.CREDS.get(k) or "" for k in CRED_KEYS}
     if not all(creds.values()):
         raise R.Refused(f"{s['VM_NAME']}'s connection broker needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID "
@@ -103,14 +108,9 @@ def start_broker(R, s, a, st):
 
 
 def stop_broker(R, s):
-    from . import broker as bk
-    sock = broker_sock(R, s)
-    if bk.ask(sock, {"op": "quit"}, timeout=3) is not None:
-        for _ in range(30):
-            if bk.ask(sock, {"op": "ping"}, timeout=1) is None:
-                return True
-            time.sleep(0.2)
-    return False
+    import brokersock
+    ended = [brokersock.end(sock) for sock in (broker_sock(R, s), earlier_sock(R, s)) if sock]
+    return any(ended)
 
 
 # --- lifecycle -------------------------------------------------------------------------------------------------------
@@ -395,6 +395,9 @@ def tunnel(R, args, ep):
     """The vault's binding of a computer behind the broker: the tunnel's program and arguments, the sandbox's identity
     and how the same program asks about it."""
     st = recorded(R, args, ep)
+    if ep["proxy"][3] != vc.broker_paths(R.LAB, args.vm)[1]:
+        raise R.Refused(f"{args.vm}'s connection broker is still an earlier version's: metacomputer --vm {args.vm} start "
+                        "replaces it, then bind again")
     return ep["proxy"], check_argv(R, args, ep), st["instance"]
 
 

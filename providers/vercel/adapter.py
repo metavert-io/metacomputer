@@ -89,13 +89,10 @@ def parse_instance(iid):
 
 
 def broker_paths(lab, vm):
-    """The computer's broker's socket (in a private folder of this account's: a Unix socket's path is limited to about
-    104 bytes) for checkout `lab` and computer `vm`: the same for every program that asks."""
-    import hashlib
-    import os
-    h = hashlib.sha256(f"{os.path.realpath(lab)}:{check_name(vm)}".encode()).hexdigest()[:16]
-    d = f"/tmp/mcomp-{os.getuid()}-vercel"
-    return d, os.path.join(d, h + ".sock")
+    """(folder, socket) of the computer's broker, for checkout `lab` and computer `vm`: in a private folder of this
+    account's (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.paths("vercel", lab, check_name(vm))
 
 
 def opener(settings, state=None):
@@ -103,9 +100,10 @@ def opener(settings, state=None):
     holds the token) to carry the connection to the sandbox's sshd on its own loopback. ssh's host name is the
     sandbox's (the tunnel carries it; the host key is pinned under mcomp-NAME)."""
     import os
+    import brokersock
     sandbox = sandbox_of(settings)
     lab = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    _d, sock = broker_paths(lab, settings["VM_NAME"])
+    sock = brokersock.in_use("vercel", lab, check_name(settings["VM_NAME"]))
     tunnel = os.path.join(lab, "providers", "vercel", "tunnel.py")
     return {"host": sandbox, "port": 22, "proxy": [tunnel, "relay", "--sock", sock, "--sandbox", sandbox]}
 
