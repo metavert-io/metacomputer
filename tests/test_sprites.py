@@ -760,6 +760,7 @@ def allowlist_events(td):
         list_events.changes(check, remote, hooks, comp, sprites.widens, functools.partial(sprites.rules_for, exact=True))
         rc, said = list_events.hook("sprites", "net_list remove --exact example.com")
         check("net remove --exact: said to the adapter too", "ASKED allow --vm box --remove --exact example.com\n" in said, said)
+        list_events.hints(check, "sprites")
     finally:
         if old_home is not None:
             os.environ["HOME"] = old_home

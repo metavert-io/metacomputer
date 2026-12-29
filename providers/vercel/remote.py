@@ -204,7 +204,7 @@ def create(R, s, a, rd, st, op):
         raise R.Refused(f"couldn't make the launch's journal durable ({e.strerror or e}): nothing was made") from None
     print(f"metacomputer: making {s['VM_NAME']} on {a.manifest['label']} (the sandbox {vc.sandbox_of(s)}, "
           f"{a.size_of(s.get('SIZE'))}{(' in ' + s['REGION']) if s.get('REGION') else ''})", file=sys.stderr)
-    print(f"  {a.plan_note()}", file=sys.stderr)
+    print(f"  {a.plan_note(s['VM_NAME'])}", file=sys.stderr)
     made = a.create(s["VM_NAME"], region=s.get("REGION") or None, size=s.get("SIZE") or None,
                     persist=s.get("PERSIST") or "auto", op=op)
     st = {"provider": a.name, "created": R.now(), "launch_started": t0, "op": op, "made_by_build": True,
@@ -265,7 +265,7 @@ def wake(R, s, a, rd, st):
     print(f"answered in {out.get('woke_in_s')} s; booted in {out.get('booted_in_s')} s", file=sys.stderr)
     if out.get("note"):
         print(f"metacomputer: {out['note']}", file=sys.stderr)
-    print(f"metacomputer: {a.plan_note()}", file=sys.stderr)
+    print(f"metacomputer: {a.plan_note(s['VM_NAME'])}", file=sys.stderr)
     try:
         gone = a.gc_snapshots(s["VM_NAME"])
         if gone:
@@ -551,7 +551,7 @@ def cmd_allow(R, s, a, st, args):
             raise R.Refused(str(e)) from None
         if args.remove:
             if kind != "allowlist":
-                raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
+                raise R.Refused(f"no allowlist is in force to take names off (metacomputer --vm {name} net status)")
             left, why = netremove.left(have, [vc.policy_for(allow=[n], exact=args.exact)["allow"] for n in args.names],
                                        f"metacomputer --vm {name}")
             if why:

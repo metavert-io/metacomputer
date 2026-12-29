@@ -744,7 +744,7 @@ def cmd_allow(R, s, a, st, args):
             raise R.Refused(str(e)) from None
         if args.remove:
             if kind != "allowlist":
-                raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
+                raise R.Refused(f"no allowlist is in force to take names off (metacomputer --vm {name} net status)")
             left, why = netremove.left(have, [cf.policy_for(allow=[n])["allow"] for n in args.names],
                                        f"metacomputer --vm {name}")
             if why:

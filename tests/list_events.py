@@ -9,7 +9,7 @@ lets out more; policy: its policy for "internet", "off" or (allow=) a list of na
 `*.name`.
 
 And hook(provider, "net_egress off"): the provider's shell step of such a command (its cli.sh), on stand-ins of what the
-shared scripts give it."""
+shared scripts give it; hints(check, provider): the commands that its other steps tell someone to run."""
 import contextlib
 import io
 import json
@@ -118,25 +118,39 @@ LATER = [("upgraded", (), None, []),
          ("internet", (), None, [])]
 
 
-def hook(provider, call, shown=None, failed="", egress="off"):
+def hook(provider, call, shown=None, failed="", egress="off", ssh=1):
     """pv_PROVIDER_CALL for the computer box (EGRESS in its settings), as bin/metacomputer runs it: its exit code and all it
-    said. shown: what `remote.py allow --show` prints; every change fails, saying `failed`."""
+    said. shown: what `remote.py allow --show` (or a `--json`) prints; every change fails, saying `failed`. A question is
+    answered no, SSH answers with `ssh` (0: it's up) and the desktop never comes up. Its other computer, box2, is being made."""
     script = '''set -euo pipefail
 die() { echo "metacomputer: $*" >&2; exit 1; }
 say() { echo "$*"; }; ok() { echo "$*"; }
 mc_cmd() { printf 'metacomputer --vm %s' "$VM_NAME"; }
 remote_can_ask() { return 0; }
-owners_check() { :; }; handoff_hold_unless_override() { :; }
+owners_check() { :; }; handoff_hold_unless_override() { :; }; vm_change_lock() { :; }; ckpt_name() { :; }
+parse_flags() { REST=("$@"); }; confirm() { die "$1"; }; wait_ssh() { return "$SSH"; }; wait_session() { return 1; }
 browser_set() { echo "SET $1=$2"; }
-remote_py() { case "$*" in *" --show") printf '%s\\n' "$SHOWN" ;; *) echo "ASKED $*"  >&2; echo "metacomputer: $FAILED" >&2; return 1 ;; esac; }
+remote_py() { case "$*" in *" --show"|*" --json") printf '%s\\n' "$SHOWN" ;; *) echo "ASKED $*"  >&2; echo "metacomputer: $FAILED" >&2; return 1 ;; esac; }
 . "$1"; shift
 "$@"'''
     lab = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     r = subprocess.run(["/bin/bash", "-c", script, "hook", os.path.join(lab, "providers", provider, "cli.sh"),
                         *f"pv_{provider}_{call}".split()], capture_output=True, text=True, timeout=60,
                        env=dict(os.environ, VM_NAME="box", PY=sys.executable, EGRESS=egress, SHOWN=json.dumps(shown),
-                                FAILED=failed, MC_SETTINGS_LABEL="config/vms/box.env"))
+                                FAILED=failed, MC_SETTINGS_LABEL="config/vms/box.env", SSH=str(ssh), name="box2"))
     return r.returncode, r.stdout + r.stderr
+
+
+def hints(check, provider):
+    """Each command that the provider's shell steps tell someone to run names the computer: a bare one may be another's."""
+    vm, wrong = "metacomputer --vm box", []
+    for call, ssh, want in (("wait_desktop", 1, f"({vm} status)"), ("wait_desktop", 0, f"({vm} logs)"),
+                            ("snapshot checkpoint --delete baseline", 1, f"the baseline goes with {vm} baseline (it replaces it)"),
+                            ("snapshot checkpoint baseline", 1, f"'baseline' is the baseline's name: {vm} baseline"),
+                            ("snapshot baseline", 1, f"its baseline (what {vm} reset goes back to)?")):
+        rc, said = hook(provider, call, ssh=ssh)
+        wrong += [(call, rc, said)] if rc != 1 or want not in said else []
+    check("the commands that its messages give (status, logs, baseline, reset) name the computer", not wrong, wrong)
 
 
 def removals(check, run, remote, in_force, cmd, wildcards):
@@ -150,6 +164,13 @@ def removals(check, run, remote, in_force, cmd, wildcards):
             return "", run("remove", names, exact=exact)[0], sorted(in_force()["allow"])
         except remote.Refused as e:
             return str(e), [], sorted(in_force()["allow"])
+    run("clear")
+    try:
+        said = run("remove", ("a.org",))
+    except remote.Refused as e:
+        said = str(e)
+    check("net remove with no list in force: refused, with the command that shows what is", said ==
+          f"no allowlist is in force to take names off ({cmd} net status)", said)
     two = ("a.org", "example.com")
     said, sent, left = remove(two, "nope.org")
     check("net remove of a name that isn't on the list: refused, saying so, and nothing changes", said ==

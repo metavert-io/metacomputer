@@ -366,7 +366,7 @@ class Cloudflare(RemoteVM):
                                    "was made with (deleted and made again since?); nothing was done") from None
             if code == 404:
                 raise AdapterError("the control Worker isn't there (deleted at Cloudflare?): nothing was done "
-                                   "(metacomputer vm delete forgets it)") from None
+                                   f"(metacomputer vm delete {next(iter(self.computers), 'NAME')} forgets it)") from None
             raise AdapterError(f"the control Worker refused or didn't answer ({self.worker.scrub(e)})") from None
 
     def _live(self, name):
@@ -570,8 +570,8 @@ class Cloudflare(RemoteVM):
         latest = s.get("latest") or {}
         return (f"{name}'s disk was saved (its latest snapshot, kept until {days(latest.get('expires'))}), but Cloudflare "
                 f"didn't end its container ({str(p.get('error') or 'no answer')[:120]}): it's still running, and its "
-                "control Worker tries to end it again every minute. Nothing is lost. metacomputer status says when it's "
-                "stopped; stop again to try now, or start to take it up again")
+                f"control Worker tries to end it again every minute. Nothing is lost. metacomputer --vm {name} status says "
+                "when it's stopped; stop again to try now, or start to take it up again")
 
     def exec(self, name, argv, input=None, timeout=None, max_output=None):
         """A command in the container as root, through the Worker, only until the computer is set up (the Worker refuses
@@ -715,7 +715,7 @@ class Cloudflare(RemoteVM):
         check_name(label)
         s, _st = self._live(name)
         if not s.get("running"):
-            raise AdapterError(f"{name} is stopped: a checkpoint is taken of a running computer (metacomputer start)")
+            raise AdapterError(f"{name} is stopped: a checkpoint is taken of a running computer (metacomputer --vm {name} start)")
         out = self.ask("snapshot", {"label": label, "replace": bool(replace)}, 900)
         snap = out.get("snapshot") or {}
         return {"label": label, "version": snap.get("id"), "size_gb": round((snap.get("size") or 0) / 1e9, 2),

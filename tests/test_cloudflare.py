@@ -840,6 +840,11 @@ def adapter():
         a_none = cf.Cloudflare({"box": a.computers["box"]}, dict(a.states))
         e = raises(a_none.wake, "box")
         check("...no key on this Mac: refused, saying so", e and "key isn't on this Mac" in e, e)
+        a_gone = cf.Cloudflare({"box": a.computers["box"]}, dict(a.states),
+                               worker=wire.Worker(f"https://metacomputer-gone.{SUB}.workers.dev", "d" * 64, send=c.send))
+        e = raises(a_gone.wake, "box")
+        check("...no Worker there: refused, with the command that forgets the computer", e and "isn't there" in e
+              and "(metacomputer vm delete box forgets it)" in e, e)
         check("the facade lib/remote.py asks (owned): the Worker's computer and operation for the recorded instance",
               a.api.instance(a.states["box"]["instance"])["name"] == "box" and a.api.instance(a.states["box"]["instance"])["op"] == OP)
         check("...a Worker refusing the key: another computer (owned refuses)", a_bad.api.instance(a.states["box"]["instance"])["name"] != "box")
@@ -854,6 +859,9 @@ def adapter():
         e = raises(a.sleep, "box")
         check("sleep: the Worker's stop (a snapshot, then the container ended); the note says what's kept", e is None
               and do.rec["state"] == "stopped" and do.rec["latest"], e)
+        e = raises(a.snapshot, "box", "ck1")
+        check("...a checkpoint of a stopped computer: refused, with the command that starts it",
+              e and "is stopped" in e and "(metacomputer --vm box start)" in e, e)
         out = a.wake("box")
         check("wake after a stop: from its latest snapshot, a note that programs closed", do.rec["running"] and "programs" not in str(out)
               or "every program closes" in str(out.get("note")), out)
@@ -1115,6 +1123,7 @@ def hooks_tests(td):
         finally:
             owners.at_user_terminal = real_term
         list_events.changes(check, remote, hooks, box.s, cf.widens, cf.policy_for, wildcards=False)
+        list_events.hints(check, "cloudflare")
         # exec's fixed forms
         buf = io.BytesIO()
         real_out = sys.stdout
@@ -1697,7 +1706,7 @@ def _stop_honest():
     e = raises(a.sleep, "box")
     check("[P2-stop] a stop whose container Cloudflare doesn't end: an error that says the disk was saved, it still runs, "
           "nothing is lost, and what to do", e and e.startswith("box's disk was saved") and "still running" in e
-          and "Nothing is lost" in e and "metacomputer status" in e, e)
+          and "Nothing is lost" in e and "metacomputer --vm box status says when it's stopped" in e, e)
     st = a.status("box")
     check("[P2-stop] ...status: stopping (not awake, not stopped), saying why", st["state"] == "stopping"
           and st["provider_state"] == "STOPPING" and "its disk was saved, but Cloudflare hasn't ended its container" in st.get("note", ""), st)

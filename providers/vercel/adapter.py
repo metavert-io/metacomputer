@@ -338,11 +338,11 @@ class Vercel(RemoteVM):
         p = self.api.plan()
         return p, CAP_MIN.get(p)
 
-    def plan_note(self):
+    def plan_note(self, name):
         p, cap = self.plan()
         if p == "hobby":
             return ("this Vercel team is on Hobby: every session ends 45 minutes after it starts, in use or not (open "
-                    "apps close then; metacomputer start starts a new one). Pro raises that to 24 hours")
+                    f"apps close then; metacomputer --vm {name} start starts a new one). Pro raises that to 24 hours")
         if cap:
             return f"this Vercel team is on {p.capitalize()}: a session ends 24 hours after it starts, at the latest"
         return "the Vercel team's plan couldn't be read: on Hobby every session ends after 45 minutes, on Pro after 24 hours"
@@ -622,7 +622,7 @@ class Vercel(RemoteVM):
         _sandbox, cur, _st = self._live(name)
         s = cur.get("session") or {}
         if s.get("status") != "running":
-            raise AdapterError(f"{name} is stopped: a snapshot is taken of a running computer (metacomputer start)")
+            raise AdapterError(f"{name} is stopped: a snapshot is taken of a running computer (metacomputer --vm {name} start)")
         d = self.api.snapshot(s["id"])
         snap = d.get("snapshot") or {}
         if not isinstance(snap.get("id"), str):

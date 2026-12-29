@@ -473,6 +473,9 @@ def adapter():
     out = a.sleep("box")
     check("stop: the session stopped (its disk snapshotted)", out["state"] == "stopped"
           and st.sandboxes["box"]["session"]["status"] == "stopped")
+    e = raises(a.snapshot, "box", "ckpt")
+    check("...a checkpoint of a stopped computer: refused, with the command that starts it",
+          e and "is stopped" in e and "(metacomputer --vm box start)" in e, e)
     check("...exec on a stopped computer refuses, and never starts one", "stopped" in (raises(a.exec, "box", ["true"]) or "")
           and sum(1 for x in st.log if x["query"].get("resume")) == 0)
     w = a.wake("box")
@@ -547,9 +550,11 @@ def adapter():
     r = a.rates("4x8")
     check("rates: memory all the time it runs, CPU only as used, a snapshot stopped", r["awake_per_hour"] > 0
           and 0 < r["asleep_per_hour"] < 0.01 and "Hobby" in r["note"], r)
-    check("plan notes: Hobby's 45 minutes, pointing to Pro", "45 minutes" in a.plan_note() and "Pro" in a.plan_note())
+    note = a.plan_note("box")
+    check("plan notes: Hobby's 45 minutes, the command that starts a new session, pointing to Pro", "45 minutes" in note
+          and "metacomputer --vm box start starts a new one" in note and "Pro" in note, note)
     st.plan = "pro"
-    check("...Pro's 24 hours", "24 hours" in a.plan_note())
+    check("...Pro's 24 hours", "24 hours" in a.plan_note("box"))
 
 
 def policy_and_sessions(td):
@@ -754,6 +759,10 @@ def journal(td):
         check("net egress that failed: nothing claimed of the policy (Vercel may have taken it), where to see it said, and the "
               "setting left", rc == 1 and "net egress off failed (above). EGRESS in config/vms/box.env wasn't changed; what's in "
               "force: metacomputer --vm box net status" in said and "nothing else" not in said and "SET" not in said, said)
+        list_events.hints(check, "vercel")
+        rc, said = list_events.hook("vercel", "vm_billing", {"plan": "hobby"})
+        check("vm create on Hobby: the command that starts a new session names the computer being made", rc == 0
+              and "metacomputer --vm box2 start starts a new one" in said, said)
         # delete
         a.states["box"] = remote.read_state(box.rd)
         hooks.delete(remote, box.s, a, box.rd, remote.read_state(box.rd), None)

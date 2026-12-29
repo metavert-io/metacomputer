@@ -364,7 +364,7 @@ def cmd_allow(R, s, a, st, args):
             raise R.Refused(str(e)) from None
         if args.remove:
             if kind != "allowlist":
-                raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
+                raise R.Refused(f"no allowlist is in force to take names off (metacomputer --vm {name} net status)")
             named = [[r["domain"] for r in cloud_sprites.rules_for(allow=[n], exact=args.exact)] for n in args.names]
             left, why = netremove.left(have, named, f"metacomputer --vm {name}")
             if why:

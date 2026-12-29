@@ -112,8 +112,8 @@ pv_sprites_tunnels_left() { # how many of this Mac's tunnels to this Sprite are 
 # back as a service; open apps close and connections are cut).
 pv_sprites_wait_desktop() {
   MC_REMOTE_STATUS=""; MC_T_USER=""
-  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after the restore (metacomputer status)"
-  wait_session 180 || die "the desktop didn't come back after the restore (metacomputer logs)"
+  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after the restore ($(mc_cmd) status)"
+  wait_session 180 || die "the desktop didn't come back after the restore ($(mc_cmd) logs)"
 }
 pv_sprites_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   local cmd="$1"; shift
@@ -126,7 +126,7 @@ pv_sprites_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
     checkpoint)
       vm_change_lock "metacomputer checkpoint"
       if [ "${1:-}" = --delete ]; then
-        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with metacomputer baseline (it replaces it)"
+        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with $(mc_cmd) baseline (it replaces it)"
         owners_check
         confirm "Delete checkpoint '$2' of $VM_NAME at Fly?"
         handoff_hold_unless_override     # held through Fly's change, as every acting command's
@@ -136,7 +136,7 @@ pv_sprites_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
       fi
       local name="" replace=0 a
       for a in "$@"; do case "$a" in --replace) replace=1 ;; -*) die "usage: metacomputer checkpoint NAME [--replace]" ;; *) name="$a" ;; esac; done
-      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: metacomputer baseline"
+      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: $(mc_cmd) baseline"
       if remote_py checkpoint --vm "$VM_NAME" list 2>/dev/null | cut -f1 | grep -qx "$name"; then
         [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
       fi
@@ -151,7 +151,7 @@ pv_sprites_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
     baseline)
       vm_change_lock "metacomputer baseline"
       owners_check
-      confirm "Make the current state of '$VM_NAME' its baseline (what metacomputer reset goes back to)?"
+      confirm "Make the current state of '$VM_NAME' its baseline (what $(mc_cmd) reset goes back to)?"
       handoff_hold_unless_override
       out="$(remote_py checkpoint --vm "$VM_NAME" create baseline --replace)" || die "the baseline wasn't made (above)"
       ok "baseline saved (a checkpoint at Fly, made while it runs; an earlier one deleted)"
