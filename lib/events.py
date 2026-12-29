@@ -871,14 +871,23 @@ def _put(ev, cfg, name, sink):
 
 
 def _queue(ev, cfg, only_sinks):
-    """Queue an event for each sink it matches (or exactly `only_sinks`). Phone sinks get everything too:
-    their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A sink whose
-    backlog can't be written doesn't get the event: that's noted, and holds up nothing else. Hold the global lock."""
+    """Queue an event for each sink it matches (or exactly `only_sinks`), and return those that have it now. Phone sinks
+    get everything too: their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A
+    sink whose backlog can't be written doesn't get the event: that's noted, and holds up nothing else. Hold the global lock."""
+    given = []
     for name, sink in cfg.get("sinks", {}).items():
         if (only_sinks is not None and name not in only_sinks) or (only_sinks is None and not matches(sink, ev)):
             continue
         with noting(f"sink {name}: {ev['family']}.{ev['type']} {ev.get('seq')} couldn't be queued"):
             _put(ev, cfg, name, sink)
+            given.append((name, gen_of(sink)))
+    return given
+
+
+def was_given(name, sink, ev):
+    """Whether a sink was given an event that this process recorded. How far the sink got says nothing on that: one that
+    couldn't be given it goes on with the next."""
+    return (name, gen_of(sink)) in ev.get("given", ())
 
 
 def phone_slot(name, now=None):
@@ -900,7 +909,9 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     """Number the event, log it and queue it, within its limit (limit_key) unless `exempt` (only code paths set
     that: sink tests, the relay's actions events, the limit's own summaries). Hold the global lock.
     It's recorded once its line is in the log. If it can't be, that's raised, and it can be tried again; what can't be
-    written after that is noted, or the next try would record the same event again."""
+    written after that is noted, or the next try would record the same event again. Which sinks have it is kept with the event
+    (was_given), and never written."""
+    ev.pop("given", None)                       # (of a try before this one: flush_async)
     dumps(ev).encode("utf-8")                   # fails here, not after a number is taken
     allowed, held, key, now = True, 0, limit_key(ev), time.time()
     if not exempt:
@@ -915,7 +926,7 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     if not exempt:                              # (counted now that it's there: one that had to be tried again counts once)
         _count(key, now)
     if allowed:
-        _queue(ev, cfg, only_sinks)
+        ev["given"] = _queue(ev, cfg, only_sinks)
     return ev
 
 
@@ -2916,11 +2927,11 @@ def cmd_sink(a):
     if a.sub == "test":
         ev = emit("lifecycle", "test", f"Test event for sink '{a.name}' from metacomputer on {host_name()}",
                   only_sinks={a.name}, deliver_now=False, project=caller_project(), raise_errors=True, exempt=True)
-        gen, queued = gen_of(sink), in_backlog(a.name, sink, ev)
-        end, st = time.time() + 60, load_status(a.name, gen)
-        if not queued and st["sent_seq"] < ev["seq"]:
+        if not was_given(a.name, sink, ev):
             print(f"FAILED: {a.name}: the test event {NOT_QUEUED}")
             return 1
+        gen = gen_of(sink)
+        end, st = time.time() + 60, load_status(a.name, gen)
         while time.time() < end and st["sent_seq"] < ev["seq"]:
             before = st["sent_seq"]
             st = flush_sink(a.name, sink, budget=10, force=True, wait_lock=5) or load_status(a.name, gen)
@@ -2981,18 +2992,13 @@ def delivery_report(cfg, ev):
     for name, sink in sorted(cfg.get("sinks", {}).items()):
         if not matches(sink, ev):
             continue
-        queued = in_backlog(name, sink, ev)     # (looked at before what was sent)
         st = load_status(name, gen_of(sink))
         if ev.get("rate_limited"):
             out.append((name, "held back (rate limit)"))
             continue
-        out.append((name, "delivered" if st["sent_seq"] >= ev["seq"] else
-                    f"queued ({st['last_error'] or 'retried later'})" if queued else NOT_QUEUED))
+        out.append((name, NOT_QUEUED if not was_given(name, sink, ev) else "delivered" if st["sent_seq"] >= ev["seq"] else
+                    f"queued ({st['last_error'] or 'retried later'})"))
     return out
-
-
-def in_backlog(name, sink, ev):
-    return _last_seq_in(sink_file(name, gen_of(sink), "queue")) >= ev["seq"]
 
 
 def nobody_has(rep):

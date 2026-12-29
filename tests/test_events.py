@@ -22,6 +22,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
 import pty
@@ -1134,19 +1135,20 @@ def odd_entries():
 
 # --- an event that can't be recorded now ----------------------------------------------------------------
 @contextlib.contextmanager
-def no_room(word=""):
-    """An event whose message has this word can't be recorded meanwhile, as when the disk is full."""
-    real = events.append_log
+def no_room(word="", what="append_log"):
+    """An event whose message has this word can't be recorded meanwhile, as when the disk is full; what: "_put", that it can't
+    be queued for a sink."""
+    real = getattr(events, what)
 
-    def full(ev):
+    def full(ev, *a):
         if word in ev["message"]:
             raise OSError(28, "No space left on device")
-        real(ev)
-    events.append_log = full
+        real(ev, *a)
+    setattr(events, what, full)
     try:
         yield
     finally:
-        events.append_log = real
+        setattr(events, what, real)
 
 
 def told_later():
@@ -1407,6 +1409,63 @@ def recorded_once():
     rx.close()
 
 
+def given_or_not():
+    """Who has an event is said of that very event: a sink that couldn't be given it goes on with the next ones, and how far it
+    got says nothing on this one."""
+    print("an event that a sink couldn't be given, and a later one that it got")
+    import handoff
+    rx = HTTPRx()
+
+    def sinks(*names):
+        events.save_config({"version": 1, "sinks": {
+            n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+            for n in names}})
+    with own_folders("given"):
+        sinks("web")
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        with no_room("sign in", "_put"):
+            told = handoff.announce(rec, False) or ""
+        got = [e["type"] for e in rx.events()]
+        check("a hand-over whose notice a sink couldn't be given says that nobody was notified, also when the sink got the "
+              "event after it", told.startswith("Nobody was notified") and got == ["handoff_opened"], (told, got))
+        real, said = events.emit, []
+
+        def then_another(*a, **kw):
+            ev = real(*a, **kw)
+            cli("emit", "task", "finished", "--message", "another program's", "--debounce", "0")
+            return ev
+        events.emit = then_another
+        try:
+            with no_room(what="_put"):
+                for args in (["notify", "a code"], ["emit", "task", "finished", "--message", "done"], ["sink", "test", "web"]):
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        said.append((events.main(args), out.getvalue()))
+        finally:
+            events.emit = real
+        got = [e["message"] for e in rx.events()[1:]]
+        check("...and so do `notify`, `emit` and `sink test`, when another program's event got there meanwhile",
+              [rc for rc, _ in said] == [1, 1, 1] and said[0][1].startswith("Nobody was notified")
+              and all("couldn't be queued" in words for _, words in said) and got == ["another program's"] * 3, (said, got))
+    with own_folders("given-one"):
+        sinks("shut", "well")
+        shut = events.sink_file("shut", "g1", "queue")
+        os.makedirs(shut)
+        evs = [events.emit("task", "finished", "a")]
+        os.rmdir(shut)
+        evs.append(events.emit("task", "finished", "b"))
+        reps = [events.delivery_report(events.load_config(), ev) for ev in evs]
+        check("...with two sinks, each is named with what became of that event there", reps == [
+            [("shut", events.NOT_QUEUED), ("well", "delivered")], [("shut", "delivered"), ("well", "delivered")]], reps)
+        with events.global_lock():                          # (the same event again, as when its sender ends just then)
+            events.record(evs[0], events.load_config())
+        with open(events.sink_file("well", "g1", "queue"), encoding="utf-8") as f:
+            wrote = [json.loads(x) for x in recorded() + f.read().split("\n")[:-1]]
+        fields = set(events.build_event("task", "finished", "x"))
+        check("...and that isn't written or sent with an event", len(wrote) == 4
+              and all(set(e) == fields for e in wrote + rx.events()), [set(e) - fields for e in wrote])
+    rx.close()
+
+
 def closed_spool():
     """A spool whose files can't be taken, or whose bad files have nowhere to go, holds up no other event."""
     print("a spool that can't be written")
@@ -1501,6 +1560,7 @@ def main():
         odd_entries()
         told_later()
         recorded_once()
+        given_or_not()
         closed_spool()
         own_version()
         print("sinks and configuration")
