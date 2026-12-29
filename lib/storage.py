@@ -4539,12 +4539,14 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
     d = s3_dir(name)
     out = {"ok": False, "at": now(), "reason": reason, "conflicts": [], "resynced": False, "forced": False}
     lockf = root1 = root2 = stage1 = None
+    locked = False
     try:
         keys = None
         try:
             os.makedirs(d, mode=0o700, exist_ok=True)
             lockf = open_sync_lock(name)
             fcntl.flock(lockf, fcntl.LOCK_EX)
+            locked = True
             os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
             base = read_json(stage_base_path(name)) or {}
             if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
@@ -4675,7 +4677,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             out["ok"] = False
             out["error"] = f"{e.strerror or e}"
             out["summary"] = f"not synced: {out['error']}"
-        prune_backups(os.path.join(d, "backup"), backup_budget())
+        if locked:                        # (without it, another sync or the volume's delete may be at work there)
+            try:
+                prune_backups(os.path.join(d, "backup"), backup_budget())
+            except OSError:
+                pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
             atomic_json(os.path.join(d, "last-sync.json"), out)
         except OSError:

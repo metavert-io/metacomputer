@@ -3458,10 +3458,20 @@ def test_s3_deleted_whole():
     delete("sdelleft")
 
 
+def stop_with(rec):
+    """A computer that keeps the S3 volume in sync stops. (whether it has let go of its storage, what it ended on if it didn't get
+    that far)"""
+    it = {"kind": "s3", "name": rec["name"], "path": rec["path"], "rw": True, "sync": True}
+    held = storage.take_sync_lock(it, storage.vm_name(), storage.lab_root(), os.getpid())
+    storage.atomic_json(storage.state_files()["state"], {"vm": storage.vm_name(), "items": [it]})
+    e = refusal(storage.cmd_release, Args(quiet=False))
+    return held and not storage.holder_of(rec["path"], "s3sync") and not storage.load_state(), e
+
+
 def test_s3_turns_file():
     """An S3 volume's syncs and its delete take turns by a file in its private folder. Where that can't be opened (it's locked, or
-    not there yet in a folder that is), each says so, and what unlocks it, and changes nothing. A sync only fails then, and a
-    computer that stops lets go of its storage all the same."""
+    not there yet in a folder that is), each says so, and what unlocks it, and changes nothing, nor the older versions the syncs
+    keep. A sync only fails then, and a computer that stops lets go of its storage all the same."""
     asked, none, emit = os.path.join(TMP, "security-asked"), storage.SECURITY, storage.emit
     for name, what in (("sturn", "is locked"), ("sturnnew", "isn't there yet, in a folder that's locked")):
         rec, shared, _ = s3_stage(name)
@@ -3472,7 +3482,11 @@ def test_s3_turns_file():
             check("(the volume has synced)", r["ok"], r.get("summary"))
             locked = os.path.join(d, "sync.lock")
         rcl, _ = fake_rclone(name, "exit 0\n")
+        old = os.path.join(d, "backup", "old.txt")
+        os.makedirs(os.path.dirname(old))
+        open(old, "w").write("before\n")
         there, told = sorted(os.listdir(d)), []
+        os.environ["MCOMP_S3_BACKUP_MAX_GB"] = "0"              # (so any sync that has its turn deletes it)
         storage.SECURITY = os.path.join(TMP, "security-asks")
         with open(storage.SECURITY, "w") as f:
             f.write(f'#!/bin/sh\necho "$1" >> {asked}\nexit 44\n')
@@ -3491,21 +3505,44 @@ def test_s3_turns_file():
                 r = {"ok": None, "summary": f"CRASH {type(x).__name__}"}
             check("...and a sync says the same, as one that failed", r["ok"] is False and unlock in r["summary"]
                   and told == ["s3_sync_failed"], (r.get("summary"), told))
-            it = {"kind": "s3", "name": name, "path": shared, "rw": True, "sync": True}
-            held = storage.take_sync_lock(it, storage.vm_name(), storage.lab_root(), os.getpid())
-            storage.atomic_json(storage.state_files()["state"], {"vm": storage.vm_name(), "items": [it]})
-            e = refusal(storage.cmd_release, Args(quiet=False))
-            check("...and a computer that stops with the volume attached lets go of it", held and e is None
-                  and not storage.holder_of(shared, "s3sync") and not storage.load_state(), (held, e, storage.load_state()))
+            e = stop_with(rec)
+            check("...and a computer that stops with the volume attached lets go of it", e == (True, None), e)
+            check("...and an older version that's over the limit stays: a delete may be at work there", os.path.exists(old), old)
         finally:
             storage.SECURITY, storage.emit = none, emit
             os.chflags(locked, 0)
         os.chflags(locked, stat.UF_IMMUTABLE)
         subprocess.run(shlex.split(unlock), check=True)
         r, _ = sync_with(rec, "exit 0\n")
+        kept = os.path.exists(old)
         e = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
-        check("...and once that has run, it syncs, and can be deleted", r["ok"] and e is None and not os.path.exists(d),
-              (r.get("summary"), e))
+        check("...and once that has run, it syncs, keeping to the limit again, and can be deleted", r["ok"] and not kept and e is None
+              and not os.path.exists(d), (r.get("summary"), kept, e))
+        os.environ.pop("MCOMP_S3_BACKUP_MAX_GB", None)
+
+
+def test_s3_backups_unread():
+    """The folder of the older versions that an S3 volume's syncs keep can't be read, so they can't be kept to their limit: a sync
+    that finds it so fails; one that finds it so at the end has gone through; and a computer that stops lets go of its storage."""
+    rec, _, _ = s3_stage("sback")
+    backup = os.path.join(storage.s3_dir("sback"), "backup")
+    os.makedirs(backup)
+
+    def synced(script):
+        try:
+            return sync_with(rec, script)[0]["ok"]
+        except Exception as x:      # noqa: BLE001  (it ended the stop there, and the watcher's syncs for good)
+            return f"CRASH {type(x).__name__}"
+    try:
+        late = synced(f'case "$1" in bisync) chmod 0 "{backup}" ;; esac\nexit 0\n'), stat.S_IMODE(os.stat(backup).st_mode)
+        check("the older versions of an S3 volume can't be read once a sync is done: it went through", late == (True, 0), late)
+        first = synced("exit 0\n"), stop_with(rec)
+        check("...nor when the next one begins: it fails, and a computer that stops lets go of the volume", first == (False, (True, None)),
+              first)
+    finally:
+        os.chmod(backup, 0o700)
+    e = synced("exit 0\n"), refusal(storage.cmd_volume_delete, Args(name="sback", yes=True))
+    check("...and once they can, it syncs again, and can be deleted", e == (True, None), e)
 
 
 def test_s3_delete_asks():
@@ -6021,6 +6058,7 @@ def main():
         test_guest_mounts()
         test_s3_deleted_whole()
         test_s3_turns_file()
+        test_s3_backups_unread()
         test_s3_delete_asks()
         test_s3_two_stages()
         test_s3_exchange()

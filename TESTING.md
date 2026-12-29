@@ -2881,8 +2881,9 @@ And in the same suite:
 - **An S3 volume's delete** asks first and names the older versions of files that go with it. Where the keys,
   the private folder or the volume's record can't go, it says so; while that folder is there the volume is
   too, a sync after that takes no file for deleted, and a new volume by that name is refused. Where the file that it
-  and the syncs take turns by is locked, nothing goes; a sync fails and says what unlocks it, and a computer that stops
-  lets go of the volume all the same.
+  and the syncs take turns by is locked, nothing goes, no older version that's over the limit either; a sync fails and
+  says what unlocks it. A computer that stops lets go of the volume all the same, also when the folder of the older
+  versions can't be read.
 - **What an S3 sync takes for deleted or renamed**: a folder or a file that's swapped for another while it's
   read isn't deleted; one renamed only by case, in the VM or in the bucket, is renamed on the other side, also
   when it was changed as well; one that can't be renamed there (it or its folder is locked, or isn't there just
