@@ -568,7 +568,7 @@ def cmd_report(a):
     else:
         print("No new lessons to propose.")
     if kept:
-        print(f"Kept from before, as you edited them or Claude drafted them: {esc(', '.join(p['id'] for p in kept))} "
+        print(f"Kept from before, edited by you or drafted by a model: {esc(', '.join(p['id'] for p in kept))} "
               "(`reject ID` sets one aside)")
     if already:
         print(f"Already approved: {esc(', '.join(already))}")
