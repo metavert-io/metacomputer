@@ -3492,8 +3492,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/events.py", "flush_admin"): ("rewrites or deletes journal entries _admin_records found: its own names only, "
                                        "in a folder that isn't a link; deletes through safedelete.remove_records",
                                        ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
-    ("lib/events.py", "recover_journal"): ("the same journal entries, the same way",
-                                           ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
+    ("lib/events.py", "finish_change"): ("the same journal entries, the same way",
+                                         ["remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)"]),
     ("lib/storage.py", "update_holder"): ("rewrites this VM's own lock records: lock names only (LOCK_NAME) that name "
                                           "this VM and checkout",
                                           ['same_holder(rec, vm, lab) and LOCK_NAME.fullmatch(rec["_file"])']),
@@ -3512,7 +3512,7 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/vm_shell_guest.py", "sweep"): ("runs inside the VM, not on the Mac", []),
     ("lib/vm_shell_guest.py", "main"): ("runs inside the VM, not on the Mac", []),
     # Files it names itself; the listing elsewhere in the function (or a function it calls) only reads:
-    ("lib/events.py", "_config_drift"): (NAMED, ["write_private(hp, cur)", 'write_private(gp, raw.decode("utf-8", "replace"))']),
+    ("lib/events.py", "_config_drift"): (NAMED, ["write_private(hp, cur)", "remember_config(raw if raw is not None else "]),
     ("lib/events.py", "change_sink"): (NAMED + ": the journal entry it's writing", ["write_private(path, json.dumps(rec))"]),
     ("lib/events.py", "journal_announcement"): (NAMED + ": a new journal entry", ["write_private(path, json.dumps(rec))"]),
     ("lib/events.py", "next_seq"): (NAMED + ": the sequence counter", ["write_private(p, str(n))"]),

@@ -1164,6 +1164,21 @@ def vm_events_apart():
             and "limit_key(ev)" in function_src("lib/events.py", "record"))
 
 
+def said_in_turn(text, *parts):
+    """Each of the parts is in the text, the first one of each after the one before it."""
+    at = [text.find(p) for p in parts]
+    return -1 not in at and at == sorted(at)
+
+
+def sinks_file_known():
+    """An events.json that isn't a file of the user's isn't read, which counts as a change of it; what a change that can be
+    read left is remembered whole, for the next one to be compared with."""
+    return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
+            and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
+            and "raw = config_path(), read_config()" in function_src("lib/events.py", "load_config")
+            and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
+
+
 def failure_words_fixed():
     """Why a delivery failed, from exceptions whose text quotes a URL, a header or a server's bytes: none of it comes out."""
     import http.client
@@ -3262,6 +3277,16 @@ CLAIMS = [
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
     ("docs/guide.md", r"\(10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also (\d+) an hour\)",
      lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS and vm_events_apart()),
+    # Sink changes: one that was cut short, an edit by hand, and a file that isn't read
+    ("docs/events.md", r"an interruption either announces what was written \(before anything else is done with the sinks\) or drops "
+                       r"what wasn't\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "_config_drift"), "finish_change(raw, cur)", "known = known_hash()")
+     and said_in_turn(function_src("lib/events.py", "change_sink"), "_config_drift()", "save_config(cfg, text)")),
+    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\. If the file can't be "
+                       r"read, or is a link, nothing is sent until it's fixed: events still reach the local log, `events status` says "
+                       r"why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("SECURITY.md", r"A file that can't be read, or that is a link, stops sending until it's fixed; that's announced too, and `events "
+                    r"status` and the local log say why\.", lambda m: sinks_file_known()),
     ("docs/events.md", r"show each sink's backlog and last error, in metacomputer's own words or the system's: it never quotes the "
                        r"sink's URL, a header or what the server sent \(but for a collector's message about records it refused, "
                        r"below, which is cleaned like an event\)",

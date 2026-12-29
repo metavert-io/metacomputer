@@ -299,18 +299,27 @@ def note_error(err):
 
 
 # --- configuration ----------------------------------------------------------------
-def load_config():
+def read_config():
+    """events.json's bytes; None when there's none. Not one that's a link, another user's or no file at all (a pipe would
+    hold up whoever opens it)."""
     p = config_path()
     try:
         st = os.lstat(p)
     except FileNotFoundError:
-        return {"version": 1, "sinks": {}}
-    if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
-        raise EventsError(f"{p} is a link or not yours; not reading it")
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        raise EventsError(f"{p} is a link, isn't a file or isn't yours; not reading it")
     if st.st_mode & 0o077:
         os.chmod(p, 0o600)
-    with open(p, encoding="utf-8") as f:
-        cfg = json.load(f)
+    with open(p, "rb") as f:
+        return f.read()
+
+
+def load_config():
+    p, raw = config_path(), read_config()
+    if raw is None:
+        return {"version": 1, "sinks": {}}
+    cfg = json.loads(raw.decode("utf-8"))
     if not isinstance(cfg, dict) or not isinstance(cfg.get("sinks", {}), dict):
         raise EventsError(f"{p}: not an events configuration")
     cfg.setdefault("version", 1)
@@ -1524,34 +1533,52 @@ def journal_announcement(type_, message, data, targets, cfg_for_seq, project=Non
     return ev, path
 
 
-def _config_file_hash():
+def config_now():
+    """events.json as it is now: (its bytes, its hash). (None, "absent") when there's none, and (None, "unreadable") for one
+    that isn't read (read_config, or no permission)."""
     try:
-        return hashlib.sha256(open(config_path(), "rb").read()).hexdigest()
-    except FileNotFoundError:
-        return "absent"
+        raw = read_config()
+    except (EventsError, PermissionError):
+        return None, "unreadable"
+    return raw, "absent" if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def known_hash():
+    """The hash of events.json as it was last remembered (remember_config), or None."""
+    try:
+        with open(_known_paths()[0], encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def finish_change(raw, cur):
+    """Finish what an interrupted sink change left (raw, cur: config_now's): a 'prepared' announcement is committed when its
+    change was written, and dropped when it never was. It was if events.json is what it meant to write, or was
+    remembered as that and changed since. Only compares hashes: the file may be broken. Hold the global lock. Returns
+    whether it committed one."""
+    known, committed = known_hash(), False
+    for p, rec in _admin_records():
+        if rec.get("state") != "prepared":
+            continue
+        ev, meant = rec["event"], rec.get("intended_hash")
+        if meant and meant in (cur, known):
+            if meant == cur:
+                remember_config(raw)            # (it may have been cut short before that)
+            rec["state"], committed = "committed", True
+            write_private(p, json.dumps(rec))
+            admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was written; announcing it")
+        else:
+            remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)
+            admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was never written; dropped")
+    return committed
 
 
 def recover_journal():
-    """Finish what an interrupted sink change left: a 'prepared' announcement whose configuration was
-    written is committed, one whose configuration never was is dropped. Only hashes the file; never loads
-    it (it may be broken). Takes the global lock."""
-    recs = [(p, r) for p, r in _admin_records() if r.get("state") == "prepared"]
-    if not recs:
-        return
-    with global_lock():
-        cur = _config_file_hash()
-        for p, rec in recs:
-            fresh = read_json(p, None)
-            if not isinstance(fresh, dict) or fresh.get("state") != "prepared":
-                continue                        # finished meanwhile
-            ev = fresh.get("event") or {}
-            if fresh.get("intended_hash") == cur:
-                fresh["state"] = "committed"
-                write_private(p, json.dumps(fresh))
-                admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was written; announcing it")
-            else:
-                remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)
-                admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was never written; dropped")
+    """finish_change(), before the announcements are delivered. Takes the global lock."""
+    if any(r.get("state") == "prepared" for _, r in _admin_records()):
+        with global_lock():
+            finish_change(*config_now())
 
 
 def _coalesced(evs):
@@ -1657,11 +1684,14 @@ def _known_paths():
     return os.path.join(state_dir(), "config.sha256"), os.path.join(state_dir(), "config.good.json")
 
 
-def remember_config(text):
-    """The configuration as `events sink ...` last wrote it: its hash and a copy. Hold the global lock."""
+def remember_config(text, as_hash=None):
+    """The configuration as it's known: as `events sink ...` last wrote it, or as an edit left it once that's announced. A
+    copy, then its hash (as_hash: what config_now says instead of one). In that order: cut short in between, the next check
+    takes the file for changed, and compares it with this copy. Hold the global lock."""
     hp, gp = _known_paths()
-    write_private(hp, hashlib.sha256(text.encode() if isinstance(text, str) else text).hexdigest())
-    write_private(gp, text if isinstance(text, str) else text.decode("utf-8", "replace"))
+    data = text.encode() if isinstance(text, str) else text
+    write_private(gp, data.decode("utf-8", "replace"))
+    write_private(hp, as_hash or hashlib.sha256(data).hexdigest())
 
 
 def sink_brief(name, s):
@@ -1685,35 +1715,27 @@ def migrate_state():
 def _config_drift():
     """If events.json isn't what `events sink ...` last wrote: journal security.sink_config_changed to the
     sinks of the last known-good configuration FIRST, then take the new file as known (so a crash in between
-    announces it again rather than never). A broken file is announced too (and its sinks aren't used).
-    Hold the global lock. Returns True when it journaled an announcement."""
+    announces it again rather than never). A file that's broken, or isn't read at all, is announced too (and its sinks
+    aren't used); a change of our own that was cut short is finished first (finish_change), while what it meant to
+    write can still be told. Hold the global lock. Returns True when there's an announcement to deliver."""
     migrate_state()
     hp, gp = _known_paths()
-    try:
-        raw = open(config_path(), "rb").read()
-        cur = hashlib.sha256(raw).hexdigest()
-    except FileNotFoundError:
-        raw, cur = None, "absent"
-    try:
-        known = open(hp).read().strip()
-    except OSError:
-        known = None
+    raw, cur = config_now()
+    journaled = finish_change(raw, cur)
+    known = known_hash()
     if known is None:                       # first run with this version: take what's there as known
         if raw is not None:
             remember_config(raw)
-        return False
+        return journaled
     if known == cur:
-        return False
+        return journaled
     records = _admin_records()
-    if any(r.get("intended_hash") == cur for _, r in records):
-        write_private(hp, cur)              # our own change, written just before a crash: nothing to say
-        return False
     good = read_json(gp, {})
     good_sinks = good.get("sinks") if isinstance(good, dict) and isinstance(good.get("sinks"), dict) else {}
     try:
-        new = json.loads(raw) if raw is not None else {"sinks": {}}
+        new = json.loads(raw.decode("utf-8")) if raw is not None else {"sinks": {}} if cur == "absent" else None
         new_sinks = new.get("sinks") if isinstance(new, dict) and isinstance(new.get("sinks"), dict) else None
-    except ValueError:
+    except (ValueError, RecursionError):
         new_sinks = None
     keys = ("kind", "url", "headers", "families", "min_severity", "ca_pem", "hmac_key", "generation")
     diff = {"readable": new_sinks is not None, "added": [], "removed": [], "changed": []}
@@ -1723,8 +1745,8 @@ def _config_drift():
         diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks and isinstance(new_sinks[n], dict)
                            and any(good_sinks[n].get(k) != new_sinks[n].get(k) for k in keys)]
     quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"])
-    journaled = False
-    if not quiet and not any(r.get("config_hash") == cur for _, r in records):
+    # (journaled already, when the process that did it ended before the new file was taken as known)
+    if not quiet and not any(r.get("config_hash") == cur and r.get("known_hash", known) == known for _, r in records):
         parts = ([f"added {', '.join(d['sink'] for d in diff['added'])}"] if diff["added"] else []) + \
                 ([f"removed {', '.join(d['sink'] for d in diff['removed'])}"] if diff["removed"] else []) + \
                 ([f"changed {', '.join(d['sink'] for d in diff['changed'])}"] if diff["changed"] else [])
@@ -1733,11 +1755,13 @@ def _config_drift():
                              f"The event sinks were changed outside 'metacomputer events sink': {what}", diff,
                              good_sinks, {"sinks": good_sinks},
                              action="If you didn't do this, check ~/.config/metacomputer/events.json and "
-                                    "metacomputer events sink list", config_hash=cur)
+                                    "metacomputer events sink list", config_hash=cur, known_hash=known)
         journaled = True
-    write_private(hp, cur)                  # now this version is the known one (announced, or nothing to say)
-    if new_sinks is not None and raw is not None:
-        write_private(gp, raw.decode("utf-8", "replace"))
+    # Now this version is the known one (announced, or nothing to say); the sinks of one that can't be read aren't known.
+    if new_sinks is None:
+        write_private(hp, cur)
+    else:
+        remember_config(raw if raw is not None else render_config({"version": 1, "sinks": {}}), cur)
     return journaled
 
 

@@ -911,6 +911,124 @@ def failure_words():
     odd.close()
 
 
+# --- sink changes that were cut short, and what's remembered of them -----------------------------------
+def cut_short():
+    """A sink change that was interrupted is announced all the same, whatever comes after it, and what's remembered of the
+    sinks is always whole: a later edit by hand is compared with it."""
+    print("sink changes that were cut short, and what's remembered of them")
+    web, two = HTTPRx(), HTTPRx()
+
+    def sink(rx, path, gen):
+        return {"kind": "webhook", "url": rx.url(path), "headers": [], "families": ["all"], "min_severity": "info",
+                "generation": gen, "hmac_key": base64.b64encode(b"k" * 32).decode()}
+
+    def cut(fn, after, *change):
+        """A sink change whose process ends at its call of events.fn, or right after that."""
+        orig = getattr(events, fn)
+
+        def end(*a, **kw):
+            if after:
+                orig(*a, **kw)
+            raise KeyboardInterrupt
+        setattr(events, fn, end)
+        try:
+            events.change_sink(*change)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            setattr(events, fn, orig)
+
+    def by_hand(**sinks):
+        with open(events.config_path(), "w") as f:
+            json.dump({"version": 1, "sinks": sinks}, f)
+
+    def said(evs):
+        """What announcements say: (type, the sinks they name)."""
+        return [(e["type"], e["data"].get("sink") or "/".join(f"{k} {x['sink']}" for k in ("added", "removed", "changed")
+                                                              for x in e["data"][k])) for e in evs]
+
+    def told(rx, since=0):
+        return said(json.loads(b)["data"] for _, _, b in rx.changes[since:])
+
+    def logged():
+        return said(e for e in map(json.loads, recorded()) if e["type"].startswith("sink_"))
+    w, x, y = sink(web, "/w", "w1"), sink(two, "/x", "x1"), sink(two, "/y", "y1")
+    with own_folders("cut-then-changed"):
+        events.change_sink("web", w, None)
+        cut("save_config", True, "first", x, None)
+        events.change_sink("second", y, None)
+        check("a sink change that was written but not announced yet is announced when another one follows",
+              told(web) == [("sink_added", "first"), ("sink_added", "second")], (told(web), logged()))
+        n = len(web.changes)
+        cut("save_config", True, "third", dict(x, generation="x3"), None)
+        by_hand(**{k: v for k, v in events.load_config()["sinks"].items() if k != "second"})
+        events.emit("task", "finished", "later")
+        check("...and when an edit by hand does, which is announced too",
+              told(web, n) == [("sink_added", "third"), ("sink_config_changed", "removed second")], (told(web, n), logged()))
+    n, m = len(web.changes), len(two.changes)
+    with own_folders("cut-then-edited"):
+        events.change_sink("web", w, None)
+        cut("remember_config", False, "first", x, None)
+        events.emit("task", "finished", "later")
+        by_hand(web=w)
+        events.emit("task", "finished", "later still")
+        check("a change cut short before it was remembered is remembered whole by the next event: taking that sink out by hand "
+              "is announced, to that sink too", told(web, n) == [("sink_added", "first"), ("sink_config_changed", "removed first")]
+              and told(two, m) == [("sink_config_changed", "removed first")], (told(web, n), told(two, m)))
+        n, m, was = len(web.changes), len(two.changes), open(events.config_path()).read()
+        web.mode = "503"                    # (so its announcements wait)
+        events.change_sink("again", y, None)
+        put_back = open(events.config_path()).read()
+        events.change_sink("again", None, "y1")
+        with open(events.config_path(), "w") as f:
+            f.write(put_back)
+        events.emit("task", "finished", "after an older events.json was put back")
+        check("an older events.json put back by hand is announced, also while its own announcement waits",
+              logged()[-1] == ("sink_config_changed", "added again"), logged()[-3:])
+        web.mode = "ok"
+        with open(events.config_path(), "w") as f:
+            f.write(was)
+        events.config_guard()
+        events.flush_admin(force=True)
+    with own_folders("deleted"):
+        events.change_sink("web", w, None)
+        web.mode = "503"
+        os.remove(events.config_path())
+        events.emit("task", "finished", "with no events.json")
+        by_hand()
+        events.emit("task", "finished", "with an empty one")
+        check("events.json deleted by hand is announced once, whatever takes its place",
+              logged() == [("sink_added", "web"), ("sink_config_changed", "removed web")], logged())
+        m = len(two.changes)
+        by_hand(two=x)
+        events.emit("task", "finished", "with another sink")
+        os.remove(events.config_path())
+        events.emit("task", "finished", "deleted again")
+        check("...and so is a sink that's added by hand after that, and its removal", logged()[2:] == [
+              ("sink_config_changed", "added two"), ("sink_config_changed", "removed two")]
+              and told(two, m) == [("sink_config_changed", "removed two")], (logged(), told(two, m)))
+        web.mode = "ok"
+    for what in ("link", "pipe"):
+        with own_folders(f"a-{what}"):
+            events.change_sink("web", w, None)
+            conf, n = events.config_path(), len(web.changes)
+            os.rename(conf, conf + ".was")
+            os.symlink(conf + ".was", conf) if what == "link" else os.mkfifo(conf)
+            try:
+                r = [cli("emit", "task", "finished", "--message", f"{i}", timeout=20).returncode for i in range(2)]
+                line = cli("status", "--line", timeout=20).stdout
+            except subprocess.TimeoutExpired as e:
+                r, line = [], str(e)
+            os.remove(conf)
+            os.rename(conf + ".was", conf)
+            events.emit("task", "finished", "with the file again")
+            check(f"a {what} in the place of events.json holds nothing up, is said, and is announced once to the sinks that were "
+                  "there", len(r) == 2 and "can't be read" in line and [t for t, _ in told(web, n)] == ["sink_config_changed"]
+                  and web.events()[-1]["message"] == "with the file again", (r, line, told(web, n)))
+    web.close()
+    two.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -925,6 +1043,7 @@ def main():
         encoded_secrets()
         vm_flood()
         failure_words()
+        cut_short()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",
@@ -2521,7 +2640,7 @@ def main():
         check("B2 putting the same sinks back is taken quietly, and delivery resumes",
               len(web.changes) == bw and "can't be read" not in cli("status", "--line").stdout)
         jr = HTTPRx()
-        cur_hash = events._config_file_hash()
+        cur_hash = hashlib.sha256(open(events.config_path(), "rb").read()).hexdigest()
         target = {"kind": "webhook", "url": jr.url("/j"), "headers": [], "hmac_key": hk, "families": ["all"]}
         with events.global_lock():
             _, pa = events.journal_announcement("sink_added", "prepared and written", {}, {"jt": target},

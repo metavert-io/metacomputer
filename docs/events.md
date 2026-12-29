@@ -93,10 +93,10 @@ you about changes:
   replaced one included, at its old address;
 - the change and its announcement are one transaction: the announcement is
   written to a journal (with a copy of each target sink as it was) before the
-  configuration is, so an interruption either announces what was written or
-  drops what wasn't. If the sinks changed while you were answering the question
-  (someone else added or replaced the same name), the command refuses and asks
-  you to run it again;
+  configuration is, so an interruption either announces what was written (before
+  anything else is done with the sinks) or drops what wasn't. If the sinks
+  changed while you were answering the question (someone else added or replaced
+  the same name), the command refuses and asks you to run it again;
 - announcements don't go through the sinks' backlogs: each is retried (with
   backoff, up to 20 times) until that sink has it, so a sink that's down or being
   removed still hears about it later. A phone gets them under its cap, several
@@ -107,10 +107,10 @@ you about changes:
   configuration `events sink` wrote), journaled, and announced as
   `security.sink_config_changed` (sinks added, removed or changed, masked) to the
   sinks of that last known configuration. The edited configuration is used from
-  then on. If the file can't be read, nothing is sent until it's fixed: events
-  still reach the local log, `events status` says why, and that is announced
-  too. This is best effort: a program that also edits the state folder can hide
-  its change.
+  then on, and the next edit is compared with it. If the file can't be read, or
+  is a link, nothing is sent until it's fixed: events still reach the local log,
+  `events status` says why, and that is announced too. This is best effort: a
+  program that also edits the state folder can hide its change.
 
 ## Families and what they emit
 
@@ -558,7 +558,7 @@ only up to the size limit. The contract is in
 | What | Where |
 | --- | --- |
 | Sinks (kinds, URLs, headers, filters, signing keys) | `~/.config/metacomputer/events.json` (0600; folder 0700). `MCOMP_EVENTS_DIR` moves the whole folder. |
-| Sequence numbers, each sink's backlog, count and delivery status per generation (`sinks/NAME.GENERATION.*`, a new generation each time a sink is added or replaced) and its lock (`sinks/NAME.lock`), debounce marks, the limits (`ratelimit.json`, `phonelimit.json`), pending sink-change announcements (`admin/`) and their outcomes (`admin.log`), the last configuration `events sink` wrote (`config.sha256`, `config.good.json`), the watcher's place in the gateway log | `~/.config/metacomputer/events-state/` (0700, files 0600). The next number is always one more than the highest anywhere (the counter, the log, the backlogs, what the sinks have), so a lost or restored counter doesn't go back. |
+| Sequence numbers, each sink's backlog, count and delivery status per generation (`sinks/NAME.GENERATION.*`, a new generation each time a sink is added or replaced) and its lock (`sinks/NAME.lock`), debounce marks, the limits (`ratelimit.json`, `phonelimit.json`), pending sink-change announcements (`admin/`) and their outcomes (`admin.log`), the last known configuration (`config.sha256`, `config.good.json`), the watcher's place in the gateway log | `~/.config/metacomputer/events-state/` (0700, files 0600). The next number is always one more than the highest anywhere (the counter, the log, the backlogs, what the sinks have), so a lost or restored counter doesn't go back. |
 | The spool | `~/Library/Application Support/metacomputer/events/spool/` (`MCOMP_EVENTS_SPOOL`); a VM made with `metacomputer vm create NAME` has its own, `.../metacomputer-vms/NAME/events/spool/` (its `EVENTS_SPOOL`), which its vault writes to and its watcher takes |
 | The local log of every event (except `actions`) | `$LOG_DIR/events.jsonl` (0600; `logs/` in the checkout by default); kept to 10 MB plus one older file |
 | The watcher | `$RUN_DIR/events-watcher.pid`, `$LOG_DIR/events-watcher.log` |

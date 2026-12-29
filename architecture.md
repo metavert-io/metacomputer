@@ -1284,8 +1284,8 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   `events-state/` beside it: the sequence counter and a global lock; per sink
   and generation an append-only backlog file, a count of what was queued and
   its delivery status; one lock per sink name; debounce marks; the family and
-  phone windows; pending sink-change announcements; the last configuration
-  `events sink` wrote; and the watcher's place in the gateway log. Events are
+  phone windows; pending sink-change announcements; the last known
+  configuration; and the watcher's place in the gateway log. Events are
   appended to backlogs under the global lock (which also re-reads the
   configuration), in sequence order; one process at a time sends a sink's
   backlog, under that sink's lock, after checking its generation is still the
@@ -1310,18 +1310,20 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   announcement (`security.sink_added`/`sink_removed`) to a journal in
   `events-state/admin/` as *prepared* with the hash of the configuration it's
   about to write, writes the configuration, and marks the record *committed*.
-  On the next run, a prepared record whose hash matches the file is committed
-  and one that doesn't is dropped. Replacing or removing a sink makes a new
-  generation (the retired one's files go). Announcements are retried from the
-  journal until delivered (or given up after 20 attempts), outside the backlogs;
-  several waiting for one phone go as one `sink_changes` message. A change to
-  `events.json` made any other way is noticed against the hash of the last
-  configuration `events sink` wrote, journaled before it's accepted, and
+  After an interruption, and before anything else is done with the
+  configuration, a prepared record whose hash is the file's, or the last known
+  configuration's, is committed; any other is dropped. Replacing or removing a
+  sink makes a new generation (the retired one's files go). Announcements are
+  retried from the journal until delivered (or given up after 20 attempts),
+  outside the backlogs; several waiting for one phone go as one `sink_changes`
+  message. A change to `events.json` made any other way is noticed against the
+  hash of the last known configuration (what `events sink` wrote, or what such a
+  change left once it was announced), journaled before it's accepted, and
   announced the same way (`security.sink_config_changed`) to that
-  configuration's sinks. An unreadable `events.json` is used as no sinks
-  (events still reach the local log), reported by `events status` and the
-  error log, and announced once. Best effort: a program running as the user
-  can also edit `events-state/`.
+  configuration's sinks. An `events.json` that can't be read, or is a link, is
+  used as no sinks (events still reach the local log), reported by `events
+  status` and the error log, and announced once. Best effort: a program running
+  as the user can also edit `events-state/`.
 - **The watcher.** `events.py watch`, started by `start` when a sink exists
   or an announcement is still pending (`events.py needs-watcher`; it exits when
   neither holds), pid in `$RUN_DIR/events-watcher.pid`. Every 30 s: the
