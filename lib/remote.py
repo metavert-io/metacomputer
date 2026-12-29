@@ -1058,8 +1058,11 @@ def cmd_abort(s, args):
 
 def guest_up(s, st, tries=3, wait=5.0):
     """Whether the computer's SSH answers (a few tries: a busy guest can be slow); None when it can't be told
-    (a provider's tunnel)."""
-    ep = transport.endpoint(s, {"host": st.get("host")} if st.get("host") else None)
+    (a provider's tunnel, or no address on record to ask it at)."""
+    try:
+        ep = transport.endpoint(s, {"host": st.get("host")} if st.get("host") else None)
+    except AdapterError:
+        return None
     if ep["proxy"] is not None:
         return None
     for i in range(tries):
@@ -1310,16 +1313,17 @@ def cmd_status(s, args):
         out["host"] = out.get("host") or st.get("host")
         if out.get("provider_state") == "RUNNING" and guest_up(s, st, tries=1) is False:
             if getattr(a, "CONSOLE_POWEROFF", False):
-                out["note"] = ("it doesn't answer: if it powered itself off (unused for IDLE_STOP minutes), the provider "
-                               "still counts it as running, and bills a billed size, until metacomputer stop (start does it "
-                               "when its console shows the power-off)")
+                note = ("it doesn't answer: if it powered itself off (unused for IDLE_STOP minutes), the provider "
+                        "still counts it as running, and bills a billed size, until metacomputer stop (start does it "
+                        "when its console shows the power-off)")
             elif getattr(a, "SEES_GUEST_POWEROFF", True):
-                out["note"] = (f"it doesn't answer, though {a.manifest['label']} says it runs: it may be starting, busy "
-                               "or cut off")
+                note = (f"it doesn't answer, though {a.manifest['label']} says it runs: it may be starting, busy "
+                        "or cut off")
             else:
-                out["note"] = (f"it doesn't answer, though {a.manifest['label']} says it runs: {a.manifest['label']} "
-                               "doesn't see a guest that powered itself off (the idle stop does that), so it may be off; "
-                               f"or busy or cut off. To restart it: metacomputer --vm {s['VM_NAME']} stop --force, then start")
+                note = (f"it doesn't answer, though {a.manifest['label']} says it runs: {a.manifest['label']} "
+                        "doesn't see a guest that powered itself off (the idle stop does that), so it may be off; "
+                        f"or busy or cut off. To restart it: metacomputer --vm {s['VM_NAME']} stop --force, then start")
+            out["note"] = "; ".join(x for x in (out.get("note"), note) if x)
     if makes(a):
         out["billing"] = a.manifest["billing"]["note"]
     out.update(provider=a.name, where=a.manifest["label"], size=s.get("SIZE") or st.get("size"),

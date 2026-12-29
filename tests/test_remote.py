@@ -2489,6 +2489,28 @@ PROVIDER=hetzner VM_NAME=box MC_SETTINGS_LABEL=x EGRESS=internet IDLE_STOP=15
                       and remote_mod.read_state(st0["RUN_DIR"])["host"] == "203.0.113.10", out)
             finally:
                 remote_mod.guest_up = up
+            # The same with the computer itself asked (its SSH): at the recorded address, when there is one; what that gave is
+            # told beside why the provider's address wasn't taken.
+            pub["ip_address"] = bad
+            asked, probe = [], remote_mod.probe_once
+            remote_mod.probe_once = lambda host, port, timeout: asked.append(host)
+            try:
+                for host in (good, None):
+                    remote_mod.write_state(st0["RUN_DIR"], dict({k: v for k, v in j.items() if k != "host"},
+                                                                **({"host": host} if host else {})))
+                    del asked[:]
+                    rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                    got = json.loads(out) if rc == 0 else {}
+                    note = got.get("note") or ""
+                    check("status, the provider giving an address that isn't one, and " + ("the computer not answering at the "
+                          "recorded one: it says both" if host else "none recorded: it answers, asking no computer"),
+                          (rc, got.get("state"), got.get("host"), asked) == (0, "awake", host, [host] if host else [])
+                          and "isn't a computer's own" in note and ("doesn't answer" in note) == bool(host), (rc, out, err, asked))
+                got = as_main(remote_mod.cmd_sleep, st0, type("A", (), {"force": False, "asked": False})())
+                check("...and stop stops one with no address on record", got[:2] == (0, "stopped\n")
+                      and srv["status"] == "off" and not asked, (got, srv["status"], asked))
+            finally:
+                remote_mod.probe_once = probe
             for prov, put in (("digitalocean", lambda s, x: s["networks"]["v4"][1].update(ip_address=x)),
                               ("hetzner", lambda s, x: s["public_net"]["ipv4"].update(ip=x)),
                               ("vultr", lambda s, x: s.update(main_ip=x))):
@@ -6255,6 +6277,19 @@ def cli(td):
                              "_", b.co], capture_output=True, text=True, timeout=60, env=b.env(HCLOUD_TOKEN="t1"))
         check("remote_can_ask: a provider's own token, and no other's", r.stdout.strip() == "yes" and r2.stdout.strip() == "no",
               (r.stdout, r2.stdout, r.stderr))
+        # A provider that isn't asked, here since the credentials are for another region than the computer was made in: what
+        # status and net status say of it is why.
+        tmv.write(os.path.join(b.co, ".run-vms", "arm1", "remote.json"), json.dumps({
+            "provider": "oci", "instance": "ocid1.instance.x", "op": "a1" * 16,
+            "made_in": {"OCI_REGION": "us-ashburn-1", "OCI_TENANCY": "t1", "OCI_COMPARTMENT": "c1"}}))
+        env = b.env(OCI_USER="u1", OCI_API_KEY_PEM="pem", OCI_FINGERPRINT="f1", OCI_TENANCY="t1", OCI_COMPARTMENT="c1",
+                    OCI_REGION="eu-frankfurt-1")
+        for argv in (["status"], ["net", "status"]):
+            r = b.run("--vm", "arm1", *argv, env=env)
+            line = next((ln for ln in r.stdout.splitlines() if "Oracle Cloud" in ln), "")
+            check(f"{' '.join(argv)} with credentials for another region than the computer's: it says why its provider isn't "
+                  "asked, and what to set", "us-ashburn-1" in line and "OCI_REGION" in line, (r.stdout[-900:], r.stderr[-300:]))
+        os.remove(os.path.join(b.co, ".run-vms", "arm1", "remote.json"))
         r = b.run("default", "hz1")
         rj = b.run("default", "hz1", "--json")
         try:
