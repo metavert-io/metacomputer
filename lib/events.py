@@ -28,8 +28,8 @@ Delivery is best effort and at least once: synchronous with a 3 s timeout per si
 at the point of emission, then an on-disk backlog per sink retried with backoff by
 later emissions and by the watcher, in order. A failing sink never fails the
 command that emitted. At most RATE_CAP events per family per RATE_WINDOW reach the
-sinks (the rest are logged and summed up). Every event says which code path made it
-(`origin`). Stdlib only.
+sinks (the rest are logged and summed up); what a VM sets off by itself has a window
+of its own. Every event says which code path made it (`origin`). Stdlib only.
 """
 import base64
 import calendar
@@ -94,6 +94,10 @@ RESERVED = {("needs_you", "in_use"), ("needs_you", "refused"), ("security", "chr
             ("lifecycle", "handoff_timed_out"), ("security", "hidden_text"), ("security", "net_allowlist_started"),
             ("security", "net_allowlist_changed"), ("security", "net_allowlist_lifted")}
 RESERVED_TYPES = {"suppressed"}
+# What a VM can set off by itself, as often as it likes: counted apart from its family's other events (limit_key), so a
+# flood of these holds back nothing else.
+SET_OFF_BY_VM = {("security", "blocked_connections"), ("security", "hidden_text"), ("security", "symlink_neutralized"),
+                 ("security", "special_file_removed"), ("security", "quarantine_restored")}
 ADMIN_TYPES = {"sink_added", "sink_removed", "sink_config_changed"}
 
 TIMEOUT = 3.0           # per request
@@ -109,7 +113,7 @@ NETGW_FIRST_CAP = (6, 3600)   # ... at most 6 times in any hour; past that it wa
 NETGW_POLL_S = 2          # between its cycles, the watcher looks at the gateway's log this often
 DEBOUNCE_S = 300
 EMIT_DUP_S = 60           # `events emit`: the same event again within a minute is dropped
-RATE_CAP, RATE_WINDOW = 10, 600   # per family: at most 10 events in any 10 minutes reach the sinks
+RATE_CAP, RATE_WINDOW = 10, 600   # per family (limit_key): at most 10 events in any 10 minutes reach the sinks
 # Per phone sink (a kind whose manifest says "phone"), whatever the family, tests and summaries included: at most 10 in
 # any 10 minutes
 # and 30 in any hour.
@@ -757,12 +761,20 @@ def phone_window():
     return os.path.join(state_dir(), "phonelimit.json")
 
 
-def suppressed_event(family, count, origin="cli"):
+def limit_key(ev):
+    """Which window of family_window() an event counts in: its family's, or, when it's one that a VM can set off by
+    itself, one of that VM's own ("security from NAME")."""
+    return ev["family"] + (f" from {ev['vm']}" if (ev["family"], ev["type"]) in SET_OFF_BY_VM else "")
+
+
+def suppressed_event(key, count, origin="cli"):
+    """The summary of what the window `key` (limit_key) held back."""
+    family, _, vm = key.partition(" from ")
     label = FAMILY_LABEL.get(family, family)
     limit = f"{RATE_CAP} per {RATE_WINDOW // 60} min"
-    return build_event(family, "suppressed", f"{count} more '{label}' event(s) weren't sent to the sinks (at most "
-                       f"{limit}; all are in the local log)", "info", data={"suppressed": count, "limit": limit},
-                       origin=origin)
+    return build_event(family, "suppressed", f"{count} more '{label}' event(s) " + (f"that the VM {vm} set off " if vm else "")
+                       + f"weren't sent to the sinks (at most {limit}; all are in the local log)", "info",
+                       data={"suppressed": count, "limit": limit}, vm=vm or None, origin=origin)
 
 
 def _put(ev, cfg, name, sink):
@@ -798,16 +810,16 @@ def phone_slot(name, now=None):
 
 
 def record(ev, cfg, only_sinks=None, exempt=False):
-    """Number the event, log it and queue it, within its family's limit unless `exempt` (only code paths set
+    """Number the event, log it and queue it, within its limit (limit_key) unless `exempt` (only code paths set
     that: sink tests, the relay's actions events, the limit's own summaries). Hold the global lock.
     Raises before using a number if the event can't be written."""
     dumps(ev).encode("utf-8")                   # fails here, not after a number is taken
-    allowed, held = True, 0
+    allowed, held, key = True, 0, limit_key(ev)
     if not exempt:
-        allowed, held = _window(family_window(), ev["family"], ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
+        allowed, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
     if allowed and held:                        # first say how many were held back since the last one sent
-        _clear_held(family_window(), ev["family"])
-        s_ev = suppressed_event(ev["family"], held, ev.get("origin", "cli"))
+        _clear_held(family_window(), key)
+        s_ev = suppressed_event(key, held, ev.get("origin", "cli"))
         s_ev["seq"] = next_seq(cfg)
         append_log(s_ev)
         _queue(s_ev, cfg, None)
@@ -822,15 +834,15 @@ def record(ev, cfg, only_sinks=None, exempt=False):
 
 
 def flush_suppressed(cfg):
-    """A summary for each family that held events back and has room again. Hold the global lock."""
+    """A summary for each window (limit_key) that held events back and has room again. Hold the global lock."""
     w = read_json(family_window(), {})
-    for family, b in (w.items() if isinstance(w, dict) else []):
-        if family in FAMILIES and isinstance(b, dict) and int(b.get("held") or 0) > 0:
-            ok, held = _window(family_window(), family, ((RATE_CAP, RATE_WINDOW),), time.time(), take=False)
+    for key, b in (w.items() if isinstance(w, dict) else []):
+        if key.partition(" from ")[0] in FAMILIES and isinstance(b, dict) and int(b.get("held") or 0) > 0:
+            ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=False)
             if ok and held:
-                _window(family_window(), family, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
-                _clear_held(family_window(), family)
-                s_ev = suppressed_event(family, held, "watcher")
+                _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
+                _clear_held(family_window(), key)
+                s_ev = suppressed_event(key, held, "watcher")
                 s_ev["seq"] = next_seq(cfg)
                 append_log(s_ev)
                 _queue(s_ev, cfg, None)

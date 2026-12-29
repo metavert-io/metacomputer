@@ -810,6 +810,44 @@ def encoded_secrets():
     rx.close()
 
 
+# --- a VM that floods the stream ---------------------------------------------------------------------
+def vm_flood():
+    """What a VM sets off by itself has a limit of its own, so a flood of it holds back nothing else."""
+    print("a flood of events that a VM sets off")
+    rx = HTTPRx()
+    with own_folders("flood"):
+        sink = {"kind": "webhook", "url": rx.url(), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        events.save_config({"version": 1, "sinks": {"web": sink}})
+
+        def blocked(vm, n):
+            st = {}
+            events.add_blocked(st, [{"dst": f"10.3.0.{n}:80", "reason": "r", "proto": "tcp"}])
+            return events.emit_dict(events.blocked_event(st, vm), origin="watcher")
+        folder = ("symlink_neutralized", "special_file_removed", "quarantine_restored", "hidden_text")
+        for n in range(3):
+            blocked("testvm", n)
+            for t in folder:
+                events.emit("security", t, "The VM did it", vm="testvm", origin="watcher", deliver_now=False)
+        events.emit("security", "storage_protection_failed", "Protection failed", "error", vm="testvm", deliver_now=False)
+        events.emit("security", "actions_verify_failed", "A log was changed", "error", vm="testvm", deliver_now=False)
+        blocked("othervm", 1)
+        events.drain(force=True)
+        got = [(e["type"], e["vm"]) for e in rx.events()]
+        check("a VM that sets off more than the limit holds back no other security event, nor another VM's",
+              got[-3:] == [("storage_protection_failed", "testvm"), ("actions_verify_failed", "testvm"),
+                           ("blocked_connections", "othervm")], got)
+        held = events.status_info()["rate_limited"]
+        check("...10 of its own in 10 minutes reach the sinks; the rest are in the local log, and `events status` says so",
+              len(got) == 13 and held == {"security from testvm": 5}
+              and sum(1 for x in recorded() if json.loads(x).get("rate_limited")) == 5, (got, held))
+        n = len(rx.events())
+        age_window("ratelimit.json", "security from testvm", 601)
+        events.drain(force=True)
+        last = [(e["type"], e["vm"], e["data"].get("suppressed"), "testvm" in e["message"]) for e in rx.events()[n:]]
+        check("...and summed up afterwards, as that VM's", last == [("suppressed", "testvm", 5, True)], rx.events()[n:])
+    rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -822,6 +860,7 @@ def main():
     try:
         full_disk()
         encoded_secrets()
+        vm_flood()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",

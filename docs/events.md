@@ -147,7 +147,7 @@ you about changes:
 | `lifecycle` | `controller_connected`, `controller_released` | info | A Claude Code session's first acting call; the session ending; `metacomputer release` | bridge and Claude Code process ids |
 | `lifecycle` | `handoff_opened`, `handoff_done`, `handoff_cancelled`, `handoff_timed_out` | info (timed out: warn) | `metacomputer handoff` gave you the computer (Claude's acting calls wait), and how it ended: `handoff done` or Enter, `handoff cancel` or Ctrl-C, or its time limit. Sent once, by the process that made the change. The message is fixed words | `handoff_id`, `why`, `timeout_s`; when it ends, `open_s`, `ended_from` (`terminal`, `enter`, `ctrl_c`, `claude_session`, `process`, `time_limit`) and `has_note`. Never the note itself. |
 | `lifecycle` | `health` | warn or error; info when it clears | The watcher's probe every 5 min, one event per change. A condition that comes back within 30 min of being announced stays quiet (and so does its recovery), so a flapping one doesn't ping you every probe. Nothing from inside the VM reaches the message or data, not even a number: the VM's report becomes fixed categories (the doctor's check failing or not reporting a result, under 3 GB free), since a VM could spell a value it was given in an "exit code" or a disk size | `condition`: `vm_off`, `gateway`, `ssh`, `not_ready`, `doctor`, `disk_low` (under 3 GB), `recording_failed`; `state`: `problem` or `ok` |
-| any | `suppressed` | info | The family limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
+| any | `suppressed` | info | A rate limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
 | `lifecycle` | `test` | info | `events sink test` | |
 | `actions` | `start`, `call`, `result`, `refused`, `withheld`, `protocol_error` (a message over a limit, or one the log can't record, or an answer that nothing waited for), `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes"), `capture_refused` (a command outside the hub refused while a key a site made may show, SECURITY.md "Keys a site makes (capture)"), `secrets_fill`, `secrets_token` and the other `secrets_…` (what a `metacomputer secrets` command did) | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`), whichever command writes it: the driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a signature, the record it covers and whether it's the last. Never arguments, typed text or output, nor which secret or site. |
 
@@ -440,7 +440,10 @@ every sink whose filters it passes.
   shown by `events status`.
 - **Rate limit per family.** At most 10 events of a family in any 10 minutes
   reach the sinks: a strict sliding window, so there's no burst after a quiet
-  spell. Events beyond that are still written to the local log, marked
+  spell. What a VM can set off by itself (`blocked_connections`, `hidden_text`,
+  `symlink_neutralized`, `special_file_removed` and `quarantine_restored`) counts
+  apart, with the same limit for each VM, so a flood of it holds back no other
+  event. Events beyond a limit are still written to the local log, marked
   `rate_limited`, and the next event that goes through is preceded by one
   `<family>.suppressed` summary saying how many were held back; the watcher sends
   that summary on its own if nothing else comes. Only metacomputer's own code can
@@ -451,8 +454,9 @@ every sink whose filters it passes.
   sink-change announcements alike. It applies when sending: every attempt takes
   a slot, retries included, so a phone that was down doesn't get its whole
   backlog at once when it's back. What's waiting isn't dropped; it goes in order
-  as slots free up (`events sink list` shows the wait). `events status` shows
-  what the family limit is holding back.
+  as slots free up (`events sink list` shows the wait), so on a phone that takes
+  `security`, a flood of blocked connections makes other events late. `events
+  status` shows what the limits are holding back.
 - **Duplicates.** `notify` doesn't send the same message again within 5 minutes,
   and `events emit` drops the same event within 60 s.
 - **Replacing or removing a sink** waits until nothing is sending its backlog

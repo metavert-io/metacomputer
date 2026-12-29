@@ -1365,7 +1365,7 @@ plain process that `start` and `stop` manage.
 **Events** ([docs/events.md](events.md)):
 - Best effort and at least once: a receiver that's down long enough can miss events, and a receiver should drop repeats by `id`.
 - Against a program running as you, sink changes are detected and announced, not prevented.
-- Rate limits hold back bursts (10 per family in 10 minutes; a phone also 30 an hour) and sum them up later.
+- Rate limits hold back bursts (10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also 30 an hour) and sum them up later.
 
 **Recording:** the sound in whole-desktop recordings is within about 50 ms of
 the picture. That's fine for watching; nudge it in an editor if a sound must
