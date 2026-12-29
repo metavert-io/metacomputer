@@ -3414,6 +3414,75 @@ def final7_fixes(td):
         b.close()
 
 
+def vms_folder_unread(td):
+    """config/vms/ there, but not to be listed or searched: its computers' folders aren't known, so nothing is deleted that
+    might be one, and no computer passes the identity rule."""
+    b = Box(td, "vms-unread")
+    vms_dir = os.path.join(b.co, "config", "vms")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/work.env", "SSH_PORT=2402\nVNC_PORT=6102\n")
+        keys, plain = os.path.join(b.home, ".ssh", "metacomputer-work"), os.path.join(b.root, "plain")
+        os.makedirs(keys)
+        os.makedirs(plain)
+
+        def said(path):
+            r = subprocess.run([PY, os.path.join(b.co, "lib", "safedelete.py"), "check", "--", path], env=b.env(),
+                               capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stderr
+        rule = '. "$1/scripts/lib.sh"; if mc_identity_check --no-ports; then echo passed; else echo "refused: $MC_REFUSAL"; fi'
+
+        def identity():
+            r = subprocess.run(["/bin/bash", "-c", rule.replace('. "$1', 'MC_LIB_DEFS_ONLY=1 . "$1', 1) + "\nexit 0", "_", b.co],
+                               env=b.env(VM_NAME="metacomputer", SSH_DIR=os.path.join(b.home, ".ssh", "metacomputer"),
+                                         LUME=os.path.join(b.home, ".local", "bin", "mcomp-vm")), capture_output=True, text=True,
+                               timeout=120)
+            return r.stdout + r.stderr
+        check("(config/vms/ readable: another computer's keys folder is refused, a plain folder isn't)", said(keys)[0] == 1
+              and said(plain)[0] == 0 and identity() == "passed\n", (said(keys), said(plain), identity()))
+        for mode in (0o000, 0o111, 0o444):
+            os.chmod(vms_dir, mode)
+            try:
+                got, other, ident = said(keys), said(plain), identity()
+            finally:
+                os.chmod(vms_dir, 0o755)
+            check(f"config/vms/ of mode {mode:03o}: neither another computer's keys folder nor any other is deleted, naming "
+                  "config/vms/", got[0] == 1 and other[0] == 1 and "config/vms/" in got[1] and "can't be read" in got[1]
+                  and "Traceback" not in got[1], (got, other))
+            check("...and the identity rule refuses too", "refused: " in ident and "config/vms/" in ident, ident[-300:])
+        away = os.path.join(vms_dir, "away.env")
+        os.symlink(os.path.join(b.root, "not-connected", "away.env"), away)
+        got = said(plain)
+        os.unlink(away)
+        check("a settings file there that's a link leading nowhere: refused as well", got[0] == 1 and "config/vms/" in got[1], got)
+    finally:
+        os.chmod(vms_dir, 0o755)
+        b.close()
+
+
+def folder_names_folded(td):
+    """macOS takes the two Unicode forms of a name, and its cases, for one name: so do the checks before a delete."""
+    d = os.path.realpath(tempfile.mkdtemp(dir=td))
+    nfc, nfd = "caf\u00e9", "cafe\u0301"
+    real, lib = os.path.join(d, "real"), os.path.join(LAB, "lib")
+    os.makedirs(os.path.join(real, "vault"))
+    os.symlink(real, os.path.join(d, nfc))
+    if not os.path.lexists(os.path.join(d, nfd)):
+        print("SKIP this disk tells the two Unicode forms of a name apart")
+        return
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nimport safedelete, vms\nhome, vault, new = sys.argv[2:5]\n"
+            "prot = safedelete.protected(home, owners={'VM x': {'VAULT_DIR': [vault], 'LOG_DIR': [new]}})\n"
+            "for p in sys.argv[5:]:\n    try:\n        safedelete.check(p, prot, home)\n        print('passed')\n"
+            "    except safedelete.Refused as e:\n        print('refused')\n"
+            "print(vms.identity(new, home) == vms.identity(sys.argv[5] + 'x/logs', home))\n")
+    for name, others in ((nfc, (nfd, nfc.upper(), nfd.upper())), (nfd, (nfc, nfc.upper()))):
+        r = subprocess.run([PY, "-B", "-c", code, lib, d, os.path.join(d, name, "vault"), os.path.join(d, name + "x", "logs"),
+                            *[os.path.join(d, n) for n in others]], capture_output=True, text=True, timeout=120)
+        check("a link on the way to a vault, named in its other Unicode form or case: it isn't deleted, and a folder not made "
+              f"yet is one folder in both ({name.encode('unicode_escape').decode()})",
+              r.stdout.split() == ["refused"] * len(others) + ["True"], (r.stdout, r.stderr[-300:]))
+
+
 # The recursive deletes that aren't made through lib/safedelete.py (scripts/safe-rmtree.sh), each with why:
 #   runner   the runner's delete of a VM, baseline or checkpoint: one place, scripts/lib.sh runner_delete, which checks
 #            the VM's folder with lib/safedelete.py first (check-runner); called only after the identity rule
@@ -3425,7 +3494,7 @@ DELETE_EXCEPTIONS = [
     ("bin/metacomputer", "gssh ops 'rm -rf ~/metacomputer-runs/*'", "guest"),
     ("lib/guest_profiles.py", "shutil.rmtree(name, dir_fd=root)", "guest"),   # a browser profile, in the VM
     ("scripts/build-vm.sh", "gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'", "guest"),
-    ("lib/guest_put.py", "shutil.rmtree(target)", "guest"),
+    ("lib/guest_put.py", "shutil.rmtree(held, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", "shutil.rmtree(tmp, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", 'remote(ssh, f"rm -rf -- {shlex.quote(tmp)}"', "guest"),
     ("lib/harness.py", 'guest(f"rm -rf {self.guest_dir}', "guest"),
@@ -3510,6 +3579,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/storage.py", "clear_state"): ("storage's own fixed names only (its state files, storage-snap-*, "
                                         "storage-watch.json), never a folder",
                                         ['f.startswith("storage-snap-") or f == "storage-watch.json"']),
+    ("lib/storage.py", "check_late"): ("this VM's own notes in its run folder (UNCHECKED), each deleted by its name once it's "
+                                       "been gone by", ["UNCHECKED.fullmatch(f)", "os.unlink(note)"]),
     ("lib/storage.py", "clean_stage"): ("only names of this program's own sessions, by descriptor, in a staging folder "
                                         "it made (its identity checked); folders only when empty",
                                         ["n.startswith(prefixes)", "os.rmdir(n, dir_fd=fd)", "S_ISREG"]),
@@ -4096,6 +4167,8 @@ def main():
         final5_fixes(td)
         final6_fixes(td)
         final7_fixes(td)
+        vms_folder_unread(td)
+        folder_names_folded(td)
         delete_inventory(td)
         reap_inventory(td)
         claude_flow(td)

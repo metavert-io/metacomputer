@@ -32,9 +32,9 @@ metacomputer vm create work --on sprites --org YOUR-ORG [--sprite SPRITE-NAME] [
 agrees). The Sprite is named after the computer unless `--sprite` names it; one that exists already in the
 organization is refused (metacomputer never takes over a Sprite it didn't make). `SPRITES_ORG` in
 `config/local.env` saves typing `--org`; `SPRITE_CLI` names the command if it isn't on your PATH or in
-`~/.local/bin`. The command's path can't have a space in it: if it does, `vm create` says so and makes nothing. Put the
-command itself (a copy, not a link) in a folder without spaces, and set `SPRITE_CLI` to its path there: the vault goes by
-the path a link leads to.
+`~/.local/bin`. The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and
+makes nothing. Put the command itself (a copy, not a link) in a folder without spaces, and set `SPRITE_CLI` to its path
+there: the vault goes by the path a link leads to.
 
 The build (`metacomputer --vm work build`, about 5 minutes):
 
@@ -101,7 +101,8 @@ unanswered). There's no firewall in the guest: this is the one layer, and the ma
   `metacomputer --vm work net egress internet|off` sets it and reads it back; `net status` shows the setting and what
   Fly has in force, apart.
 - **An allowlist**: `net allow example.com other.org [--exact]` lists names (each with its subdomains unless
-  `--exact`; `*.name` is the subdomains only); `net remove NAME` takes names off (the last one gone: no name at all);
+  `--exact`; `*.name` is the subdomains only); `net remove NAME [--exact]` takes names off (the last one gone: no name at
+  all), and is refused, changing nothing, for a name that isn't on the list or that a `*.name` left on it still covers;
   `net clear` goes back to `EGRESS`. A list stays until it's cleared (`--for` isn't available: nothing on your Mac
   would be there to lift it). A change whose resulting policy lets out anything the one in force doesn't (adding
   names, a list where nothing goes out, every name where a list or nothing is in force) runs only at your own

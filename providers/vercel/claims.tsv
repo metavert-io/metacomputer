@@ -8,11 +8,29 @@ SECURITY.md	refused by an nftables rule by uid \(`tcp dport 23456 meta skuid != 
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	p.stdin.write(json.dumps(cfg).encode())
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	remote.py	env=R.child_env({"PYTHONDONTWRITEBYTECODE": "1"})
 SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py`\) on its standard input: never its arguments, its environment	broker.py	raw = sys.stdin.buffer.read(65536)
-SECURITY.md	a peer of another account is refused\)	broker.py	if uid is not None and uid != os.getuid():
-SECURITY.md	a peer of another account is refused\)	broker.py	os.umask(0o177)
+docs/vercel.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	if uid != os.getuid():
+docs/vercel.md	the broker refuses another account's process, or one whose\s+account can't be told	broker.py	from brokersock import ask, peer_uid, private
+docs/vercel.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+docs/vercel.md	`tunnel\.py` and metacomputer's own commands send nothing through a folder that others can\s+enter, or to a program that isn't shown to be your account's	tunnel.py	if peer_uid(c) != os.getuid():\n        c.close()\n        return None, 
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	broker.py	os.umask(0o177)
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	broker.py	if not private(d, make=True):
+docs/vercel.md	It listens on a private socket \(0600, in the 0700 folder\s+`mcomp-vercel` in\s+your account's own temporary folder	adapter.py	return brokersock.paths("vercel", lab, check_name(vm))
+docs/vercel.md	`tunnel\.py` \(its path and contents\) and the socket's path at `secrets bind`	remote.py	return ep["proxy"], check_argv(R, args, ep), st["instance"]
 docs/vercel.md	Its snapshots never\s+expire by themselves \(`snapshotExpiration` 0\)	api.py	"persistent": True, "snapshotExpiration": 0
-SECURITY.md	the running session's policy is changed, which Vercel also keeps for the next ones, and read back	api.py	/network-policy"
-SECURITY.md	the running session's policy is changed, which Vercel also keeps for the next ones, and read back	adapter.py	self.api.set_policy(sandbox, policy, session=s.get("id") if s.get("status") == "running" else None)
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	api.py	/network-policy"
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	other = [got for got in (own or want, *egress_of(cur)) if not same(got, want)]\n            if not other:\n                return want
+SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	want, own, saved = policy_kind(policy), None, False\n        sandbox, cur = self.settled(name)
+SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	raise AdapterError(f"{name} is still {STATES.get(state, 'changing')} at Vercel
+SECURITY.md	or the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e])\n    a.judge = judge
+SECURITY.md	right before it's made, on what it takes the place of	adapter.py	self.judge(policy, replaced(cur))\n            self.api.set_policy(sandbox, policy)
+SECURITY.md	right before it's made, on what it takes the place of	adapter.py	self.judge(policy, replaced(cur), saved)\n            own = own_policy(self.api.set_policy(
+SECURITY.md	right before it's made, on what it takes the place of	remote.py	a.judge = judge
+SECURITY.md	a running session whose own policy Vercel doesn't say\s+counts as one that lets out nothing	adapter.py	return [own_policy(s.get("networkPolicy")) or ("other", []), kept] if s.get("status") == "running"
+docs/vercel.md	Whether it lets out more is judged then, on what\s+that session has	adapter.py	self.judge(policy, replaced(cur), saved)\n            own = own_policy(self.api.set_policy(
+docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
+docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	cli.sh	then = d.get("next")
+docs/vercel.md	A restore made while an earlier start is\s+still under way waits for it, about a minute, and past that is refused	adapter.py	sandbox, cur = self.settled(name)\n        if cur["session"].get("status") == "running":\n            self.api.stop(
 SECURITY.md	The broker never starts a stopped computer	broker.py	if s.get("status") != "running":
 SECURITY.md	The broker never starts a stopped computer	broker.py	!resume
 SECURITY.md	`EGRESS=internet` \(every name and address but private, shared, link-local\s+and reserved IPv4 ranges, refused outright	adapter.py	return {"allow": ["*"], "subnets": {"deny": list(DENY)}}
@@ -32,3 +50,5 @@ docs/vercel.md	The team's and the project's IDs, which aren't secrets, are\s+kep
 docs/vercel.md	when its sandbox isn't found,\s+`vm delete` changes nothing until you say you've looked	remote.py	is None and not R.gone_here(s, st, a, st["instance"]):
 docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
 docs/vercel.md	Both finish a desktop recording first; a\s+restore copies no other recording from the computer	cli.sh	      finish_recording      # (the snapshot would cut it short)
+docs/vercel.md	is refused, changing nothing, for a name that isn't on the list or\s+that a `\*\.name` left on it still covers	remote.py	left, why = netremove.left(have
+docs/vercel.md	is refused, changing nothing, for a name that isn't on the list or\s+that a `\*\.name` left on it still covers	remote.py	            if why:\n                raise R.Refused(why)\n            new

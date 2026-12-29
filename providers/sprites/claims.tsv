@@ -19,3 +19,5 @@ docs/sprites.md	or when\s+metacomputer saw it go, which the computer's record sa
 docs/sprites.md	or when\s+metacomputer saw it go, which the computer's record says from then on \(when a delete gets no answer, it looks for the\s+Sprite again, for up to half a minute\)	remote.py	found = a.delete(s["VM_NAME"], ended=lambda: R.note_ended(rd, iid))["deleted"]
 docs/sprites.md	a launch whose answer was lost is found by the label its Sprite was made with; any other Sprite of that\s+name is never touched	adapter.py	if OP_LABEL + op in labels and cur.get("organization") in (None, org):
 docs/sprites.md	It finishes a desktop recording first, but copies no other recording\s+from the computer	cli.sh	(host recordings and results are kept$(unsynced_note))
+docs/sprites.md	is refused, changing nothing, for a name that isn't on the list or that a `\*\.name` left on it still covers	remote.py	left, why = netremove.left(have
+docs/sprites.md	is refused, changing nothing, for a name that isn't on the list or that a `\*\.name` left on it still covers	remote.py	            if why:\n                raise R.Refused(why)\n            new

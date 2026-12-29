@@ -383,11 +383,303 @@ def wait_for(fn, timeout=20, step=0.1):
     return fn()
 
 
+def sealed_whole(td):
+    """session save --replace and session delete: a session's file and the vault's record of it change together."""
+    with ts.OwnVault(td, "whole") as v:
+        archives = [ts.tarball([("prof1", "dir", None), ("prof1/Default", "dir", None), ("prof1/Default/Cookies", "file", x * 80)]) for x in (b"old jar", b"new jar")]
+        allow = ("Type work to allow", "work")
+
+        def save(archive, *more):
+            with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+                f.write(archive)
+            r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", *more, says=allow)
+            return r.returncode, r.stdout + r.stderr
+
+        def loaded():
+            """Which of the two a load puts in the VM."""
+            r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+            return archives.index(open(os.path.join(v.stubdir, "loaded.tgz"), "rb").read()) if r.returncode == 0 else r.stdout
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        v.unlock()
+        rc, out = save(archives[0])
+        check("a sealed session, to replace", rc == 0 and loaded() == 0, out)
+        saved = v.payload()["sessions"]["work"]["saved_at"]
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = save(archives[1], "--replace")
+        os.chmod(v.dir, 0o700)
+        got = loaded()
+        check("session save --replace that can't save the vault: it fails, and the saved login is the one it was", rc == 4 and "cannot write" in out
+              and got == 0 and v.payload()["sessions"]["work"]["saved_at"] == saved and files() == ["work.sealed"], (rc, got, files(), out))
+        rc, out = save(archives[1], "--replace")
+        got = loaded()
+        check("...and with room, it's replaced", rc == 0 and got == 1 and files() == ["work.sealed"], (rc, got, files(), out))
+        os.chmod(os.path.join(v.dir, "sessions"), 0o500)
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(os.path.join(v.dir, "sessions"), 0o700)
+        check("session delete says when the session's file is still there, and which it is", rc == 1 and "couldn't be deleted" in out
+              and os.path.join(v.dir, "sessions", "work.sealed") in out.replace("\r\n", "") and "work" not in v.payload()["sessions"], (rc, out))
+        save(archives[0])
+        rc, out = v.own("session", "delete", "work")
+        check("...and otherwise deletes both", rc == 0 and files() == [] and "work" not in v.payload()["sessions"], (rc, out, files()))
+
+
+def cut_short(td):
+    """A session's save or load that's stopped, or runs out of time, is an error, whatever its ssh had ended with by then (a program that ssh
+    started can hold its output open for longer)."""
+    def held(v, *argv, asks=None):
+        """The command, once its ssh has ended that way with its stderr still open."""
+        open(os.path.join(v.stubdir, "held-open-next"), "w").close()
+        c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        if asks:
+            v.unlocked.expect(f"Type {asks} to allow")
+            v.unlocked.send(asks + "\n")
+        end, state = time.time() + 60, ""
+        while not state.startswith("Z") and time.time() < end:
+            time.sleep(0.05)
+            pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout if pid else ""
+        return c
+
+    def ended(v, c, op):
+        out = c.communicate(timeout=120)[0]
+        rec = [x for x in v.audit() if x["op"] == op][-1]
+        return c.returncode, json.loads(out or "{}").get("reason"), rec["result"], rec.get("reason")
+    with ts.OwnVault(td, "late") as late, ts.OwnVault(td, "cut") as v:
+        p = late.payload()
+        p["sessions"]["ck"] = {"vm": "vm", "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                               "sites": ["localhost"], "approval": "session"}
+        late.put_payload(p)
+        late.unlock()
+        look = held(late, "load", "ck")                         # (the look at the profile's cookies has 30 s; the rest goes on meanwhile)
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        got, used = [], []
+        for argv, asks, op in ((["save", "new", "--profile", "prof1"], "new", "session_save"), (["load", "work"], "work", "session_load")):
+            if not v.unlocked:
+                v.unlock()
+            open(os.path.join(v.stubdir, "in-use-next"), "w").close()
+            r = v.run("session", *argv, "--vm", "vm", says=(f"Type {asks} to allow", asks))
+            used.append((r.returncode, "Chrome is using profile prof1" in r.stdout, [x["result"] for x in v.audit() if x["op"] == op][-1]))
+            c = held(v, *argv, asks=asks)
+            v.unlocked.send("\x03")
+            got.append(ended(v, c, op))
+            v.lock()
+        check("a session's save and its load while a Chrome is using the profile: refused (exit 2)", used == [(2, True, "denied")] * 2, used)
+        check("a session's save and its load, stopped at the unlock terminal after ssh had ended: an error (exit 4), not a refusal",
+              saved.returncode == 0 and got == [(4, "interrupted", "error", "interrupted")] * 2, (saved.stderr, got))
+        got = ended(late, look, "session_load")
+        check("...and one that ran out of time", got == (4, "the VM didn't finish in time", "error", "the VM didn't finish in time"), got)
+
+
+def requester_left(td):
+    """A session's save or load whose requester goes away after ssh has ended well, with more of its output still to come: what came by then
+    is never saved. A load that the VM had finished is recorded as one, marked. A load with more output than an answer may have is an error, whatever ssh ended with."""
+    with ts.OwnVault(td, "left") as v:
+        whole = ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")])
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(whole)
+        v.unlock()
+        allow = ("Type work to allow", "work")
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=allow)
+
+        def left(op, *argv):
+            """The command, killed once its ssh has ended: what the audit log says of it."""
+            before = len([x for x in v.audit() if x["op"] == op])
+            open(os.path.join(v.stubdir, "half-next"), "w").close()
+            c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            v.unlocked.expect(allow[0])
+            v.unlocked.send(allow[1] + "\n")
+
+            def ended():
+                pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+                return pid and subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.startswith("Z")
+            held = wait_for(ended, 60)
+            c.kill()
+            c.wait()
+            wait_for(lambda: len([x for x in v.audit() if x["op"] == op]) > before, 60)
+            return held, [x["result"] for x in v.audit() if x["op"] == op][before:]
+        was = v.payload()["sessions"]["work"]
+        got = left("session_save", "save", "work", "--profile", "prof1", "--replace")
+        now = v.payload()["sessions"]["work"]
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        loaded = os.path.join(v.stubdir, "loaded.tgz")
+        check("session save --replace whose requester went away before all of the profile had come: the saved login stays as it was",
+              saved.returncode == 0 and got == (True, ["cancelled"]) and now == was and r.returncode == 0
+              and open(loaded, "rb").read() == whole, (saved.stderr, got, was, now, r.stdout))
+        loads = v.payload()["sessions"]["work"]["loads"]
+        got = left("session_load", "load", "work")
+        check("...and a load that the VM had finished by then is recorded and counted as one, and the record says that its requester left",
+              got == (True, ["ok"]) and loads == 1 and v.payload()["sessions"]["work"]["loads"] == 2 and v.audit()[-1].get("requester_left") is True,
+              (got, loads, v.audit()[-1]))
+        open(os.path.join(v.stubdir, "long-answer-next"), "w").close()
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        check("a load with more output than an answer may have: an error (exit 4), not a refusal", r.returncode == 4
+              and [x["result"] for x in v.audit() if x["op"] == "session_load"][-1] == "error", (r.returncode, r.stdout))
+
+
+def who_listens(td):
+    """What a look at who listens on the VM's port has said counts only when it ran to its end: one that was cut short, or couldn't be started,
+    can't tell (an error that says so). A busy Mac's look gets the time it needs."""
+    real, slow = "/usr/sbin/lsof \"$@\"", os.path.join(td, "slow")
+    stand_ins = [os.path.join(td, n) for n in ("who-lsof", "busy-lsof")]
+
+    def look(path, body):
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\n{body}\n")
+        os.chmod(path, 0o755)
+
+    def save(v):
+        r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        return r.returncode, r.stdout + r.stderr
+    with ts.OwnVault(td, "who", MCOMP_VAULT_TEST_LSOF=stand_ins[0]) as v, ts.OwnVault(td, "busy", MCOMP_VAULT_TEST_LSOF=stand_ins[1]) as busy:
+        for x in (v, busy):
+            with open(os.path.join(x.stubdir, "archive.tgz"), "wb") as f:
+                f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+            x.unlock()
+        open(slow, "w").close()
+        look(stand_ins[1], f"if [ -e {slow} ]; then rm {slow}; sleep 17; fi\nexec {real}")
+        late = []
+        waited = threading.Thread(target=lambda: late.append(save(busy)))
+        waited.start()                                          # (the rest goes on meanwhile)
+        got = []
+        for body in ("kill -9 $$", f"{real}\nkill -9 $$", None, "exit 1", f"exec {real}"):
+            if body:
+                look(stand_ins[0], body)
+            else:
+                os.unlink(stand_ins[0])
+            got.append((*save(v), len(v.calls())))
+        told = [(rc, "couldn't tell which program listens on 127.0.0.1:" in out, "nothing listens" in out, n) for rc, out, n in got]
+        check("a look at who listens on the VM's port that's ended early (whether or not it had named the gateway by then), or that can't be started: "
+              "nothing goes on, and it says that it couldn't tell", told[:3] == [(4, True, False, 0)] * 3, got[:3])
+        check("...one that finds nothing says so, and one that finds the gateway lets it go on", told[3] == (4, False, True, 0) and got[4][0] == 0
+              and told[4][3] > 0, got[3:])
+        started = os.path.join(td, "started")
+        look(stand_ins[0], f"touch {started}\nexec sleep 60")
+        c = subprocess.Popen([v.bin, "session", "load", "work", "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        wait_for(lambda: os.path.exists(started), 60)
+        v.unlocked.send("\x03")
+        out = c.communicate(timeout=60)[0]
+        check("...one that a lock ends says that", c.returncode == 4 and "the vault is locking" in out and "listens" not in out, (c.returncode, out))
+        waited.join()
+        check("...and one that takes 17 seconds is waited for", late[0][0] == 0 and not os.path.exists(slow), late)
+
+
+def told_waiting(td):
+    """The event for a session's load that waits for an answer names it in plain words, whatever computer it's for and however many of its
+    sites."""
+    spool = os.path.join(td, "told-spool")
+    with ts.OwnVault(td, "told", MCOMP_EVENTS_SPOOL=spool) as v:
+        p = v.payload()
+        p["sessions"] = {n: {"vm": vm, "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                             "sites": ["a.example", "b.example"], "approval": "each"} for n, vm in (("here", "vm"), ("away", "vm2"))}
+        v.put_payload(p)
+        v.unlock()
+        for args in (["here"], ["here", "--site", "a.example"], ["away"], ["away", "--site", "a.example", "--site", "b.example"]):
+            v.run("session", "load", *args, "--vm", "vm", says=(" to allow", "no"))
+        got = [json.load(open(os.path.join(spool, n))) for n in sorted(os.listdir(spool))]
+        told = [(e["message"].split(", asked by ")[0], e["data"]["op"]) for e in got if e["type"] == "approval_waiting"]
+        check("the event for a session's load that waits says so in plain words, for some of its sites and on another VM too",
+              told == [(f"Vault approval waiting: session load of {n} on VM vm", "session_load") for n in ("here", "here", "away", "away")], told)
+
+
+def later_fields(td):
+    """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
+    an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
+    records.)"""
+    with ts.OwnVault(td, "later") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username", "jane"]
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        for name in ("id", "other"):
+            v.own("set", name, *login, says=typed)
+        for name in ("created", "s2"):
+            v.run("session", "save", name, "--vm", "vm", "--profile", "prof1", says=(f"Type {name} to allow", name))
+        for name in ("id", "other"):
+            v.own("rule", "add", "--secret", name, "--project", td, "--for", "1h", "--passphrase")
+        p = v.payload()
+        value = {"list": [1, 2.5, True, None, "\u00e9"], "text": "/later"}
+        places = [(), ("secrets", "id"), ("secrets", "other"), ("vms", "vm"), ("sessions", "created"), ("sessions", "s2"), ("rules", 0), ("rules", 1)]
+
+        def at(p, place):
+            for k in place:
+                p = p[k]
+            return p
+        for i, place in enumerate(places):
+            at(p, place)["new_field"] = dict(value, n=i)
+        p["later_too"] = 12345678901234567
+        v.put_payload(p)
+
+        def held():
+            """The places that still have what was put there, each its own, and the vault without any of it."""
+            p = v.payload()
+            for where in ([("rules", i) for i in range(len(p.get("rules", [])))] + [(k, n) for k in ("secrets", "vms", "sessions") for n in p[k]] + [()]):
+                got = at(p, where).pop("new_field", None)
+                if got:
+                    assert got == dict(value, n=got["n"]), got
+                    yield got["n"]
+            assert p.pop("later_too") == 12345678901234567
+            assert "new_field" not in json.dumps(p)
+
+        def after(what, gone, *argv, rc=0, **kw):
+            left = sorted(set(range(len(places))) - set(gone))
+            r = v.run(*argv, **kw) if what == "use" else v.own(*argv, **kw)
+            r = (r.returncode, r.stdout) if what == "use" else r
+            try:
+                got = sorted(held())
+            except (AssertionError, KeyError) as e:
+                got = repr(e)[:300]
+            return [] if r[0] == rc and got == left else [(argv[:3], r[0], r[1][-200:], got, left)]
+        wrong = after("use", [], "fill", "id", "--vm", "vm", "--field", "password")
+        used = v.payload()["secrets"]["id"].get("uses")
+        wrong += after("use", [], "session", "load", "created", "--vm", "vm", says=("Type created to allow", "created"))
+        wrong += after("own", [], "policy", "id", "--approval", "each")
+        wrong += after("own", [], "session", "policy", "s2", "--approval", "each")
+        wrong += after("own", [], "rule", "add", "--secret", "id", "--project", os.path.dirname(td), "--for", "1h", "--passphrase")
+        wrong += after("own", [], "rotate-session-key")
+        wrong += after("own", [], "rekey", says=[("Vault passphrase", PASS), ("New vault passphrase", PASS), ("same passphrase again", PASS)])
+        check("a field a later version added stays in the vault, in the record it's in, when this one uses a secret or a session, changes one, adds a "
+              "rule, or changes the keys; and what this version saves is saved", not wrong and used == 1, (used, wrong))
+        v.lock()
+        wrong = after("own", [6], "rule", "remove", v.payload()["rules"][0]["id"])
+        wrong += after("own", [1, 6], "set", "id", *login[:-1], "kim", "--replace", says=typed)
+        wrong += after("own", [1, 2, 6, 7], "delete", "other")
+        wrong += after("own", [1, 2, 4, 6, 7], "session", "delete", "created")
+        check("...and goes with that record: another account's secret under the name starts without it, and so does what comes after a deletion",
+              not wrong, wrong)
+
+
+def later_fields_early(td):
+    """The same for a secret that an early version stored, which has no id: what replaces it gets one, for the same account and for another."""
+    with ts.OwnVault(td, "early") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username"]
+        for name in ("same", "other"):
+            v.own("set", name, *login, "jane", says=typed)
+        p = v.payload()
+        for name in ("same", "other"):
+            p["secrets"][name].pop("id")
+            p["secrets"][name]["new_field"] = "/later"
+        v.put_payload(p)
+        got = [v.own("set", name, *login, user, "--replace", says=typed) for name, user in (("same", "jane"), ("other", "kim"))]
+        now = v.payload()["secrets"]
+        check("a later version's field in a secret without an id: it stays with the same account's new value, and never goes to another account's",
+              [rc for rc, _ in got] == [0, 0] and all(now[n].get("id") for n in now) and now["same"].get("new_field") == "/later"
+              and "new_field" not in now["other"], (got, {n: sorted(now[n]) for n in now}))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        for checks in (sealed_whole, cut_short, requester_left, who_listens, told_waiting, later_fields, later_fields_early):
+            checks(td)
     finally:
         for p in procs:
             try:

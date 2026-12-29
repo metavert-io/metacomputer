@@ -59,7 +59,7 @@ Shared code finds a provider's own behaviour by what it brings, never by its nam
   for its transport `connect_wrapper`, `tunnel`, `probe`; and `COMMANDS` it alone has (`exec`, `checkpoint`,
   `allow`). Adapter attributes say the rest (`after_first_boot`: what's turned off from outside once the first boot
   answers, lib/remote.py after-first-boot; `SOFT_STOP`, `SEES_GUEST_POWEROFF`, `RESOLVER_EXCEPTION`,
-  `CONSOLE_POWEROFF`, `GROUPS_IN_CONSOLE`, `REST_API`, `groups_by_record`, `SHARED_NETWORK_CHANGES`).
+  `CONSOLE_POWEROFF`, `GROUPS_IN_CONSOLE`, `REST_API`, `SHARED_NETWORK_CHANGES`).
 - **bash** (`scripts/lib.sh` `mc_pv_has` / `mc_pv_run`, from `cli.sh`): `can_ask`, `vm_create`, `vm_said`,
   `vm_billing`, `vm_delete_what`, `stop`, `stop_needs_credentials`, `stop_saying`, `net_status`, `net_egress`,
   `net_list`, `snapshot`, `desktop_restart`, `logs`, `vm_mac_host check|pick|end HOST` (vm create's Mac host: its own

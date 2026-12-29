@@ -101,7 +101,7 @@
 #   desktop-restart                log the desktop out and in again (closes every app)
 #   rename GUEST_PATH NEW_NAME     rename a file in the VM (a download saved under its id)
 #   web compare|responsive|a11y|open-untrusted URL [...]   browser checks, no model needed
-#   net status | allow NAME... [--for 2h] | remove NAME... | clear   a network allowlist for the VM (the gateway)
+#   net status | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear   a network allowlist (the gateway)
 #   version [--json] | update [--check] [--restart|--no-restart]   what's installed; update to the latest release
 #   trace start NAME | stop | list | show NAME | export NAME [--out F]   record browser steps; export a Playwright test
 #   each VM,VM,... -- COMMAND [ARGS]    the same metacomputer command on several VMs at once ("main" = this VM)
@@ -539,6 +539,19 @@ mc_take() { # USAGE MIN MAX "FLAGS" "VALUE-OPTIONS" ARGS...: each argument a fla
   [ "$n" -ge "$min" ] || mc_usage_error "usage: metacomputer $u"
   MC_TAKEN=1 SA_FLAGS="$flags" SA_VALS="$vals" SA_WORDS="$n" SA_MAX="$max"
 }
+# --task NAME is a folder in results/, never results/ itself or one anywhere else on the Mac (as `web`'s is:
+# lib/browser_tools.py task_name).
+mc_task_folder() { # USAGE ARGS...
+  local u="$1" a prev=""; shift
+  for a in "$@"; do
+    if [ "$prev" = --task ] && [ -n "$a" ]; then
+      case "/$a/" in //*|*/../*) prev="" ;; esac
+      case "$a" in *[!./]*) ;; *) prev="" ;; esac
+      [ -n "$prev" ] || mc_usage_error "--task names a folder in results/, like my-check: no leading / and no ..; usage: metacomputer $u"
+    fi
+    prev="$a"
+  done
+}
 mc_strict() { # CMD ARGS...
   local c="${1:-help}" sub; [ $# -gt 0 ] && shift
   local g="--yes --discard-unsynced --override"     # parse_flags's, wherever a command reads them
@@ -561,8 +574,10 @@ mc_strict() { # CMD ARGS...
     recordings)      mc_take "recordings [--sync] [N]" 0 1 "--sync" "" "$@"
                      for sub in "$@"; do [ "$sub" = --sync ] || [[ "$sub" =~ ^[0-9]{1,9}$ ]] \
                        || mc_usage_error "usage: metacomputer recordings [--sync] [N]   (N: how many, a number)"; done ;;
-    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@" ;;
-    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@" ;;
+    get)             mc_take "get GUEST_PATH [HOST_DIR] [--task NAME]" 1 2 "" "--task" "$@"
+                     mc_task_folder "get GUEST_PATH [HOST_DIR] [--task NAME]" "$@" ;;
+    shot)            mc_take "shot [HOST_PATH] [--task NAME]" 0 1 "" "--task" "$@"
+                     mc_task_folder "shot [HOST_PATH] [--task NAME]" "$@" ;;
     contact-sheet)   mc_take "contact-sheet MP4 [OUT.png]" 1 2 "" "" "$@" ;;
     inspect)         mc_take "inspect [system|windows|processes|ports|files|browser|all ...] [--minutes N] [--top N] [--json]" \
                        0 7 "--json" "--minutes --top" "$@" ;;
@@ -629,9 +644,11 @@ mc_strict() { # CMD ARGS...
         clear)  mc_take "net clear [--override]" 0 0 "--override" "" "$@" ;;
         allow)  mc_take "net allow NAME... [--for 2h] [--exact] [--override]" 1 99 "--exact --override" "--for=" "$@" ;;
         remove) mc_take "net remove NAME... [--exact] [--override]" 1 99 "--exact --override" "" "$@" ;;
-        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... | clear | egress internet|off]" ;;
+        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear | egress internet|off]" ;;
       esac ;;
     put)             mc_take "put HOST_PATH... [--to GUEST_DIR] [--overwrite]" 1 99999 "--overwrite" "--to" "$@" ;;
+    ssh)             # its two accounts only: the driver's key (mcp) goes through the hub, the live view's through view
+                     case "${1-ops}" in ops|admin) ;; *) mc_usage_error "usage: metacomputer ssh [ops|admin] [CMD...]" ;; esac ;;
     security)        mc_take "security [apply] [--json]" 0 1 "--json" "" "$@"
                      [ $# -eq 0 ] || [ "$*" = --json ] || case " $* " in *" apply "*) ;; *)
                        mc_usage_error "usage: metacomputer security [apply] [--json]" ;; esac ;;
@@ -1090,7 +1107,7 @@ remote_net_status() {
   local outside="not asked (no credentials in this command)" guest
   case "${PROVIDER:-}" in ubuntu-vm) outside="none: only its own firewall (your server's host may add its own)" ;; esac
   if mc_pv_has net_status; then mc_pv_run net_status; return $?; fi
-  if remote_can_ask; then outside="$(remote_py egress --vm "$VM_NAME" 2>/dev/null || echo unknown)"; fi
+  if remote_can_ask; then outside="$(remote_line egress --vm "$VM_NAME")" || outside="unknown: $outside"; fi
   guest="unknown (it doesn't answer)"; vm_running "$VM_NAME" && guest="$(remote_egress_guest)"
   printf '%s
 ' "network of $VM_NAME:" "  setting (in $MC_SETTINGS_LABEL)  EGRESS=${EGRESS:-internet}"     "  outside the computer ($(remote_where))  $outside" "  its own firewall, in force  $guest"
@@ -1116,7 +1133,7 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
     ok "outside the computer ($(remote_where)): nothing to set (its firewall filters only what comes in)"
   elif remote_made; then
     remote_can_ask || die "changing $VM_NAME's egress needs $(remote_where)'s credentials in this command's environment (its rules outside the computer change too); nothing was changed"
-    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "$(remote_where) didn't take the new rules (above); nothing else was changed"
+    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed at $(remote_where) (above). The computer's own firewall and EGRESS in $MC_SETTINGS_LABEL weren't changed; what's in force: metacomputer --vm $VM_NAME net status"
     [ "$got" = "$want" ] || die "$(remote_where)'s rules read back as '$got', not $want; the guest's firewall wasn't changed"
     ok "outside the computer ($(remote_where)): EGRESS=$want"
   fi
@@ -1124,7 +1141,8 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
   got="$(remote_egress_guest)"
   [ "$got" = "$want" ] || die "its firewall reads back as '$got', not $want (metacomputer --vm $VM_NAME net status)"
   ok "its own firewall: EGRESS=$want (in force now; connections it had open are cut where the new rule refuses them)"
-  browser_set EGRESS "$want"
+  browser_set EGRESS "$want" \
+    || die "EGRESS=$want is set (above), but it couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL), which still says EGRESS=${EGRESS:-internet}. Run this again once it can"
   ok "EGRESS=$want in $MC_SETTINGS_LABEL"
 }
 vault_disconnect() { # the vault's connections to this computer (its API proxy's tunnel), closed: in whatever vault it uses
@@ -1409,6 +1427,14 @@ EOF
 # Text the VM wrote, on its way to this terminal: escaped there (lib/termsafe.py), exact in a pipe or file.
 term_safe() { if [ -t 1 ]; then "$PY" "$LAB_ROOT/lib/termsafe.py"; else cat; fi; }
 esc_text() { printf '%s' "$1" | "$PY" "$LAB_ROOT/lib/termsafe.py"; }   # one value from the VM, for a message
+# Lines from the VM for a message, always escaped: inside $(...) nothing is a terminal, and term_safe passes them on as they are.
+esc_lines() { "$PY" "$LAB_ROOT/lib/termsafe.py"; }
+vm_said() { capture_gate mask | esc_lines; }       # ...and secrets masked (nothing where that can't be told)
+vm_file_name() { # NAME PATH: a file's name from the VM for a message: as it is where it's PATH's, else as vm_said gives it
+  [ "$1" != "$(basename "$2")" ] || { printf '%s' "$1" | esc_lines; return; }
+  local n; n="$(printf '%s' "$1" | vm_said)" || n=""
+  printf '%s' "${n:-(a name not shown)}"
+}
 mcp_probe() { ( export_options; "$PY" "$LAB_ROOT/lib/mcomp_sdk.py" probe ); }   # through the hub, like every client
 
 # --- the hub (lib/mcp_hub.py): one process per VM holds the connection to the driver -----
@@ -1610,6 +1636,19 @@ if v and v["approvals"]:
 EOF
 }
 
+remote_line() { # lib/remote.py ARGS: its answer, or (exit 1) why there's none; never a warning its Python printed
+  local e said rc=0; e="$(mktemp "${TMPDIR:-/tmp}/mcomp-said.XXXXXX")" || { remote_py "$@" 2>/dev/null; return; }
+  if ! said="$(remote_py "$@" 2>"$e")"; then
+    rc=1; said="$(grep '^metacomputer: ' "$e" || cat "$e")"; said="${said##*$'\n'}"; said="${said#metacomputer: }"
+  fi
+  rm -f "$e"; printf '%s' "$said"; return "$rc"
+}
+remote_status() { # what its provider says of a computer elsewhere (JSON), or where it is and why that can't be had
+  local off=--offline said; ! remote_can_ask || off=""
+  if said="$(remote_line status --vm "$VM_NAME" --json $off)"; then printf '%s\n' "$said"; return 0; fi
+  "$PY" -I -c 'import json, sys; print(json.dumps(dict(zip(("where", "host", "provider", "egress", "note"), (x or None for x in sys.argv[1:])))))' \
+    "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}" "${EGRESS:-internet}" "$said"
+}
 do_status() {
   local json=0; [ "${1:-}" = "--json" ] && json=1
   local vm_state lease ssh_ok=false gs="{}" mcp="{}" hs="" layout=current
@@ -1627,9 +1666,7 @@ do_status() {
     # A computer elsewhere: no gateway or forwards here; where it is and what its provider says instead.
     base_state=none; fwd=""
     local pv_base; ! pv_base="$(mc_pv "${PROVIDER:-}" status_baseline)" || base_state="$pv_base"   # its provider's own
-    local off=--offline; ! remote_can_ask || off=""
-    remote="$(remote_py status --vm "$VM_NAME" --json $off 2>/dev/null || echo '{}')"
-    [ "$remote" != "{}" ] || remote="$("$PY" -I -c 'import json, sys; print(json.dumps({"where": sys.argv[1], "host": sys.argv[2] or None, "provider": sys.argv[3]}))' "$(remote_where)" "${SSH_HOST:-}" "${PROVIDER:-}")"
+    remote="$(remote_status)"
   fi
   if [ "$vm_state" = running ] && $gw; then
     [ "${MC_REMOTE:-0}" = 1 ] || lease="$(netgw_control "lease $(vm_mac "$VM_NAME")")"
@@ -2438,6 +2475,14 @@ do_record() {
       dir="$(record_dir)" || exit 1
       local taken="$dir has a recording called $name already, finished or not, of this computer or another; pick another name"
       record_taken "$dir" "$name" && die "$taken"
+      # The VM's recorder writes over what has the name there: never the only whole video of an earlier recording.
+      if [ "$mode" = guest ]; then
+        declare -f vm_recordings_left >/dev/null || . "$LAB_ROOT/scripts/vm-commands.sh"
+        local only; only="$(vm_recordings_left)" || true      # (all it may have, when it can't be asked)
+        case $'\n'"$only"$'\n' in *$'\n'"$name"$'\n'*)
+          die "$VM_NAME has the only whole video of an earlier recording called $name, and this one would be written over it. Copy it first ($(mc_cmd) recordings --sync), or pick another name" ;;
+        esac
+      fi
       mc_number MCOMP_RECORD_WAIT "${MCOMP_RECORD_WAIT:-60}"      # (before anything is noted: a value it can't take ends it here)
       # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
       # minute, about all its recorder gets to start, until it's known how long that took.)
@@ -2724,8 +2769,12 @@ do_recordings() {
 import os, sys, time
 root, n, extra, run_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
-from termsafe import escape_for_terminal as esc
 import recording
+from capture_gate import quoted      # names and descriptions that came from the VM, secrets masked
+from secretmask import trim_ends
+def start(v):       # (4 MB can come. More than is shown, and no secret cut in two: what may be a piece of one is left out)
+    t = str(v or "")
+    return trim_ends(t[:4000], False, True) if len(t) > 4000 else t
 vids, roots = [], [root]
 if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.path.realpath(root) + os.sep):
     roots.append(extra)   # RECORD_DIR outside this checkout
@@ -2740,14 +2789,18 @@ for line in recording.unfinished(run_dir, extra or os.path.join(root, "manual"))
 if not vids:
     print("no recordings yet"); sys.exit(0)
 length = recording.lengths()
-for mt, p in vids[:n]:
+vids, words = vids[:n], []
+for _mt, p in vids:
     j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
-    task = str(j.get("task") or j.get("test") or j.get("kind") or "")[:200]
-    if j.get("result"): task += f" [{str(j['result'])[:80]}]"
+    words += [os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p,
+              start(j.get("task") or j.get("test") or j.get("kind")), start(j.get("result"))]
+words = quoted(words)
+for (mt, p), name, task, result in zip(vids, words[::3], words[1::3], words[2::3]):
+    task = task[:200] + (f" [{result[:80]}]" if result else "")
     dur = length(p)
     dur = "   ?  " if dur is None else f"{dur:6.1f}s"
     print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}  {dur}  {os.path.getsize(p)/2**20:6.1f} MB  "
-          f"{esc(os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p)}  {esc(task)}")
+          f"{name}  {task}")
 EOF
 }
 
@@ -2782,12 +2835,9 @@ mc_in_words() { # WORD WORD...: whether the first is one of the others
   for x in "$@"; do [ "$x" = "$w" ] && return 0; done
   return 1
 }
-browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
-  local tmp; tmp="$(mktemp)"
-  { if [ -f "$LOCAL_CONFIG" ]; then grep -v "^$1=" "$LOCAL_CONFIG"; else echo "# This Mac's settings for metacomputer (see config/local.env.example)"; fi
-    echo "$1=$2"; } > "$tmp"
-  mv "$tmp" "$LOCAL_CONFIG"
-}
+# KEY VALUE: written to this computer's settings file (scripts/lib.sh settings_set). Status 1 with the reason in
+# MC_REFUSAL: the file is as it was.
+browser_set() { settings_set "$LOCAL_CONFIG" "$1" "$2"; }
 browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
   # that `browser default` takes here (the first is its default), or that have page mode; space-separated
   "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
@@ -2830,11 +2880,14 @@ do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast |
       fi ;;
     default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
              mc_in_words "$2" $here || die "$2 isn't on $label computers, and $VM_NAME runs $label: its browsers are ${here// / and } (metacomputer browser default ${here%% *}); nothing was changed"
-             browser_set BROWSER "$2"; echo "default browser: $2" ;;
+             browser_set BROWSER "$2" || die "couldn't write BROWSER=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default browser: $2" ;;
     mode)    case "${2:-}" in human|page|hybrid) ;; *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac
              [ "$2" = human ] || [ -n "$page" ] || die "$2 mode needs a browser with page tools ($MC_BROWSER_PAGE), which $label computers don't have ($VM_NAME runs $label): human mode only there; nothing was changed"
-             browser_set MODE "$2"; echo "default mode: $2" ;;
-    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
+             browser_set MODE "$2" || die "couldn't write MODE=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
+             echo "default mode: $2" ;;
+    pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2" \
+                                            || die "couldn't write BROWSER_PACING=$2 in $MC_SETTINGS_LABEL ($MC_REFUSAL); nothing was changed"
                                           echo "pacing: $2 (the hub picks it up when no session is using it; metacomputer hub stop restarts it)" ;;
                               *) die "usage: metacomputer browser pacing human|fast" ;; esac ;;
     profiles)
@@ -2929,7 +2982,7 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   # The guest's own helper: its refusal or failure is said, never taken for a restart.
   local out=""
   out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
-    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | vm_said | tail -n 3)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"
@@ -3008,8 +3061,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
   local irc=0
-  gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
-    | guest_import "$stage" || irc=$?
+  vm_tar_copy "$stage" "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" || irc=$?
   # What arrived is checked before any of it reaches HOST_DIR (whole files of a copy cut short too, as before).
   if [ "$owner" = 0 ] && ! capture_gate media-sweep "$stage" >/dev/null; then
     "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
@@ -3018,7 +3070,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   local e got=0
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
-    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
+    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/$(vm_file_name "${e##*/}" "$src") already exists"; fi
   done
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
@@ -3591,7 +3643,8 @@ view_remember_decide() {
   read -r a || a=n
   case "$a" in
     ""|y|Y|yes|Yes) VIEW_SAVE=create ;;
-    *) browser_set VIEW_REMEMBER off
+    *) browser_set VIEW_REMEMBER off \
+         || { warn "Not saved. VIEW_REMEMBER=off couldn't be written in $LOCAL_CONFIG ($MC_REFUSAL), so the next view asks again"; return 0; }
        echo "Not saved, and not asked again (VIEW_REMEMBER=off in $LOCAL_CONFIG). To save it later, set VIEW_REMEMBER=ask"
        echo "there (or remove that line), then run metacomputer view --remember." ;;
   esac
@@ -3793,7 +3846,12 @@ do_vnc_install() { # make sure a live-view password exists in the configured sto
 }
 vnc_push() { # PASSWORD -> the VM, on ssh's stdin, within MCOMP_VNC_PUSH_WAIT seconds (a VM that holds it open can't stall a build)
   mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
-  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass; pkill -x x11vnc; /opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
+  # The server that runs has to be gone before session-init looks (one of a VM built before starts none beside it): this
+  # user's is ended, and killed when it hasn't ended after 3 s.
+  printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass
+me="-u $(id -u) -x x11vnc"; pkill $me; n=0
+while pgrep $me >/dev/null && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL $me; sleep 0.1; done
+/opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
     || die "could not install the VNC password"
   ok "live view enabled on 127.0.0.1:$VNC_PORT (password: $(vnc_password_hint))"
 }

@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from termsafe import escape_for_terminal as esc  # noqa: E402
@@ -83,10 +84,16 @@ def absolute(path, home, what="a folder"):
     return "/" + "/".join(parts)
 
 
+def fold(name):
+    """name as macOS's volumes compare names: the two Unicode forms of a letter (one character, or a letter and its
+    accent) are the same, and so are its cases. For comparing only, never a path to use."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def physical(path, home, what="a folder"):
     """(identity, chain) of the folder path physically is. The part that exists is resolved with every link at every
     level followed (realpath), then the part that doesn't exist yet is added. A folder's identity is (device, inode)
-    of its nearest existing folder plus the rest of the path (without case, as macOS's volumes compare names); its
+    of its nearest existing folder plus the rest of the path (fold: as macOS's volumes compare names); its
     chain holds the identities of it and of every folder physically above it, so B's identity is in A's chain exactly
     when A is B or is inside it, however either is spelled (a link anywhere above, a firmlink, `x/.`, `..`, `//`).
     Anything that can't be read (a folder it may not search, a loop of links) refuses: it isn't known."""
@@ -119,7 +126,7 @@ def physical(path, home, what="a folder"):
             raise Refused(f"can't read {what} ({path}): {e.strerror}")
         ids.append((sj.st_dev, sj.st_ino, ()))
     for j in range(k + 1, len(parts) + 1):
-        ids.append((st.st_dev, st.st_ino, tuple(c.casefold() for c in parts[k:j])))
+        ids.append((st.st_dev, st.st_ino, tuple(fold(c) for c in parts[k:j])))
     return ids[-1], set(ids)
 
 

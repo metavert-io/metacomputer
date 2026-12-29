@@ -362,7 +362,11 @@ against 20.2 turns, no refusals; per-task records in
   hadn't been), it restarts the live
   view's server when
   that has fallen behind on its viewers'
-  input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
+  input (over 64 KiB in its socket's receive queue), stands still, runs without
+  session-init's settings (each viewer has threads of its own) or still holds 100 ended
+  connections, and sees to it that the server is watched over, as session-init does (started
+  again when the screen's size changes, and every 5 minutes when it's gone, stands still or
+  holds many ended connections):
   `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
   VMs built before it get it too; `view --open` (at the user's own terminal always; from
   an agent under the dispatch lock held shared to the answer, never during a handoff, only
@@ -846,8 +850,9 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   end of a pipe the watcher writes a byte to as it makes progress: the supervisor ends the
   VM's process when the pipe closes without the watcher's "finished" byte, when no byte comes
   for 60 s, or when a read-write folder's disk drops below the reserve (it checks twice a
-  second). The watcher does a last pass and exits when `stop` signals it or the VM's
-  process is gone.
+  second). The watcher does a last pass and exits once the VM's process is certainly gone; a
+  SIGTERM before that changes nothing. Its stats (`RUN_DIR/storage-watch.json`) say `finished`
+  after that pass; without it, `stop` or the next `start` makes the pass (`end_watch`).
 - **S3 volumes** are folder volumes over a local copy (the shared copy). `start` takes a
   per-volume sync lock (one VM syncs a volume), syncs once before the VM boots, and the
   watcher syncs every `S3_SYNC_INTERVAL` on a thread of its own (with nothing else to do, for

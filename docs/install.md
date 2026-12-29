@@ -427,6 +427,9 @@ from `update`, from the install line run again (get.sh), or by hand after `git p
 - it records what's installed (`~/.local/share/metacomputer/installed.json`) and sums
   up what's new since the version before.
 
+It leaves an unlocked vault alone, which goes on as the version it was unlocked with: lock it
+and unlock it again (`metacomputer secrets lock`, then `metacomputer secrets unlock`).
+
 `./install.sh` run in another checkout than the one the `metacomputer` command runs
 asks before switching to it (`--switch` without a terminal), and one older than what's
 installed is refused (`--allow-downgrade`). `metacomputer version` shows what's

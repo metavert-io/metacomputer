@@ -248,8 +248,17 @@ func checkListener(vm: String, port: Int, gatewayPath: String?, gatewaySHA256: S
         return ("VM \(vm) was bound by an earlier version without its gateway: run \(bindCommand(vm)) again", false)
     }
     let rebind = "if you updated, moved or rebuilt metacomputer, run \(bindCommand(vm)) again"
-    let r = runProcess("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 15,
+    var lsof = "/usr/sbin/lsof"
+    #if MCOMP_VAULT_TESTING
+    if let l = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LSOF"] { lsof = l }        // a stand-in for it
+    #endif
+    let r = runProcess(lsof, ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,
                        deadline: deadline)
+    // What it said counts only when it ran to its end (0, or 1 when it found nothing): cut short, it may have named only some.
+    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {
+        return (r.refused ?? (r.interrupted ? "interrupted (the vault is locking)" : "couldn't tell which program listens on 127.0.0.1:\(port) (lsof "
+                + (r.spawned ? "didn't finish: this Mac may be very busy" : "couldn't be started") + "): try again"), false)
+    }
     var procs: [(pid: Int32, name: String)] = []
     var pid: Int32 = -1
     for line in String(decoding: r.stdout, as: UTF8.self).split(separator: "\n") {
