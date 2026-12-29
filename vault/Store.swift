@@ -13,7 +13,12 @@
 // Format 1 (earlier builds): the passphrase key seals the payload directly. It still
 // opens; `rekey` converts it.
 // Saving keeps the header's key settings (a new nonce each time), so an unlocked vault's
-// key stays valid while `set`/`bind` change the file.
+// key stays valid while `set`/`bind` change the file. It also keeps what a later version
+// added to the payload (LaterFields): an unlock process goes on saving the vault after an
+// update, until it locks. So a new field needs no new format when a version that doesn't
+// know it may ignore it; one that it must heed does (such a version then refuses the file).
+// One about a secret's value says which, by its `gen`: the value may be replaced by a
+// version that leaves the field as it was.
 import CryptoKit
 import Darwin
 import Foundation
@@ -174,8 +179,8 @@ struct Payload: Codable {
     // or a log older than this vault): records up to it are legacy, unverified, not forgeries.
     var audit_key_since: Int? = nil
     var rules: [UnattendedRule]? = nil      // unattended rules (Approvals.swift): uses that don't ask, until they expire
-    // The rules were looked through for ones left from a secret or session that was deleted or replaced (unlockKey). A version that
-    // doesn't know this writes the vault without it: then they're looked through again.
+    // The rules were looked through for ones left from a secret or session that was deleted or replaced (unlockKey). The versions before
+    // this field write the vault without it: then they're looked through again.
     var rules_checked: Bool? = nil
     var require_presence: String? = nil     // "on" | "off": the unlock's presence mode when no flag says; nil: on where Touch ID is
     var biometry_seen: String? = nil        // when an unlock first found Touch ID enrolled: presence mode then stays on by default
@@ -462,7 +467,10 @@ func newVaultKey(passphrase: [UInt8], enclave: Bool) throws -> (VaultKey, String
     return (VaultKey(bytes: dk, template: h), recoveryText)
 }
 
-func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload {
+func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload { try decryptToSave(header, key, all: false).0 }
+
+/// The vault's contents and, for whoever saves them again (`all`), what a later version added to them.
+private func decryptToSave(_ header: VaultHeader, _ key: VaultKey, all: Bool) throws -> (Payload, LaterFields?) {
     guard header.sameKey(key.template) else {
         throw VaultError("the vault file changed its key settings (rekey or recover); unlock again", code: Exit.locked)
     }
@@ -478,21 +486,80 @@ func decryptPayload(_ header: VaultHeader, _ key: VaultKey) throws -> Payload {
         throw VaultError("the vault's contents are damaged")
     }
     for r in p.rules ?? [] { _ = ruleEnds.end(r) }          // (what's left of a rule is counted from when it's first read)
-    return p
+    return (p, all ? try LaterFields(stored: plain, read: p) : nil)
 }
 
 func loadPayload(_ paths: Paths, _ key: VaultKey) throws -> Payload {
     try decryptPayload(try readHeader(paths), key)
 }
 
-func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
+func loadToSave(_ paths: Paths, _ key: VaultKey) throws -> (Payload, LaterFields?) {
+    try decryptToSave(try readHeader(paths), key, all: true)
+}
+
+private func encodePayload(_ p: Payload) throws -> [UInt8] {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    return Array(try enc.encode(p))
+}
+
+/// The fields in a vault that this version doesn't know, to be stored again with whatever it changes.
+struct LaterFields {
+    private let stored: Any, known: Any         // the vault's contents, whole and as this version reads them
+
+    /// nil when this version knows every field there is.
+    init?(stored plain: [UInt8], read p: Payload) throws {
+        var mine = try encodePayload(p)
+        defer { wipe(&mine) }
+        if mine == plain { return nil }
+        (stored, known) = (try JSONSerialization.jsonObject(with: Data(plain)), try JSONSerialization.jsonObject(with: Data(mine)))
+    }
+
+    /// The contents to store: these, with the later fields back in what they were in.
+    func added(to p: Payload) throws -> [UInt8] {
+        var mine = try encodePayload(p)
+        let new = try JSONSerialization.jsonObject(with: Data(mine)), whole = Self.merged(stored, known, new)
+        if Self.same(whole, new) { return mine }
+        defer { wipe(&mine) }
+        let out = Array(try JSONSerialization.data(withJSONObject: whole, options: [.sortedKeys]))
+        guard let read = try? JSONDecoder().decode(Payload.self, from: Data(out)), try encodePayload(read) == mine else {
+            throw VaultError("the vault holds something a later version added, which this one can't keep with this change: nothing was saved")
+        }
+        return out
+    }
+
+    private static func same(_ a: Any, _ b: Any) -> Bool { (a as AnyObject).isEqual(b) }
+
+    /// A later field stays in the record it's in while that's the same one: a secret or a rule by its id, the others by when they were
+    /// made. (Both are texts: a secret that's named "id", say, isn't one.) The entries of a list are told by their id or, without one, by
+    /// what this version reads of them.
+    private static func merged(_ stored: Any, _ known: Any, _ new: Any) -> Any {
+        if let s = stored as? [String: Any], let k = known as? [String: Any], var n = new as? [String: Any] {
+            for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }
+            for (f, v) in s where !(v is NSNull) {
+                if let was = k[f] { n[f] = n[f].map { merged(v, was, $0) } } else { n[f] = v }
+            }
+            return n
+        }
+        if let s = stored as? [Any], let k = known as? [Any], let n = new as? [Any], s.count == k.count {
+            var left = Array(k.indices)
+            return n.map { e in
+                let id = (e as? [String: Any])?["id"]
+                guard let at = left.firstIndex(where: { i in id.map { same($0, (k[i] as? [String: Any])?["id"] ?? "") } ?? same(k[i], e) }) else { return e }
+                let i = left.remove(at: at)
+                return merged(s[i], k[i], e)
+            }
+        }
+        return new
+    }
+}
+
+func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload, keeping later: LaterFields?) throws {
     #if MCOMP_VAULT_TESTING
     var payload = payload
     if testKeepsRules { payload.rules_checked = nil }       // (which that version doesn't know)
     #endif
-    let enc = JSONEncoder()
-    enc.outputFormatting = [.sortedKeys]
-    var plain = Array(try enc.encode(payload))
+    var plain = try later?.added(to: payload) ?? encodePayload(payload)
     defer { wipe(&plain) }
     var header = key.template
     header.sealed = Data(try sealGCM(key: key.bytes, plaintext: plain, aad: header.payloadAAD)).base64EncodedString()
@@ -504,13 +571,13 @@ func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
 /// Read, change and write the vault under its lock. `then`: once it's written, still under the lock.
 func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ change: (inout Payload) throws -> Void) throws {
     try withFileLock(paths.lock) {
-        var p = try loadPayload(paths, key)
+        var (p, later) = try loadToSave(paths, key)
         settleSealed(paths, p)                                  // (what a command that was stopped left)
         let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
         do {
             try change(&p)
             testStopAfter("saving", 1)
-            try savePayload(paths, key, p)
+            try savePayload(paths, key, p, keeping: later)
             testStopAfter("saving", 2)
         } catch {
             // The new vault may be in place all the same (its folder couldn't be flushed, say): what it holds now decides.

@@ -44,7 +44,7 @@ func cmdInit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     try withFileLock(paths.lock) {
         guard !vaultExists(paths) else { throw VaultError("a vault already exists at \(paths.vault)") }
-        try savePayload(paths, key, fresh)
+        try savePayload(paths, key, fresh, keeping: nil)
     }
     audit(paths, ["op": "init", "result": "ok", "enclave": enclave, "recovery_key": recovery != nil],
           macKey: oldVault ? nil : vaultAuditKey(paths, key))
@@ -61,9 +61,9 @@ func rewrite(_ paths: Paths, from old: VaultKey, passphrase: [UInt8], enclave: B
     let (key, recovery) = try newVaultKey(passphrase: passphrase, enclave: enclave)
     testPause("rekey")
     try withFileLock(paths.lock) {
-        var current = try loadPayload(paths, old)
+        var (current, later) = try loadToSave(paths, old)
         let made = current.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
-        try savePayload(paths, key, current)
+        try savePayload(paths, key, current, keeping: later)
         if made, let k = current.auditKeyBytes { adoptSinkStates(paths, current, key: k) }
     }
     return (key, recovery)
@@ -125,7 +125,7 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var n = 0
     var resumed = false
     try withFileLock(paths.lock) {
-        var p = try loadPayload(paths, key)
+        var (p, later) = try loadToSave(paths, key)
         settleSealed(paths, p)
         if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
         resumed = !(p.session_keys_old ?? []).isEmpty || p.session_key_prev != nil
@@ -149,7 +149,7 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         p.session_keys_old = ring.map { Data($0).base64EncodedString() }
         p.session_key_prev = nil
         p.session_key = Data(newKey).base64EncodedString()
-        try savePayload(paths, key, p)
+        try savePayload(paths, key, p, keeping: later)
         testPause("rotate-saved")
         // 2. Each file under the new key, one at a time.
         for (i, (name, plain)) in plains.enumerated() {
@@ -164,7 +164,7 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
         p.session_keys_old = nil
         p.session_key_rotated = isoTime()
-        try savePayload(paths, key, p)
+        try savePayload(paths, key, p, keeping: later)
         n = plains.count
     }
     audit(paths, ["op": "rotate_session_key", "result": "ok", "sessions": n, "resumed": resumed], macKey: vaultAuditKey(paths, key))

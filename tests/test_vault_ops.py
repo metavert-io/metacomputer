@@ -404,12 +404,81 @@ def sealed_whole(td):
         check("...and otherwise deletes both", rc == 0 and files() == [] and "work" not in v.payload()["sessions"], (rc, out, files()))
 
 
+def later_fields(td):
+    """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
+    an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
+    records.)"""
+    with ts.OwnVault(td, "later") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username", "jane"]
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        for name in ("id", "other"):
+            v.own("set", name, *login, says=typed)
+        for name in ("created", "s2"):
+            v.run("session", "save", name, "--vm", "vm", "--profile", "prof1", says=(f"Type {name} to allow", name))
+        for name in ("id", "other"):
+            v.own("rule", "add", "--secret", name, "--project", td, "--for", "1h", "--passphrase")
+        p = v.payload()
+        value = {"list": [1, 2.5, True, None, "\u00e9"], "text": "/later"}
+        places = [(), ("secrets", "id"), ("secrets", "other"), ("vms", "vm"), ("sessions", "created"), ("sessions", "s2"), ("rules", 0), ("rules", 1)]
+
+        def at(p, place):
+            for k in place:
+                p = p[k]
+            return p
+        for i, place in enumerate(places):
+            at(p, place)["new_field"] = dict(value, n=i)
+        p["later_too"] = 12345678901234567
+        v.put_payload(p)
+
+        def held():
+            """The places that still have what was put there, each its own, and the vault without any of it."""
+            p = v.payload()
+            for where in ([("rules", i) for i in range(len(p.get("rules", [])))] + [(k, n) for k in ("secrets", "vms", "sessions") for n in p[k]] + [()]):
+                got = at(p, where).pop("new_field", None)
+                if got:
+                    assert got == dict(value, n=got["n"]), got
+                    yield got["n"]
+            assert p.pop("later_too") == 12345678901234567
+            assert "new_field" not in json.dumps(p)
+
+        def after(what, gone, *argv, rc=0, **kw):
+            left = sorted(set(range(len(places))) - set(gone))
+            r = v.run(*argv, **kw) if what == "use" else v.own(*argv, **kw)
+            r = (r.returncode, r.stdout) if what == "use" else r
+            try:
+                got = sorted(held())
+            except (AssertionError, KeyError) as e:
+                got = repr(e)[:300]
+            return [] if r[0] == rc and got == left else [(argv[:3], r[0], r[1][-200:], got, left)]
+        wrong = after("use", [], "fill", "id", "--vm", "vm", "--field", "password")
+        used = v.payload()["secrets"]["id"].get("uses")
+        wrong += after("use", [], "session", "load", "created", "--vm", "vm", says=("Type created to allow", "created"))
+        wrong += after("own", [], "policy", "id", "--approval", "each")
+        wrong += after("own", [], "session", "policy", "s2", "--approval", "each")
+        wrong += after("own", [], "rule", "add", "--secret", "id", "--project", os.path.dirname(td), "--for", "1h", "--passphrase")
+        wrong += after("own", [], "rotate-session-key")
+        wrong += after("own", [], "rekey", says=[("Vault passphrase", PASS), ("New vault passphrase", PASS), ("same passphrase again", PASS)])
+        check("a field a later version added stays in the vault, in the record it's in, when this one uses a secret or a session, changes one, adds a "
+              "rule, or changes the keys; and what this version saves is saved", not wrong and used == 1, (used, wrong))
+        v.lock()
+        wrong = after("own", [6], "rule", "remove", v.payload()["rules"][0]["id"])
+        wrong += after("own", [1, 6], "set", "id", *login[:-1], "kim", "--replace", says=typed)
+        wrong += after("own", [1, 2, 6, 7], "delete", "other")
+        wrong += after("own", [1, 2, 4, 6, 7], "session", "delete", "created")
+        check("...and goes with that record: another account's secret under the name starts without it, and so does what comes after a deletion",
+              not wrong, wrong)
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
-        sealed_whole(td)
+        for checks in (sealed_whole, later_fields):
+            checks(td)
     finally:
         for p in procs:
             try:

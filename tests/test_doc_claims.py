@@ -2153,10 +2153,23 @@ def sealed_with_its_record():
     when the vault wasn't saved it goes. Nothing else writes one, and whatever reads one looks where it may still wait."""
     st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(glob.glob(os.path.join(LAB, "vault/*.swift"))))
     f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
-    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p)") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
+    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p, ") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
             < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
             and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 5 and every.count("try p.seal(paths, name, ") == 2
             and every.count("readFileBytes(sealedFile(paths, p, name))") == 2)
+
+
+def saved_with_later_fields():
+    """Whatever writes the vault reads it for that, and stores what this version doesn't know again with its change; only a new vault has
+    none. The secrets, sessions and rules that a later version adds to are told by what never changes in them."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(
+        glob.glob(os.path.join(LAB, "vault/*.swift")) + glob.glob(os.path.join(LAB, "payments/*/vault/*.swift"))))
+    f = st[st.index("func savePayload("):st.index("func updateVault(")]
+    return ("_ payload: Payload, keeping later: LaterFields?) throws {" in f and "try later?.added(to: payload) ?? encodePayload(payload)" in f
+            and re.findall(r"try savePayload\(paths, key, \w+, keeping: (\w+)\)", every).count("later") == every.count("try savePayload(") - 1 == 4
+            and every.count("try savePayload(paths, key, fresh, keeping: nil)") == every.count("writeFileAtomic(paths.vault") == 1
+            and len(re.findall(r"var \(\w+, later\) = try loadToSave\(", every)) == 3
+            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st)
 
 
 def shown_whole_or_not_asked(limit):
@@ -2214,14 +2227,14 @@ def asking_ends_what_was_allowed():
 
 
 def rules_left_go_once():
-    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
-    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which the versions before it don't write
+    back (they read the vault into a struct and write what that holds), and names each one it removes; a new vault has it."""
     a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
     u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
     return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
             and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
             and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
-            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "\n    var rules_checked: Bool? = nil\n" in s
             and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
@@ -7070,6 +7083,12 @@ CLAIMS = [
     ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
                     r"other's sites and approval\.",
      lambda m: sealed_with_its_record()),
+    ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
+                    r"it belongs to\.",
+     lambda m: saved_with_later_fields()),
+    ("docs/install.md", r"It leaves an unlocked vault alone, which goes on as the version it was unlocked with",
+     lambda m: not any(re.search(r"secrets\W+lock", raw(f)) for f in ("install.sh", "scripts/build-vault.sh", "lib/update.py"))
+     and 'mv -f "$INSTALLED.new" "$INSTALLED"' in raw("scripts/build-vault.sh")),
     ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",
