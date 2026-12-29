@@ -365,6 +365,11 @@ func destProblem(_ p: Payload, _ t: String, name: String, value: [UInt8]) -> Str
     return destFormProblem(d, name: name, value: value).map { "\(t): \($0)" }
 }
 
+/// The minted key (Mint.swift) whose name this is, as its own or as where its id went, while the vendor may still have a key of it.
+func mintedHolder(_ p: Payload, _ name: String) -> String? {
+    p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key
+}
+
 /// Where NAME already exists among targets: a vault destination's secret, a command destination's own check. (names,
 /// unclear): unclear names a destination whose check couldn't say.
 func captureExists(_ p: Payload, name: String, targets: [String], deadline: Moment) -> ([String], String?) {
@@ -422,6 +427,9 @@ extension UnlockServer {
         // that no rule can name, refused like any other (below), never a bad request that skips the record.
         let siteOK = siteRaw.isEmpty || canonicalOrigin(siteRaw) == siteRaw
         let site: String? = siteRaw.isEmpty || !siteOK ? nil : siteRaw
+        // One name at a time, from before the vault is read until this is done: a mint or another capture of it meanwhile is refused.
+        let lock = MintLock.take(paths, name, wait: 0)
+        defer { _ = lock }
         var p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
         // Every request has a random capture id; only a stored value has a fingerprint (of its name and value), so what
@@ -464,6 +472,12 @@ extension UnlockServer {
         }
         if let bad = asked.first(where: { p.capture_dests?[$0] == nil }) {
             return refuse("no destination named \(bad) (`metacomputer secrets capture --rules` lists them; only the owner defines one, in their own terminal)")
+        }
+        guard lock != nil else {
+            return refuse("\(name) is being changed right now (another capture, a mint, or the owner's revoke or resolve): try again shortly")
+        }
+        if let of = mintedHolder(p, name) {
+            return refuse("\(name) belongs to the key minted as \(of), and a capture never replaces that: the owner names another, or ends that key first (`metacomputer secrets mint revoke \(of)`, their own terminal)")
         }
         // The rule, or the owner's one answer when they asked for that outside the rules.
         let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)

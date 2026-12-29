@@ -10224,6 +10224,12 @@ def capture_claims():
          and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
          and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
          and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
+        ("SECURITY.md", r"The name of a\s+key the vault made \(`secrets mint`\), or of its id, is never a capture's while the vendor may still have such a key, "
+                        r"with\s+`--rotate` or without: it's refused before anything is asked\. A capture and a mint of one name never overlap\.",
+         lambda m: "p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key" in cap
+         and cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        if let of = mintedHolder(p, name) {\n            return refuse(")
+         < cap.index("        let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)\n") < cap.index('approve("capture", ')),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),

@@ -4574,7 +4574,9 @@ asked, whole, or nothing is asked, and everything is checked again on the vault 
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
 destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
-after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too). The name of a
+key the vault made (`secrets mint`), or of its id, is never a capture's while the vendor may still have such a key, with
+`--rotate` or without: it's refused before anything is asked. A capture and a mint of one name never overlap.
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
