@@ -352,8 +352,12 @@ def _zip_regex(shape, loose=False):
 
 
 def _cued(text, at, cue):
-    """Whether a cue word (cue) stands before that place on the same line, at most 40 characters back."""
-    return bool(cue.search(_spaced(text[max(0, at - 40):at].rpartition("\n")[2])))
+    """Whether a cue word (cue) stands before that place on the same line, at most 40 characters back (a mask there, longer than
+    what it hides, counts for none)."""
+    if cue.search(_spaced(text[max(0, at - 40):at].rpartition("\n")[2])):
+        return True
+    line = text[max(0, at - 240):at].rpartition("\n")[2]
+    return "hidden by metacomputer]" in line and bool(cue.search(_spaced(_OWN_MASK.sub("", line)[-40:])))
 
 
 def _cue_spans(text, rx, cue):

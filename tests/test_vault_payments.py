@@ -649,6 +649,9 @@ def offline_rows(td, cardmask, M):
     between = rows('entry "Digits 1 to 4" value="4000"', 'entry = "0566" (description "Order 48213")', 'link "Item 5512"', 'entry value="5566"', 'entry "" value="5556"')
     want = re.sub('"(4000|0566|5566|5556)"', f'"{M}"', between)
     check("...and parts in rows with other numbers in their words", mask(between, act) == (want, 4), mask(between, act))
+    line = "ZIP and expiry: %s is what the card has, %s"
+    got = mask(line % ("11/2030", "94107"), act)
+    check("a mask on a line doesn't put a name out of reach of the part after it", got == (line % (E, cardmask.ZIP_MASK), 2), got)
     check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 
