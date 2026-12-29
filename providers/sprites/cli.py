@@ -18,7 +18,7 @@ def said(err, cap):
     """What the command printed on its standard error, fit to go into a message: its last `cap` characters, with
     anything credential-shaped replaced (its own sign-in is a token this program never sees, so it can't be named;
     lib/cloud/vps.py static_scrub)."""
-    return static_scrub(" ".join(bytes(err).decode(errors="replace").split())[-cap:], cap)
+    return static_scrub(" ".join(bytes(err).decode(errors="replace").split()), None)[-cap:]
 
 
 class SpriteCLI:

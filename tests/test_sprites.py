@@ -305,6 +305,27 @@ def manifest():
           and 0 < rt["asleep_per_hour"] < 0.001 and "8 CPUs" in rt["note"], rt)
 
 
+def cut_words():
+    """The last characters of what Fly's command printed, where the cut would fall inside a credential: it's taken out
+    of the whole text, and the cut comes last."""
+    print("\nwhat's said is cut after its credentials are taken out")
+    key = "q7Zk" * 12
+    for cap in (160, 200):
+        for after in (cap - 25, cap - 10, cap - 1):
+            words = ("the connection was reset " + "w " * 100)[:after]
+            got = spritecli.said(f"signed in with {key} {words}".encode(), cap)
+            check(f"the last {cap} characters, the key {after} from the end: no part of it, the words after it there",
+                  "q7Zk" not in got and "the connection was reset" in got and len(got) <= cap, got)
+
+    class CLI:
+        def exec(self, org, sprite, argv, timeout=None):
+            return 1, b"", f"signed in with {key} {('no answer from the Sprite ' + 'w ' * 100)[:150]}".encode()
+    a = sprites.Sprites(computers={"box": {"VM_NAME": "box"}}, states={"box": {}}, cli=CLI())
+    a._live = lambda name: ("my-org", "box", {})
+    why = raises(a.wake, "box", kind=AdapterError) or ""
+    check("a Sprite that didn't answer: the same", "no answer from the Sprite" in why and "q7Zk" not in why, why)
+
+
 def adapter(td):
     print("\nthe adapter, through the facade of Fly's command and a stand-in")
     home = os.path.join(td, "home-a")
@@ -1235,6 +1256,7 @@ def main():
     manifest()
     td = tempfile.mkdtemp(prefix="mcsprites-")
     try:
+        cut_words()
         adapter(td)
         journal(td)
         whose_account(td)
