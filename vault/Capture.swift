@@ -956,7 +956,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         let exp = Date().addingTimeInterval(TimeInterval(seconds))
         let shown = captureRuleConfirmText(site: site, names: names, dests: dests, rotate: rotate,
                                            unchecked: unchecked && !rotate, expires: isoTime(exp))
-        oprint(clean("Make a capture rule: " + shown.dropFirst("make a capture rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+        oprint(clean("Make a capture rule: " + shown.dropFirst("make a capture rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
         let (key, existing) = try unlockKey(paths)
         defer { key.wipeKey() }
         let (rule, why) = buildCaptureRule(existing, site: site, names: names, dests: dests, rotate: rotate, unchecked: unchecked,

@@ -1876,7 +1876,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         let exp = Date().addingTimeInterval(TimeInterval(seconds))
         var shown = mintRuleConfirmText(kind: kind, targets: targets, names: names, dests: dests, rotate: rotate, unchecked: unchecked,
                                         lifetime: lifetime ?? defaultMintLifetime, project: project, expires: isoTime(exp))
-        oprint(clean("Make a mint rule: " + shown.dropFirst("make a mint rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+        oprint(clean("Make a mint rule: " + shown.dropFirst("make a mint rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
         let (key, existing) = try unlockKey(paths)
         defer { key.wipeKey() }
         let (rule, why) = buildMintRule(existing, kind: kind, targets: targets, names: names, dests: dests, rotate: rotate, unchecked: unchecked,
@@ -1885,7 +1885,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         if rule.confirmText != shown {
             guard lifetime == nil else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }
             shown = rule.confirmText
-            oprint(clean("\(kind)'s keys can't last 90 days, so its longest instead: " + shown.dropFirst("make a mint rule: ".count) + ".", max: 4500))
+            oprint(clean("\(kind)'s keys can't last 90 days, so its longest instead: " + shown.dropFirst("make a mint rule: ".count) + ".", max: maxRuleLine))
             guard readVisible("Store this rule? Type yes: ") == "yes" else { throw VaultError("not confirmed: nothing was saved") }
         }
         guard rule.confirmText == shown else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }

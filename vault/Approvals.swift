@@ -937,7 +937,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             // (fixed now, so a slow passphrase doesn't stretch it), and the rule stored must say exactly that.
             let exp = Date().addingTimeInterval(TimeInterval(seconds))
             let shown = ruleConfirmText(secret: a.last("secret"), site: site, session: a.last("session"), project: project, expires: isoTime(exp))
-            oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+            oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
             let (key, existing) = try unlockKey(paths)
             defer { key.wipeKey() }
             let (rule, why) = buildRule(existing, use: "", secret: a.last("secret"), site: site, session: a.last("session"), project: project,
@@ -1062,7 +1062,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
         installPromptSignalHandlers()
         let exp = Date().addingTimeInterval(TimeInterval(seconds))
         let shown = codeRuleConfirmText(use: kind, site: site, fromHost: fromHost, linkHosts: linkHosts, project: project, expires: isoTime(exp))
-        oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+        oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
         let (key, _) = try unlockKey(paths)
         defer { key.wipeKey() }
         let (rule, why) = buildCodeRule(use: kind, site: site, fromHost: fromHost, linkHosts: linkHosts, project: project, expires: exp,
