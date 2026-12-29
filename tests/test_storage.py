@@ -5002,16 +5002,16 @@ def test_s3_names_apart():
     os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
     try:
         os.makedirs(os.path.join(mnt, "copies"))
-        quiet(storage.cmd_volume_create, Args(name="apart", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+        quiet(storage.cmd_volume_create, Args(name="twocases", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
                                               prefix="team", dir=os.path.join(mnt, "copies"), size=None, folder=None))
-        rec = storage.reg_load("volume", "apart")
-        shared, sync = rec["path"], os.path.join(storage.s3_dir("apart"), "sync")
+        rec = storage.reg_load("volume", "twocases")
+        shared, sync = rec["path"], os.path.join(storage.s3_dir("twocases"), "sync")
 
         def held(root):
             return {n: open(os.path.join(root, n)).read() for n in os.listdir(root)}
         open(os.path.join(shared, "a.txt"), "w").write("small\n")
         sync_with(rec, "exit 0\n")
-        open(os.path.join(storage.s3_dir("apart"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        open(os.path.join(storage.s3_dir("twocases"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
         open(os.path.join(shared, "A.txt"), "w").write("capital\n")
         for _ in "12":
             r, _ = sync_with(rec, "exit 0\n", resync=False)
@@ -5020,7 +5020,7 @@ def test_s3_names_apart():
         real = storage.s3_sync
         storage.s3_sync = lambda *a, **k: r
         try:
-            _, said = said_by(storage.cmd_volume_sync, Args(name="apart", force=False, resync=False))
+            _, said = said_by(storage.cmd_volume_sync, Args(name="twocases", force=False, resync=False))
         finally:
             storage.s3_sync = real
         check("...and volume sync names the one that isn't synced", r.get("skipped") == ["A.txt"] and "A.txt" in said
