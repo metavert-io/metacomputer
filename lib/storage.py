@@ -4371,6 +4371,18 @@ def one_name_twice(names, disk):
     return None
 
 
+def nothing_recorded(bisync):
+    """Whether rclone has no record of a sync in this folder (its .lst listings), or only that of one that found no file on
+    either side. It refuses to go on from that one too, so the sync after it is a first one again."""
+    for f in os.listdir(bisync):
+        if f.endswith(".lst"):
+            with open(os.path.join(bisync, f), errors="replace") as fh:
+                lines = fh.read(4096).splitlines()        # a comment, then a line for each file
+            if not lines or not all(ln.startswith("#") for ln in lines):
+                return False
+    return True
+
+
 def resync_keeps(rec):
     """What becomes of the older of two different copies in a resync, in words. rclone can put the bucket's aside only for a
     volume with a prefix (--backup-dir2: a folder in the bucket, outside of what's synced)."""
@@ -4389,7 +4401,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
     - Free space is claimed on each disk written to (space_claims); rclone's transfers are capped to its claim,
       and it's stopped if the disk falls below the reserve anyway.
     - A resync (which picks one side where both changed) runs only when asked for (resync=True), never on its
-      own, and the first sync of a copy that already holds files counts as one.
+      own, and the first sync of a copy that already holds files counts as one, unless the bucket is empty.
     - Backups (older versions rclone replaced) are pruned to S3_BACKUP_MAX_GB before and after.
     - users_check (a manual sync's): called under the sync lock and the reservation, before each exchange with the
       shared copy; HoldersUnknown from it stops the sync there, before that exchange writes anything ("refused")."""
@@ -4436,11 +4448,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                             done.append(1)
                     rclone = rclone or rclone_bin()
                     keys = s3_keys(name, security)
-                    first = not any(f.endswith(".lst") for f in os.listdir(os.path.join(d, "bisync")))
-                    if first and not resync and not folder_empty(sync):
-                        raise StorageError(f"the local copy already holds files, and a first sync keeps only the newer one "
-                                           f"wherever both sides have a different file ({resync_keeps(rec)}). When you're "
-                                           f"ready: metacomputer volume sync {name} --resync")
+                    first = nothing_recorded(os.path.join(d, "bisync"))
                     cap = max(left[2], 0)
                     if cap <= 0:
                         raise StorageError("no free space left in this sync's claim for rclone; not syncing")
@@ -4457,7 +4465,6 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                         extra = ["--resync", "--resync-mode", "newer"]
                         if b.get("prefix"):
                             extra += ["--backup-dir2", f"{REMOTE}:{b['bucket']}/{b['prefix']}.metacomputer-backup"]
-                        out["resynced"] = True
                     free_before = free_bytes_path(sync)
                     run = lambda args: run_rclone(args, b, keys, rclone, state=d, sandbox=sandbox,  # noqa: E731
                                                   watch_free=sync)
@@ -4472,6 +4479,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                             raise StorageError(f"the bucket has two names that this Mac's disk takes for one, {twice[0]} and "
                                                f"{twice[1]}, and one would be written over the other. Rename or move one of them "
                                                f"in the bucket, then: metacomputer volume sync {name}")
+                        if first and not resync and text.strip("\n") and not folder_empty(sync):
+                            raise StorageError(f"the local copy already holds files, and a first sync keeps only the newer one "
+                                               f"wherever both sides have a different file ({resync_keeps(rec)}). When you're "
+                                               f"ready: metacomputer volume sync {name} --resync")
+                        out["resynced"] = bool(extra)
                         rc, text = run(base_args + extra + (["--force"] if force else []))
                     if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
                         rc, text = run(base_args + extra + ["--force"])

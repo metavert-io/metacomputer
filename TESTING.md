@@ -2777,7 +2777,8 @@ nor writes through the link. With stand-ins: a failed sync's download, and a fil
 left, end up quarantined; no sync below the free-space reserve, transfers capped to what's above
 it, backups pruned to `S3_BACKUP_MAX_GB`, a copy over the entry limit fails the sync; rclone asking
 for a resync gets none on its own (the sync fails and names the command), the first sync of a copy
-that already holds files waits for `--resync`, which then runs with the bucket-side backup folder;
+that already holds files, when the bucket does too, waits for `--resync`, which then runs with the
+bucket-side backup folder;
 and a read-write copy the first sync grows past the limit refuses the start. From the recheck (each
 check fails against the code before it): the overlap rules don't depend on order (a read-write
 folder around an image an operation holds is refused, as the reverse was), cover one start's own

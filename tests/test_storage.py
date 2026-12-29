@@ -2367,10 +2367,10 @@ def test_s3_no_auto_resync():
           and "--resync" in r.get("summary", ""), r.get("summary"))
     rec2 = s3_fixture("fs")
     open(os.path.join(rec2["path"], "already-here.txt"), "w").write("x")
-    rcl2, log2 = fake_rclone("fs", "exit 0\n")
+    rcl2, log2 = fake_rclone("fs", 'case "$*" in *" lsf "*) echo theirs.txt ;; esac\nexit 0\n')
     r = storage.s3_sync(rec2, reason="start", rclone=rcl2, security=FAKE_SEC_PATH[0])
     ran = os.path.exists(log2) and "--resync" in open(log2).read()
-    check("the first sync of a local copy that already holds files waits to be asked (it could overwrite)",
+    check("the first sync of a local copy that already holds files, with files in the bucket too, waits to be asked (it could overwrite)",
           not r["ok"] and not ran and "--resync" in r.get("summary", ""), (r.get("summary"), ran))
     if "resync" in storage.s3_sync.__code__.co_varnames:
         r = storage.s3_sync(rec2, reason="manual", rclone=rcl2, security=FAKE_SEC_PATH[0], resync=True)
@@ -2385,7 +2385,7 @@ def test_s3_resync_said():
     for name, prefix in (("rsp", "team"), ("rsw", "")):
         rec = s3_fixture(name, prefix)
         open(os.path.join(rec["path"], "already-here.txt"), "w").write("x")
-        r, log = sync_with(rec, "exit 0\n", resync=False)
+        r, log = sync_with(rec, 'case "$1" in lsf) echo theirs.txt ;; esac\nexit 0\n', resync=False)
         said = {"the first sync": r.get("summary", "")}
         _, log = sync_with(rec, 'case "$1" in bisync) : > "$5/x.path1.lst" ;; esac\nexit 0\n')
         kept = "--backup-dir2" in log
@@ -3787,6 +3787,62 @@ def test_s3_two_names_in_bucket():
     r, ran = tried(["ERROR : no answer from the bucket"], rc=1)
     check("...and when the bucket can't be listed, rclone doesn't sync it either, and the reason is said", not r["ok"] and not ran
           and "no answer from the bucket" in r["summary"], (r, ran))
+
+
+def test_s3_nothing_yet():
+    """A new volume on an empty bucket: its first sync finds nothing on either side, and rclone doesn't go on from a record of nothing.
+    What comes after is a first sync still: files on one side only just go across; with files on both, it's asked for."""
+    rec, shared, sync = s3_stage("fresh")
+
+    def tried(bucket, record=()):
+        """A sync with these files in the bucket, that records these: (its result, the arguments rclone synced with)."""
+        head = "# bisync listing v1 from 2026-12-01T00:00:00.000000000+0000"
+        lines = "".join(f"echo '{ln}' >> $l; " for ln in [head, *(f'-        2 - - 2026-12-01T00:00:00.000000000+0000 "{n}"' for n in record)])
+        r, log = sync_with(rec, 'case "$1" in\n  lsf) ' + "".join(f"echo {n}; " for n in bucket) + "exit 0 ;;\nesac\n"
+                                'case "$*" in *--resync*) ;; *) if ! grep -q "^-" "$5/x.path1.lst"; then\n'
+                                'echo "ERROR : Bisync critical error: empty prior Path1 listing" >&2; exit 7; fi ;; esac\n'
+                                f'for l in "$5/x.path1.lst" "$5/x.path2.lst"; do : > $l; {lines}done\nexit 0\n', resync=False)
+        runs = [ln for ln in log.splitlines() if ln.startswith("--color NEVER bisync ")]
+        os.unlink(os.path.join(storage.s3_dir("fresh"), "fake-args.log"))
+        return r, runs[-1] if runs else ""
+    r, _ = tried([])
+    check("(a first sync with nothing on either side)", r["ok"] and os.listdir(shared) == [], r)
+    open(os.path.join(shared, "mine.txt"), "w").write("m\n")
+    r, args = tried([], record=["mine.txt"])
+    check("a file made in the VM after a first sync that found nothing goes to the bucket, still empty, without a question",
+          r["ok"] and "--resync" in args, (r.get("summary"), args))
+    r, args = tried(["mine.txt"], record=["mine.txt"])
+    check("...and once something is recorded, a sync isn't a first one any more", r["ok"] and args and "--resync" not in args,
+          (r.get("summary"), args))
+    for f in ("x.path1.lst", "x.path2.lst"):
+        with open(os.path.join(storage.s3_dir("fresh"), "bisync", f), "r+") as fh:
+            fh.readline()
+            fh.truncate(fh.tell())
+    r, args = tried(["mine.txt", "theirs.txt"])
+    check("...with files on both sides since a first sync that found nothing, it says so and waits for --resync",
+          not r["ok"] and not args and "already holds files" in r["summary"] and "volume sync fresh --resync" in r["summary"],
+          (r.get("summary"), args))
+
+
+def test_s3_real_nothing_yet():
+    """With the real rclone: a new volume on an empty bucket syncs what's made in the VM first, and one whose bucket is filled
+    first gets that."""
+    for name, here in (("rfresh", True), ("rfilled", False)):
+        with real_store(name) as store:
+            if store is None:
+                return
+            sync, put, drop, held = store
+            first = sync()
+            if here:
+                open(os.path.join(storage.reg_load("volume", name)["path"], "a.txt"), "w").write("a\n")
+            else:
+                put("a.txt", "a\n")
+            r = sync()
+            put("b.txt", "b\n")
+            r2 = sync()
+            check(f"the real rclone, a new volume on an empty bucket: a file made {'in the VM' if here else 'in the bucket'} crosses at "
+                  "the next sync, and so does what comes later", first["ok"] and r["ok"] and r2["ok"]
+                  and all(v == {"a.txt": "a\n", "b.txt": "b\n"} for v in held().values()), (held(), r["summary"], r2["summary"]))
 
 
 def test_s3_names_apart():
@@ -5545,12 +5601,14 @@ def main():
         test_s3_replaced_while_read()
         test_s3_renamed_by_case()
         test_s3_two_names_in_bucket()
+        test_s3_nothing_yet()
         test_s3_names_apart()
         test_s3_space_claims()
         test_rclone_planted()
         test_s3_real_rclone()
         test_s3_real_renamed_by_case()
         test_s3_real_two_names()
+        test_s3_real_nothing_yet()
         test_image_paths()
         test_reconnected_drive()
         test_drive_not_connected()

@@ -7141,6 +7141,15 @@ CLAIMS = [
                 < f.find("rc, text = run(base_args + extra") and "whole=True" in f and f.count("run(base_args") == 2)(
          py_top_fn("lib/storage.py", "s3_sync"))
      and "name = os.path.dirname(name)" in py_top_fn("lib/storage.py", "one_name_twice")),
+    ("docs/storage.md", r"the first sync of a local copy that already holds files waits for the same command, unless the bucket is "
+                        r"empty \([^)]*\)\. A sync that finds no file on either side leaves nothing to go by, so the one after it is a "
+                        r"first sync again",
+     lambda m: (lambda f: 0 < f.find('first = nothing_recorded(os.path.join(d, "bisync"))') < f.find('run_rclone(["lsf", "-R"')
+                < f.find('if first and not resync and text.strip("\\n") and not folder_empty(sync):\n'
+                         '                            raise StorageError(')
+                < f.find("rc, text = run(base_args + extra"))(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if not lines or not all(ln.startswith("#") for ln in lines):\n                return False\n'
+         in py_top_fn("lib/storage.py", "nothing_recorded")),
     ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
                         r"whether it is\): the message that asks for a resync says which of the two it is",
      lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")

@@ -355,7 +355,9 @@ again, and its first sync brings the bucket's files back.
   wherever both sides have a different file it keeps the newer one. So it's never run on
   its own: when rclone says one is needed, the sync fails with an event and the command to
   run (`volume sync NAME --resync`), and the first sync of a local copy that already holds
-  files waits for the same command (the first sync of an empty one is just a download).
+  files waits for the same command, unless the bucket is empty (with files on one side only,
+  a first sync just copies them). A sync that finds no file on either side leaves nothing to
+  go by, so the one after it is a first sync again.
   A resync keeps the Mac's older copies in the backup folder and, when the volume has a
   prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it. Without a
   prefix, an older copy in the bucket is lost, unless versioning is on there (`volume test`
