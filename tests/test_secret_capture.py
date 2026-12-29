@@ -3807,7 +3807,7 @@ def fix11_checks():
                                    None, m2)
     hubx = types.SimpleNamespace(window_pid=collections.OrderedDict(), app_of=collections.OrderedDict(),
                                  snapshots=collections.OrderedDict(), window_title=collections.OrderedDict(),
-                                 saw_windows=lambda r: None)
+                                 saw_windows=lambda r: None, saw_window=lambda wid: None)
     hubx.learn_apps = types.MethodType(targets.Targets.learn_apps, hubx)
     hubx._remember = targets.Targets._remember
     hubx.browser_targets = collections.OrderedDict()

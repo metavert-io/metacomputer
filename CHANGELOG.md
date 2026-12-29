@@ -81,7 +81,7 @@ All notable changes to metacomputer are recorded here. The format follows
   good, `--keep-image` gives the item up (new for `refdisk delete`).
 - **Deleting an S3 volume deletes its private folder on this Mac, or the volume stays** and the message says why: run it
   again. Where the folder is locked, it says what unlocks it; a sync says so too, and no longer ends a `stop` half way.
-  A sync that was waiting meanwhile ends, and no longer brings the volume back. Keys that can't be taken out of the
+  A sync that waits or begins meanwhile ends, and no longer brings the volume back. Keys that can't be taken out of the
   Keychain are named. `volume create --s3` refuses a name whose earlier private folder is still there: with what's in
   it, the new volume could have deleted files.
 - **A folder or a file that a program replaces while an S3 sync reads it is no longer deleted in the bucket.**

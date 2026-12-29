@@ -3530,38 +3530,162 @@ def test_s3_turns_file():
 
 
 def test_s3_sync_meets_delete():
-    """A sync of an S3 volume that was waiting for its turn, or about to ask for it, when the volume was deleted: it fails, and makes
-    neither the volume nor its private folder again (which a new volume by that name would be refused for)."""
-    flock, turn = storage.fcntl.flock, storage.open_sync_lock
+    """A sync of an S3 volume that was waiting for its turn, was about to ask for it, or comes in the middle of the volume's delete:
+    it fails, and makes neither the volume nor its private folder again (which a new volume by that name would be refused for),
+    and leaves a new volume by that name alone."""
+    import threading
+    flock, turn, confirm, forget = storage.fcntl.flock, storage.take_turn, storage.confirm, storage.reg_delete
+    told = []
+
+    def left(rec):
+        return [bool(storage.reg_load("volume", rec["name"])), os.path.lexists(storage.s3_dir(rec["name"])),
+                os.path.lexists(storage.stage_folder(rec))]
+
+    def back():
+        storage.fcntl.flock, storage.take_turn, storage.confirm, storage.reg_delete = flock, turn, confirm, forget
+
+    def deleted(name):
+        back()
+        told.append(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
     for name, what in (("sdwait", "waits for its turn"), ("sdask", "is about to ask for its turn")):
         rec, _, _ = s3_stage(name)
         r, _ = sync_with(rec, "exit 0\n")
-        d, stage, told = storage.s3_dir(name), storage.stage_folder(rec), []
-        check("(the volume has synced)", r["ok"] and os.path.isdir(d) and os.path.isdir(stage), r.get("summary"))
-
-        def deleted():
-            storage.fcntl.flock, storage.open_sync_lock = flock, turn
-            told.append(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
+        d = storage.s3_dir(name)
+        check("(the volume has synced)", r["ok"] and left(rec) == [True] * 3, r.get("summary"))
+        rcl, log = fake_rclone(name, "exit 0\n")
+        os.unlink(log)
 
         def waits(fd, how):
-            if os.path.samestat(os.fstat(fd), os.stat(os.path.join(d, "sync.lock"))):
-                deleted()
+            if isinstance(fd, int) and os.path.samestat(os.fstat(fd), os.stat(os.path.join(d, "sync.lock"))):
+                deleted(name)
             return flock(fd, how)
 
-        def asks(n):
-            deleted()
-            return turn(n)
+        def asks(v, wait=True):
+            deleted(name)
+            return turn(v, wait)
         if name == "sdwait":
             storage.fcntl.flock = waits
         else:
-            storage.open_sync_lock = asks
+            storage.take_turn = asks
+        del told[:]
         try:
-            r, ran = sync_with(rec, "exit 0\n")
+            r = storage.s3_sync(rec, rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
         finally:
-            storage.fcntl.flock, storage.open_sync_lock = flock, turn
-        left = [bool(storage.reg_load("volume", name)), os.path.lexists(d), os.path.lexists(stage)]
-        check(f"an S3 volume is deleted while a sync of it {what}: the sync fails, and nothing of the volume comes back",
-              told == [None] and r["ok"] is False and left == [False] * 3, (told, r.get("summary"), left))
+            back()
+        check(f"an S3 volume is deleted while a sync of it {what}: the sync fails, saying so, and nothing of the volume comes back",
+              told == [None] and r["ok"] is False and "was deleted meanwhile" in r["summary"] and left(rec) == [False] * 3,
+              (told, r.get("summary"), left(rec)))
+
+    def begun(rec, rcl):
+        """A sync that begins now, by itself. (its thread, what it ends with)"""
+        got = []
+        t = threading.Thread(target=lambda: got.append(storage.s3_sync(rec, rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)),
+                             daemon=True)
+        t.start()
+        t.join(0.7)
+        return t, got
+    # A volume that never synced has no private folder yet, and so nothing that a sync would wait at but what its delete makes.
+    for name, what, where in (("sdnew", "asks whether to delete a volume that never synced", "confirm"),
+                              ("sdend", "is about to take away the volume's record", "reg_delete")):
+        rec, _, _ = s3_stage(name)
+        rcl, log = fake_rclone(name, "exit 0\n")
+        shutil.rmtree(storage.s3_dir(name))
+        real, one = getattr(storage, where), []
+
+        def meanwhile(*args):
+            if not one:
+                one.append(begun(rec, rcl))
+                one.append(list(one[0][1]))            # (what it had ended with by now: nothing, while it waits)
+            return real(*args)
+        setattr(storage, where, meanwhile)
+        try:
+            e = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+        finally:
+            back()
+        one[0][0].join(20)
+        r = (one[0][1] or [{}])[0]
+        check(f"a sync of an S3 volume begins while volume delete {what}: it waits, then fails, and nothing of the volume comes back",
+              e is None and one[1] == [] and r.get("ok") is False and "was deleted meanwhile" in r["summary"]
+              and left(rec) == [False] * 3, (e, one[1:], r, left(rec)))
+
+    # A new volume by the name, made while an earlier one's sync was on its way (its local copy had been moved aside).
+    old, _, _ = s3_stage("sdagain")
+    rcl, log = fake_rclone("sdagain", "exit 0\n")
+    deleted("sdagain")
+    os.rename(old["path"], old["path"] + ".aside")
+    time.sleep(1.1)                                    # (a record says when it was made to the second)
+    rec, _, _ = s3_stage("sdagain")
+    r, _ = sync_with(rec, "exit 0\n")
+    mine = os.path.join(storage.s3_dir("sdagain"), "last-sync.json")
+    before = open(mine).read(), storage.reg_load("volume", "sdagain")
+    r2 = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
+    check("...and a new volume by the name is left alone by a sync of the old one", r["ok"] and rec["path"] == old["path"]
+          and r2["ok"] is False and "was deleted meanwhile" in r2["summary"]
+          and (open(mine).read(), storage.reg_load("volume", "sdagain")) == before, (r.get("summary"), r2.get("summary")))
+
+    def cannot(v, wait=True):
+        raise storage.StorageError("its lock can't be opened")
+    write, sure = storage.atomic_json, []
+
+    def writes(path, what):
+        if path == mine:                               # (is the volume's delete kept waiting meanwhile?)
+            with open(os.path.join(storage.state_home(), "locks", ".lock")) as f:
+                try:
+                    flock(f, storage.fcntl.LOCK_EX | storage.fcntl.LOCK_NB)
+                    sure.append(False)
+                except BlockingIOError:
+                    sure.append(True)
+        return write(path, what)
+    storage.take_turn, storage.atomic_json = cannot, writes
+    try:
+        r3 = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0])
+        kept = (open(mine).read(), storage.reg_load("volume", "sdagain")) == before
+        r4 = storage.s3_sync(rec, rclone=rcl, security=FAKE_SEC_PATH[0])
+    finally:
+        storage.atomic_json = write
+        back()
+    check("...also by one that couldn't take its turn at all; such a sync of the volume itself is in its record of the last one, "
+          "written while the volume can't be deleted", kept and sure == [True] and r3["ok"] is r4["ok"] is False and json.load(open(mine))["summary"] == r4["summary"]
+          == "not synced: its lock can't be opened", (kept, sure, r3.get("summary"), r4.get("summary")))
+
+    # A folder shared by the name and at the path of an S3 volume that was deleted in the same second.
+    old, _, _ = s3_stage("sdkind")
+    rcl, log = fake_rclone("sdkind", "exit 0\n")
+    deleted("sdkind")
+    storage.reg_save("volume", {"name": "sdkind", "kind": "folder", "path": old["path"], "created": old["created"]})
+    r = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
+    check("...and so is one of another kind, though it was made in the same second", r["ok"] is False
+          and "was deleted meanwhile" in r["summary"] and left(old) == [True, False, False], (r.get("summary"), left(old)))
+
+    # A new volume made as soon as the old one is gone.
+    rec, _, _ = s3_stage("sdnext")
+    new = {"name": "sdnext", "kind": "folder", "path": rec["path"], "created": storage.now()}
+    times = []
+
+    def then_new(kind, name):
+        forget(kind, name)
+        if not times:
+            storage.reg_save(kind, new)
+        times.append(name)
+    storage.reg_delete = then_new
+    try:
+        e = refusal(storage.cmd_volume_delete, Args(name="sdnext", yes=True))
+    finally:
+        back()
+    check("a volume's delete takes its record away once: a new one made right after it stays", e is None
+          and storage.reg_load("volume", "sdnext") == new, (e, times, storage.reg_load("volume", "sdnext")))
+
+    # The private folder moved away, with a link in its place.
+    rec, _, _ = s3_stage("sdlink")
+    r, _ = sync_with(rec, "exit 0\n")
+    d, there = storage.s3_dir("sdlink"), os.path.join(TMP, "sdlink-moved")
+    os.rename(d, there)
+    os.symlink(there, d)
+    before = set(os.listdir(there))
+    e = refusal(storage.cmd_volume_delete, Args(name="sdlink", yes=True))
+    check("a private folder that is a link: the link goes, and nothing that it leads to but the lock file (a sync that waited at it "
+          "finds it gone)", r["ok"] and e is None and left(rec) == [False] * 3 and {"sync", "bisync", "stage.json", "sync.lock"}
+          <= before and before - set(os.listdir(there)) == {"sync.lock"}, (e, left(rec), sorted(before), sorted(os.listdir(there))))
 
 
 def test_s3_backups_unread():
