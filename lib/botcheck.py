@@ -67,10 +67,14 @@ LABEL["cloudflare_title"] = "Cloudflare's \"Just a moment\" page"
 
 def _listed(rows):
     """(text, whole): an element list (a read asked for with tree_format "elements") as the tree shows its rows, one a
-    line: the role, the label in quotes, the value. whole is False when an item isn't an object or text, or when one of
-    the three isn't text, a number or nothing. It stops past MAX_SCAN characters: scan then says it didn't look at all."""
+    line: the role, the label in quotes, the value. whole is False when an item isn't an object or text, when one of
+    the three isn't text, a number or nothing, or when rows are left once there are MAX_SCAN characters (scan looks at
+    no more)."""
     lines, size, whole = [], 0, True
     for e in rows:
+        if size > MAX_SCAN:
+            whole = False
+            break
         if isinstance(e, dict):
             said = [e.get(k) for k in ("role", "label", "value")]
             whole = whole and not any(isinstance(v, (dict, list)) for v in said)
@@ -81,8 +85,6 @@ def _listed(rows):
             continue
         lines.append(e)
         size += len(e) + 1
-        if size > MAX_SCAN:
-            break
     return "\n".join(lines), whole
 
 

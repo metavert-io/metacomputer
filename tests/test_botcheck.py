@@ -134,6 +134,10 @@ check("…and one it can't look at isn't: not a list, an item that isn't an obje
       "MAX_SCAN characters", [botcheck.scan(r)[:2] for r in odd] == [(None, False)] * 4, [botcheck.scan(r) for r in odd])
 check("…a window's state alone with an empty list: checked, nothing there", botcheck.scan(
     {"structuredContent": dict(state, elements=[])}, bare=True) == (None, True, ()))
+full = dict(link, label="x" * (botcheck.MAX_SCAN - len('link ""')))
+got = [botcheck.scan({"structuredContent": dict(state, elements=rows)}, bare=True) for rows in ([full], [full, link], [full, 5])]
+check("…one whose rows fill MAX_SCAN exactly: checked when that's all of them, not when more follow",
+      got == [(None, True, ()), (None, False, None), (None, False, None)], got)
 check("…and a read right at those limits, not past them, is checked",
       botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}]})[:2] == (None, True)
       and botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS})[:2] == (None, True))

@@ -2208,6 +2208,13 @@ def batch_read_checks():
             check(f"a batch whose observation can't be looked at ({label}): the answer says it wasn't checked, and the "
                   "mark stays", bot_notes(res) == [botcheck.unchecked_note(win, "recaptcha")] and win in hub.bot_marks,
                   (bot_notes(res), dict(hub.bot_marks)))
+        fresh()
+        most = {"role": "text", "label": "x" * (botcheck.MAX_SCAN - len('text ""'))}
+        res = rh.answer("run_script", script({"window_id": win, "pid": pid, "elements": [
+            most, {"role": "check box", "label": "I'm not a robot"}]}))
+        check("a script that returned more of a window's elements than the hub looks at, the check among the rest: the answer "
+              "says it wasn't checked", bot_notes(res) == [botcheck.unchecked_note(win)] and not hub.bot_marks,
+              (bot_notes(res), dict(hub.bot_marks)))
         for label, where, name in (("the look at it raises", botcheck, "scan"), ("the step that marks raises", hub,
                                                                                "mark_bot_check")):
             fresh("recaptcha")
