@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,7 @@ def main():
           and "\\x1b]52" in r.stdout, (r.stdout, r.stderr))
     shutil.rmtree(td, ignore_errors=True)
     stream_checks()
+    message_checks()
     cli_checks()
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
@@ -157,6 +159,19 @@ def stream_checks():
     check("termsafe.py filter: escapes as it goes, and past --max says the rest was left out (and reads it all)",
           r.returncode == 0 and raw_controls(out) == [] and "\\x1b]52" in out and "the rest was left out" in out
           and len(out) < 4000, (r.returncode, len(out)))
+
+
+def message_checks():
+    """term_safe escapes only what goes to a terminal, and inside $(...) nothing does: what a message quotes from the VM
+    goes through esc_lines or esc_text there."""
+    held = {}
+    files = subprocess.run(["git", "ls-files", "*.sh", "bin/metacomputer"], cwd=LAB, capture_output=True, text=True).stdout.split()
+    for rel in files:
+        with open(os.path.join(LAB, rel), encoding="utf-8") as f:
+            held.update({f"{rel}:{n}": line.strip() for n, line in enumerate(f, 1)
+                         if re.search(r"\$\((?:[^()]|\([^()]*\))*\|\s*term_safe\s*\)", line)})
+    check("no message quotes the VM's words through term_safe in $(...), where it passes them on as they are",
+          len(files) > 20 and not held, held or files)
 
 
 def on_pty(argv, env, timeout=60, marker=None):
@@ -198,6 +213,7 @@ case "$*" in
     printf 'recording stream:x \033]52;c;SGk=\007\033[2J\n' ;;
   *python3*) cat >/dev/null; printf '{"note": "n\\u001b]52;c;SGk=\\u0007 \342\200\256"}\n' ;;
   *input-reset*) printf '0\033[2J\n' ;;
+  *restart-desktop*) printf 'helper:z \033]52;c;SGk=\007\033[2J\n'; exit 1 ;;
   *) exit 0 ;;
 esac
 '''
@@ -238,6 +254,12 @@ def cli_checks():
               "the terminal", rc == 1 and "\x1b" not in out and "wasn't a count" in out, (rc, out[-200:]))
         r = subprocess.run([cli, "input-reset", "--check"], env=env, capture_output=True, text=True, timeout=60)
         check("…nor a pipe (--check too)", r.returncode == 1 and "\x1b" not in r.stdout + r.stderr, repr(r.stdout + r.stderr))
+        rc, out = on_pty([cli, "desktop-restart"], env)
+        piped = subprocess.run([cli, "desktop-restart"], env=env, capture_output=True, text=True, timeout=60)
+        check("desktop-restart that fails: the VM's reason is said escaped, on a terminal and in a pipe", all(
+            rc == 1 and "didn't restart its desktop session: ssh says \\x1b]52" in out and "helper:z \\x1b]52" in out
+            and "\x1b]" not in out and "\x1b[2J" not in out for rc, out in ((rc, out), (piped.returncode, piped.stderr))),
+              (rc, out[-300:], piped.returncode, piped.stderr[-300:]))
         rc, out = on_pty([cli, "record", "start", "clip1"], env)
         check("record start on a terminal: the recorder's answer is escaped", "\x1b]52" not in out and "\x1b[2J" not in out
               and "\\x1b]52" in out and "recording the guest desktop" in out, (rc, out[-300:]))

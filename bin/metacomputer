@@ -1426,6 +1426,8 @@ EOF
 # Text the VM wrote, on its way to this terminal: escaped there (lib/termsafe.py), exact in a pipe or file.
 term_safe() { if [ -t 1 ]; then "$PY" "$LAB_ROOT/lib/termsafe.py"; else cat; fi; }
 esc_text() { printf '%s' "$1" | "$PY" "$LAB_ROOT/lib/termsafe.py"; }   # one value from the VM, for a message
+# Lines from the VM for a message, always escaped: inside $(...) nothing is a terminal, and term_safe passes them on as they are.
+esc_lines() { "$PY" "$LAB_ROOT/lib/termsafe.py"; }
 mcp_probe() { ( export_options; "$PY" "$LAB_ROOT/lib/mcomp_sdk.py" probe ); }   # through the hub, like every client
 
 # --- the hub (lib/mcp_hub.py): one process per VM holds the connection to the driver -----
@@ -2941,7 +2943,7 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   # The guest's own helper: its refusal or failure is said, never taken for a restart.
   local out=""
   out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
-    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | esc_lines)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"

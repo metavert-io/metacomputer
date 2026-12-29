@@ -543,7 +543,7 @@ gs_macos_password() { echo apple-banana-cherry-delta-42; }
 gs_macos_admin_password() { [ "${NO_PW:-0}" = 1 ] && return 1; echo ADMIN-SECRET-PW; }
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { echo "SAY: $*"; }; ok() { echo "OK: $*"; }; warn() { echo "WARN: $*"; }
-term_safe() { cat; }
+esc_lines() { cat; }
 VM_NAME=mctest-x
 gssh() {
   local input; input="$(cat)"
