@@ -999,7 +999,7 @@ def run(td, procs):
     check("a load of all a session holds asks, however many sites it was imported for, and names the profile and the computer", rc == rc2 == 0
           and "the cookies imported for 4 sites" in u.text()[at:] and "into profile work on VM ivm?" in u.text()[at:], (rc, rc2, out2, u.text()[at:][:900]))
     # The profile's cookie store is looked at before anyone is asked, and the provider of a computer elsewhere before that look: its second
-    # answer here, which names another computer, or doesn't come until the command is stopped (from a pipe nobody writes to).
+    # answer here, which names another computer, is no answer, or doesn't come until the command is stopped (from a pipe nobody writes to).
     asked, second, far = (os.path.join(td, x) for x in ("far-asked", "far-second", "far-standin"))
     open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
                          f"if [ $(wc -l < {asked}) = 2 ]; then exec cat {second}; fi\necho '{{\"id\": \"far-0001\"}}'\n")
@@ -1010,16 +1010,18 @@ def run(td, procs):
                    sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
                   [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
     check("bind a computer behind its provider's tunnel", rc == 0, out)
-    open(second, "w").write('{"id": "far-9999"}\n')
-    n = len(calls())
-    req, proc = load_for([], vm="farvm")
-    if req:
-        client("deny", req["id"])
-    rc, out, _ = finish(proc)
-    check("a load whose provider names another computer at the look at the profile's cookie store: refused there, and nobody is asked", not req
-          and rc == 2 and "isn't the one bound" in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
-    for f in (asked, second):
-        os.remove(f)
+    for says, want, why, what in (('{"id": "far-9999"}\n', 2, "isn't the one bound", "names another computer"),
+                                  ("try later\n", 4, "couldn't be asked", "can't say which computer it is")):
+        open(second, "w").write(says)
+        n = len(calls())
+        req, proc = load_for([], vm="farvm")
+        if req:
+            client("deny", req["id"])
+        rc, out, _ = finish(proc)
+        check(f"a load whose provider {what} at the look at the profile's cookie store: refused there, and nobody is asked", not req
+              and rc == want and why in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
+        for f in (asked, second):
+            os.remove(f)
     os.mkfifo(second)
     n, t0 = len(open(alog).read().splitlines()), time.time()
     proc = background("session", "load", "multi", "--vm", "farvm")
