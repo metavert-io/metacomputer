@@ -217,6 +217,16 @@ def denied(r):
     return r.is_error and ("outside the capability manifest" in t or "Permission denied" in t)
 
 
+def app_window(listed, seconds=30):
+    """The front one of the windows LISTED() gives (list_windows' structured answer), once there is one; None after SECONDS."""
+    end = time.time() + seconds
+    while True:
+        wins = (listed() or {}).get("windows") or []
+        if wins or time.time() > end:
+            return max(wins, key=lambda w: w.get("z_index") or 0) if wins else None
+        time.sleep(0.5)
+
+
 def test_c():
     print("C  bounded driver (DRIVER_MODE=bounded)")
     ro = variant("ro", "DRIVER_MODE=bounded", "DRIVER_PROFILE=readonly")
@@ -247,13 +257,12 @@ def test_c():
         c = client(desk)
         c.call("start_session", {"session": "opt"})
         r = c.call("launch_app", {"name": "mousepad", "session": "opt"})
-        pid = (r.structured or {}).get("pid")
-        check("desktop: launch by name works (mapped to /usr/bin/mousepad)", not r.is_error and pid, text_of(r))
-        time.sleep(2)
-        wins = ((c.call("list_windows", {"pid": pid}).structured or {}).get("windows") or []) if pid else []
-        if wins:
-            w = wins[0]["window_id"]
-            r = c.call("type_text", {"pid": pid, "window_id": w, "text": "bounded", "delivery_mode": "foreground"})
+        # (launch_app waits 8 seconds for the window; on a busy Mac it can come later, which its answer says to look for.)
+        win = None if denied(r) else app_window(lambda: c.call("list_windows", {"app": "mousepad"}).structured)
+        check("desktop: launch by name works (mapped to /usr/bin/mousepad)", win, text_of(r))
+        if win:
+            r = c.call("type_text", {"pid": win["pid"], "window_id": win["window_id"], "text": "bounded",
+                                     "delivery_mode": "foreground"})
             check("desktop: typing into a listed app works", not r.is_error, text_of(r))
         else:
             check("desktop: typing into a listed app works", False, "no window")
@@ -395,17 +404,12 @@ def test_f():
         r, _ = sh(BASE, "-c", "pkill -x mousepad; setsid -f mousepad </dev/null >/tmp/mcomp-optf-mousepad.log 2>&1; echo started")
         check("setsid -f starts a GUI app and returns", r.returncode == 0 and r.stdout == "started\n", r.stderr)
         c = client(BASE)
-        wins = []
-        for _ in range(40):
-            wins = (c.call("list_windows", {"app": "mousepad"}).structured or {}).get("windows") or []
-            if wins:
-                break
-            time.sleep(0.5)
-        state = c.call("get_window_state", {"pid": wins[0]["pid"], "window_id": wins[0]["window_id"],
-                                            "include_screenshot": False}) if wins else None
+        win = app_window(lambda: c.call("list_windows", {"app": "mousepad"}).structured)
+        state = c.call("get_window_state", {"pid": win["pid"], "window_id": win["window_id"], "include_screenshot": False,
+                                            "timeout_ms": 15000}) if win else None
         c.close()
-        check("... it's still running, on the desktop, with an accessibility tree", wins and state and not state.is_error
-              and len(state.text) > 200, (wins, state.text[:200] if state else None))
+        check("... it's still running, on the desktop, with an accessibility tree", win and state and not state.is_error
+              and len(state.text) > 200, (win, state.text[:200] if state else None))
         sh(BASE, "-c", "pkill -x mousepad; rm -f /tmp/mcomp-optf-mousepad.log; true")
 
         t = time.time()
@@ -422,7 +426,11 @@ def test_f():
               and "never" not in j.get("stdout", "") and el < 12 and r2.stdout == "none\n", (r.returncode, el, r2.stdout))
         p = subprocess.Popen([BIN, "sh", "-c", "sleep 64.5; echo never"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=dict(os.environ, MCOMP_CONFIG=BASE))
-        time.sleep(2.5)
+        for _ in range(60):         # (stopped before its script is in the VM, it only ends: on a busy Mac that takes a while)
+            r2, _ = sh(BASE, "-c", "pgrep -f 'sleep 64.5' || echo none")
+            if r2.returncode == 0 and r2.stdout != "none\n":
+                break
+            time.sleep(0.5)
         p.send_signal(signal.SIGTERM)
         p.communicate(timeout=30)
         time.sleep(1)
@@ -740,9 +748,7 @@ def test_g():
 
         # 2. element tokens and driver sessions carry over between calls with --session
         mcomp(cfg, "call", "launch_app", '{"name": "mousepad"}')
-        time.sleep(2)
-        rc, res, _ = call_json(cfg, "list_windows", '{"app": "mousepad"}')
-        win = max(((res.get("structuredContent") or {}).get("windows") or [{}]), key=lambda w: w.get("z_index") or 0)
+        win = app_window(lambda: call_json(cfg, "list_windows", '{"app": "mousepad"}')[1].get("structuredContent")) or {}
         pid, wid = win.get("pid"), win.get("window_id")
         mcomp(cfg, "call", "set_window_frame", json.dumps({"pid": pid, "window_id": wid, "x": 100, "y": 100,
                                                            "width": 800, "height": 600}))
@@ -750,7 +756,7 @@ def test_g():
 
         def new_button_token(c, session=None):
             extra = ["--session", session] if session else []
-            rc, res, _ = call_json(c, *extra, "get_window_state", json.dumps({"pid": pid, "window_id": wid,
+            rc, res, _ = call_json(c, *extra, "get_window_state", json.dumps({"pid": pid, "window_id": wid, "timeout_ms": 15000,
                                                                               "include_screenshot": False}))
             sc = res.get("structuredContent") or {}
             import re as _re
