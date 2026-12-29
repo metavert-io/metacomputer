@@ -291,6 +291,14 @@ elif rec["user"] == "mcproxy":
     fwd = argv[argv.index("-R") + 1] if "-R" in argv else "?"
     sys.stderr.write("debug1: remote forward success for: listen " + fwd.rsplit(":", 2)[0] + ", connect " + fwd.split(":", 2)[2] + "\n")
     sys.stderr.flush()
+    if flag("tunnel-talk-next"):
+        # ...and goes on, as ssh does for each connection the VM makes: 4 MB of it.
+        import stat
+        rec["file"] = stat.S_ISREG(os.fstat(2).st_mode)
+        sys.stderr.write(("debug1: " + "x" * 1015 + "\n") * 4096)
+        sys.stderr.flush()
+        rec["kind"] = "proxy:talked"
+        log()
     import time
     while True:
         time.sleep(60)
