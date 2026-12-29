@@ -3477,7 +3477,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - checks that the same element now holds that many characters, and that no frame
      on the way navigated.
 
-   It gives up after 40 seconds.
+   It gives up after 40 seconds, whichever step it has come to, and sends the value
+   nowhere after that.
 7. Claude gets back only the outcome, for example
    `{"ok":true,"field":"password","origin":"https://x.com","chars":16}`, or a refusal
    and its reason. The exit code is 0 for ok, 2 refused, 3 locked, 4 error, 5 no
@@ -3863,10 +3864,10 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   or the link's own origin (an identity provider's included) is failed there: the tab never visits it, a hop through
   another site and back is stopped at that hop, and the outcome is a failure that doesn't name the site. The frame
   tree is read throughout too: a site outside the list that shows there anyway (a navigation the interception didn't
-  see) refuses afterwards. If watching breaks (a protocol error, the frame tree unreadable), every paused request is
-  refused and loading is stopped (`Page.stopLoading`) before the interception is turned off, since the browser lets
-  whatever is still paused go on when it ends, and the outcome is a failure. The request is used either way. After
-  the 8 seconds nothing is watched. Human-mode browsers take codes only, for now.
+  see) refuses afterwards. If watching breaks (a protocol error, the frame tree unreadable, the fill's 40 seconds
+  over), every paused request is refused and loading is stopped (`Page.stopLoading`) before the interception is
+  turned off, since the browser lets whatever is still paused go on when it ends, and the outcome is a failure. The
+  request is used either way. After the 8 seconds nothing is watched. Human-mode browsers take codes only, for now.
 - **A code is checked first, without the value**: the tab on the site and the field, as a fill's check. A refusal
   there (no tab on the site yet, no field focused) leaves the request `given`, since nothing reached the VM:
   `metacomputer secrets fill --request ID [--selector CSS | --human]` tries again until it expires. **Once the value
@@ -3972,6 +3973,7 @@ it a degraded sign-in; a regular browser gets the normal one. Page-mode fills st
   passed on: the reason is one of the vault's own sentences.
 - It's checked before every use (a human-mode fill always checks first, then asks where the secret or the unlock says
   to), and the value then goes only to the site that check named.
+- It gives up after 40 seconds too, whichever step it has come to: no typing begins after that.
 
 **How this binding differs from page mode.** A page-mode fill gets each frame's site from Chrome's DevTools
 (`Page.getFrameTree`, confirmed inside an isolated world) and types into the very element it checked, in the same

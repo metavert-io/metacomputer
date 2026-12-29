@@ -5477,6 +5477,10 @@ CLAIMS = [
     ("SECURITY.md", r"\*\*The value is typed as real foreground keystrokes through Cua Driver\*\*",
      lambda m: 'target = {"pid": pid, "window_id": window_id, "delivery_mode": "foreground"}' in human_script()
      and '"name": "type_text"' in human_script()),
+    ("SECURITY.md", r"It gives up after (\d+) seconds too, whichever step it has come to: no typing begins after that",
+     lambda m: f"\nDEADLINE = {m[1]} " in human_script() and "class OutOfTime(BaseException):" in human_script()
+     and "    raise OutOfTime\n" in human_script() and "signal.setitimer(signal.ITIMER_REAL, DEADLINE, 5)" in human_script()
+     and human_script().count("OutOfTime") == 3 and "except BaseException" not in human_script() and "except:" not in human_script()),
     ("SECURITY.md", r"a VM whose driver policy accepts only bounded sessions refuses human-mode fills",
      lambda m: 'if any(line.strip() == "bounded" for line in f):' in human_script()),
     ("SECURITY.md", r"not in a frame, whose site the bar doesn't\s+show",
@@ -5601,9 +5605,15 @@ CLAIMS = [
                                                       "        // Approving it fills it: only for the VM whose handoff the wrapper checked (asked before any dialog shows).\n        if let no = vmMismatch(cr, req) { return no }"))
      and 'let named = req["vm"] as? String\n        if named == cr.vm { return nil }' in raw(CODES)
      and '      [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"\n      secrets_run_acting "$kind" "$inflight" "$sub" "$@"' in raw("bin/metacomputer")),
-    ("SECURITY.md", r"every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
-     lambda m: 0 < raw(FILL).find('dt.on_event = fail_all') < raw(FILL).find('dt.send("Page.stopLoading")')
-     < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"If watching breaks \(a protocol error, the frame tree unreadable, the fill's (\d+)\s+seconds\s+over\), every paused request is\s+refused and loading is stopped \(`Page.stopLoading`\) before the interception is turned off",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and 0 < raw(FILL).find("except (Failed, OutOfTime, OSError") < raw(FILL).find('dt.on_event = fail_all')
+     < raw(FILL).find('dt.send("Page.stopLoading")') < raw(FILL).find("dt.wait_events(0.5)") < raw(FILL).rfind('dt.call("Fetch.disable")')),
+    ("SECURITY.md", r"It gives up after (\d+) seconds, whichever step it has come to, and sends the value\s+nowhere after that",
+     lambda m: int(m[1]) == int(re.search(r'"deadline": (\d+)', raw(FILL))[1])
+     and "class OutOfTime(BaseException):" in raw(FILL) and "    raise OutOfTime\n" in raw(FILL)
+     and 'signal.setitimer(signal.ITIMER_REAL, opts["deadline"], CLOSING)' in raw(FILL)
+     and raw(FILL).count("OutOfTime") == 4 and "except BaseException" not in raw(FILL) and "except:" not in raw(FILL)),
     ("SECURITY.md", r"each request must arrive whole within (\d+)\s+seconds of its connection, however slowly the bytes come, "
                     r"and expiries are serviced while it's read, every ([\d.]+)\s+seconds whether or not bytes arrive meanwhile",
      lambda m: int(m[1]) == int(swift_num(SERVER, r"let clientMessageSeconds: TimeInterval = (\d+)"))

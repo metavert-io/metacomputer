@@ -129,8 +129,10 @@ class FakeChrome:
     """Chrome's DevTools as secret-fill sees it: /json/version, /json/list, a browser socket
     (SystemInfo) and page sockets that answer for a model of frames and focus."""
 
-    def __init__(self, pages, pid=4242, browser="Chrome/150.0", routes=None):
+    def __init__(self, pages, pid=4242, browser="Chrome/150.0", routes=None, slow=None):
         self.pages, self.pid, self.browser = pages, pid, browser
+        # Steps answered late, once each: {what's in the message: seconds}, the browser's own here, a page's in its "slow".
+        self.slow = slow or {}
         # What the browser endpoint answers about its command line (absent: that call fails).
         self.browser_routes = routes if routes is not None else {
             "getInfo": "/opt/google/chrome/chrome --remote-debugging-port=0 --password-store=basic "
@@ -177,6 +179,8 @@ class FakeChrome:
                        "Sec-WebSocket-Accept: " + sf.ws_accept(hdrs["sec-websocket-key"]) + "\r\n\r\n").encode())
             page = None if path.endswith("/browser/b1") else next(p for p in self.pages if path.endswith("/" + p["id"]))
             self.ws(c, page, rest)
+        except (BrokenPipeError, ConnectionResetError):
+            pass                             # secret-fill has ended meanwhile
         finally:
             c.close()
 
@@ -229,6 +233,9 @@ class FakeChrome:
         return node
 
     def answer(self, page, method, params):
+        late, asked = self.slow if page is None else page.get("slow") or {}, method + json.dumps(params)
+        for k in [k for k in late if k in asked]:
+            time.sleep(late.pop(k))
         if page is None:
             b = self.browser_routes
             if method == "SystemInfo.getInfo":
@@ -316,6 +323,12 @@ class FakeChrome:
                         self.commit(page, page["redirect_later"])
             if page.get("hang"):
                 time.sleep(60)
+            if "after_nav" in page and page.get("late_move") and page.get("fetch"):
+                # An answer that comes late, with a move to another site paused right behind it.
+                secs, to = page.pop("late_move")
+                time.sleep(secs)
+                page["nav"] = {"id": None, "hops": [to], "i": 0}
+                self.pause(page)
             if page.get("reload_after") and page["tree_calls"] > page["reload_after"]:
                 for f in frames.values():
                     f["loader"] = "L-new"
@@ -501,6 +514,19 @@ def fake_suite(td):
     scenario("an overall deadline: a hung browser can't keep it waiting with the value", [page(hang=True)], {},
              lambda r, c: r.get("ok") is False and "ran out of time" in r["reason"] and time.time() - t0 < 15,
              extra=("--deadline", "3"))
+    # The deadline ends it whatever it was doing: a step that may fail (a way to learn the profile, a window made ready)
+    # never takes it for its own failure and goes on to type, long after the Mac has said that nothing answered.
+    over = lambda r, c: r.get("ok") is False and not r.get("denied") and "ran out of time" in r["reason"] and not c.inserted
+    late = ("--deadline", "2")
+    scenario("a deadline that passes while the browser is asked for its profile ends it there: nothing is typed", [page()],
+             {"profile": "p1"}, over, extra=late, slow={"SystemInfo.getInfo": 3})
+    scenario("...while the browser is asked for its process id", [page()], {"browser_pid": 4242}, over, extra=late,
+             slow={"SystemInfo.getProcessInfo": 3})
+    scenario("...while a window in the background is made ready", [page(slow={"setFocusEmulationEnabled": 3})], {}, over, extra=late)
+    scenario("...while it looks into a frame (that isn't a refusal)", [page(slow={"createIsolatedWorld": 3})], {}, over, extra=late)
+    scenario("...while the value is on its way into the field: it never says that nothing was typed",
+             [page(slow={"mcomp:insert": 3})], {},
+             lambda r, c: r.get("ok") is False and "ran out of time" in r["reason"] and "nothing" not in r["reason"], extra=late)
     scenario("check mode types nothing", [page()], {"mode": "check", "value": None},
              lambda r, c: r.get("ok") and r.get("mode") == "check" and not c.inserted)
     scenario("no tab on an allowed site", [page(url="https://other.example/")], {},
@@ -569,6 +595,12 @@ def fake_suite(td):
              lambda r, c: r.get("ok") is False and "couldn't be watched to the end" in r.get("reason", "")
              and EVIL not in c.pages[0].get("visited", []) and c.pages[0].get("stopped_loading") is True and "evil" not in json.dumps(r),
              extra=lw)
+    scenario("open: the deadline passes while it watches, with a move to another site paused behind it: that's refused and "
+             "loading stopped before the interception ends all the same",
+             [page(late_move=(2.2, EVIL))], opn,
+             lambda r, c: r.get("ok") is False and "couldn't be watched to the end" in r.get("reason", "")
+             and EVIL not in c.pages[0].get("visited", []) and c.pages[0].get("stopped_loading") is True and "evil" not in json.dumps(r),
+             extra=("--land-wait", "8", "--deadline", "2"))
     scenario("open: a navigation that never commits isn't reported as opened", [page(no_commit=True)], opn,
              lambda r, c: r.get("ok") is False and "didn't settle" in r.get("reason", ""), extra=lw)
     scenario("open: a link whose own site isn't the one the vault named is refused before anything is opened", [page()],

@@ -15,8 +15,10 @@ the wrapper's routing (bin/metacomputer).
 Run: python3 tests/test_vault_codes.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build [MCOMP_VAULT_REL_BIN=/path/to/release-build] python3 tests/test_vault_codes.py
 """
+import contextlib
 import glob
 import hashlib
+import io
 import json
 import os
 import re
@@ -424,6 +426,34 @@ def offline_checks(td):
                 info=(77, t2.pid, None, None), driver=drv2)
     check("human mode: a field that doesn't hold as many characters afterwards is reported (the VM's count, never the text)",
           out.get("ok") is False and "the field holds" in out.get("reason", "") and CODE not in json.dumps(out), out)
+
+    # The script's own deadline: a question the browser answers late, one it could go on without the answer to, never lets
+    # the value be typed once the time is up (the vault has said by then that the VM didn't answer).
+    H.DEADLINE, ran = 1, H.run
+    for asks, what in (("CharacterCount", "how many characters the field holds"), ("GetExtents", "where its window is")):
+        t3 = FakeTree("Firefox", [firefox("http://localhost:8000/site.html", "http://localhost:8000/site.html", "Example", [code_f])])
+        drv3, late = FakeDriver(t3, t3.find("entry", "Code"), CODE), []
+
+        def answer(what, value):
+            if what == asks and not late:
+                late.append(what)
+                time.sleep(1.5)
+            return value
+        bus = types.SimpleNamespace(Get=lambda i, prop, **k: answer(prop, 0), GetExtents=lambda *a, **k: answer("GetExtents", (0, 0, 9, 9)))
+        real = types.SimpleNamespace(_o=lambda ref: bus, dbus=types.SimpleNamespace(UInt32=int))
+        t3.char_count, t3.extents = types.MethodType(H.Tree.char_count, real), types.MethodType(H.Tree.extents, real)
+        H.run = lambda req: ran(req, tree=t3, env={}, info=(77, t3.pid, None, (0, 0, 9, 9)), driver=drv3)
+        said, stdin = io.StringIO(), sys.stdin
+        sys.stdin = types.SimpleNamespace(buffer=io.BytesIO(json.dumps(
+            {"mode": "fill", "field": "otp", "origins": ["http://localhost:8000"], "value": CODE}).encode()))
+        try:
+            with contextlib.redirect_stdout(said):
+                H.main()
+        finally:
+            sys.stdin, H.run = stdin, ran
+        out = json.loads(said.getvalue())
+        check(f"human mode: its time runs out while the browser is asked {what}: that ends it, and nothing is typed",
+              late and out == {"ok": False, "denied": False, "reason": "ran out of time"} and not drv3.calls, (late, out, drv3.calls))
 
     # secret-fill's read: the script it runs in the isolated world, and the link check
     sf = ts.__dict__.get("load_secret_fill")
