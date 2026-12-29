@@ -52,6 +52,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unicodedata
@@ -2377,7 +2378,6 @@ def test_rclone_pin():
             open(out, "w").write(gpg("--armor", "--export", fpr).stdout)
 
         import http.server
-        import threading
 
         class H(http.server.SimpleHTTPRequestHandler):
             def __init__(self, *a, **k):
@@ -3827,6 +3827,39 @@ def sync_with(rec, script, **kw):
     return r, (open(log).read() if os.path.exists(log) else "")
 
 
+def test_rclone_output_apart():
+    """Each rclone run's output is its own, whatever else runs for the volume at the time (a `volume test` during a sync),
+    and none of it, with a key rclone printed, stays on the disk."""
+    print("\nwhat rclone prints")
+    state, key = os.path.join(TMP, "rclone-out"), "KEY-that-rclone-printed"
+    os.makedirs(state)
+    old = os.path.join(state, "rclone-run.out")                         # what an earlier version left
+    open(old, "w").write(f"{key}\n")
+    rclone, _ = fake_rclone("apart", '[ "$1" = --color ] && shift 2\necho "$1 begins $RCLONE_CONFIG_MCS3_ACCESS_KEY_ID"\n'
+                            'if [ "$1" = long ]; then : > began; while [ ! -e go ]; do sleep 0.05; done; fi\necho "$1 ends"\n')
+    b = {"bucket": "my-bucket", "endpoint": "https://s3.example.com", "region": "", "prefix": "", "provider": "Other"}
+    got = {}
+
+    def run(what):
+        got[what] = storage.run_rclone([what], b, (key, "the-other-key"), rclone, timeout=60, state=state, sandbox=False)
+
+    def on_disk():
+        return [f for f in os.listdir(state) if os.path.isfile(os.path.join(state, f)) and key in open(os.path.join(state, f)).read()]
+    t = threading.Thread(target=run, args=("long",))
+    t.start()
+    try:
+        until(lambda: os.path.exists(os.path.join(state, "began")), 30)
+        during = on_disk()
+        run("short")
+    finally:
+        open(os.path.join(state, "go"), "w").close()
+        t.join(60)
+    check("two runs at once: each one's output is whole and its own, with the key taken out",
+          got.get("long") == (0, "long begins [key]\nlong ends\n") and got.get("short") == (0, "short begins [key]\nshort ends\n"), got)
+    check("no file holds what rclone printed, while it runs or after, nor what an earlier version left", during == [] and on_disk() == [],
+          (during, on_disk()))
+
+
 def test_s3_deleted_whole():
     """An S3 volume's delete takes its private folder (the sync copy, what its syncs go by, the older versions they kept) and its
     keys, or says that it couldn't, and it's a volume still. What's left of one never becomes a new volume's."""
@@ -3976,7 +4009,6 @@ def test_s3_sync_meets_delete():
     """A sync of an S3 volume that was waiting for its turn, was about to ask for it, or comes in the middle of the volume's delete:
     it fails, and makes neither the volume nor its private folder again (which a new volume by that name would be refused for),
     and leaves a new volume by that name alone."""
-    import threading
     flock, turn, confirm, forget = storage.fcntl.flock, storage.take_turn, storage.confirm, storage.reg_delete
     told = []
 
@@ -4889,6 +4921,7 @@ def test_s3_real_rclone():
         return
     rec, shared, sync = s3_stage("real")
     rec["s3"]["prefix"] = ""
+    storage.reg_save("volume", rec)                 # (a sync goes by the record: another one is another volume)
     bucket = os.path.join(storage.s3_dir("real"), "bucket-standin")
     os.makedirs(bucket)
     open(os.path.join(bucket, "from-bucket.txt"), "w").write("hello from the bucket\n")
@@ -6727,6 +6760,7 @@ def main():
         test_start_cant_look()
         test_guest_mounts()
         test_host_read_only_told()
+        test_rclone_output_apart()
         test_s3_deleted_whole()
         test_s3_turns_file()
         test_s3_sync_meets_delete()

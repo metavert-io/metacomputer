@@ -3733,8 +3733,9 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
     """rclone with the remote in its environment, confined by sandbox-exec to state (the volume's own folder,
     which holds its sync copy). watch_free: a path whose filesystem must keep the free-space reserve while
     rclone runs (checked twice a second; below it, rclone is stopped). Returns (rc, the tail of its output, or all of
-    it with whole, with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox."""
-    import signal
+    it with whole, with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox. What it prints may
+    hold a key, and two may run for one volume at a time (a sync, a `volume test`): so each run's output goes to a file
+    of its own that has no name in any folder, and is gone when it has been read."""
     state = state or os.path.join(state_home(), "s3", "_rclone")
     os.makedirs(state, mode=0o700, exist_ok=True)
     rclone = os.path.realpath(rclone)       # exec'd by its real path: the sandbox allows exactly that file
@@ -3743,14 +3744,24 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
         if not os.access(SANDBOX_EXEC, os.X_OK):
             return 126, f"{SANDBOX_EXEC} is missing, so rclone can't be confined; not running it"
         cmd = [SANDBOX_EXEC, "-p", sandbox_profile(rclone, state), *cmd]
-    outp = os.path.join(state, "rclone-run.out")
-    fd = os.open(outp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    reserve = reserve_bytes()
     try:
-        p = subprocess.Popen(cmd, stdout=fd, stderr=subprocess.STDOUT, env=rclone_env(b, keys, home=state), cwd=state,
+        os.unlink(os.path.join(state, "rclone-run.out"))        # an earlier version's, which kept what rclone printed
+    except OSError:
+        pass
+    reserve = reserve_bytes()
+    with tempfile.TemporaryFile(dir=state) as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=rclone_env(b, keys, home=state), cwd=state,
                              stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, start_new_session=True)
-    finally:
-        os.close(fd)
+        rc, why = wait_rclone(p, timeout, stdin, watch_free, reserve)
+        size = os.fstat(out.fileno()).st_size
+        out.seek(0 if whole else max(0, size - RCLONE_OUT_MAX))
+        text = out.read().decode("utf-8", "replace")
+    return rc, scrub(text + (("\n" + why) if why else ""), keys)
+
+
+def wait_rclone(p, timeout, stdin, watch_free, reserve):
+    """(return code, why it was stopped, if it was) of a run of run_rclone's, once it has ended or been stopped."""
+    import signal
     if stdin is not None:
         try:
             p.stdin.write(stdin.encode())
@@ -3775,14 +3786,7 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
             except OSError:
                 pass
             p.wait()
-    try:
-        with open(outp, "rb") as f:
-            if not whole:
-                f.seek(max(0, os.fstat(f.fileno()).st_size - RCLONE_OUT_MAX))
-            text = f.read().decode("utf-8", "replace")
-    except OSError:
-        text = ""
-    return rc, scrub(text + (("\n" + why) if why else ""), keys)
+    return rc, why
 
 
 def free_bytes_path(path):

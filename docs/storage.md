@@ -390,7 +390,8 @@ again, and its first sync brings the bucket's files back.
   only, as an rclone remote defined by environment variables (`RCLONE_CONFIG_MCS3_*`),
   with nothing else of yours in that environment and an empty `rclone.conf`. They never
   go in arguments, rclone.conf, logs, events or the VM, and rclone's output is scrubbed of
-  them before it's logged (`storage/s3/NAME/rclone.log`). `volume delete` removes them
+  them before it's logged (`storage/s3/NAME/rclone.log`): until then it's only in a file
+  without a name, one for each run, that's gone when the run ends. `volume delete` removes them
   from the Keychain (the bucket and the local copy stay).
 - **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
   volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the

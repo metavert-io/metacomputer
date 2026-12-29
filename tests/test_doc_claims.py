@@ -7544,6 +7544,11 @@ CLAIMS = [
      and 'for r in reg_all("volume", strict=True) if r.get("kind") == "s3"' in py_top_fn("lib/storage.py", "protected_paths")
      and 'for rec in reg_all("volume", strict=True):' in py_top_fn("lib/storage.py", "destination")
      and "rec = read_json_strictly(path, follow=True)" in py_top_fn("lib/storage.py", "reg_load")),
+    ("docs/storage.md", r"until\s+then\s+it's\s+only\s+in\s+a\s+file\s+without\s+a\s+name,\s+one\s+for\s+each\s+run,\s+that's\s+gone\s+when\s+the\s+"
+                        r"run\s+ends",
+     lambda m: "with tempfile.TemporaryFile(dir=state) as out:" in py_top_fn("lib/storage.py", "run_rclone")
+     and "subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT" in py_top_fn("lib/storage.py", "run_rclone")
+     and "return rc, scrub(text" in py_top_fn("lib/storage.py", "run_rclone")),
     ("docs/storage.md", r"the\s+folders\s+each\s+computer\s+of\s+this\s+checkout\s+keeps\s+its\s+SSH\s+keys,\s+its\s+vault,\s+its\s+event\s+"
                         r"spool,\s+its\s+logs\s+and\s+its\s+running\s+state\s+in",
      lambda m: computers_folders_protected()),
