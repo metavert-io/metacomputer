@@ -260,8 +260,14 @@ def user_round(env, v, browser, w, others, label):
         v.click(*screen_point(calib, modal["ok"]))
     v.click(*screen_point(calib, layout["accept"]))
     v.click(*screen_point(calib, frame["confirm"], extra=(layout["frame"][0] + 2, layout["frame"][1] + 2)))
-    time.sleep(1.5)
-    return [e for e in log_lines(env)[n0:] if e.get("b") == browser]
+    # (On a busy Mac the page's requests come late: wait for what these clicks and keys lead to, then go by the page's own order.)
+    end = time.time() + 20
+    while True:
+        got = [e for e in log_lines(env)[n0:] if e.get("b") == browser]
+        what = [e.get("what") for e in got]
+        if ({"modal-ok", "banner-accept", "iframe-confirm"} <= set(what) and what.count("key") >= 4) or time.time() > end:
+            return sorted(got, key=lambda e: e.get("n", 0))
+        time.sleep(0.5)
 
 
 def live_view(env, cfg, td):
