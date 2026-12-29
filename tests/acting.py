@@ -204,7 +204,7 @@ PROGRAMS = {
         "volume resize": NONE, "refdisk create": NONE, "refdisk list": NONE, "refdisk delete": NONE,
         "attached": NONE, "status": NONE,
         "volume sync": ACTS, "prepare": ACTS, "started": ACTS, "attach": ACTS, "release": ACTS, "kill-vm": ACTS,
-        "checkpoint": when(has("save", "restore", "delete"), ACTS, NONE),
+        "checkpoint": when(has("save", "clear", "saved", "restore", "delete"), ACTS, NONE),
         "watch": ACTS},                 # long-running: it looks once when it starts and holds nothing (look_once)
     # a task's record on the Mac; verify runs the contract's checks in the guest through the ssh command after `--`,
     # gated itself (lib/handoff_gate.py) as well as under bin/metacomputer's hold

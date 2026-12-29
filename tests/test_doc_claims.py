@@ -257,8 +257,11 @@ def checkpoint_lists_strict():
     return ("read_json_strictly(path" in read and "if man is ABSENT:\n        return {}" in read and "raise ckpt_unknown(path" in read
             and all("ckpt_read(" in f and "read_json(" not in f for f in (
                 py_top_fn("lib/storage.py", n) for n in ("cmd_checkpoint", "snapshots_of", "delete_disk")))
-            and all(0 < f.find('vols="$(storage_py checkpoint list "$') < f.find(')" || die "checkpoint ') < f.find("confirm ") for f in (
-                fn_src("bin/metacomputer", n) for n in ("do_checkpoint", "do_restore"))))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$name")" || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_restore"))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$2")" || rc=$?')
+                 < f.find('[ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_checkpoint")))
 
 
 def checkpoint_saved_first():
@@ -277,16 +280,36 @@ def checkpoint_deleted_whole():
     none of its volumes; bin/metacomputer has it do that before the runner deletes the VM's copy, and ends where it can't. A
     checkpoint saved without volumes does the same with what's there by its name."""
     st = py_top_fn("lib/storage.py", "cmd_checkpoint")
-    st = st[st.find('if a.op == "delete":'):st.find('if a.op == "save":')]
+    st = st[st.find('if a.op in ("clear", "delete"):'):st.find('if a.op == "saved":')]
     cmd = fn_src("bin/metacomputer", "do_checkpoint")
     first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
     return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
             and 0 < st.find('unlink_walked(v["snapshot"], of=volume_of(v), look=True)')
             < st.find("unlink_walked(os.path.realpath(man_path), look=True)") < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
             < st.find("os.unlink(man_path)")
-            and 0 < first.find('storage_py checkpoint delete "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
-            and 0 < rest.find('storage_py checkpoint delete "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
+            and st.find("look=True)") < st.find('if a.op == "clear":') < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            and "said = settle(man_path, man, snaps)" in py_top_fn("lib/storage.py", "clear_checkpoint")
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            and 0 < rest.find('storage_py checkpoint clear "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
             < rest.find('"$LUME" clone'))
+
+
+def checkpoint_not_whole():
+    """From the write that has a checkpoint's list name other snapshots, or none, until bin/metacomputer has copied (or deleted) the
+    VM, the list says that it isn't whole: lib/storage.py's `list` ends with a code of its own, which `checkpoints` tells, and a
+    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume."""
+    ops, cmd = py_top_fn("lib/storage.py", "cmd_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('"volumes": new, "half": True}' in py_top_fn("lib/storage.py", "save_checkpoint")
+            and '"volumes": [], "half": True}, snaps)\n                return 0' in ops
+            and 'if not man.get("half"):\n        return None' in py_top_fn("lib/storage.py", "ckpt_half")
+            and "NOT_WHOLE = 3 " in raw("lib/storage.py") and "return NOT_WHOLE if why else 0" in ops
+            and 0 < ops.find('if a.op == "restore":') < ops.find("why = ckpt_half(man, a.name)\n            if why:\n                "
+                                                                "raise StorageError(why)") < ops.find('"restore-volumes"')
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            < first.find('storage_py checkpoint delete "$2" || die ')
+            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find('storage_py checkpoint saved "$name"')
+            and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
 
 
 def checkpoint_restored_whole():
@@ -7191,6 +7214,12 @@ CLAIMS = [
                         r"volumes removes the snapshots that are "
                         r"still there under its name",
      lambda m: checkpoint_deleted_whole()),
+    ("docs/storage.md", r"The snapshots change before the VM's copy does, so a delete, or a save over a checkpoint that's there, leaves "
+                        r"one that isn't whole when it's stopped in between or the old copy can't be deleted: `checkpoints` says so, and "
+                        r"`restore` refuses it until it's saved again or deleted\. \(To go back to its VM alone,[^)]* then move the "
+                        r"checkpoint's list, `~/\.local/share/metacomputer/storage/checkpoints/VM/NAME\.json`, away",
+     lambda m: checkpoint_not_whole()
+     and 'os.path.join(state_home(), "checkpoints", vm, name + ".json")' in py_top_fn("lib/storage.py", "ckpt_manifest")),
     ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
                         r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
      lambda m: checkpoint_restored_whole()),

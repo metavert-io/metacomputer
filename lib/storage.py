@@ -34,7 +34,7 @@ drive, a NAS mount, anything this user can reach.
   storage.py release                            after the VM stopped: let go of everything
   storage.py watch                              the folder watcher, with its supervisor (started by `started`)
   storage.py kill-vm [--grace S]                power this VM off from the Mac now (storage_abort)
-  storage.py checkpoint save|restore|delete NAME | list   volume snapshots for --with-volumes
+  storage.py checkpoint save|clear|saved|restore|delete|list NAME   volume snapshots for --with-volumes
   storage.py status [--json]
 Settings come from bin/metacomputer's environment (MCOMP_*), else the config files.
 """
@@ -3025,6 +3025,7 @@ def ckpt_item_at(man):
 
 
 CKPT_LISTS = ("volumes", "unfinished")      # what a manifest lists: each a volume (name, path) and a snapshot of it
+NOT_WHOLE = 3               # what `checkpoint list` ends with for a checkpoint that isn't whole (ckpt_half)
 
 
 def ckpt_volumes(man):
@@ -3034,6 +3035,17 @@ def ckpt_volumes(man):
 def ckpt_unfinished(man):
     """The snapshots that a save was making, or was about to remove, when it ended: part of no checkpoint, and still to go."""
     return man.get("unfinished", [])
+
+
+def ckpt_half(man, name):
+    """Why a checkpoint isn't to be restored while a save or delete of it hasn't finished; None for a whole one. Its manifest says so
+    ("half") from the moment its snapshots change until the VM's copy has too (cmd_checkpoint's `saved`): the copy that's there
+    till then, if any, is of an earlier save, or part of one."""
+    if not man.get("half"):
+        return None
+    return (f"checkpoint '{name}' isn't whole: a save or delete of it hasn't finished, so its VM and its volumes' snapshots aren't one "
+            f"saved state. Save it again ({cli_words()} checkpoint {name} --replace, with --with-volumes for its volumes), or delete "
+            f"it ({cli_words()} checkpoint --delete {name})")
 
 
 def ckpt_unknown(path, why):
@@ -3121,12 +3133,16 @@ def cmd_checkpoint(a):
     vm = vm_name()
     man_path = ckpt_manifest(vm, a.name)
     if a.op == "list":
-        print(" ".join(v["name"] for v in ckpt_volumes(ckpt_read(man_path))))
-        return 0
+        man = ckpt_read(man_path)
+        print(" ".join(v["name"] for v in ckpt_volumes(man)))
+        why = ckpt_half(man, a.name)
+        if why:
+            print(f"metacomputer: {esc(why)}", file=sys.stderr)
+        return NOT_WHOLE if why else 0
     # Every operation takes the checkpoint's lock first, then reads its manifest (which nothing else can change
     # now). A save and a restore then reserve exactly the volumes they copy or replace, and check them, before changing
     # anything. Snapshots go without that: no VM ever has one, so one that runs with the volume keeps nothing from going.
-    if a.op == "delete":
+    if a.op in ("clear", "delete"):
         if not ckpt_read(man_path):                 # a checkpoint without volumes: nothing of it is kept here
             return 0
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
@@ -3134,12 +3150,26 @@ def cmd_checkpoint(a):
             for v in snaps:                                         # all of it can go, or nothing does
                 unlink_walked(v["snapshot"], of=volume_of(v), look=True)
             unlink_walked(os.path.realpath(man_path), look=True)
+            if a.op == "clear":                     # the VM's copy is still there: without the list it'd be one without volumes
+                clear_checkpoint(man_path, {"vm": vm, "checkpoint": a.name, "volumes": [], "half": True}, snaps)
+                return 0
             for v in snaps:
                 unlink_walked(v["snapshot"], of=volume_of(v))
             try:
                 os.unlink(man_path)
             except FileNotFoundError:
                 pass
+        return 0
+    if a.op == "saved":                             # the VM's copy is made: it and the snapshots are one saved state now
+        with reserved([], "checkpoint-saved", [ckpt_item(vm, a.name)]):
+            man = {k: v for k, v in ckpt_read(man_path).items() if k != "half"}
+            try:
+                if any(man.get(k) for k in CKPT_LISTS):
+                    atomic_json(man_path, man)
+                elif man:
+                    os.unlink(man_path)
+            except OSError as e:
+                raise StorageError(f"{man_path} couldn't be changed ({e.strerror})") from None
         return 0
     if a.op == "save":
         vols = []
@@ -3165,24 +3195,39 @@ def cmd_checkpoint(a):
             man = ckpt_read(man_path)
             if not man:      # (bin/metacomputer asks for a restore only of the volumes it found listed)
                 raise StorageError(f"checkpoint '{a.name}' has no list of volumes, so none was rolled back")
+            why = ckpt_half(man, a.name)
+            if why:
+                raise StorageError(why)
             with reserved(ckpt_volumes(man), "restore-volumes"):
                 return restore_checkpoint(man_path, man)
-    raise StorageError("usage: storage.py checkpoint save|restore|delete|list NAME")
+    raise StorageError("usage: storage.py checkpoint save|clear|saved|restore|delete|list NAME")
+
+
+def clear_checkpoint(man_path, man, snaps):
+    """The snapshots SNAPS of a checkpoint go, and its manifest is MAN from now on, which says that it isn't whole."""
+    try:
+        atomic_json(man_path, dict(man, unfinished=snaps))
+    except OSError:
+        pass            # (a full disk, which this makes room on: the one that's there names snapshots that are gone then)
+    said = settle(man_path, man, snaps)
+    if said:
+        raise StorageError(said[0])
 
 
 def save_checkpoint(vols, vm, name, man_path, old):
     """With the checkpoint and the volumes it's to hold held: no VM can attach one until it's done. The new snapshots are
     made beside the old ones, which go only once the new manifest is there, so whatever stops a save leaves the checkpoint
-    that was there whole. A snapshot is listed (unfinished) from before it's made until it's gone: what a save that was
-    killed left goes with the next save or delete of the checkpoint, or the volume's delete."""
+    that was there whole. The new one isn't whole until the VM is copied too (ckpt_half). A snapshot is listed (unfinished)
+    from before it's made until it's gone: what a save that was killed left goes with the next save or delete of the
+    checkpoint, or the volume's delete."""
     for rec in vols:                                # each reachable without links, and the image that was made
         os.close(open_image(rec, held=True))        # ...its record says which file that is now
     new = [{"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snapshot_path(rec["path"], vm, name)}
            for rec in vols]
-    man = {"vm": vm, "checkpoint": name, "saved": now(), "volumes": new}
+    man = {"vm": vm, "checkpoint": name, "saved": now(), "volumes": new, "half": True}
     gone, left = own_snapshots(man_path, old), ckpt_unfinished(old)
     try:
-        atomic_json(man_path, dict(old or dict(man, volumes=[]), unfinished=left + new))
+        atomic_json(man_path, dict(old or {"vm": vm, "checkpoint": name, "volumes": []}, unfinished=left + new))
         for rec, v in zip(vols, new):
             v["how"] = clone_or_copy(rec["path"], v["snapshot"], expect=rec["ident"])
             print(f"  ✓ volume '{rec['name']}' {'cloned' if v['how'] == 'clone' else 'copied'} with the checkpoint")
@@ -5871,7 +5916,7 @@ def main(argv):
     p.add_argument("--grace", type=float, default=10.0)
     p.set_defaults(fn=cmd_kill_vm)
     p = sub.add_parser("checkpoint")
-    p.add_argument("op", choices=["save", "restore", "delete", "list"])
+    p.add_argument("op", choices=["save", "clear", "saved", "restore", "delete", "list"])
     p.add_argument("name")
     p.set_defaults(fn=cmd_checkpoint)
     p = sub.add_parser("status")

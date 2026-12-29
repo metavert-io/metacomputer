@@ -903,6 +903,15 @@ def test_network():
         storage.fs_info = real
 
 
+def checkpoint(a):
+    """A step of a checkpoint (its op and name), as bin/metacomputer takes it: once a save has gone through, it copies the VM, and
+    then has the checkpoint's list say that it's whole."""
+    rc = storage.cmd_checkpoint(a)
+    if a.op == "save":
+        storage.cmd_checkpoint(Args(op="saved", name=a.name))
+    return rc
+
+
 def quiet(fn, *a):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*a)
@@ -1085,18 +1094,18 @@ def test_copies_and_checkpoints():
     os.environ["MCOMP_VOLUMES"] = "pv"
     with open(rec["path"], "r+b") as f:
         f.write(b"before")
-    quiet(storage.cmd_checkpoint, Args(op="save", name="c1"))
+    quiet(checkpoint, Args(op="save", name="c1"))
     with open(rec["path"], "r+b") as f:
         f.write(b"after!")
     check("the checkpoint lists its volume", storage.read_json(storage.ckpt_manifest("testvm", "c1"))["volumes"][0]["name"] == "pv")
-    quiet(storage.cmd_checkpoint, Args(op="restore", name="c1"))
+    quiet(checkpoint, Args(op="restore", name="c1"))
     check("restore puts the volume back as it was at the checkpoint", open(rec["path"], "rb").read(6) == b"before")
     img = rec["path"]
     storage.acquire([{"kind": "disk", "name": "pv", "path": img, "lock": storage.lock_key("disk", img)}],
                     "another-vm", "/lab", os.getpid())
     check("a checkpoint refuses while another VM holds the volume",
-          raises(storage.cmd_checkpoint, Args(op="save", name="c2")) is not None)
-    check("...and so does a restore", raises(storage.cmd_checkpoint, Args(op="restore", name="c1")) is not None)
+          raises(checkpoint, Args(op="save", name="c2")) is not None)
+    check("...and so does a restore", raises(checkpoint, Args(op="restore", name="c1")) is not None)
     check("...and resize and delete", raises(storage.cmd_volume_resize, Args(name="pv", size="32M")) is not None
           and raises(storage.cmd_volume_delete, Args(name="pv", yes=True)) is not None)
     storage.release_locks("another-vm", "/lab")
@@ -1105,7 +1114,7 @@ def test_copies_and_checkpoints():
     check("resize grows the image", os.stat(img).st_size == 32 << 20)
     snap = snapshot_of("pv", "c1")
     there = os.path.exists(snap)
-    storage.cmd_checkpoint(Args(op="delete", name="c1"))
+    checkpoint(Args(op="delete", name="c1"))
     check("deleting the checkpoint deletes its snapshot", there and not os.path.exists(snap), snap)
 
 
@@ -1410,8 +1419,8 @@ def test_reservations():
         return real(src, dst, **kw)
     storage.clone_or_copy = probe
     try:
-        quiet(storage.cmd_checkpoint, Args(op="save", name="rc1"))
-        quiet(storage.cmd_checkpoint, Args(op="restore", name="rc1"))
+        quiet(checkpoint, Args(op="save", name="rc1"))
+        quiet(checkpoint, Args(op="restore", name="rc1"))
     finally:
         storage.clone_or_copy = real
     check("while a checkpoint is saved or restored, no VM can attach the volume",
@@ -1432,7 +1441,7 @@ def test_reservations():
     check("...and the volume is free again afterwards", storage.holder_of(img, "disk") is None
           and raises(storage.acquire, [other], "next-vm", "/lab", os.getpid()) is None)
     storage.release_locks("next-vm", "/lab")
-    storage.cmd_checkpoint(Args(op="delete", name="rc1"))
+    checkpoint(Args(op="delete", name="rc1"))
     os.environ["MCOMP_VOLUMES"] = ""
 
 
@@ -2550,40 +2559,40 @@ def test_reservation_lifetimes():
     rec = make_volume("ckvol")
     os.environ["MCOMP_VOLUMES"] = "ckvol"
     try:
-        quiet(storage.cmd_checkpoint, Args(op="save", name="lc1"))
+        quiet(checkpoint, Args(op="save", name="lc1"))
         man = storage.ckpt_manifest(storage.vm_name(), "lc1")
         snap = snapshot_of("ckvol", "lc1")
         with storage.reserved([], "restore", [storage.ckpt_item(storage.vm_name(), "lc1")]):
-            e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
+            e = raises(checkpoint, Args(op="delete", name="lc1"))
         check("checkpoint delete is refused while a restore holds the checkpoint (it would pull the snapshot away)",
               e is not None and os.path.exists(man) and os.path.exists(snap), e)
         lock = {"kind": "disk", "name": "ckvol", "path": rec["path"], "lock": storage.lock_key("disk", rec["path"])}
         storage.acquire([lock], "testvm", "/lab", os.getpid())
-        e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
+        e = raises(checkpoint, Args(op="delete", name="lc1"))
         check("...and goes ahead while a VM runs with its volume: the snapshot and the list go, the volume and its lock stay",
               e is None and not os.path.exists(man) and not os.path.exists(snap) and os.path.exists(rec["path"])
               and (storage.holder_of(rec["path"], "disk") or {}).get("vm") == "testvm", e)
         storage.release_locks("testvm", "/lab")
         # Saved again without a volume it had, which another VM runs with: that one's snapshot goes, nothing else of it.
         make_volume("ckvol2")
-        quiet(storage.cmd_checkpoint, Args(op="save", name="lc2"))
+        quiet(checkpoint, Args(op="save", name="lc2"))
         snap = snapshot_of("ckvol", "lc2")
         storage.acquire([lock], "another-vm", "/lab", os.getpid())
         os.environ["MCOMP_VOLUMES"] = "ckvol2"
-        e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="lc2")))
+        e = raises(quiet, lambda: checkpoint(Args(op="save", name="lc2")))
         check("...and so does a save that leaves out a volume another VM runs with", e is None and not os.path.exists(snap)
               and os.path.exists(snapshot_of("ckvol2", "lc2")), e)
         storage.release_locks("another-vm", "/lab")
         # One of two snapshots can't go: neither does, nor the list.
         os.environ["MCOMP_VOLUMES"] = "ckvol ckvol2"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="lc2"))
+        quiet(checkpoint, Args(op="save", name="lc2"))
         man, snaps = storage.ckpt_manifest(storage.vm_name(), "lc2"), [snapshot_of(v, "lc2") for v in ("ckvol", "ckvol2")]
         os.chflags(snaps[1], stat.UF_IMMUTABLE)
-        e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc2"))
+        e = raises(checkpoint, Args(op="delete", name="lc2"))
         check("...and one with a snapshot that can't be deleted is refused whole, naming it", e is not None and snaps[1] in e
               and all(map(os.path.exists, snaps + [man])), (e, [os.path.exists(p) for p in snaps + [man]]))
         os.chflags(snaps[1], 0)
-        quiet(storage.cmd_checkpoint, Args(op="delete", name="lc2"))
+        quiet(checkpoint, Args(op="delete", name="lc2"))
         check("(with nothing in its way, it deletes)", not any(map(os.path.exists, snaps + [man])))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
@@ -4509,8 +4518,8 @@ def test_reconnected_drive():
         full = storage.reg_load("volume", "rcdata")
         old = dict(full, ident=[was, full["ident"][1]])
         for what, op in (("grown", lambda: storage.cmd_volume_resize(Args(name="rcdata", size="24M"))),
-                         ("checkpointed", lambda: storage.cmd_checkpoint(Args(op="save", name="rc"))),
-                         ("rolled back", lambda: storage.cmd_checkpoint(Args(op="restore", name="rc")))):
+                         ("checkpointed", lambda: checkpoint(Args(op="save", name="rc"))),
+                         ("rolled back", lambda: checkpoint(Args(op="restore", name="rc")))):
             storage.reg_save("volume", dict(storage.reg_load("volume", "rcdata"), ident=old["ident"]))
             os.environ["MCOMP_VOLUMES"] = "rcdata"
             try:
@@ -4557,7 +4566,7 @@ def test_drive_not_connected():
     def step(op, name="aw", volumes=""):
         os.environ["MCOMP_VOLUMES"] = volumes
         try:
-            return said_by(storage.cmd_checkpoint, Args(op=op, name=name))
+            return said_by(checkpoint, Args(op=op, name=name))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
 
@@ -4672,7 +4681,7 @@ def test_delete_refused_whole():
         rec = make_volume(name)
         os.environ["MCOMP_VOLUMES"] = name
         try:
-            quiet(storage.cmd_checkpoint, Args(op="save", name="dw"))
+            quiet(checkpoint, Args(op="save", name="dw"))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
         return rec, snapshot_of(name, "dw")
@@ -4831,7 +4840,7 @@ def test_told_by_drive():
     storage.reg_save("volume", rec)
     os.environ["MCOMP_VOLUMES"] = "tbd"
     try:
-        e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="tbd")))
+        e = raises(quiet, lambda: checkpoint(Args(op="save", name="tbd")))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
     snap = snapshot_of("tbd", "tbd")
@@ -4910,12 +4919,12 @@ def test_checkpoint_order():
     man_path = storage.ckpt_manifest(vm, "race")
     try:
         os.environ["MCOMP_VOLUMES"] = "ckb"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
+        quiet(checkpoint, Args(op="save", name="race"))
         man_b = open(man_path).read()                 # the manifest a concurrent save of [ckb] writes
         snap_b = snapshot_of("ckb", "race")
         shutil.copy2(snap_b, snap_b + ".keep")
         os.environ["MCOMP_VOLUMES"] = "cka"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
+        quiet(checkpoint, Args(op="save", name="race"))
         os.replace(snap_b + ".keep", snap_b)          # that save's snapshot of ckb, as it would be
         with open(b["path"], "r+b") as f:
             f.write(b"B-NOW!")
@@ -4931,7 +4940,7 @@ def test_checkpoint_order():
             return real(items, holder, lab, p)
         storage.acquire = racing
         try:
-            e = raises(storage.cmd_checkpoint, Args(op="restore", name="race"))
+            e = raises(checkpoint, Args(op="restore", name="race"))
         finally:
             storage.acquire = real
             storage.release_locks("vm-b", "/lab")
@@ -4939,7 +4948,7 @@ def test_checkpoint_order():
               "volume)", open(b["path"], "rb").read(6) == b"B-NOW!", e)
         c = make_volume("ckc")
         os.environ["MCOMP_VOLUMES"] = "ckc"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race2"))
+        quiet(checkpoint, Args(op="save", name="race2"))
         with storage.reserved([], "other", [storage.ckpt_item(vm, "race2")]):
             e = raises(storage.cmd_volume_delete, Args(name="ckc", yes=True))
         check("a volume delete takes its turn with the checkpoints that hold it (refused while one is busy)",
@@ -4954,7 +4963,7 @@ def test_checkpoint_list_damaged():
     """A checkpoint's list of volumes that's there and can't be read, or isn't one, is never taken for a checkpoint without
     volumes: every step that goes by it refuses, naming the file, and leaves the volume, its snapshot and the list alone."""
     def step(op, name):
-        return refusal(storage.cmd_checkpoint, Args(op=op, name=name))
+        return refusal(checkpoint, Args(op=op, name=name))
 
     def saved(name):
         """A volume that says "now!", with a checkpoint (of the same name) of when it said "then": its record, the
@@ -4963,7 +4972,7 @@ def test_checkpoint_list_damaged():
         with open(rec["path"], "r+b") as f:
             f.write(b"then")
         os.environ["MCOMP_VOLUMES"] = name
-        quiet(storage.cmd_checkpoint, Args(op="save", name=name))
+        quiet(checkpoint, Args(op="save", name=name))
         with open(rec["path"], "r+b") as f:
             f.write(b"now!")
         man_path = storage.ckpt_manifest(storage.vm_name(), name)
@@ -4998,7 +5007,7 @@ def test_checkpoint_list_damaged():
         os.rename(man_path, man_path + ".away")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = storage.cmd_checkpoint(Args(op="list", name="ckdam"))
+            rc = checkpoint(Args(op="list", name="ckdam"))
         check("no list at all is a checkpoint without volumes", rc == 0 and out.getvalue().strip() == "", (rc, out.getvalue()))
         e = step("restore", "ckdam")
         check("...and volumes asked to be rolled back with it all the same are refused, never passed over", e is not None
@@ -5020,7 +5029,7 @@ def test_checkpoint_all_volumes():
     def save(volumes):
         os.environ["MCOMP_VOLUMES"] = volumes
         try:
-            return refusal(storage.cmd_checkpoint, Args(op="save", name="all"))
+            return refusal(checkpoint, Args(op="save", name="all"))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
 
@@ -5068,7 +5077,7 @@ def test_checkpoint_snapshots_apart():
     def step(vm, op, name):
         os.environ.update(MCOMP_VM_NAME=vm, MCOMP_VOLUMES="apt")
         try:
-            return refusal(storage.cmd_checkpoint, Args(op=op, name=name))
+            return refusal(checkpoint, Args(op=op, name=name))
         finally:
             os.environ.update(MCOMP_VM_NAME="testvm", MCOMP_VOLUMES="")
 
@@ -5153,7 +5162,7 @@ def test_checkpoint_save_whole():
         """One step of the checkpoint: None, or what it said (or what ended it) when it didn't go through."""
         os.environ["MCOMP_VOLUMES"] = "swa swb"
         try:
-            return refusal(storage.cmd_checkpoint, Args(op=op, name="whole"))
+            return refusal(checkpoint, Args(op=op, name="whole"))
         except KeyboardInterrupt:
             return "(stopped by its user)"
         finally:
@@ -5251,6 +5260,103 @@ def test_checkpoint_save_whole():
           (e, snapshots_beside(a, b)))
 
 
+def test_checkpoint_not_whole():
+    """From the moment a checkpoint's snapshots change until its VM's copy has too, its list says that it isn't whole: `list` does
+    (3), with what to do, and no volume is rolled back to it. Another save, or its delete, goes ahead. A checkpoint that nothing
+    of this happened to is whole, one without volumes included."""
+    rec = make_volume("hlf")
+    man_path = storage.ckpt_manifest(storage.vm_name(), "half")
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def step(op, error=None):
+        """One step of the checkpoint, as lib/storage.py's own command: None, or what it said when it didn't go through. ERROR: what
+        the copy of the volume ends with."""
+        real = storage.clone_or_copy
+        os.environ["MCOMP_VOLUMES"] = "hlf"
+        if error:
+            storage.clone_or_copy = lambda *a, **kw: (_ for _ in ()).throw(error)
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name="half"))
+        finally:
+            os.environ["MCOMP_VOLUMES"], storage.clone_or_copy = "", real
+
+    def told():
+        """`checkpoint list`: its exit code, the volumes it names, and whether it says what to do about one that isn't whole."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = storage.cmd_checkpoint(Args(op="list", name="half"))
+        said = err.getvalue()
+        return rc, out.getvalue().strip(), ("isn't whole" in said and "checkpoint half --replace" in said
+                                            and "checkpoint --delete half" in said) if said else None
+
+    def back():
+        """A restore of it: what it said, and what the volume holds after it (it held "last")."""
+        write(b"last")
+        said = step("restore")
+        with open(rec["path"], "rb") as f:
+            return ("not whole" if "isn't whole" in (said or "") else said), f.read(4)
+    whole, half = (0, "hlf", None), (3, "hlf", True)
+    write(b"one.")
+    first = step("save"), told(), back()
+    done = step("saved"), told(), back()
+    check("a save of the volumes: the checkpoint isn't whole, and isn't rolled back to, until its VM's copy is there too",
+          first == (None, half, ("not whole", b"last")) and done == (None, whole, (None, b"one.")), (first, done))
+    write(b"two.")
+    e = step("save", storage.StorageError("not enough free space for a copy of 20 GB"))
+    check("...a save over it that doesn't get to its snapshots leaves it whole", e is not None and told() == whole
+          and back() == (None, b"one."), (e, told()))
+    write(b"two.")
+    again = step("save"), told(), back()
+    check("...one that does, whose VM's copy isn't there yet, doesn't: the old copy isn't taken for the new one's",
+          again == (None, half, ("not whole", b"last")), again)
+    e = step("save", storage.StorageError("not enough free space for a copy of 20 GB"))
+    check("...nor is it whole again after a save that didn't get far", e is not None and told() == half, (e, told()))
+    write(b"tri.")
+    e = step("save"), step("saved")
+    check("...and is once one has gone through", e == (None, None) and told() == whole and back() == (None, b"tri."), (e, told()))
+
+    clear = step("clear"), told(), snapshots_beside(rec), back()
+    check("its snapshots taken away, for a save without volumes or its delete: it isn't whole while its VM's copy is there",
+          clear == (None, (3, "", True), [], ("not whole", b"last")), clear)
+    e = step("saved"), told(), os.path.exists(man_path)
+    check("...and once the new copy is, it's a checkpoint without volumes, with no list", e == (None, (0, "", None), False), e)
+    e = step("clear"), step("saved"), os.path.exists(man_path)
+    check("...as one that never had any stays", e == (None, None, False), e)
+    write(b"for.")
+    e = step("save"), step("clear"), step("delete"), snapshots_beside(rec), os.path.exists(man_path)
+    check("one that isn't whole can be deleted", e == (None, None, None, [], False), e)
+
+    step("save")
+    step("saved")
+    snap = storage.ckpt_read(man_path)["volumes"][0]["snapshot"]
+    os.chflags(snap, stat.UF_IMMUTABLE)
+    try:
+        e = step("clear")
+        after = told(), snapshots_beside(rec)
+    finally:
+        os.chflags(snap, 0)
+    check("a snapshot that can't be taken away: refused, naming it, and the checkpoint is as whole as it was", e is not None
+          and snap in e and after == (whole, [snap]) and back() == (None, b"for."), (e, after))
+    real = storage.atomic_json
+
+    def full(path, *args, **kw):
+        if path == man_path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, *args, **kw)
+    storage.atomic_json = full
+    try:
+        e = step("clear"), snapshots_beside(rec), step("restore")
+    finally:
+        storage.atomic_json = real
+    check("...on a disk too full for its list to say so, the snapshots go all the same (that makes room), and it isn't rolled back to",
+          e[:2] == (None, []) and e[2] is not None and "CRASH" not in e[2] and snap in e[2], e)
+    e = step("delete"), os.path.exists(man_path)
+    check("...and it can be deleted", e == (None, False), e)
+
+
 def test_checkpoint_restore_whole():
     """Restoring a checkpoint with two volumes: while either can't be rolled back, neither is, nothing of it stays beside their
     images, and both can still be used. Where that can only be seen half way, it says which one was."""
@@ -5269,7 +5375,7 @@ def test_checkpoint_restore_whole():
     def step(op):
         os.environ["MCOMP_VOLUMES"] = "rwa rwb"
         try:
-            return refusal(storage.cmd_checkpoint, Args(op=op, name="back"))
+            return refusal(checkpoint, Args(op=op, name="back"))
         except KeyboardInterrupt:
             return "(stopped by its user)"
         finally:
@@ -5363,7 +5469,7 @@ def test_checkpoint_restore_recorded():
     def step(op):
         os.environ["MCOMP_VOLUMES"] = "rrec"
         try:
-            return refusal(storage.cmd_checkpoint, Args(op=op, name="rec"))
+            return refusal(checkpoint, Args(op=op, name="rec"))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
 
@@ -5441,7 +5547,7 @@ def test_checkpoint_restore_recorded():
     # One of two that can't be put in place: neither is rolled back, and the registry is as it was, for both.
     other = make_volume("rrec2")
     os.environ["MCOMP_VOLUMES"] = "rrec rrec2"
-    quiet(storage.cmd_checkpoint, Args(op="save", name="rec"))
+    quiet(checkpoint, Args(op="save", name="rec"))
     write(b"now!")
     whole = open(entry).read()
     os.remove(storage.reg_path("volume", "rrec2"))
@@ -5783,6 +5889,7 @@ def main():
         test_checkpoint_all_volumes()
         test_checkpoint_snapshots_apart()
         test_checkpoint_save_whole()
+        test_checkpoint_not_whole()
         test_checkpoint_restore_whole()
         test_checkpoint_restore_recorded()
         test_space_pools()

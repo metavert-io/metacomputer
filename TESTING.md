@@ -85,7 +85,9 @@ a fake `git`.
 - A checkpoint with volumes, with a stand-in for `lib/storage.py` too: where its list of volumes can't be read, its
   snapshots can't be made, deleted or rolled back, or the runner gives no list of its VMs, doesn't delete or doesn't
   copy, `checkpoint`, `--replace`, `--delete` and `restore` end there and say what's left and what to run. A delete takes
-  the snapshots before the VM's copy, and a save makes the new ones before the old copy goes.
+  the snapshots before the VM's copy, and a save makes the new ones before the old copy goes. With `lib/storage.py` itself
+  and a runner that keeps the old copy, what a save or delete leaves isn't whole: `checkpoints` says so, and `restore`
+  refuses it with the computer and the volume as they were.
 
 `python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
 the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a
@@ -2869,7 +2871,8 @@ And in the same suite:
   `VOLUMES` lists, or nothing is saved; two computers' checkpoints whose names read the same once joined have
   a snapshot each, and of two that an earlier version kept in one file only the later one is rolled back. A
   save that's stopped, or killed at the second volume, leaves the checkpoint there was whole, and what it left
-  goes with the next save, the checkpoint's delete or the volume's. A restore that's stopped or killed there
+  goes with the next save, the checkpoint's delete or the volume's. One whose snapshots have changed, or gone, and
+  whose VM's copy hasn't yet isn't whole, and is never rolled back to. A restore that's stopped or killed there
   rolls no volume back; after one killed just before or after an image was put in its place the volume can be
   used, also on a drive that was connected again since. A delete takes the snapshots while a VM runs with
   the volume.

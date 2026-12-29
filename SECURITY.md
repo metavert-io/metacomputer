@@ -1198,7 +1198,7 @@ notice (`--say` cleaned like every event) and writes a record,
   `metacomputer` and our scripts run them, or by hand with their own settings: `lib/remote.py` (`exec`, `create`,
   `wake`, `sleep`, `delete`, `abort`, `checkpoint create|restore|delete`, `allow` but `--show`, `egress --set`,
   `resolvers`), `lib/storage.py` (`kill-vm`, `volume sync`, `attach`, `prepare`, `started`, `release`, `checkpoint
-  save|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
+  save|clear|saved|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
   `lib/guest_put.py` and `lib/recording.py save` (the recorder's stream); so do `start`, a checkpoint on this Mac
   (`checkpoint NAME`, `checkpoint --delete`), `net allow|remove|clear` and `vm delete` (`--force` or not). Each looks
   right after its command line, before it asks a provider anything, runs anything in the guest or writes anything

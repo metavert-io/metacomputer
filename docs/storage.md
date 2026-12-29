@@ -110,7 +110,12 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes
   their snapshots first, then the VM's copy, also while the computer runs. When one of them
   can't go (its drive isn't connected, say), the checkpoint stays. A checkpoint saved without volumes removes the snapshots
-  that are still there under its name. Saving, restoring and deleting a checkpoint each take the
+  that are still there under its name. The snapshots change before the VM's copy does, so a delete, or a save over a
+  checkpoint that's there, leaves one that isn't whole when it's stopped in between or the old copy can't be deleted:
+  `checkpoints` says so, and `restore` refuses it until it's saved again or deleted. (To go back to its VM alone, first save
+  the computer as it is under another name, since that copy may be only part of one; then move the checkpoint's list,
+  `~/.local/share/metacomputer/storage/checkpoints/VM/NAME.json`, away and restore it.)
+  Saving, restoring and deleting a checkpoint each take the
   checkpoint's lock first, then read its manifest (which nothing else can change now).
   Saving and restoring then hold exactly the volumes they copy or roll back until every
   change is made (registry entries included), so they take turns, and no VM can attach a
