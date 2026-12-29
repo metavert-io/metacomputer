@@ -3220,6 +3220,10 @@ CLAIMS = [
                        r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
+    ("docs/events.md", r"these are replaced by `\[redacted\]` wherever they appear, as they were given or with their `%XX` escapes "
+                       r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
+     lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
+     and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
     ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all; one that couldn't be recorded is "
                        r"noted in `events-state/errors\.log`\. If a backlog holds one that can't be read back [^.]*, the others are "
                        r"sent, and that one is counted as dropped and noted there too\.",

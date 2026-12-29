@@ -398,6 +398,8 @@ URL_START_RE = re.compile(
 USERINFO_RE = re.compile(rf"(?<![\w.%+-])([A-Za-z0-9._~%+!$'()*,;-]+):([^\s/?#@]*)@(?={HOST_RE})", re.I)
 QUERY_LIKE_RE = re.compile(r"\?[^?]*[=&]")
 PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+CUT_RE = re.compile(r"[?#;]")           # where clean_urls() cuts a link
+HIDDEN = "xredactedx"                    # what stands for a known secret with one of those in it, until the links are cut
 SECRET_KEY_RE = re.compile(
     r"pass(word|wd|phrase|code)?s?$|passcode|pwd|secret|token|cookie|header|credential|api_?key|private_?key|"
     r"session|jwt|bearer|(^|_)key$|(^|_)sig(nature)?($|_)|(^|_)auth(orization)?($|_)|_code$|"
@@ -431,7 +433,8 @@ def _config_stamp():
 
 def known_secrets():
     """Values that must never appear in an event: sink header values, signing keys and secret URL parts, and
-    the live-view password when it's kept in a file ($SSH_DIR/vnc-pass). When it's kept in your own secret
+    the live-view password when it's kept in a file ($SSH_DIR/vnc-pass), each as it is and with its %XX decoded
+    (clean_str looks for them in a decoded text). When it's kept in your own secret
     store it is never fetched for this (nothing in the event code handles it). Kept for 30 s, but read again as soon
     as events.json changes (its stat is compared on every call), so a sink another process adds is hidden from a
     long-running process's (the hub's, a bridge's) very next event."""
@@ -455,7 +458,8 @@ def known_secrets():
             vals.append(open(p).read().strip())
     except OSError:
         pass
-    _known.update(values=sorted({v for v in vals if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True),
+    vals = [v for v in vals if isinstance(v, str)]
+    _known.update(values=sorted({v for v in vals + [decode_words(v) for v in vals] if len(v) >= 6}, key=len, reverse=True),
                   at=time.time(), config=stamp)
     return _known["values"]
 
@@ -502,10 +506,10 @@ def decode_words(s):
 
 def clean_urls(s):
     """Links lose credentials, path parameters, the query and the fragment, up to the next space whatever
-    characters the query holds; every link in a word, also without a scheme. Words with %XX escapes are
-    decoded once first, so every decision below sees what a reader would (an encoded link, an encoded
+    characters the query holds; every link in a word, also without a scheme. s: with its %XX escapes decoded
+    once (clean_str), so every decision below sees what a reader would (an encoded link, an encoded
     "token=" after a query). Words right after a cut query that look like more of it (a = or &) go as well."""
-    s = USERINFO_RE.sub(_strip_userinfo, decode_words(s))
+    s = USERINFO_RE.sub(_strip_userinfo, s)
     out, in_query = [], False
     for tok in re.split(r"(\s+)", s):
         if not tok or tok.isspace():
@@ -520,11 +524,17 @@ def clean_urls(s):
 
 def clean_str(s, limit):
     s = SURROGATE_RE.sub("\N{REPLACEMENT CHARACTER}", str(s))
-    s = CTRL_RE.sub(" ", ANSI_RE.sub("", s))
+    s = decode_words(CTRL_RE.sub(" ", ANSI_RE.sub("", s)))
+    known = known_secrets()
+    for v in known:                         # a link cut inside one would keep its first part: hidden before, and cut there
+        cut = CUT_RE.search(v)
+        if cut and v in s:
+            s = s.replace(v, HIDDEN + cut.group(0))
     s = clean_urls(s)
-    for v in known_secrets():
+    for v in known:
         if v in s:
             s = s.replace(v, "[redacted]")
+    s = re.sub(HIDDEN + r"[?#;]?", "[redacted]", s)
     s = re.sub(r"  +", " ", s).strip()
     return s if len(s) <= limit else s[:limit - 1] + "\N{HORIZONTAL ELLIPSIS}"
 

@@ -36,6 +36,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TD = tempfile.mkdtemp(prefix="mcomp-events-test-")
@@ -784,6 +785,31 @@ def full_disk():
     rx.close()
 
 
+# --- secrets written with %XX ------------------------------------------------------------------------
+def encoded_secrets():
+    """A sink's secret that its URL or a header writes with %XX is hidden from an event, however the event writes it."""
+    print("secrets written with %XX")
+    rx = HTTPRx()
+    with own_folders("encoded"):
+        topic, key = "tok%2Fen123%3Frest%3Bmore", "key%2Bwith%3Dsigns"
+        sink = {"kind": "webhook", "url": rx.url("/" + topic), "generation": "g1", "headers": [["X-Key", key]],
+                "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        events.save_config({"version": 1, "sinks": {"web": sink}})
+        hidden = rx.url("/[redacted]")
+        said = {f"posting to {rx.url('/' + topic)} failed": f"posting to {hidden} failed",
+                f"posting to {rx.url('/' + topic.lower())} failed": f"posting to {hidden} failed",
+                f"posting to {rx.url('/' + unquote(topic))}&x=1 failed": f"posting to {hidden} failed",
+                f"the topic is {topic}, or {unquote(topic)}": "the topic is [redacted], or [redacted]",
+                f"the key is {key}, or {unquote(key)}": "the key is [redacted], or [redacted]"}
+        for m in said:
+            events.emit("task", "finished", m, data={"note": m}, project="/")
+        got = [(e["message"], e["data"]["note"]) for e in rx.events()]
+        kept = [(e["message"], e["data"]["note"]) for e in map(json.loads, recorded())]
+        check("a sink's secret written with %XX is hidden from events and from the local log: as it's written, decoded, "
+              "and one a link would be cut in", got == kept == [(m, m) for m in said.values()], (got, kept))
+    rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -795,6 +821,7 @@ def main():
     token = "tk_ingest-only-" + "9" * 20
     try:
         full_disk()
+        encoded_secrets()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",
