@@ -5626,8 +5626,8 @@ the parts go to the VM only on ssh's standard input, like every value.
 - **After an update**, an unlock that's still running goes on as the version it was
   started with until it locks: lock the vault and unlock it again to have what's new. When
   it saves the vault meanwhile, what a later version stored there and it doesn't know stays
-  in the vault, with the record it belongs to. (v0.8.0 and earlier drop it: lock the vault
-  when you update from one of those.)
+  in the vault, with the record it belongs to. (v0.11.0 and earlier drop it: lock the
+  vault when you update from one of those.)
 
 **Rotation:**
 - `set NAME ... --replace` changes a value and records a rotation; `list` shows each

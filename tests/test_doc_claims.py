@@ -7093,7 +7093,7 @@ CLAIMS = [
                     r"other's sites and approval\.",
      lambda m: sealed_with_its_record()),
     ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
-                    r"it belongs to\.",
+                    r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",
      lambda m: saved_with_later_fields()),
     ("docs/install.md", r"It leaves an unlocked vault alone, which goes on as the version it was unlocked with",
      lambda m: not any(re.search(r"secrets\W+lock", raw(f)) for f in ("install.sh", "scripts/build-vault.sh", "lib/update.py"))
