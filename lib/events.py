@@ -315,16 +315,55 @@ def read_config():
         return f.read()
 
 
-def load_config():
-    p, raw = config_path(), read_config()
-    if raw is None:
-        return {"version": 1, "sinks": {}}
-    cfg = json.loads(raw.decode("utf-8"))
+def is_sink(name, s):
+    """Whether an entry of events.json is a sink: a name its files can have (sink_file), a kind, a URL, and families, headers
+    and a lowest severity as `events sink add` writes them (a header's value may be a number). Whatever else is wrong with
+    a sink, its own deliveries say."""
+    def listed(key, ok):
+        v = s.get(key) or []
+        return isinstance(v, list) and all(ok(x) for x in v)
+
+    def header(h):
+        return isinstance(h, list) and len(h) == 2 and isinstance(h[0], str) and isinstance(h[1], (str, int))
+    return ("\0" not in name and not SURROGATE_RE.search(name) and len(name.encode()) <= 150
+            and isinstance(s, dict) and isinstance(s.get("kind"), str) and isinstance(s.get("url"), str)
+            and listed("families", lambda f: isinstance(f, str)) and listed("headers", header)
+            and not isinstance(s.get("min_severity"), (dict, list)))
+
+
+def parse_config(raw):
+    """events.json's bytes (None: there's none) as (the configuration with its sinks, {name: entry} of the entries that
+    aren't one). Such an entry, which only an edit by hand leaves, never keeps an event from the sinks; whoever shows
+    them, or announces a change of them, names it."""
+    try:
+        cfg = json.loads(raw.decode("utf-8")) if raw is not None else {}
+    except RecursionError:
+        cfg = None
     if not isinstance(cfg, dict) or not isinstance(cfg.get("sinks", {}), dict):
-        raise EventsError(f"{p}: not an events configuration")
+        raise EventsError(f"{config_path()}: not an events configuration")
     cfg.setdefault("version", 1)
-    cfg.setdefault("sinks", {})
-    return cfg
+    entries = cfg.get("sinks", {})
+    cfg["sinks"] = {n: s for n, s in entries.items() if is_sink(n, s)}
+    return cfg, {n: s for n, s in entries.items() if n not in cfg["sinks"]}
+
+
+def load_config():
+    return parse_config(read_config())[0]
+
+
+def known_config():
+    """The configuration as it was last remembered (remember_config), as parse_config gives it."""
+    try:
+        with open(_known_paths()[1], "rb") as f:
+            return parse_config(f.read())
+    except (EventsError, OSError, ValueError):
+        return parse_config(None)
+
+
+def not_sinks(names):
+    """What a person reads about the entries that aren't a sink (parse_config)."""
+    names = ", ".join(clean_str(n, 60) for n in sorted(names))
+    return f"can't be used as a sink: {names} (fix it in events.json, or take it out)"
 
 
 _config_cache = {"key": None, "cfg": None}
@@ -434,6 +473,30 @@ def url_secret_parts(url):
     return [p for p in parts if len(p) >= 6]
 
 
+def _texts(v):
+    """Every text and number in a parsed JSON value, as text."""
+    out, todo = [], [v]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, (dict, list)):
+            todo.extend(x.values() if isinstance(x, dict) else x)
+        elif x is not None:
+            out.append(str(x))
+    return out
+
+
+def entry_secrets(s, usable=True):
+    """What no event may hold of an entry of events.json: a sink's header values, its signing key and the parts of its URL
+    that may be secret. Of one that isn't a sink, all that isn't in the place of something that's never one."""
+    if usable:
+        urls, held = [s["url"]], _texts([v for _, v in s.get("headers") or []] + [s.get("hmac_key")])
+    else:
+        plain = ("kind", "families", "min_severity", "ca_pem", "created", "generation")
+        urls = held = _texts([v for k, v in s.items() if k not in plain] if isinstance(s, dict) else s)
+    return (held + [p for v in held for p in v.split() if len(p) >= 8]      # (the token in "Bearer <token>")
+            + [p for u in urls for p in url_secret_parts(u)])
+
+
 def _config_stamp():
     """events.json as it is now, for known_secrets(): its path, inode, size and modification time (one lstat)."""
     p = config_path()
@@ -450,28 +513,23 @@ def known_secrets():
     (clean_str looks for them in a decoded text). When it's kept in your own secret
     store it is never fetched for this (nothing in the event code handles it). Kept for 30 s, but read again as soon
     as events.json changes (its stat is compared on every call), so a sink another process adds is hidden from a
-    long-running process's (the hub's, a bridge's) very next event."""
+    long-running process's (the hub's, a bridge's) very next event. While events.json can't be read, those of the
+    configuration it was last known as (the local log still gets its events then)."""
     stamp = _config_stamp()
     if time.time() - _known["at"] < 30 and stamp == _known["config"]:
         return _known["values"]
-    vals = []
     try:
-        for s in load_config().get("sinks", {}).values():
-            for _, v in s.get("headers") or []:
-                vals.append(v)
-                vals.extend(p for p in str(v).split() if len(p) >= 8)    # the token in "Bearer <token>"
-            if s.get("hmac_key"):
-                vals.append(s["hmac_key"])
-            vals.extend(url_secret_parts(s.get("url") or ""))
+        cfg, odd = parse_config(read_config())
     except Exception:
-        pass
+        cfg, odd = known_config()
+    vals = [v for s in cfg["sinks"].values() for v in entry_secrets(s)] + [
+        v for s in odd.values() for v in entry_secrets(s, usable=False)]
     try:
         p = os.path.join(os.environ.get("MCOMP_SSH_DIR") or os.path.expanduser("~/.ssh/metacomputer"), "vnc-pass")
         if os.path.getsize(p) < 256:
             vals.append(open(p).read().strip())
     except OSError:
         pass
-    vals = [v for v in vals if isinstance(v, str)]
     _known.update(values=sorted({v for v in vals + [decode_words(v) for v in vals] if len(v) >= 6}, key=len, reverse=True),
                   at=time.time(), config=stamp)
     return _known["values"]
@@ -1719,7 +1777,7 @@ def _config_drift():
     aren't used); a change of our own that was cut short is finished first (finish_change), while what it meant to
     write can still be told. Hold the global lock. Returns True when there's an announcement to deliver."""
     migrate_state()
-    hp, gp = _known_paths()
+    hp = _known_paths()[0]
     raw, cur = config_now()
     journaled = finish_change(raw, cur)
     known = known_hash()
@@ -1730,26 +1788,29 @@ def _config_drift():
     if known == cur:
         return journaled
     records = _admin_records()
-    good = read_json(gp, {})
-    good_sinks = good.get("sinks") if isinstance(good, dict) and isinstance(good.get("sinks"), dict) else {}
+    good, good_odd = known_config()
+    good_sinks, new_sinks = good["sinks"], None
     try:
-        new = json.loads(raw.decode("utf-8")) if raw is not None else {"sinks": {}} if cur == "absent" else None
-        new_sinks = new.get("sinks") if isinstance(new, dict) and isinstance(new.get("sinks"), dict) else None
-    except (ValueError, RecursionError):
-        new_sinks = None
+        if cur != "unreadable":
+            new, odd = parse_config(raw)
+            new_sinks = new["sinks"]
+    except (EventsError, ValueError):
+        pass
     keys = ("kind", "url", "headers", "families", "min_severity", "ca_pem", "hmac_key", "generation")
-    diff = {"readable": new_sinks is not None, "added": [], "removed": [], "changed": []}
+    diff = {"readable": new_sinks is not None, "added": [], "removed": [], "changed": [], "unusable": []}
     if new_sinks is not None:
         diff["added"] = [sink_brief(n, s) for n, s in new_sinks.items() if n not in good_sinks]
-        diff["removed"] = [sink_brief(n, s) for n, s in good_sinks.items() if n not in new_sinks]
-        diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks and isinstance(new_sinks[n], dict)
+        diff["removed"] = [sink_brief(n, s) for n, s in good_sinks.items() if n not in new_sinks and n not in odd]
+        diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks
                            and any(good_sinks[n].get(k) != new_sinks[n].get(k) for k in keys)]
-    quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"])
+        diff["unusable"] = [n for n, s in odd.items() if n not in good_odd or good_odd[n] != s]
+    quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"] or diff["unusable"])
     # (journaled already, when the process that did it ended before the new file was taken as known)
     if not quiet and not any(r.get("config_hash") == cur and r.get("known_hash", known) == known for _, r in records):
         parts = ([f"added {', '.join(d['sink'] for d in diff['added'])}"] if diff["added"] else []) + \
                 ([f"removed {', '.join(d['sink'] for d in diff['removed'])}"] if diff["removed"] else []) + \
-                ([f"changed {', '.join(d['sink'] for d in diff['changed'])}"] if diff["changed"] else [])
+                ([f"changed {', '.join(d['sink'] for d in diff['changed'])}"] if diff["changed"] else []) + \
+                ([f"can't be used as a sink: {', '.join(diff['unusable'])}"] if diff["unusable"] else [])
         what = "; ".join(parts) if diff["readable"] else "it can't be read, so nothing is sent until it's fixed"
         journal_announcement("sink_config_changed",
                              f"The event sinks were changed outside 'metacomputer events sink': {what}", diff,
@@ -2655,19 +2716,19 @@ def change_sink(name, new_sink, expect, project=None):
         with global_lock():
             _config_drift()                     # a hand edit before this gets its own announcement first
             try:
-                cfg = load_config()
+                cfg, odd = parse_config(read_config())
             except Exception as e:
                 raise EventsError(f"events.json can't be read ({e}); fix it, or move it away, first")
             old = cfg["sinks"].get(name)
-            if (gen_of(old) if isinstance(old, dict) else None) != expect:
+            if (None if old is None else gen_of(old)) != expect:
                 raise EventsError("the event sinks changed while you were answering; run the command again")
-            prior = {n: s for n, s in cfg["sinks"].items() if isinstance(s, dict)}
+            prior = dict(cfg["sinks"])
             subject = new_sink if new_sink is not None else old
             if new_sink is None:
                 cfg["sinks"].pop(name, None)
             else:
                 cfg["sinks"][name] = new_sink
-            text = render_config(cfg)
+            text = render_config({**cfg, "sinks": {**odd, **cfg["sinks"]}})     # (what isn't a sink stays as it is)
             type_ = "sink_removed" if new_sink is None else "sink_added"
             data = {**sink_brief(name, subject), "min_severity": subject.get("min_severity") or "info",
                     "from_terminal": True, "replaced": old is not None and new_sink is not None}
@@ -2692,12 +2753,12 @@ def change_sink(name, new_sink, expect, project=None):
 
 
 def cmd_sink(a):
-    cfg = load_config()
+    cfg, odd = parse_config(read_config())
     sinks = cfg["sinks"]
     if a.sub == "add":
         if not NAME_RE.fullmatch(a.name):
             raise EventsError("sink names: lowercase letters, digits, - and _ (max 32)")
-        if a.name in sinks and not a.replace:
+        if (a.name in sinks or a.name in odd) and not a.replace:
             raise EventsError(f"a sink named {a.name} exists (--replace to overwrite it)")
         check_url(a.kind, a.url)
         headers = [parse_header(h) for h in a.header or []] + [parse_header_env(h) for h in a.header_env or []]
@@ -2738,6 +2799,8 @@ def cmd_sink(a):
         return 0
     if a.sub == "list":
         rows = [sink_summary(n, s) for n, s in sorted(sinks.items())]
+        if odd:
+            print(f"metacomputer events: {not_sinks(odd)}", file=sys.stderr)
         if a.json:
             print(json.dumps(rows, indent=2))
             return 0
@@ -2757,6 +2820,8 @@ def cmd_sink(a):
                 print(f"{'':14} refused by the receiver in accepted requests ({partial_words()}; dropped, "
                       f"not retried): {r['rejected']} event(s)")
         return 0
+    if a.name in odd:
+        raise EventsError(not_sinks([a.name]))
     if a.name not in sinks:
         raise EventsError(f"no sink named {a.name} (metacomputer events sink list)")
     sink = sinks[a.name]
@@ -2766,7 +2831,7 @@ def cmd_sink(a):
             if sink["kind"] not in sinkkit.manifests.signed():
                 raise EventsError(f"only {sinkkit.manifests.in_words(sinkkit.manifests.signed())} sinks sign their "
                                   "requests")
-            r["hmac_key"] = sink["hmac_key"]
+            r["hmac_key"] = sink.get("hmac_key")        # (one added by hand may have none)
         if a.json:
             print(json.dumps(r, indent=2))
             return 0
@@ -2904,13 +2969,14 @@ def status_info():
            "watcher": {"running": False, "pid": None}, "backlog": 0, "failing": [], "spool_waiting": 0, "errors": [],
            "announcements_pending": admin_pending()}
     try:
-        cfg = load_config()
+        cfg, odd = parse_config(read_config())
     except Exception as e:
         out["config_error"] = f"events.json can't be read ({e}); nothing is sent until it's fixed"
         out["errors"].append(out["config_error"])
         return out
     out["sinks"] = len(cfg["sinks"])
     out["names"] = sorted(cfg["sinks"])
+    out["unusable"] = sorted(odd)
     for n, s in sorted(cfg["sinks"].items()):
         st = load_status(n, gen_of(s))
         b = backlog(n, gen_of(s), st)
@@ -2946,10 +3012,11 @@ def status_line(s):
     if s.get("config_error"):
         return s["config_error"] + (f"; {len(s['announcements_pending'])} sink-change announcement(s) still being "
                                     "delivered" if s.get("announcements_pending") else "")
+    odd = f"; {not_sinks(s['unusable'])}" if s.get("unusable") else ""
     if not s["sinks"]:
-        return "off (no sinks; metacomputer events sink add)"
+        return "off (no sinks; metacomputer events sink add)" + odd
     line = (f"{s['sinks']} sink{'s' if s['sinks'] != 1 else ''}, watcher "
-            f"{'running' if s['watcher']['running'] else 'not running'}, backlog {s['backlog']}")
+            f"{'running' if s['watcher']['running'] else 'not running'}, backlog {s['backlog']}{odd}")
     if s["failing"]:
         line += "; failing: " + ", ".join(f"{f['sink']} ({f['error']})" for f in s["failing"])
     if s.get("rejected"):

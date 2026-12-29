@@ -1029,6 +1029,90 @@ def cut_short():
     two.close()
 
 
+# --- an entry of events.json that isn't a sink --------------------------------------------------------
+def odd_entries():
+    """A hand edit that leaves an entry in events.json that isn't a sink: it's named wherever sinks are, the others go on
+    getting their events, the edit is announced, and what the entry holds is hidden from events as a sink's secrets are."""
+    print("an entry of events.json that isn't a sink")
+    web, new_rx = HTTPRx(), HTTPRx()
+    signed = {"kind": "webhook", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+    w, x = dict(signed, url=web.url("/w"), generation="w1"), dict(signed, url=new_rx.url("/x"), generation="x1")
+
+    def by_hand(**sinks):
+        with open(events.config_path(), "w") as f:
+            json.dump({"version": 1, "sinks": sinks}, f)
+    with own_folders("odd"):
+        events.change_sink("web", w, None)
+        by_hand(odd="junk", web=w, added=x)
+        ev = events.emit("task", "finished", "after the edit")
+        ch = [json.loads(b)["data"] for _, _, b in web.changes]
+        check("an edit by hand that adds a sink and an entry that isn't one is announced, and names both",
+              [c["type"] for c in ch] == ["sink_config_changed"] and [b["sink"] for b in ch[0]["data"]["added"]] == ["added"]
+              and ch[0]["data"]["unusable"] == ["odd"] and "added added" in ch[0]["message"]
+              and "can't be used as a sink: odd" in ch[0]["message"], (ch, noted()))
+        check("...the event itself is recorded, and sent to the sinks", ev and [e["message"] for e in web.events()]
+              == [e["message"] for e in new_rx.events()] == ["after the edit"], (ev, web.events(), noted()))
+        ls, js, st = cli("sink", "list"), cli("sink", "list", "--json"), cli("status")
+        check("...and `sink list` and `status` show the sinks and name the entry", ls.returncode == js.returncode == 0
+              and "web" in ls.stdout and "odd" in ls.stderr and [r["name"] for r in json.loads(js.stdout)] == ["added", "web"]
+              and "2 sinks" in st.stdout and "odd" in st.stdout, (ls.stdout, ls.stderr, js.stderr[-300:], st.stdout))
+        by_hand(odd="junk", web="broken", added=x)
+        events.emit("task", "finished", "after the second edit", only_sinks=set())
+        ch = [[json.loads(b)["data"] for _, _, b in rx.changes] for rx in (web, new_rx)]
+        check("...a sink that an edit broke is told so itself, and what was named before isn't named again",
+              [c["data"]["unusable"] for c in ch[0]] == [["odd"], ["web"]] and ch[1] == ch[0][1:]
+              and ch[1][0]["data"]["removed"] == [], ch)
+        by_hand(odd="junk", web=w, added=x)
+        added, taken = (sink_add(n, "--kind", "webhook", "--url", web.url("/more")) for n in ("more", "odd"))
+        shown, now = cli("sink", "show", "odd"), json.load(open(events.config_path()))["sinks"]
+        check("...`sink add` leaves the entry as it is, and takes its name only with --replace", added.returncode == 0
+              and taken.returncode == shown.returncode == 2 and "exists" in taken.stderr and "odd" in shown.stderr
+              and sorted(now) == ["added", "more", "odd", "web"] and now["odd"] == "junk", (added, taken, shown, sorted(now)))
+        shapes = [None, 7, ["x"], {}, {"kind": "webhook"}, {"url": "https://h.example/"}, dict(w, url=5), dict(w, kind=None),
+                  dict(w, families="task"), dict(w, families=[["task"]]), dict(w, headers={"X-Key": "v"}),
+                  dict(w, headers=[["X-Key"]]), dict(w, min_severity=["warn"])]
+        refill()
+        n, lost = len(web.events()), []
+        for i, shape in enumerate(shapes):
+            by_hand(odd=shape, web=w)
+            events.emit("actions", "call", f"with shape {i}", only_sinks={"web"}, exempt=True)
+            if [e["message"] for e in web.events()[n + i:]] != [f"with shape {i}"] or "odd" not in events.status_line(
+                    events.status_info()):
+                lost.append((i, shape))
+        check(f"...and whatever that entry is ({len(shapes)} tried)", not lost, (lost, noted()[-300:]))
+        n, lost = len(web.events()), []
+        for name in ("a\0b", "\ud800", "x" * 300):
+            by_hand(**{name: x, "web": w})
+            ev = events.emit("actions", "call", "beside an odd name", only_sinks={"web"}, exempt=True)
+            if not ev or web.events()[-1]["id"] != ev["id"] or events.status_info()["unusable"] != [name]:
+                lost.append(name)
+        by_hand(web=dict(w, headers=[["X-Number", 5]], families=[], min_severity=None))
+        events.emit("task", "finished", "with a number in a header")
+        check("...or a name that no file can have; a number as a header's value goes on working", not lost
+              and web.events()[-1]["message"] == "with a number in a header"
+              and web.reqs[-1][1].get("x-number") == "5", (lost, web.reqs[-1][1], noted()[-300:]))
+        by_hand(**{"no\x1b[2Jkey": 5, "\ud800": 5}, keyless={"kind": "webhook", "url": web.url("/keyless")})
+        ls, key = cli("sink", "list"), cli("sink", "show", "keyless", "--key")
+        check("a name is shown without what would act on a terminal, and a sink added by hand without a signing key is shown",
+              ls.returncode == key.returncode == 0 and "\x1b" not in ls.stderr and "nokey" in ls.stderr
+              and re.search(r"^hmac_key +None$", key.stdout, re.M), (ls, key))
+        by_hand(odd={"url": "https://h.example/path-of-odd", "headers": {"X-Key": "Bearer key-of-odd-1"}}, web=w,
+                text="https://h.example/path-of-text", late=dict(x, headers=[["X-Key", "key-of-late-1"]]))
+        secrets = ["path-of-odd", "key-of-odd-1", "path-of-text", "key-of-late-1"]
+        ev = events.emit("task", "finished", "saw " + ", ".join(secrets), deliver_now=False)
+        check("what such an entry holds is hidden from events like a sink's secrets, and so are the secrets of the sinks "
+              "after it", ev and ev["message"] == "saw " + ", ".join(["[redacted]"] * 4), ev and ev["message"])
+        with open(events.config_path(), "a") as f:
+            f.write("}")
+        ev = events.emit("task", "finished", "saw " + ", ".join(secrets), deliver_now=False)
+        check("...also from the local log when the file can't be read at all", ev and "-of-" not in recorded()[-1], recorded()[-1:])
+        import actionlog
+        by_hand(odd="junk", odd2={"families": 5}, log=dict(w, families=["actions"]))
+        check("a sink for `actions` after such an entry gets the records of a command's log", actionlog._actions_sink())
+    web.close()
+    new_rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -1044,6 +1128,7 @@ def main():
         vm_flood()
         failure_words()
         cut_short()
+        odd_entries()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",

@@ -1175,8 +1175,30 @@ def sinks_file_known():
     read left is remembered whole, for the next one to be compared with."""
     return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
             and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
-            and "raw = config_path(), read_config()" in function_src("lib/events.py", "load_config")
+            and "parse_config(read_config())" in function_src("lib/events.py", "load_config")
             and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
+
+
+def odd_entry_named():
+    """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
+    shown or announced; a file whose sinks aren't an object can't be read."""
+    web = {"kind": "webhook", "url": "https://h.example/x"}
+    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"}}}).encode())
+    said = events.not_sinks(odd)
+    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["y", "z"] and ": y, z (" in said
+            and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
+                                                "failing": []}) for n in (0, 1))
+            and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
+            and "**odd, **cfg[\"sinks\"]" in function_src("lib/events.py", "change_sink")
+            and "', '.join(diff['unusable'])" in function_src("lib/events.py", "_config_drift"))
+
+
+def odd_entry_hidden():
+    """What such an entry holds counts as a sink's secrets do, and while the file can't be read, the last known one's."""
+    src = function_src("lib/events.py", "known_secrets")
+    return ({"in-its-path", "in-its-header"} <= set(events.entry_secrets(["https://h.example/in-its-path"], usable=False)
+                                                    + events.entry_secrets({"headers": {"X": "in-its-header"}}, usable=False))
+            and "for s in odd.values() for v in entry_secrets(s, usable=False)" in src and "cfg, odd = known_config()" in src)
 
 
 def failure_words_fixed():
@@ -3282,9 +3304,17 @@ CLAIMS = [
                        r"what wasn't\.",
      lambda m: said_in_turn(function_src("lib/events.py", "_config_drift"), "finish_change(raw, cur)", "known = known_hash()")
      and said_in_turn(function_src("lib/events.py", "change_sink"), "_config_drift()", "save_config(cfg, text)")),
-    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\. If the file can't be "
-                       r"read, or is a link, nothing is sent until it's fixed: events still reach the local log, `events status` says "
-                       r"why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\.",
+     lambda m: sinks_file_known()),
+    ("docs/events.md", r"If the file can't be read, or is a link, nothing is sent until it's fixed: events still reach the local log, "
+                       r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, or its families aren't a list\) is named in "
+                       r"that announcement, by `events status` and by `events sink list`, and left alone: the sinks go on getting "
+                       r"their events\.", lambda m: odd_entry_named()),
+    ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
+     lambda m: odd_entry_named()),
+    ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "
+                       r"known configuration held", lambda m: odd_entry_hidden()),
     ("SECURITY.md", r"A file that can't be read, or that is a link, stops sending until it's fixed; that's announced too, and `events "
                     r"status` and the local log say why\.", lambda m: sinks_file_known()),
     ("docs/events.md", r"show each sink's backlog and last error, in metacomputer's own words or the system's: it never quotes the "

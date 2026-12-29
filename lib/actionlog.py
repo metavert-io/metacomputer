@@ -664,7 +664,9 @@ def _actions_sink():
     folder = os.environ.get("MCOMP_EVENTS_DIR") or os.path.expanduser("~/.config/metacomputer")
     try:
         with open(os.path.join(folder, "events.json"), encoding="utf-8") as f:
-            return any("actions" in (s.get("families") or ()) for s in json.load(f)["sinks"].values())
+            entries = json.load(f)["sinks"].values()
+        fams = [s.get("families") for s in entries if isinstance(s, dict)]      # (an entry may be anything: a hand edit)
+        return any(isinstance(x, list) and "actions" in x for x in fams)
     except Exception:                   # (none, or a file events.py can't read either)
         return False
 

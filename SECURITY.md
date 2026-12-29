@@ -243,10 +243,11 @@ code".
 - An edit to `events.json` made any other way is noticed when it can be
   (metacomputer keeps a hash and a copy of the last configuration it wrote),
   journaled and announced as `security.sink_config_changed` to the sinks of that
-  last known configuration. A file that can't be read, or that is a link, stops
-  sending until it's fixed; that's announced too, and `events status` and the
-  local log say why. A program that also edits the state folder can hide its
-  change.
+  last known configuration. An entry in it that isn't a sink is named in that
+  announcement and keeps no event from the sinks. A file that can't be read, or
+  that is a link, stops sending until it's fixed; that's announced too, and `events
+  status` and the local log say why. A program that also edits the state folder can
+  hide its change.
 
 **Noise limits:** at most 10 events per family in any 10 minutes reach the
 sinks (a strict sliding window); what a VM can set off by itself (blocked
