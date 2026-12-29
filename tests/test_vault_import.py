@@ -207,6 +207,36 @@ def saved_meanwhile(td):
                   rc == 1 and "run it again" in p.text() and v.payload()["sessions"][name]["profile"] == "mine", (rc, p.text()[-300:]))
 
 
+def same_export_twice(td):
+    """An export imported again brings no second copy of a 2FA code, also where two logins in it have a site, a username and a password in
+    common."""
+    with ts.OwnVault(td, "twice") as v:
+        one, two = "https://one.example", "https://two.example"
+        path = os.path.join(td, "bitwarden.csv")
+
+        def imported(seed=SEED, password="Dummy-shared-1"):
+            with open(path, "w") as f:
+                f.write("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n"
+                        f',,login,both,,,0,"{one}/,{two}/",jane,{password},\n,,login,one of them,,,0,{two}/,jane,{password},{seed}\n')
+            rc, out = v.own("import-passwords", "--csv", path)
+            s = v.payload()["secrets"]
+            return rc, out, {n: (x["origins"], next((k for k, y in s.items() if y["id"] == x.get("totp_for")), None), x["value"])
+                             for n, x in s.items() if x["kind"] == "totp"}
+        want = lambda seed: {"two.example-otp": ([two], "two.example", seed)}       # noqa: E731
+        rc, out, first = imported()
+        rc2, out2, again = imported()
+        check("an export with two logins that share a site, a username and a password, imported twice: its 2FA code is there once, its own "
+              "login's", (rc, rc2) == (0, 0) and first == again == want(SEED) and "2FA codes: 0 new" in out2, (first, again, out2))
+        rc, out, now = imported(SEED2)
+        check("...a new seed in it goes to that login's code", rc == 0 and now == want(SEED2), (now, out))
+        rc, out = v.own("set", "two.example", "--kind", "password", "--origin", two, "--username", "jane", "--replace",
+                        says=[("Vault passphrase", PASS), ("Password for", "Dummy-newer-1"), ("same password again", "Dummy-newer-1")])
+        rc2, out2, now = imported(SEED2)
+        s = v.payload()["secrets"]
+        check("...and once that login has a newer password of its own, the same export still brings no second code", (rc, rc2) == (0, 0)
+              and now == want(SEED2) and s["two.example"]["value"] == "Dummy-newer-1", (now, out2))
+
+
 def virtual_tables(td):
     """A database someone else prepared, whose table is a virtual one: refused before any row is read, however the file spells it."""
     chrome = os.path.join(td, "virtual-chrome")
@@ -242,7 +272,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (replaced_whole, saved_meanwhile, virtual_tables):
+        for checks in (replaced_whole, saved_meanwhile, same_export_twice, virtual_tables):
             checks(td)
     finally:
         for p in procs:

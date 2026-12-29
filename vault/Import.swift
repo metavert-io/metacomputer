@@ -505,18 +505,19 @@ func sitesLess(_ sites: [String], _ have: [String]) -> [String] {
 }
 
 /// Imported values against the stored secrets of their kind: one rule, for logins and for 2FA codes. A value matches each stored
-/// one with any site of it and its username (only the one that holds it already, when one does). It never widens where a
-/// secret goes: a stored one changes only when that one value was saved for every site it covers. Two values that differ, or
-/// one that matches two stored ones, change nothing about them. Returns the stored ones each value matches, and what becomes
-/// of each by its name (nothing when no value that matches it is to come in). `compare` false (a dry run): `stored` has no
-/// values, so `updated` means "if its value is a new one".
+/// one with any site of it and its username (only the one that holds it already, when one does; of several, the one with just
+/// its sites). It never widens where a secret goes: a stored one changes only when that one value was saved for every site it
+/// covers. Two values that differ, or one that matches two stored ones, change nothing about them. Returns the stored ones each
+/// value matches, and what becomes of each by its name (nothing when no value that matches it is to come in). `compare` false (a
+/// dry run): `stored` has no values, so `updated` means "if its value is a new one".
 func judgeImport(_ values: [ImportedValue], _ stored: [String: Secret], compare: Bool, one: String, several: String)
     -> (matched: [[String]], verdicts: [String: ImportVerdict]) {
     var at: [String: [String]] = [:]        // "SITE\nUSERNAME": the stored ones there
     for (name, x) in stored { for o in Set(x.origins) { at[o + "\n" + (x.username ?? ""), default: []].append(name) } }
     let matched: [[String]] = values.map { v in
         let found = Set(v.origins.flatMap { at[$0 + "\n" + v.username] ?? [] }).sorted()
-        if compare, let holder = found.first(where: { stored[$0]!.value == v.value && Set(v.origins).isSubset(of: stored[$0]!.origins) }) { return [holder] }
+        let sites = Set(v.origins), holders = compare ? found.filter { stored[$0]!.value == v.value && sites.isSubset(of: stored[$0]!.origins) } : []
+        if let holder = holders.first(where: { Set(stored[$0]!.origins) == sites }) ?? holders.first { return [holder] }
         return found
     }
     // Stored ones that one value matches are judged together, under the first of them.
@@ -602,8 +603,9 @@ func planImport(_ s: inout ImportSummary, _ secrets: [String: Secret], compare: 
                 x.brings = x.brings && matched[j].count == 1
                 return x
             }
-            e.codes += planCodes(its, of: name, sites: stored[name]!.origins,
-                                 own: compare ? (stored[name]!.id.flatMap { codesOf[$0] } ?? [:]) : nil, &taken)
+            let others = stored.filter { $0.key != name && ($0.value.username ?? "") == l.username }.compactMap(\.value.id)
+            e.codes += planCodes(its, of: name, sites: stored[name]!.origins, own: compare ? (stored[name]!.id.flatMap { codesOf[$0] } ?? [:]) : nil,
+                                 others: others.flatMap { codesOf[$0].map { Array($0.values) } ?? [] }, &taken)
         }
         // A seed whose login matches several stored ones could be any of theirs: left, unless the vault has it for those sites.
         for j in coming where matched[j].count > 1 {
@@ -628,8 +630,9 @@ func planImport(_ s: inout ImportSummary, _ secrets: [String: Secret], compare: 
 /// The 2FA codes that come with one login's imported logins. `own`: the codes recorded as that login's (totp_for: the
 /// login's id), nil when a dry run can't know them. Only such a code is replaced, never another account's, not even one
 /// whose login had this name before, and by judgeImport's rule; a seed for none of their sites is a new code, for those of
-/// its sites the login covers.
-func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [String: Secret]?, _ taken: inout Set<String>) -> [ImportCode] {
+/// its sites the login covers, unless one of `others` (the codes of the stored logins with the same username) is that code there.
+func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [String: Secret]?, others: [Secret] = [],
+               _ taken: inout Set<String>) -> [ImportCode] {
     let seeds = rows.compactMap { r in r.seed.map { ImportedValue(value: $0, origins: r.login.origins, brings: r.brings) } }
     let coming = seeds.filter(\.brings)
     guard !coming.isEmpty else { return [] }
@@ -648,6 +651,7 @@ func planCodes(_ rows: [ImportRow], of login: String, sites: [String], own: [Str
                                       seed: v.value, why: v.why))
             }
         } else {
+            if others.contains(where: { $0.value == x.value && Set(sites.filter(x.origins.contains)).isSubset(of: $0.origins) }) { continue }
             i = out.firstIndex { $0.what == .new && $0.seed == x.value } ?? i
             if i == out.count {
                 let name = totpImportName(login, taken)
