@@ -56,8 +56,8 @@ docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, wh
 SECURITY.md	a snapshot that fails stops nothing	worker/index.js	const s = await this.c.snapshotContainer({ name: L.snapName(r, why, t) });
 docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	worker/index.js	r.checkpoints[label] = s.id;\n    r.latest = s.id;
 docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	adapter.py	out = self.ask("restore", {"label": newer[0]}, 900)
-docs/cloudflare.md	`start` then goes back to the restored one,\s+and both commands name the other	adapter.py	notes.append(f"it went {other}")
-docs/cloudflare.md	`start` then goes back to the restored one,\s+and both commands name the other	adapter.py	notes.append(f"a start goes {other}")
+docs/cloudflare.md	`start` then goes back to that snapshot, and both\s+commands name the checkpoint	adapter.py	notes.append(f"it went {other}")
+docs/cloudflare.md	`start` then goes back to that snapshot, and both\s+commands name the checkpoint	adapter.py	notes.append(f"a start goes {other}")
 docs/cloudflare.md	every 30 s for `IDLE_STOP=1`	worker/logic.js	Math.max(10000, Math.min(MINUTE, Math.floor(r.idle_min * MINUTE / 2)))
 docs/cloudflare.md	the container's own inactivity timeout is `IDLE_STOP` plus 10 minutes	worker/logic.js	export const BACKSTOP_MIN = 10;
 docs/cloudflare.md	three times in a row, with no connection in between, Cloudflare's timeout\s+ends it	worker/index.js	if (!cur || !cur.idle_failures) return;\n      cur.idle_failures = 0;

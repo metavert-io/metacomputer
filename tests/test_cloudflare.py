@@ -1789,12 +1789,18 @@ def _older_worker_start():
         a.wake("box")
         do.skew += 86400000
         ck, day = a.snapshot("box", "ck")["version"], cf.days(do.now())
+        stop, stopped = do.rec["latest"], cf.days(do.rec["snaps"][do.rec["latest"]]["made"])
         lost(do, when)
         said = a.status("box")["note"]
         out = a.wake("box")
-        check(f"...the older stop's snapshot renewed since, {when}: a renewal is no use of it, so it's the checkpoint all the same",
-              do.rec["latest"] == ck and f"its last snapshot ({day})" in said and f"its last snapshot ({day})" in (out["note"] or ""),
+        words = (f"back to its snapshot of {stopped}. The checkpoint ck was made later ({day}) and may have newer work: "
+                 "metacomputer --vm box restore ck goes back to that one")
+        check(f"...the older stop's snapshot renewed since, {when}: whether the checkpoint is newer can't be told. The start is "
+              "the Worker's own, and names the checkpoint, with the command for it; status says so before",
+              do.rec["latest"] == stop != ck and f"a start goes {words}" in said and f"it went {words}" in (out["note"] or ""),
               (do.rec["latest"], ck, said, out["note"]))
+        a.restore("box", "ck")
+        check("...and that command goes back to it", do.rec["latest"] == ck and do.rec["running"], do.rec["latest"])
         for first in ("ck", "baseline"):
             a, do, base = computer_with("baseline")
             for step in ("ck", "baseline") if first == "ck" else ("baseline", "ck"):
@@ -1804,24 +1810,27 @@ def _older_worker_start():
             lost(do, when)
             said = a.status("box")["note"]
             out = a.wake("box")
-            words = (f"back to its checkpoint baseline, the last one restored. ck was made later ({day}) and may have newer "
-                     "work: metacomputer --vm box restore ck goes back to that one")
+            words = (f"back to its checkpoint baseline, the last one restored. The checkpoint ck was made later ({day}) and may "
+                     "have newer work: metacomputer --vm box restore ck goes back to that one")
             check(f"...a checkpoint restored, renewed since {when}, and another made {'before' if first == 'ck' else 'after'} "
                   "the restore: which is the newer state can't be told. It goes back to the restored one and names the other, "
                   "with the command for it; status says so before", do.rec["latest"] == base
                   and f"a start goes {words}" in said and f"it went {words}" in (out["note"] or ""),
                   (do.rec["latest"], said, out["note"]))
-    a, do, base = computer_with("baseline")
-    do.skew += 86400000
-    a.snapshot("box", "ck")
-    do.skew += 86400000
-    a.restore("box", "baseline")
-    a.delete_snapshot("box", "baseline")
-    ended(do)
-    said = a.status("box")["note"]
-    a.wake("box")
-    check("...a restored checkpoint whose name was deleted since: that one stays too, and nothing is said of another",
-          do.rec["latest"] == base and "restore ck" not in said, (do.rec["latest"], said))
+    for when in (None, "while it ran", "while it was stopped"):
+        a, do, base = computer_with("baseline")
+        do.skew += 86400000
+        a.snapshot("box", "ck")
+        do.skew += 86400000
+        a.restore("box", "baseline")
+        a.delete_snapshot("box", "baseline")
+        lost(do, when) if when else ended(do)
+        said = a.status("box")["note"]
+        a.wake("box")
+        check("...a restored checkpoint whose name was deleted since: that one stays too, and "
+              + (f"with its snapshot renewed {when}, the other is named" if when else "nothing is said of another"),
+              do.rec["latest"] == base and base in do.rec["snaps"] and ("restore ck" in said) == bool(when),
+              (do.rec["latest"], said))
     a, do, base = computer_with("baseline")
     do.skew += 86400000
     a.sleep("box")

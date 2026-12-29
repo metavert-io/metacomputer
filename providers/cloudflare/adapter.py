@@ -219,14 +219,15 @@ def days(ms):
 
 
 def newer_checkpoint(s):
-    """(name, when, restored) of the checkpoint to go back to after a stop by Cloudflare, from the Worker's status: the
-    newest, when it was made after the snapshot the Worker would start from was last in use; else None. Only the Worker of
-    a computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there.
-    A restore is never undone: a checkpoint restored since was in use later than any made before it was. If its container
-    didn't start, it's the latest snapshot all the same, and at the stop that was another one (`since`).
-    Such a Worker writes a renewal down as a use too. Where its date can be a renewal's, a stop's snapshot counts from when
-    it was made: whatever was checkpointed later began from it. For a restored checkpoint it can't be told then: `restored`
-    is its name (else None), and the Worker's own start, which goes back to it, is left as it is."""
+    """(name, when, sure) of the newest checkpoint after a stop by Cloudflare, from the Worker's status, when it was made
+    after the snapshot the Worker would start from; else None. Only the Worker of a computer made by an earlier
+    metacomputer has one: a checkpoint didn't become its latest snapshot there.
+    Sure: it was made after that snapshot was last in use, so it's the newer state, and a start goes back to it. A restore
+    is never undone: a checkpoint restored since was in use later than any made before it was. If its container didn't
+    start, it's the latest snapshot all the same, and at the stop that was another one (`since`).
+    Such a Worker writes a renewal down as a use too. Where its date can be a renewal's, it can't be told whether the
+    snapshot was restored after the checkpoint was made (one whose name was deleted since looks like a stop's). Not sure:
+    the Worker's own start is left as it is, since the other choice would let go of a snapshot that nothing else names."""
     latest, kept = s.get("latest") or {}, s.get("checkpoints") or {}
     made, used = latest.get("made") or 0, latest.get("fresh") or 0
     when, name = max([((c or {}).get("made") or 0, n) for n, c in kept.items()
@@ -234,28 +235,28 @@ def newer_checkpoint(s):
     lost = s.get("lost")
     if not lost or (s.get("v") or 1) > 1 or when <= made or made != (lost.get("since") or 0):
         return None
-    if when > used:
-        return name, when, None
-    if used - made < RENEW_DAYS * DAY_MS:
+    if when <= used and used - made < RENEW_DAYS * DAY_MS:
         return None
-    return name, when, next((n for n, c in kept.items() if (c or {}).get("id") == latest.get("id")), None)
+    return name, when, when > used
 
 
 def lost_since(s):
     """The date of the snapshot a start brings back after a stop by Cloudflare: what changed after it was lost."""
     newer = newer_checkpoint(s)
-    return days(newer[1] if newer and not newer[2] else (s.get("lost") or {}).get("since"))
+    return days(newer[1] if newer and newer[2] else (s.get("lost") or {}).get("since"))
 
 
 def other_checkpoint(name, s):
-    """Where a start can't tell which of two checkpoints is computer `name`'s newer state: the one it goes back to, and
-    how to have the other. Else None."""
+    """Where a start can't tell whether a checkpoint is computer `name`'s newer state: what it goes back to, and how to
+    have the checkpoint. Else None."""
     newer = newer_checkpoint(s)
-    if not newer or not newer[2]:
+    if not newer or newer[2]:
         return None
-    later, when, restored = newer
-    return (f"back to its checkpoint {restored}, the last one restored. {later} was made later ({days(when)}) and may have "
-            f"newer work: metacomputer --vm {name} restore {later} goes back to that one")
+    (later, when, _), latest = newer, s.get("latest") or {}
+    restored = next((n for n, c in (s.get("checkpoints") or {}).items() if (c or {}).get("id") == latest.get("id")), None)
+    to = f"its checkpoint {restored}, the last one restored" if restored else f"its snapshot of {days(latest.get('made'))}"
+    return (f"back to {to}. The checkpoint {later} was made later ({days(when)}) and may have newer work: metacomputer --vm "
+            f"{name} restore {later} goes back to that one")
 
 
 class Facade:
@@ -547,7 +548,7 @@ class Cloudflare(RemoteVM):
         was = bool(s.get("running"))
         lost = s.get("lost")
         newer = newer_checkpoint(s)
-        if newer and not newer[2]:
+        if newer and newer[2]:
             self.ask("settings", {"idle_min": idle}, 60)
             out = self.ask("restore", {"label": newer[0]}, 900)
         else:
