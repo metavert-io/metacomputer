@@ -10,7 +10,7 @@ otherwise falls short. Without -threads it reads a viewer's input more slowly th
 connected for days builds a backlog in its socket's receive queue, and each click or key waits behind hours of old
 input, which still lands later in whatever window is in front. With -allinput (VMs built before) it reads all of it
 between two pictures, so a click's press and release can land in the same instant, and a viewer that stops reading
-holds up everyone's input.
+holds up everyone's input. And without -sb 0 a person who connects after a quiet minute waits up to 4 s for a picture.
 
 This reads the largest receive queue of the established connections on the live view's port (`ss`), whether the running
 x11vnc has FLAGS, how many connections it still holds that have ended (with -threads, one that ends while x11vnc reads
@@ -19,8 +19,8 @@ still: its main thread, which reads the screen and hands out the picture, hasn't
 --limit bytes, x11vnc stands still, or (with --upgrade) it lacks FLAGS or holds HELD_LIMIT ended connections, it stops
 x11vnc and starts it again the way session-init does (through session-run, only when the live-view password file is
 there, on the address /etc/metacomputer/vnc-listen names). Restarting drops every viewer and the input queued for it.
-With --upgrade it also starts WATCH, as session-init does, when nothing watches the screen's size yet. --check only
-reads.
+With --upgrade it also starts WATCH, as session-init does, when it doesn't run yet: it looks after x11vnc from then on.
+--check only reads.
 
 It prints one line, which the Mac parses with a size limit and takes only numbers and fixed words from:
     live-view backlog BYTES|unknown settings current|old|none held N|unknown still yes|no result WORD
@@ -48,29 +48,48 @@ SESSION_RUN = "/opt/metacomputer/bin/session-run"
 LISTEN_FILE = "/etc/metacomputer/vnc-listen"
 PROC = "/proc"
 # x11vnc's own flags, as session-init starts it (tests/test_guests.py checks the two stay the same): -threads takes each
-# viewer's input as it comes, -rfbwait drops a viewer that takes nothing for that long (with -threads alone: a week).
-FLAGS = ("-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-rfbwait", "20000")
+# viewer's input as it comes; -sb 0 turns off its rests of 2 to 4 s at a time once nothing has moved for a minute (with
+# -threads a new viewer can't get in before the end of one); -rfbwait drops a viewer that takes nothing for that long
+# (with -threads alone: a week).
+FLAGS = ("-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-sb", "0", "-rfbwait", "20000")
 # With -threads, x11vnc 0.9.16 stands still for good when the screen's size changes while someone watches (it waits for a
-# lock it holds itself). So this watches the size, in the desktop session, and starts the running x11vnc again when it
-# changes ("$@" is its command line): its viewers are dropped and can connect again. It ends with the session. The same
-# text is in session-init (tests/test_guests.py checks it). The lock is main()'s, and x11vnc doesn't inherit it.
-WATCH = r'''xprop -root -spy _NET_DESKTOP_GEOMETRY | while read -r now; do
-  case $now in *=*) ;; *) continue ;; esac
-  if [ "$now" != "${was:-$now}" ]; then (
-    flock 9; pkill -x x11vnc || exit 0; n=0
-    while pgrep -x x11vnc && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL -x x11vnc; sleep 0.1; done
-    "$@" 9>&-
-  ) 9>"$XDG_RUNTIME_DIR/metacomputer/live-view-reset.lock"; fi
-  was=$now
-done'''
+# lock it holds itself), and a connection that ends can leave a thread and two open files behind. So this goes on in the
+# desktop session, with x11vnc's command line as "$@", and starts x11vnc again (its viewers are dropped and can connect
+# again):
+#   - when the screen's size isn't the one it was started at any more ($was; the size is read before the start);
+#   - every 5 minutes, when none runs, when its main thread hasn't run since the last look (its context switches), or when
+#     it holds 100 ended connections, 300 while someone is connected (held(), below).
+# again: this user's x11vnc is ended (killed after 3 s) and started, at most three times, each given 8 s. Without $was it
+# begins with that (session-init), and returns once the server has started; it ends with the session. The lock is main()'s:
+# waited for 5 s at most (the look every 5 minutes doesn't wait: whoever has it sees to the server), and not kept by x11vnc.
+# The same text is in session-init (tests/test_guests.py checks it).
+WATCH = r'''me="-u $(id -u) -x x11vnc"; lock="$XDG_RUNTIME_DIR/metacomputer/live-view-reset.lock"
+again() {
+  pkill $me; n=0
+  while pgrep $me && [ $((n+=1)) -le 40 ]; do [ $n -ne 30 ] || pkill -KILL $me; sleep 0.1; done
+  for n in 1 2 3; do timeout -k 1 8 "$@" </dev/null 9>&- && break; sleep 1; done
+}
+worn() {
+  v=$(ss -Htn state established "( sport = :5900 )" | wc -l); t=$(ps -o nlwp= -p $p)
+  [ -z "$s" ] || [ "$s" = "$last" ] || [ $((t-2-2*v)) -ge $((v ? 300 : 100)) ]
+}
+[ "${was+set}" ] || { was=$(timeout 2 xprop -root _NET_DESKTOP_GEOMETRY); ( flock -w 5 9; again "$@" ) 9>"$lock"; }
+while timeout 300 xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now; do
+  case $now in
+    "") p=$(pgrep $me); s=$(grep ctxt /proc/$p/status); ( flock -n 9 && worn && again "$@" ) 9>"$lock"; last=$s ;;
+    *=*) case $was in "$now") ;; *=*) ( flock -w 5 9; again "$@" ) 9>"$lock" ;; esac; was=$now ;;
+  esac
+done &'''
 DEFAULT_LIMIT = 65536
 HELD_LIMIT = 100              # ended connections still held (two open files each, of the 1,024 it may have)
 STILL_S = 2.0                 # an x11vnc whose main thread hasn't run for this long stands still (it rests 0.25 s at most)
 SS_MAX_LINES = 1024
 STOP_WAIT_S = 3.0             # SIGTERM, then SIGKILL and 1 s more
-START_WAIT_S = 6.0            # after session-run returns (at most START_RUN_S)
 START_RUN_S = 8.0
-SS_TIMEOUT_S = 5.0            # all of it within lib/live_view_reset.py GUEST_WORST_S
+START_WAIT_S = 2.0            # after session-run returns
+SS_TIMEOUT_S = 2.0
+SIZE_TIMEOUT_S = 2.0
+LOCK_WAIT_S = 5.0             # (tests/test_guests.py adds these up: within lib/live_view_reset.py GUEST_WORST_S)
 USAGE = "usage: live_view_reset.py [--check] [--upgrade] [--limit BYTES]   (in the VM, as python3 -I -)"
 
 
@@ -213,17 +232,39 @@ def start():
     return False
 
 
-def watch_size():
-    """WATCH started as session-init starts it, unless the screen's size is watched already."""
-    words = WATCH.split(" |")[0].encode().split()
-    if any(argv[:len(words)] == words for _, argv in own("xprop")):
-        return
+def watched():
+    """Whether WATCH runs already."""
+    return any(argv[3:4] == [b"live-view-size"] for _, argv in own("sh"))
+
+
+def size():
+    """The screen's size in WATCH's words; "" when it can't be read."""
     try:
-        subprocess.Popen([SESSION_RUN, "sh", "-c", WATCH, "live-view-size"]
+        p = subprocess.run([SESSION_RUN, "xprop", "-root", "_NET_DESKTOP_GEOMETRY"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SIZE_TIMEOUT_S)
+        return p.stdout.decode("ascii", "replace").strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def watch(was):
+    """WATCH, for the server that runs now and was started at the size was."""
+    try:
+        subprocess.Popen([SESSION_RUN, "env", "was=" + was, "sh", "-c", WATCH, "live-view-size"]
                          + x11vnc_argv(session_display(), loopback_only()), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         pass
+
+
+def take(lock):
+    """The lock, waited for LOCK_WAIT_S at most: someone is waiting for this, and it does no harm without it."""
+    end = time.monotonic() + LOCK_WAIT_S
+    while time.monotonic() < end:
+        try:
+            return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            time.sleep(0.05)
 
 
 def can_start():
@@ -271,7 +312,7 @@ def main(argv):
     os.makedirs(RUN, mode=0o700, exist_ok=True)
     # One at a time (opening a handoff and `view --open` may come together): the second waits, then sees the first's.
     lock = os.open(os.path.join(RUN, "live-view-reset.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    take(lock)
     procs = servers()
     waiting = queues() if procs else []
     queued = None if waiting is None else max(waiting, default=0)
@@ -279,6 +320,8 @@ def main(argv):
     kept, still = held(procs, None if waiting is None else len(waiting)), stands_still(procs)
     needed = bool(procs) and ((queued is not None and queued > limit) or still
                               or (upgrade and (settings == "old" or (kept is not None and kept >= HELD_LIMIT))))
+    unwatched = upgrade and not check and can_start() and not watched()
+    was = size() if unwatched else ""         # (before the server starts: a change from then on is for WATCH to see)
     if not procs and upgrade and not check and can_start():
         result = "started" if start() else "failed"       # a person is about to look: a live view that isn't there
     elif not needed:
@@ -290,8 +333,8 @@ def main(argv):
     else:
         stop(procs)
         result = "restarted" if start() else "failed"
-    if upgrade and not check and can_start():
-        watch_size()
+    if unwatched:
+        watch(was)
     print(f"live-view backlog {'unknown' if queued is None else queued} settings {settings} "
           f"held {'unknown' if kept is None else kept} still {'yes' if still else 'no'} result {result}", flush=True)
     return 0

@@ -362,8 +362,9 @@ against 20.2 turns, no refusals; per-task records in
   that has fallen behind on its viewers'
   input (over 64 KiB in its socket's receive queue), stands still, runs without
   session-init's settings (each viewer has threads of its own) or still holds 100 ended
-  connections, and sees to it that the screen's size is watched, as session-init does (the
-  server is started again when it changes):
+  connections, and sees to it that the server is watched over, as session-init does (started
+  again when the screen's size changes, and every 5 minutes when it's gone, stands still or
+  holds many ended connections):
   `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
   VMs built before it get it too; `view --open` (at the user's own terminal always; from
   an agent under the dispatch lock held shared to the answer, never during a handoff, only

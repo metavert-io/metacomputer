@@ -300,7 +300,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
   agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
   under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
-  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
+  fixed words only; an interrupted run ends its SSH command's process group. Apart from that the desktop's session looks after the server
+  itself (`WATCH`: started again when the screen's size changes, and every 5 minutes when it's gone, stands still or holds many ended
+  connections). Keep session-init's x11vnc flags and `WATCH` and the program's the same (test_guests; no apostrophe in `WATCH`, which
+  session-init has in single quotes). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The driver gives such a browser a
   second owner, its connection's own session (what a call that names no session runs in, the hub's own questions among

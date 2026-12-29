@@ -1976,22 +1976,60 @@ def read_only_confine_checks():
         lifecycle_checks(name, m)
 
 
-def size_watch(g, si):
-    """The watch of the screen's size (session-init and the restart program): the live view's server started again when it
-    changes. Run as they run it, with stand-ins for the desktop's programs: xprop says what $STUB/says holds, and the
-    server runs while $STUB/runs is there."""
+def live_view_watch(g, si):
+    """What looks after the live view's server in the desktop session (WATCH: session-init and the restart program start it).
+    Run as they run it, with stand-ins for the desktop's programs. xprop says the size in $STUB/size, and with -spy what
+    $STUB/says1 holds, and after each look (every 5 minutes) $STUB/says2 and on; the server runs while $STUB/runs is there, and
+    $STUB/look1 and on hold what each look finds: its context switches, threads and viewers."""
     m = re.search(r"^WATCH='([^']*)'\n", si, re.M)
-    check("session-init and the restart program watch the screen's size with the same script", m and m[1] == g.WATCH, m and m[1])
+    check("session-init and the restart program look after the server with the same script", m and m[1] == g.WATCH, m and m[1])
     size = "_NET_DESKTOP_GEOMETRY(CARDINAL) = %s\n"
-    big, small = size % "1920, 1080", size % "1280, 800"
-    stubs = {"xprop": 'cat "$STUB/says"', "sleep": 'echo sleep >> "$STUB/log"', "flock": 'echo "lock $*" >> "$STUB/log"',
-             "pgrep": '[ -e "$STUB/runs" ]',
+    big, small, no = size % "1920, 1080", size % "1280, 800", "_NET_DESKTOP_GEOMETRY:  not found.\n"
+    stubs = {"id": "echo 1001", "sleep": 'echo "sleep $*" >> "$STUB/log"', "ps": 'echo "   $(cut -d" " -f2 "$STUB/look$(cat "$STUB/looked")")"',
+             "ss": 'i=$(cut -d" " -f3 "$STUB/look$(cat "$STUB/looked")"); while [ $i -gt 0 ]; do echo 0; i=$((i-1)); done',
+             "xprop": 'case "$*" in "-root -spy _NET_DESKTOP_GEOMETRY") cat "$STUB/says$(cat "$STUB/turn")" ;; '
+                      '"-root _NET_DESKTOP_GEOMETRY") cat "$STUB/size" ;; esac',
+             "timeout": 'case $1 in 2) shift; exec "$@" ;; -k) echo "try $2 $3" >> "$STUB/log"; shift 3; exec "$@" ;; esac\n'
+                        '[ $1 = 300 ] || exit 9; shift; n=$(($(cat "$STUB/turn")+1)); echo $n > "$STUB/turn"; "$@"\n'
+                        '[ -e "$STUB/look$n" ] || exit 1; exit 124',
+             "flock": 'echo "lock $*" >> "$STUB/log"; case "$*" in *-n*) [ ! -e "$STUB/busy" ] ;; esac',
+             "grep": 'n=$(($(cat "$STUB/looked")+1)); echo $n > "$STUB/looked"; echo look >> "$STUB/log"\n'
+                     '[ "$*" != "ctxt /proc/77/status" ] || echo "ctxt $(cut -d" " -f1 "$STUB/look$n")"',
+             "pgrep": '[ ! -e "$STUB/gone$(($(cat "$STUB/looked")+1))" ] || rm -f "$STUB/runs"\n'      # (by look 2, say)
+                      '[ "$*" = "-u 1001 -x x11vnc" ] && [ -e "$STUB/runs" ] && echo 77',
              "pkill": 'echo "pkill $*" >> "$STUB/log"; [ -e "$STUB/runs" ] || exit 1; case "$*" in *KILL*) rm "$STUB/runs" ;; '
                       '*) [ -e "$STUB/stubborn" ] || rm "$STUB/runs" ;; esac',
-             "x11vnc": '{ : >&9; } 2>/dev/null && held="with the lock"; echo "x11vnc $*${held:-}" >> "$STUB/log"; : > "$STUB/runs"'}
-    again = ["lock 9", "pkill -x x11vnc", "x11vnc -rfbport 5900 -bg"]
-    slow = again[:2] + ["sleep"] * 29 + ["pkill -KILL -x x11vnc", "sleep", again[2]]
+             "x11vnc": '{ : >&9; } 2>/dev/null && with=" with the lock"; read -r x && with="$with with what xprop said"\n'
+                       'echo "x11vnc $*${with:-}" >> "$STUB/log"; [ ! -s "$STUB/fails" ] || { sed -i.bak 1d "$STUB/fails"; exit 1; }\n'
+                       ': > "$STUB/runs"'}
+    end, start = ["pkill -u 1001 -x x11vnc"], ["try 1 8", "x11vnc -rfbport 5900 -bg"]
+    again = ["lock -w 5 9"] + end + start
+    slow = again[:2] + ["sleep 0.1"] * 29 + ["pkill -KILL -u 1001 -x x11vnc", "sleep 0.1"] + start
+    look, looked = ["look", "lock -n 9"], ["look", "lock -n 9"] + end + start
+    fine, one = "40 2 0", "50 4 1"
     got = {}
+
+    def run(what, was, says, looks=(), files=(), first="", fails=0):
+        for name in os.listdir(td):
+            if name not in stubs and name != "run":
+                os.remove(os.path.join(td, name))
+        for name, text in [("log", ""), ("turn", "0"), ("looked", "0"), ("size", first), ("fails", "x\n" * fails)] + [(n, "") for n in files] \
+                + [(f"says{n}", x) for n, x in enumerate(says, 1)] + [(f"look{n}", x + "\n") for n, x in enumerate(looks, 1)]:
+            with open(os.path.join(td, name), "w") as f:
+                f.write(text)
+        r = subprocess.run(["/bin/sh", "-c", g.WATCH, "live-view-size", "x11vnc", "-rfbport", "5900", "-bg"], timeout=60,
+                           env=dict(env, **({} if was is None else {"was": was.strip()})), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True)
+        with open(os.path.join(td, "log")) as f:
+            did = f.read().splitlines()
+        want = wanted[what]
+        if did != want or r.stderr:
+            got[what] = (did, r.stderr)
+    # was is None: session-init's (it starts the server first); else the restart program's.
+    wanted = {"start": again, "start beside an old one": again, "start beside one that doesn't end": slow,
+              "changed since the start": again * 2, "size not known at the start": again, "two failed starts":
+              again + (["sleep 1"] + start) * 2, "never starts": again + (["sleep 1"] + start) * 2 + ["sleep 1"],
+              "same": [], "changes": again * 2, "changed before": again, "size not known": again, "none ran": again}
     with tempfile.TemporaryDirectory() as td:
         os.makedirs(os.path.join(td, "run", "metacomputer"))
         for name, body in stubs.items():
@@ -1999,42 +2037,66 @@ def size_watch(g, si):
                 f.write("#!/bin/sh\n" + body + "\n")
             os.chmod(os.path.join(td, name), 0o755)
         env = {"PATH": td + ":/usr/bin:/bin", "STUB": td, "XDG_RUNTIME_DIR": os.path.join(td, "run")}
-        for what, says, files, want in (
-                ("changes", "_NET_DESKTOP_GEOMETRY:  not found.\n" + big * 2 + small * 2 + big, ["runs"], again * 2),
-                ("same", big * 3, ["runs"], []), ("nothing", "", ["runs"], []), ("not running", big + small, [], again[:2]),
-                ("doesn't end", big + small, ["runs", "stubborn"], slow)):
-            for name in ("log", "runs", "stubborn"):
-                if os.path.exists(os.path.join(td, name)):
-                    os.remove(os.path.join(td, name))
-            for name, text in [("says", says), ("log", "")] + [(n, "") for n in files]:
-                with open(os.path.join(td, name), "w") as f:
-                    f.write(text)
-            r = subprocess.run(["/bin/sh", "-c", g.WATCH, "live-view-size", "x11vnc", "-rfbport", "5900", "-bg"], env=env,
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-            with open(os.path.join(td, "log")) as f:
-                did = f.read().splitlines()
-            if did != want or r.stderr:
-                got[what] = (did, r.stderr)
-    check("...it starts the server again once for each change of size, with the same command line, under the restart "
-          "program's lock (which the server doesn't keep); not for the first size, the same one again or the session's end; "
-          "none is started where none ran; one that hasn't ended after 3 s is killed first", got == {}, got)
+        run("start", None, [big], first=big)
+        run("start beside an old one", None, [big], files=["runs"], first=big)
+        run("start beside one that doesn't end", None, [big], files=["runs", "stubborn"], first=big)
+        run("changed since the start", None, [small], first=big)
+        run("size not known at the start", None, [no + big], first=no)
+        run("two failed starts", None, [big], first=big, fails=2)
+        run("never starts", None, [big], first=big, fails=3)
+        check("...started by session-init, it starts the server first, under the restart program's lock (which the server doesn't "
+              "keep): one that's still there is ended, and killed when it hasn't ended after 3 s; a start that fails is tried "
+              "three times, each with 8 s; a size that changed since is seen", got == {}, got)
+        got.clear()
+        run("same", big, [big * 3], files=["runs"])
+        run("changes", big, [no + big * 2 + small * 2 + big], files=["runs"])
+        run("changed before", big, [small], files=["runs"])
+        run("size not known", "", [big + small], files=["runs"])
+        run("none ran", big, [big + small])
+        check("...started by the restart program, it starts the server again once for each change of size, with the same command "
+              "line, also when none runs by then; not for the size it was started at, the same one again or the session's end",
+              got == {}, got)
+        got.clear()
+        for what, looks, files, want in (
+                ("fine", [fine, "41 2 0", "41 4 1"], ["runs"], look * 2 + looked),
+                ("none runs", [fine], [], looked), ("gone since", [fine, fine], ["runs", "gone2"], look + looked),
+                ("someone sees to it", [fine], ["busy"], look),
+                ("99 ended", ["40 101 0"], ["runs"], look), ("100 ended", ["40 102 0"], ["runs"], looked),
+                ("299 ended, someone connected", ["40 303 1"], ["runs"], look),
+                ("300 ended, someone connected", ["40 304 1"], ["runs"], looked), ("a viewer", [one], ["runs"], look)):
+            wanted[what] = want
+            run(what, big, [big] * (len(looks) + 1), looks=looks, files=files)
+        check("...every 5 minutes it starts the server again when none runs, when its main thread hasn't run since the last look, "
+              "or when it holds 100 connections that have ended (300 while someone is connected); not while someone else has "
+              "the lock", got == {}, got)
+    # session-init's own part, with the same stand-ins (an earlier run's watch ends first).
+    part = re.search(r"^LISTEN=.*?^fi\n", si, re.M | re.S)
+    check("...session-init starts the server through it alone", part and part[0].count("x11vnc -display") == 1
+          and re.findall(r'"\$@"', part[0].replace(g.WATCH, "")) == ['"$@"']
+          and '  XDG_RUNTIME_DIR="${RUN%/metacomputer}" sh -c "$WATCH" live-view-size "$@" >/dev/null 2>&1 </dev/null || true\nfi\n'
+          in part[0] and part[0].index("pkill -u \"$(id -u)\" -f '^xprop -root -spy _NET_DESKTOP_GEOMETRY$'")
+          < part[0].index('sh -c "$WATCH"'), part and part[0])
     started, real = [], (g.subprocess.Popen, g.own)
     g.subprocess.Popen = lambda argv, **kw: started.append((argv, kw.get("start_new_session")))
+    runs = [b"sh", b"-c", g.WATCH.encode(), b"live-view-size", b"x11vnc", b""]
     try:
-        for others in ([(7, [b"xprop", b"-root", b"_NET_ACTIVE_WINDOW", b""])],
-                       [(8, [b"xprop", b"-root", b"-spy", b"_NET_DESKTOP_GEOMETRY", b""])]):
-            g.own = lambda comm, o=others: o if comm == "xprop" else []
-            g.watch_size()
+        g.watch("= 1920, 1080")
+        seen = []
+        for others in ([], [(7, [b"sh", b"/opt/x", b"y", b""])], [(7, [b"sh", b"-c", b"live-view-size", b""])], [(8, runs)]):
+            g.own = lambda comm, o=others: o if comm == "sh" else []
+            seen.append(g.watched())
     finally:
         g.subprocess.Popen, g.own = real
-    check("...the restart program starts it in the desktop's session, on its own, unless one runs already", len(started) == 1
-          and started[0][0][:5] == [g.SESSION_RUN, "sh", "-c", g.WATCH, "live-view-size"]
-          and started[0][0][5:] == g.x11vnc_argv(g.session_display(), g.loopback_only()) and started[0][1] is True, started)
+    check("...the restart program starts it in the desktop's session, on its own, with the size that the server was started at, and "
+          "finds one that runs", started == [([g.SESSION_RUN, "env", "was== 1920, 1080", "sh", "-c", g.WATCH, "live-view-size"]
+                                              + g.x11vnc_argv(g.session_display(), g.loopback_only()), True)]
+          and seen == [False, False, False, True], (started, seen))
 
 
 def live_view_reset_checks():
     print("\nthe live view's restart program (parts.live_view_reset)")
     import contextlib
+    import fcntl
     import importlib.util
     import io
     import shlex
@@ -2058,9 +2120,9 @@ def live_view_reset_checks():
                            "session-init")).read()
     m = re.search(r"^\s*set -- (x11vnc -display .*?-bg)\n", si.replace("\\\n", " "), re.M)
     line = m.group(1) if m else ""
-    check("session-init starts the live view's server with -threads (each viewer's input goes in as it comes) and "
-          "-rfbwait 20000 (a viewer that takes nothing for 20 s is dropped), not with -allinput",
-          "-threads -rfbwait 20000 " in line and "-allinput" not in line, line)
+    check("session-init starts the live view's server with -threads (each viewer's input goes in as it comes), -sb 0 (it "
+          "doesn't rest for seconds on a still screen) and -rfbwait 20000 (a viewer that takes nothing for 20 s is dropped), "
+          "not with -allinput", "-threads -sb 0 -rfbwait 20000 " in line and "-allinput" not in line, line)
     same = []
     for loopback in (False, True):
         listen, v6 = ("127.0.0.1", "-rfbportv6 -1") if loopback else ("0.0.0.0", "")
@@ -2069,7 +2131,7 @@ def live_view_reset_checks():
         same.append(words == g.x11vnc_argv(":0", loopback, home="/home/u"))
     check("...and the restart program starts it with exactly session-init's flags, on either listen address "
           "(/etc/metacomputer/vnc-listen's 127.0.0.1, or every address)", same == [True, True] and line, (same, line))
-    size_watch(g, si)
+    live_view_watch(g, si)
 
     class R:
         def __init__(self, out, rc=0):
@@ -2096,6 +2158,7 @@ def live_view_reset_checks():
         for pid, comm, argv, threads in ((101, "x11vnc", ["x11vnc"] + flags + ["-bg"], 7),
                                          (102, "x11vnc", ["x11vnc", "-forever", "-shared", "-quiet", "-allinput"], 1),
                                          (103, "x11vnc", ["x11vnc"] + flags[:-2], 2), (104, "x11vnc", ["x11vnc", "-allinput"] + flags, 2),
+                                         (106, "x11vnc", ["x11vnc"] + [w for w in flags if w not in ("-sb", "0")], 2),
                                          (105, "firefox", ["firefox"] + flags, 90)):
             os.makedirs(os.path.join(td, str(pid)))
             os.makedirs(os.path.join(td, str(pid), "task", str(pid)))
@@ -2122,8 +2185,8 @@ def live_view_reset_checks():
             for n, v in kept.items():
                 setattr(g, n, v)
     check("the servers it finds: x11vnc processes only, each with whether it runs with all of session-init's settings (one "
-          "with -allinput, or without -rfbwait, doesn't) and its threads",
-          seen == [(101, True, 7), (102, False, 1), (103, False, 2), (104, False, 2)], seen)
+          "with -allinput, or without -rfbwait or -sb 0, doesn't) and its threads",
+          seen == [(101, True, 7), (102, False, 1), (103, False, 2), (104, False, 2), (106, False, 2)], seen)
     check("a server stands still when its main thread hasn't run for STILL_S (its context switches stay the same): so "
           "does one of two, but not one that ran meanwhile (said at once), one that's gone, or none at all",
           [s for s, _ in still] == [True, True, False, True, False, False, False] and all(soon for s, soon in still if not s), still)
@@ -2132,7 +2195,7 @@ def live_view_reset_checks():
           [g.held([(1, True, n)], v) for n, v in ((2, 0), (4, 1), (53, 0), (55, 1), (3, 1))] == [0, 0, 51, 51, 0]
           and g.held([(1, False, 90)], 0) == 0 and g.held([(1, True, 90)], None) is None and g.held([], 0) == 0)
     # What it does about them, with the finding, the stop and the start stood in for.
-    names = ("servers", "queues", "can_start", "start", "stop", "stands_still", "watch_size", "RUN")
+    names = ("servers", "queues", "can_start", "start", "stop", "stands_still", "watched", "size", "watch", "RUN", "LOCK_WAIT_S")
     kept = {n: getattr(g, n) for n in names}
     now, old, full, nearly = (1, True, 2), (1, False, 1), (1, True, 2 + g.HELD_LIMIT), (1, True, 1 + g.HELD_LIMIT)
     rows = []
@@ -2158,23 +2221,36 @@ def live_view_reset_checks():
                 did, g.RUN = [], os.path.join(td, str(i))     # (its lock is let go only when the program ends)
                 g.servers, g.queues, g.can_start = lambda p=procs: p, lambda w=waiting: w, lambda c=can: c
                 g.start, g.stop = lambda: did.append("start") or True, lambda p: did.append("stop")
-                g.stands_still, g.watch_size = lambda p, s="still yes" in want: s, lambda: did.append("watch")
+                g.stands_still = lambda p, s="still yes" in want: s
+                g.watched, g.watch = lambda n=i: n % 2 == 1, lambda was: did.append("watch " + was)
+                g.size = lambda: did.append("size") or "S"
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     rc = g.main(args)
                 acts = {"restarted": ["stop", "start"], "started": ["start"]}.get(want.split()[-1], [])
-                acts += ["watch"] if can and args == ["--upgrade"] else []
+                acts = ["size", *acts, "watch S"] if can and args == ["--upgrade"] and i % 2 == 0 else acts
                 if (rc, out.getvalue(), did) != (0, f"live-view {want}\n", acts):
                     rows.append((args, want, rc, out.getvalue(), did))
+            # Someone else has its lock: it goes on without it after a while.
+            g.RUN, g.LOCK_WAIT_S, g.servers, g.queues = os.path.join(td, "held"), 0.3, lambda: [now], lambda: []
+            os.makedirs(g.RUN)
+            with open(os.path.join(g.RUN, "live-view-reset.lock"), "w") as f, contextlib.redirect_stdout(io.StringIO()) as out:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                t0 = time.monotonic()
+                held_lock = (g.main(["--check"]), 0.3 <= time.monotonic() - t0 < 5, out.getvalue())
         finally:
             for n, v in kept.items():
                 setattr(g, n, v)
     check("when it restarts the server: over the limit or standing still always; with --upgrade also one without "
           "session-init's settings or with 100 ended connections (not 99, nor when that isn't known); --check stops "
           "nothing, nor does it when it couldn't start one again; with none running, --upgrade starts one; --upgrade "
-          "sees to it that the screen's size is watched", rows == [], rows)
+          "sees to it that something looks after the server (the screen's size read before the server starts)", rows == [], rows)
+    check("...its lock is waited for only so long, then it goes on",
+          held_lock == (0, True, "live-view backlog 0 settings current held 0 still no result ok\n"), held_lock)
     sys.path.insert(0, os.path.join(LAB, "lib"))
     import live_view_reset as mac_half
+    worst = g.LOCK_WAIT_S + g.SS_TIMEOUT_S + g.STILL_S + g.SIZE_TIMEOUT_S + g.STOP_WAIT_S + 1 + g.START_RUN_S + g.START_WAIT_S
+    check("all its waits together fit in the time that the Mac gives it", worst <= mac_half.GUEST_WORST_S, worst)
     check("...and each line is one the Mac's half takes", all(mac_half.parse(f"live-view {w}\n".encode()) for w in (
         "backlog 0 settings current held 0 still no result ok", "backlog unknown settings current held unknown still yes result "
         "needed", "backlog 0 settings none held 0 still no result started", "backlog 70000 settings old held 100 still no result "

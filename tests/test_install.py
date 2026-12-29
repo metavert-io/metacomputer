@@ -2977,8 +2977,9 @@ def test_vnc_password():
 
 
 def test_vnc_push_waits():
-    """The VM's half of a password change: session-init, which starts no server beside a running one, comes once the old
-    one has ended, and one that doesn't end is killed. The command itself is run, with stand-ins for what it calls."""
+    """The VM's half of a password change: session-init (one of a VM built before starts no server beside a running one)
+    comes once the old server has ended, and one that doesn't end is killed: this user's alone, by all three programs that
+    look for it. The command itself is run, with stand-ins for what it calls."""
     m = re.search(r"gssh ops '(umask 077; [^']*session-init)'", open(CLI).read())
     t = tempfile.mkdtemp(prefix="mcomp-install-")
     try:
@@ -2987,14 +2988,14 @@ def test_vnc_push_waits():
         # The old server is a file with the number of looks it stays for after pkill (nothing in it: until it's killed).
         write(os.path.join(bin_, "pkill"), '#!/bin/bash\necho "pkill $*" >> "$D/log"\n[ -e "$D/server" ] || exit 1\n'
                                            'case " $* " in *" -KILL "*) rm -f "$D/server" ;; *) : > "$D/told" ;; esac\n', 0o755)
-        write(os.path.join(bin_, "pgrep"), '#!/bin/bash\n[ -e "$D/server" ] || exit 1\nn="$(cat "$D/server")"\n'
+        write(os.path.join(bin_, "pgrep"), '#!/bin/bash\n[ "$*" = "$ME" ] && [ -e "$D/server" ] || exit 1\nn="$(cat "$D/server")"\n'
                                            'if [ -e "$D/told" ] && [ -n "$n" ]; then [ "$n" -gt 0 ] || { rm -f "$D/server"; exit 1; }\n'
                                            '  echo $((n-1)) > "$D/server"; fi\nexit 0\n', 0o755)
         write(os.path.join(bin_, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$D/log"\n', 0o755)
         write(os.path.join(bin_, "session-run"), '#!/bin/bash\necho "session-run $* $([ -e "$D/server" ] && echo beside the old one)" '
                                                  '>> "$D/log"\n', 0o755)
         script = (m.group(1) if m else "false").replace("/opt/metacomputer/bin/session-run", os.path.join(bin_, "session-run"))
-        got = {}
+        got, me = {}, f"-u {os.getuid()} -x x11vnc"
         for name, looks in (("none", None), ("at once", "0"), ("after 5 looks", "5"), ("never", "")):
             for f in ("log", "told", "server"):
                 if os.path.exists(os.path.join(d, f)):
@@ -3002,14 +3003,14 @@ def test_vnc_push_waits():
             if looks is not None:
                 write(os.path.join(d, "server"), looks)
             p = subprocess.run(["bash", "-c", script], input="Abc12345\n", capture_output=True, text=True, timeout=60,
-                               env={"HOME": os.path.join(t, "home"), "PATH": f"{bin_}:/usr/bin:/bin", "D": d})
+                               env={"HOME": os.path.join(t, "home"), "PATH": f"{bin_}:/usr/bin:/bin", "D": d, "ME": me})
             log = open(os.path.join(d, "log")).read().splitlines()
-            got[name] = (p.returncode, sum(x.startswith("sleep ") for x in log), "pkill -KILL -x x11vnc" in log, log[0], log[-1])
+            got[name] = (p.returncode, sum(x.startswith("sleep ") for x in log), f"pkill -KILL {me}" in log, log[0], log[-1])
         ran = "session-run /opt/metacomputer/bin/session-init "
         check("a password change in the VM: session-init comes once the old server has ended (at once with none; after 5 "
               "looks for one that takes them); one that doesn't end is killed after 30, and then too",
-              got == {"none": (0, 0, False, "pkill -x x11vnc", ran), "at once": (0, 0, False, "pkill -x x11vnc", ran),
-                      "after 5 looks": (0, 5, False, "pkill -x x11vnc", ran), "never": (0, 30, True, "pkill -x x11vnc", ran)}, got)
+              got == {"none": (0, 0, False, "pkill " + me, ran), "at once": (0, 0, False, "pkill " + me, ran),
+                      "after 5 looks": (0, 5, False, "pkill " + me, ran), "never": (0, 30, True, "pkill " + me, ran)}, got)
         with open(os.path.join(t, "home", ".config", "metacomputer", "vnc-pass")) as f:
             check("...with the new password in its file, for its owner alone", f.read() == "Abc12345\n"
                   and stat.S_IMODE(os.fstat(f.fileno()).st_mode) == 0o600)

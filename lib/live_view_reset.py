@@ -41,8 +41,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LIMIT_BYTES = 64 * 1024       # a receive queue over this restarts the server (minutes of input at the rate seen)
-GUEST_WORST_S = 25.0          # the guest's program at its slowest: ss (5 s), whether x11vnc stands still (2 s), stopping
-                              # it (4 s), starting it (14 s)
+GUEST_WORST_S = 25.0          # the guest's program at its slowest: its lock (5 s), ss (2 s), whether x11vnc stands still
+                              # (2 s), the screen's size (2 s), stopping it (4 s), starting it (10 s)
 MARGIN_S = 5.0
 CONNECT_DEFAULT_S = 15        # SSH's ConnectTimeout when the transport doesn't say (a computer elsewhere's)
 LOCK_BUDGET_S = 35.0          # the most view --open or input-reset holds the dispatch lock for it (a handoff

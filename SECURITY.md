@@ -1308,18 +1308,21 @@ requests) more slowly than a viewer can send it: a viewer left connected for day
 receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then waits behind hours of old
 input, which still lands later in whatever window is in front. With `-allinput`, which earlier builds had, it reads all
 of it between two pictures: a click's press and release can land in the same instant, which some pages ignore, and a
-viewer that stops reading holds up everyone's input. New builds start it with `-threads -rfbwait 20000` (session-init):
-each viewer's input goes in as it comes, and a viewer that takes nothing for 20 seconds is dropped (until then the
-others' picture stands still, but not their clicks and keys). x11vnc with threads has two weak spots of its own. A
-connection that ends can leave a thread and two open files behind. And it stands still for good once the screen's size
-changes while someone watches, so session-init watches the size and starts it again when it changes: its viewers are
-dropped and can connect again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a
-small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
-image). It starts that watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc
-was started, how many ended connections it still holds and whether its main loop still runs. When the queue is over 64
-KiB, or x11vnc has stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it
-stops x11vnc and starts it again as session-init does: every viewer is dropped, and the
-input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+viewer that stops reading holds up everyone's input. New builds start it with `-threads -sb 0 -rfbwait 20000`
+(session-init): each viewer's input goes in as it comes, whoever connects after a quiet minute has a picture at once,
+and a viewer that takes nothing for 20 seconds is dropped (until then the others' picture stands still, but not their
+clicks and keys). x11vnc with threads has two weak spots of its own. It stands still for good once the screen's size
+changes while someone watches, and a connection that ends can leave a thread and two open files behind. So session-init
+watches over it, and starts it again when the screen's size changes, and every 5 minutes when none runs, when it stands
+still or when it holds 100 ended connections (300 while someone is connected): its viewers are dropped and can connect
+again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a small program over SSH
+(`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the image). It starts that
+watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc was started, how many
+ended connections it still holds and whether its main loop still runs. When the queue is over 64 KiB, or x11vnc has
+stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it stops x11vnc and
+starts it again as session-init does: every viewer is dropped, and the input queued for it with them, and the message
+says so in one line (reconnect if your viewer was open). Both see only x11vnc processes of the desktop's own user, and
+take each of those for the live view's. The handoff
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
 and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it

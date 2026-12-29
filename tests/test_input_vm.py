@@ -17,7 +17,8 @@ L  The live view after the agent. Firefox driven in human mode (background input
    (a pseudo-terminal no agent session is above, tests/userterm.py) ends it, and the agent's next call acts. Then 30
    clicks held for 60 ms from a viewer that takes every picture, as Screen Sharing does: by the X server's own times,
    each press and its release arrive apart. Then the screen's size is changed while someone watches, and changed back:
-   each time a new viewer gets a picture of the new size.
+   each time a new viewer gets a picture of the new size. And after a minute with nobody connected, the next viewer has
+   its first picture within a second.
 K  (about 6 minutes) Page-mode Chrome is still open after a 6-minute handoff: Cua Driver ends a driver session after 5
    minutes without a call in it, and closes the browser with its own session or with the connection's (which one call
    without a label begins here); the hub keeps both through the handoff.
@@ -451,7 +452,7 @@ def steady_clicks(env, port, password):
 
 
 def new_viewer(port, password, size, timeout=15):
-    """Tries until a new viewer gets a picture of SIZE: the seconds it took, or what the last one got."""
+    """Tries until a new viewer gets a picture of SIZE (None: any): the seconds it took, or what the last one got."""
     t0, got = time.time(), None
     while time.time() - t0 < timeout:
         try:
@@ -459,7 +460,7 @@ def new_viewer(port, password, size, timeout=15):
                 got = "{}x{}".format(*v.size)
                 v.sock.settimeout(5)
                 v.sock.sendall(struct.pack(">BxHi", 2, 1, 0) + struct.pack(">BBHHHH", 3, 0, 0, 0, *v.size))
-                if v.sock.recv(1) == b"\0" and got == size:
+                if v.sock.recv(1) == b"\0" and size in (None, got):
                     return round(time.time() - t0, 1)
         except (OSError, vncuser.VNCError) as e:
             got = f"{type(e).__name__}: {e}"
@@ -490,6 +491,12 @@ def size_changes(env, port, password):
         sh(env, f"DISPLAY=:0 xrandr --output {out[1]} --mode {now}\n")
     check(f"the screen's size changed while someone watches ({now} to {other} and back): each time a new viewer gets a picture "
           "of the new size", len(got) == 2 and all(isinstance(x, float) for x in got), got)
+
+
+def after_a_minute(port, password):
+    time.sleep(65)          # (a server that rests while nothing moves lets whoever connects then wait for the end of a rest)
+    took = new_viewer(port, password, None)
+    check("nobody connected for a minute: the next viewer has a picture within a second", isinstance(took, float) and took < 1, took)
 
 
 # --- K: page-mode Chrome through a long handoff -----------------------------------------------------------------------
@@ -572,9 +579,10 @@ def main(argv):
                     password = f.read().strip()
                 steady_clicks(env, port, password)
                 size_changes(env, port, password)
+                after_a_minute(port, password)
             else:
-                print(f"SKIP the live view's steady clicks and the screen's size: VNC_PASSWORD_STORE={store} (these read the file "
-                      "store)")
+                print(f"SKIP the live view's steady clicks, the screen's size and the first picture after a minute: "
+                      f"VNC_PASSWORD_STORE={store} (these read the file store)")
         if "K" in parts:
             keep_browser(env, td)
     finally:

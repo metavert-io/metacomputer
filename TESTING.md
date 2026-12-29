@@ -2140,9 +2140,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
   allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
   default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
-  `-threads -rfbwait 20000`, and the program starts it with exactly session-init's flags on either listen address; the
-  two watch the screen's size with the same script, run with stand-ins for the desktop's programs (the server started
-  again once for each change, under the program's lock); its backlog read from `ss` (the live view's port only, with or
+  `-threads -sb 0 -rfbwait 20000`, and the program starts it with exactly session-init's flags on either listen address;
+  the two watch over the server with the same script, run with stand-ins for the desktop's programs (one that's still
+  there ended first, a failed start tried again, the server started again once for each change of the screen's size, and
+  every 5 minutes when it's gone, stands still or holds many ended connections, all under the program's lock); its
+  backlog read from `ss` (the live view's port only, with or
   without the State column; none, junk, `ss` failing), what it takes for a server with these settings, for connections
   that ended and for a server that stands still, when it restarts it, and its command line refused before anything is
   read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
@@ -2431,11 +2433,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   the clicks, all trusted, in Chrome and Firefox; the user's done ends it; then, while a film plays, 30 clicks held for
   60 ms from a viewer that takes every picture arrive with press and release apart, by the X server's own times; then
   the screen's size is changed while someone watches, and changed back, and a new viewer gets a picture of the new size
-  each time. **K** (about 6 minutes, not by default):
+  each time; and after a minute with nobody connected the next viewer has its first picture within a second. **K** (about
+  6 minutes, not by default):
   page-mode Chrome is still open after 6 minutes of handoff, with a call before it that names no session (Cua Driver
   gives that browser a second owner, which such a call starts). Events go to a temporary folder; no panel on the Mac.
-  On a throwaway VM: T and L 16/16 (2026-11-23), L 15/15 (2026-12-29; of its last two checks, the first fails with the
-  live view's settings of before that day and the second without the watch of the screen's size), K 3/3 (2026-12-28; the
+  On a throwaway VM: T and L 16/16 (2026-11-23), L 16/16 (2026-12-29; the check of
+  the clicks fails with the live view's settings of before that day, the one of the screen's size without the watch over it), K 3/3 (2026-12-28; the
   hub from before that day's fix: 2/3). Each run counts its two setup checks.
 - `MCOMP_CONFIG=TEST_ENV python3 tests/test_handoff_vm.py` (28 checks, a test VM only; it starts the VM if
   it's off and stops it again): `metacomputer ssh` with the real OpenSSH holds the dispatch lock while it's

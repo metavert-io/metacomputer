@@ -4473,20 +4473,28 @@ CLAIMS = [
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
     # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
-    ("SECURITY.md", r"New builds start it with\s+`-threads -rfbwait 20000` \(session-init\):\s+each viewer's input goes in as it "
-                    r"comes, and a viewer that takes nothing for (\d+) seconds is dropped",
-     lambda m: "-forever -shared -repeat -noxdamage -quiet -threads -rfbwait 20000" in raw(
+    ("SECURITY.md", r"New builds start it with\s+`-threads -sb 0 -rfbwait 20000`\s+\(session-init\): each viewer's input goes in "
+                    r"as it comes, whoever connects after a quiet minute has a picture at once,\s+and a viewer that takes nothing "
+                    r"for (\d+) seconds is dropped",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -threads -sb 0 -rfbwait 20000" in raw(
          "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
-     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-rfbwait", "20000"'
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-sb", "0", "-rfbwait", "20000"'
      in raw("guests/ubuntu/live_view_reset.py") and int(m[1]) * 1000 == 20000),
-    ("SECURITY.md", r"session-init watches the size and starts it again when it changes: its viewers are\s+dropped and can connect "
-                    r"again.{0,260}? It starts that watch where none runs",
-     lambda m: 'sh -c "$WATCH" live-view-size "$@" >/dev/null' in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
-     and "if upgrade and not check and can_start():\n        watch_size()" in raw("guests/ubuntu/live_view_reset.py")
-     and all("WATCH=" + q + "xprop -root -spy _NET_DESKTOP_GEOMETRY | while read -r now" in raw(f).replace("WATCH = r", "WATCH=")
-             for f, q in (("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "'"), ("guests/ubuntu/live_view_reset.py", "'''")))),
-    ("SECURITY.md", r"When the queue is over 64\s+KiB, or x11vnc has stood still for (\d+) seconds, runs without these settings or "
-                    r"holds (\d+) ended connections or more, it\s+stops x11vnc and starts it again as session-init does",
+    ("SECURITY.md", r"session-init\s+watches over it, and starts it again when the screen's size changes, and every (\d+) minutes when "
+                    r"none runs, when it stands\s+still or when it holds (\d+) ended connections \((\d+) while someone is connected\): its "
+                    r"viewers are dropped and can connect\s+again.{0,280}? It starts that\s+watch where none runs",
+     lambda m: all(f"while timeout {int(m[1]) * 60} xprop -root -spy _NET_DESKTOP_GEOMETRY; [ $? -eq 124 ]; do echo; done | while read -r now"
+                   in raw(f) and f'[ -z "$s" ] || [ "$s" = "$last" ] || [ $((t-2-2*v)) -ge $((v ? {m[3]} : {m[2]})) ]' in raw(f)
+                   for f in ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'sh -c "$WATCH" live-view-size "$@" >/dev/null' in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and "unwatched = upgrade and not check and can_start() and not watched()\n" in raw("guests/ubuntu/live_view_reset.py")
+     and "    if unwatched:\n        watch(was)\n" in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"Both see only x11vnc processes of the desktop's own user, and\s+take each of those for the live view's",
+     lambda m: all('me="-u $(id -u) -x x11vnc"' in raw(f) and "pgrep $me" in raw(f) and "pkill $me" in raw(f) for f in (
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init", "guests/ubuntu/live_view_reset.py"))
+     and 'st_uid != uid' in raw("guests/ubuntu/live_view_reset.py") and 'in own("x11vnc")]' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"When the queue is over 64\s+KiB, or x11vnc has\s+stood still for (\d+) seconds, runs without these settings or "
+                    r"holds (\d+) ended connections or more, it\s+stops x11vnc and\s+starts it again as session-init does",
      lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024 and f"\nSTILL_S = {m[1]}.0 " in raw("guests/ubuntu/live_view_reset.py")
      and f"\nHELD_LIMIT = {m[2]} " in raw("guests/ubuntu/live_view_reset.py")
      and "needed = bool(procs) and ((queued is not None and queued > limit) or still\n" in raw("guests/ubuntu/live_view_reset.py")
@@ -4495,7 +4503,7 @@ CLAIMS = [
      and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
     ("docs/guide.md", r"The size of the virtual computer's screen changed \(in its display settings\), or your viewer took nothing for "
                       r"(\d+) seconds",
-     lambda m: f"-threads -rfbwait {int(m[1]) * 1000} " in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")),
+     lambda m: f"-threads -sb 0 -rfbwait {int(m[1]) * 1000} " in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")),
     ("docs/commands.md", r"runs without the settings that pass their clicks and keys on as they come, or still holds (\d+) "
                          r"connections that have ended, which drops its viewers",
      lambda m: f"\nHELD_LIMIT = {m[1]} " in raw("guests/ubuntu/live_view_reset.py")),

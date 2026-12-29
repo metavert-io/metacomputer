@@ -3730,11 +3730,11 @@ do_vnc_install() { # make sure a live-view password exists in the configured sto
 }
 vnc_push() { # PASSWORD -> the VM, on ssh's stdin, within MCOMP_VNC_PUSH_WAIT seconds (a VM that holds it open can't stall a build)
   mc_number MCOMP_VNC_PUSH_WAIT "${MCOMP_VNC_PUSH_WAIT:-120}"
-  # The server that runs has to be gone before session-init looks, which starts none beside it: one that hasn't ended
-  # after 3 s is killed.
+  # The server that runs has to be gone before session-init looks (one of a VM built before starts none beside it): this
+  # user's is ended, and killed when it hasn't ended after 3 s.
   printf '%s\n' "$1" | run_until $(( SECONDS + ${MCOMP_VNC_PUSH_WAIT:-120} )) gssh ops 'umask 077; mkdir -p ~/.config/metacomputer; cat > ~/.config/metacomputer/vnc-pass
-pkill -x x11vnc; n=0
-while pgrep -x x11vnc >/dev/null && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL -x x11vnc; sleep 0.1; done
+me="-u $(id -u) -x x11vnc"; pkill $me; n=0
+while pgrep $me >/dev/null && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL $me; sleep 0.1; done
 /opt/metacomputer/bin/session-run /opt/metacomputer/bin/session-init' \
     || die "could not install the VNC password"
   ok "live view enabled on 127.0.0.1:$VNC_PORT (password: $(vnc_password_hint))"
