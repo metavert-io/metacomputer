@@ -501,14 +501,74 @@ func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
     try writeFileAtomic(paths.vault, Array(try henc.encode(header)) + [0x0A])
 }
 
-/// Read, change and write the vault under its lock.
-func updateVault(_ paths: Paths, _ key: VaultKey, _ change: (inout Payload) throws -> Void) throws {
+/// Read, change and write the vault under its lock. `then`: once it's written, still under the lock.
+func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ change: (inout Payload) throws -> Void) throws {
     try withFileLock(paths.lock) {
         var p = try loadPayload(paths, key)
+        settleSealed(paths, p)                                  // (what a command that was stopped left)
         let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
-        try change(&p)
-        try savePayload(paths, key, p)
+        do {
+            try change(&p)
+            testStopAfter("saving", 1)
+            try savePayload(paths, key, p)
+            testStopAfter("saving", 2)
+        } catch {
+            // The new vault may be in place all the same (its folder couldn't be flushed, say): what it holds now decides.
+            if let now = try? loadPayload(paths, key) { settleSealed(paths, now) }
+            throw error
+        }
+        settleSealed(paths, p)
+        then?()
         if made, let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
+    }
+}
+
+// MARK: - sealed sessions' files
+
+// A session's archive is a file of its own, sealed with the vault's session key, and its record is in the vault. A new archive waits
+// beside the one it replaces, under a name with its record's generation and the time it was saved (NAME.sealed.GEN-TIME), until the vault
+// is saved with that record: a full disk or a stop in between then never puts one session's contents under another's record. Every reader
+// and writer holds the vault's lock.
+
+func sealedPath(_ paths: Paths, _ name: String) -> String { paths.sessions + "/\(name).sealed" }
+
+func sessionAAD(_ name: String) -> [UInt8] { Array("mcomp-session|1|\(name)".utf8) }
+
+private func digits(_ time: String) -> String { time.filter { $0.isASCII && $0.isNumber } }
+
+/// The archives that wait for a session of this name (nil: any): each one's path, and whether the vault holds its record. An earlier
+/// version saves the vault without generations: the time says it then.
+private func waitingSealed(_ paths: Paths, _ p: Payload, _ name: String? = nil) -> [(name: String, path: String, recorded: Bool)] {
+    ((try? FileManager.default.contentsOfDirectory(atPath: paths.sessions)) ?? []).compactMap { file in
+        guard let dot = file.range(of: ".sealed.", options: .backwards), matches(String(file[dot.upperBound...]), "^[0-9a-f]{16}-[0-9]+$") else { return nil }
+        let n = String(file[..<dot.lowerBound]), it = file[dot.upperBound...].split(separator: "-").map(String.init)
+        guard name == nil || n == name else { return nil }
+        let m = p.sessions[n]
+        return (n, paths.sessions + "/" + file, m.map { ($0.gen ?? it[0]) == it[0] && digits($0.saved_at) == it[1] } ?? false)
+    }
+}
+
+/// The file that holds a session's archive.
+func sealedFile(_ paths: Paths, _ p: Payload, _ name: String) -> String {
+    waitingSealed(paths, p, name).first(where: \.recorded)?.path ?? sealedPath(paths, name)
+}
+
+/// An archive that waited takes its session's place when the vault holds its record, and goes when it doesn't.
+func settleSealed(_ paths: Paths, _ p: Payload) {
+    for w in waitingSealed(paths, p) {
+        let place = sealedPath(paths, w.name)
+        // (On the disk before the vault changes again: a record that's made to ask gets a new generation, and the file's name has the old one.)
+        if !w.recorded { unlink(w.path) } else if rename(w.path, place) == 0 { _ = syncFolder(of: place) }
+    }
+}
+
+extension Payload {
+    /// Inside updateVault: seals a session's archive and records it.
+    mutating func seal(_ paths: Paths, _ name: String, _ m: SessionMeta, _ archive: [UInt8]) throws {
+        guard let k = Data(base64Encoded: session_key), k.count == 32, let gen = m.gen else { throw VaultError("the vault's session key is damaged") }
+        try writeFileAtomic(sealedPath(paths, name) + ".\(gen)-\(digits(m.saved_at))",
+                            try sealGCM(key: Array(k), plaintext: archive, aad: sessionAAD(name)))
+        sessions[name] = m
     }
 }
 

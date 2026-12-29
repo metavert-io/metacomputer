@@ -3530,6 +3530,9 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
   named Chrome profiles in the VM (cookies and site storage, not caches). It
   encrypts the profile with a key kept inside the vault and stores it on the Mac.
   Saving always asks you, and so does replacing a saved session (`--replace`).
+- A replacement, `import-session --replace`'s too, takes the old session's place once the
+  vault is saved with its record. One that fails or is stopped on the way leaves the old
+  session whole or the new one whole, never one's cookies under the other's sites and approval.
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),
   so it won't use a renamed copy.

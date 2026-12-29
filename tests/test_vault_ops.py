@@ -364,11 +364,52 @@ def wait_for(fn, timeout=20, step=0.1):
     return fn()
 
 
+def sealed_whole(td):
+    """session save --replace and session delete: a session's file and the vault's record of it change together."""
+    with ts.OwnVault(td, "whole") as v:
+        archives = [ts.tarball([("prof1", "dir", None), ("prof1/Default", "dir", None), ("prof1/Default/Cookies", "file", x * 80)]) for x in (b"old jar", b"new jar")]
+        allow = ("Type work to allow", "work")
+
+        def save(archive, *more):
+            with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+                f.write(archive)
+            r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", *more, says=allow)
+            return r.returncode, r.stdout + r.stderr
+
+        def loaded():
+            """Which of the two a load puts in the VM."""
+            r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+            return archives.index(open(os.path.join(v.stubdir, "loaded.tgz"), "rb").read()) if r.returncode == 0 else r.stdout
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        v.unlock()
+        rc, out = save(archives[0])
+        check("a sealed session, to replace", rc == 0 and loaded() == 0, out)
+        saved = v.payload()["sessions"]["work"]["saved_at"]
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = save(archives[1], "--replace")
+        os.chmod(v.dir, 0o700)
+        got = loaded()
+        check("session save --replace that can't save the vault: it fails, and the saved login is the one it was", rc == 4 and "cannot write" in out
+              and got == 0 and v.payload()["sessions"]["work"]["saved_at"] == saved and files() == ["work.sealed"], (rc, got, files(), out))
+        rc, out = save(archives[1], "--replace")
+        got = loaded()
+        check("...and with room, it's replaced", rc == 0 and got == 1 and files() == ["work.sealed"], (rc, got, files(), out))
+        os.chmod(os.path.join(v.dir, "sessions"), 0o500)
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(os.path.join(v.dir, "sessions"), 0o700)
+        check("session delete says when the session's file is still there, and which it is", rc == 1 and "couldn't be deleted" in out
+              and os.path.join(v.dir, "sessions", "work.sealed") in out.replace("\r\n", "") and "work" not in v.payload()["sessions"], (rc, out))
+        save(archives[0])
+        rc, out = v.own("session", "delete", "work")
+        check("...and otherwise deletes both", rc == 0 and files() == [] and "work" not in v.payload()["sessions"], (rc, out, files()))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        sealed_whole(td)
     finally:
         for p in procs:
             try:

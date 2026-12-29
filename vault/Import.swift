@@ -991,15 +991,13 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let pl = payload
     var rules: [String] = []
     try updateVault(paths, key) { p in
-        guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
-        try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: pl, aad: Array("mcomp-session|1|\(name)".utf8)))
         // A replacement starts at `each` again, without the rules made for what it replaces, and keeps an identity provider's
         // mark from it.
         let keepIdp = idp || p.sessions[name]?.identity_provider == true
         rules = p.dropRules(session: name)
-        p.sessions[name] = SessionMeta(vm: vm, profile: target, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0, approval: "each",
-                                       identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites,
-                                       gen: newGen())
+        try p.seal(paths, name, SessionMeta(vm: vm, profile: target, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0, approval: "each",
+                                            identity_provider: keepIdp ? true : nil, kind: "cookies", source: "chrome:\(profile)", sites: sites,
+                                            gen: newGen()), pl)
     }
     audit(paths, ["op": "import_session", "result": "ok", "name": name, "vm": vm, "profile": target, "source": "chrome:\(profile)",
                   "sites": sites, "cookies": cookies.count, "identity_provider": idp], macKey: vaultAuditKey(paths, key))

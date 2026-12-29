@@ -2355,12 +2355,10 @@ final class UnlockServer {
 
     // MARK: sealed browser sessions (the desktop account)
 
-    func sessionAAD(_ name: String) -> [UInt8] { Array("mcomp-session|1|\(name)".utf8) }
-
     /// The archive of a sealed session, under the current session key or, while a rotation
     /// was cut short, the previous one.
     func openSession(_ p: Payload, _ name: String) -> [UInt8]? {
-        guard let sealed = try? readFileBytes(paths.sessions + "/\(name).sealed") else { return nil }
+        guard let sealed = try? readFileBytes(sealedFile(paths, p, name)) else { return nil }
         for k in p.sessionKeyring {
             if let plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) { return plain }
         }
@@ -2430,11 +2428,9 @@ final class UnlockServer {
                 guard sessionGen(current) == was else {
                     throw VaultError("\(name) was replaced, deleted or changed while the profile was read: nothing was saved, ask again")
                 }
-                guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
-                try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: a, aad: sessionAAD(name)))
                 // A replacement keeps every restrictive mark the session had.
-                p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
-                                               approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
+                try p.seal(paths, name, SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
+                                                    approval: current?.approval, identity_provider: current?.identity_provider, gen: gen), a)
             }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {

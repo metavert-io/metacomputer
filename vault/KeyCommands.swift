@@ -126,6 +126,7 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var resumed = false
     try withFileLock(paths.lock) {
         var p = try loadPayload(paths, key)
+        settleSealed(paths, p)
         if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
         resumed = !(p.session_keys_old ?? []).isEmpty || p.session_key_prev != nil
         let ring = p.sessionKeyring
@@ -133,12 +134,11 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         var plains: [(String, [UInt8])] = []
         defer { for i in plains.indices { wipe(&plains[i].1) } }
         for name in p.sessions.keys.sorted() {
-            let path = paths.sessions + "/\(name).sealed"
+            let path = sealedFile(paths, p, name)
             guard let sealed = try? readFileBytes(path) else {
                 throw VaultError("the sealed session \(name) can't be read (\(path)); nothing changed. Fix it, or remove it with `metacomputer secrets session delete \(name)`")
             }
-            let aad = Array("mcomp-session|1|\(name)".utf8)
-            guard let plain = ring.lazy.compactMap({ try? openGCM(key: $0, combined: sealed, aad: aad) }).first else {
+            guard let plain = ring.lazy.compactMap({ try? openGCM(key: $0, combined: sealed, aad: sessionAAD(name)) }).first else {
                 throw VaultError("the sealed session \(name) doesn't open with any key the vault holds (changed or damaged); nothing changed. Remove it with `metacomputer secrets session delete \(name)`")
             }
             plains.append((name, plain))
@@ -153,14 +153,12 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         testPause("rotate-saved")
         // 2. Each file under the new key, one at a time.
         for (i, (name, plain)) in plains.enumerated() {
-            let path = paths.sessions + "/\(name).sealed"
-            try writeFileAtomic(path, try sealGCM(key: newKey, plaintext: plain, aad: Array("mcomp-session|1|\(name)".utf8)))
+            try writeFileAtomic(sealedFile(paths, p, name), try sealGCM(key: newKey, plaintext: plain, aad: sessionAAD(name)))
             testStopAfter("rotate", i + 1)
         }
         // 3. Every file opens with the new key: the older ones go.
         for (name, _) in plains {
-            guard let sealed = try? readFileBytes(paths.sessions + "/\(name).sealed"),
-                  (try? openGCM(key: newKey, combined: sealed, aad: Array("mcomp-session|1|\(name)".utf8))) != nil else {
+            guard let sealed = try? readFileBytes(sealedFile(paths, p, name)), (try? openGCM(key: newKey, combined: sealed, aad: sessionAAD(name))) != nil else {
                 throw VaultError("the sealed session \(name) didn't check out under the new key; the older keys stay in the vault, so nothing is lost. Run rotate-session-key again")
             }
         }

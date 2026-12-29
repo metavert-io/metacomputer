@@ -2148,6 +2148,17 @@ def every_session_save_asks():
             and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
 
 
+def sealed_with_its_record():
+    """A session's new archive waits under a name of its own until the vault is saved with its record: then it takes the old one's place, and
+    when the vault wasn't saved it goes. Nothing else writes one, and whatever reads one looks where it may still wait."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(glob.glob(os.path.join(LAB, "vault/*.swift"))))
+    f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
+    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p)") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
+            < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
+            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 5 and every.count("try p.seal(paths, name, ") == 2
+            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2)
+
+
 def shown_whole_or_not_asked(limit):
     """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
     before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
@@ -7053,6 +7064,9 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
+                    r"other's sites and approval\.",
+     lambda m: sealed_with_its_record()),
     ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",

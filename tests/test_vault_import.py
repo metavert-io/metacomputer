@@ -117,11 +117,68 @@ def make_cookies(path, rows, version=24, key=MAC_KEY):
     db.close()
 
 
+def replaced_whole(td):
+    """import-session --replace, when the vault can't be saved or the command is stopped on the way: the session's file and the vault's
+    record of it are both the old ones or both the new ones, for every reader."""
+    chrome = os.path.join(td, "whole-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"),
+                 [("localhost", "mc_session", COOKIE_LOCAL), (".google.com", "SID", COOKIE_SID)])
+    with ts.OwnVault(td, "whole", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        def put(*argv, **env):
+            """Seals localhost's cookies, or google.com's in their place, which reach an identity provider."""
+            return v.own("import-session", "--browser", "chrome", "--name", "work", "--vm", "vm", "--to-profile", "work", "--replace", *argv, **env)
+        local, google = ("--site", "localhost"), ("--site", "google.com", "--allow-identity-provider")
+
+        def load(says=None):
+            """The sites of the cookies a load sent, and what the vault says it holds: without a question, unless one is expected."""
+            sent = os.path.join(v.stubdir, "loaded-cookies.json")
+            if os.path.exists(sent):
+                os.remove(sent)
+            r = v.run("session", "load", "work", "--vm", "vm", says=says)
+            got = [c["host_key"] for c in json.load(open(sent))["cookies"]] if os.path.exists(sent) else r.stdout
+            return got, v.payload()["sessions"]["work"]["sites"]
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        ask, old, new = ("Type work to allow", "work"), (["localhost"], ["localhost"]), ([".google.com"], ["google.com"])
+        put(*local)
+        v.own("session", "policy", "work", "--approval", "session")
+        v.unlock()
+        check("a session that loads without a question, to replace", load() == old)
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = put(*google)
+        os.chmod(v.dir, 0o700)
+        got = load()
+        check("import-session --replace that can't save the vault: it fails, and the session is the one it was, its cookies too, not an identity "
+              "provider's under a record that doesn't ask", rc not in (0, None) and got == old and files() == ["work.sealed"], (rc, got, files(), out[-200:]))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="1")
+        got = load()
+        check("...stopped just before the vault is saved: the same", rc == 9 and got == old and files() == ["work.sealed"], (rc, got, files()))
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        left, got = files(), load(ask)
+        check("...stopped just after: the new session whole, and a load of it asks", rc == 9 and left != ["work.sealed"] and got == new
+              and files() == ["work.sealed"], (rc, left, got, files()))
+        # The vault saved by an unlock process of an earlier version in between, which keeps no generation (SessionMeta.gen).
+        put(*local)
+        rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        p = v.payload()
+        gen = p["sessions"]["work"].pop("gen", None)
+        v.put_payload(p)
+        got = load(ask)
+        check("...also when an earlier version saved the vault meanwhile", rc == 9 and gen and got == new, (rc, gen, got))
+        for what, argv in (("rotate-session-key", ["rotate-session-key"]), ("`session policy --approval each`", ["session", "policy", "work", "--approval", "each"])):
+            put(*local)
+            rc, out = put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+            rc2, out2 = v.own(*argv)
+            got = load(ask)
+            check(f"...{what} takes the new one along", rc == 9 and rc2 == 0 and got == new and files() == ["work.sealed"],
+                  (rc, rc2, out2[-300:], got, files()))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvi-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        replaced_whole(td)
     finally:
         for p in procs:
             try:
