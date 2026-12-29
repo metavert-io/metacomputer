@@ -2991,6 +2991,17 @@ remote_py() { printf '%s\\n' "$@" > given; }
             check("Hetzner Cloud: a launch's server that can't be recorded, and can't be asked for either: left alone, and it says "
                   "that it may be running", why and len(h.servers) == 1 and "wasn't deleted" in why and "may be running" in why
                   and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, list(h.servers)))
+            # It can't be recorded, and it has ended by itself: nothing asks for its deletion.
+            h, api, st0 = box("hetzner")
+            real_write, real_get, asked = disk_full("instance"), api.instance, []
+            api.instance = lambda iid, real_get=real_get: dict(real_get(iid), state="TERMINATED")
+            api.terminate = asked.append
+            try:
+                why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            finally:
+                remote_mod.write_state, api.instance = real_write, real_get
+            check("Hetzner Cloud: a launch's server that can't be recorded, and that the provider shows as ended: it isn't deleted a "
+                  "second time", why and "No space left" in why and "wasn't deleted" not in why and not asked, (why, asked))
         parts.append(part_launch_answer)
 
         def part_unseen_server():
@@ -3073,6 +3084,34 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     res = raises(teardown, prov) or "done"
                     check(f"{label}: ...and one that finds it by its id, in no listing yet, deletes it with its firewall and key",
                           res == "done" and left(h) == (0, 0, 0) and not remote_mod.unresolved_launches(), (res, left(h)))
+
+                    # It ended by itself, and the provider goes on showing it for a while: that's settled, and nothing asks
+                    # for its deletion again (a provider can refuse that).
+                    for forget in (None, op):
+                        h, api, st0 = box(prov)
+                        see = hide(api)
+                        raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                        as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                        see["not"] = 0
+                        for f in h.fws.values():        # (it holds its firewall no longer)
+                            f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                        for srv in h.servers.values():
+                            srv.update({k: "" for k in ("firewall_group_id",) if k in srv})
+                        real_one, asked = api.instance, []
+
+                        def refused(iid, asked=asked):
+                            asked.append(iid)
+                            raise AdapterError("Conflict: it's terminated")
+                        api.instance = lambda iid, real_one=real_one: dict(real_one(iid), state="TERMINATED")
+                        api.terminate = refused
+                        rc, _out, err = as_main(remote_mod.cmd_cloud, type("A", (), {
+                            "provider": prov, "action": "teardown", "json": True, "forget": forget})())
+                        check(f"{label}: ...one that the provider shows as ended: its launch is settled"
+                              + (" by --forget too, which doesn't say that nothing is found" if forget else "")
+                              + ", with its firewall and key, and it isn't deleted a second time", rc == 0 and not asked
+                              and left(h) == (1, 0, 0) and not remote_mod.unresolved_launches() and "is found" not in err,
+                              (rc, err, asked, left(h), remote_mod.unresolved_launches()))
+                        remote_mod.update_unresolved(lambda entries: [])
 
                     # A build cut off once its launch was sent, with no clean-up since (this Mac lost its power, say).
                     h, api, st0 = box(prov)

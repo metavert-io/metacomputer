@@ -1673,12 +1673,13 @@ def cmd_cloud(args):
                     unasked[e["region"]] = not_asked(a, e["region"], f"where operation {e['op']} ({e['computer']}) was "
                                                      "launched, which stays listed", err)
                     continue
-                if forget == e["op"] and shown:
-                    raise Refused(f"operation {e['op']} has {len(shown)} {getattr(a, 'thing', 'instance')}(s) at "
+                there = [i for i, x in shown.items() if x.get("state") != "TERMINATED"]     # (one that ended can show on)
+                if forget == e["op"] and there:
+                    raise Refused(f"operation {e['op']} has {len(there)} {getattr(a, 'thing', 'instance')}(s) at "
                                   f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
-                                  f"({', '.join(shown)}): it isn't forgotten while one shows. "
+                                  f"({', '.join(there)}): it isn't forgotten while one shows. "
                                   f"metacomputer cloud teardown {a.name} (without --forget) deletes it")
-                if forget == e["op"] and not same_account(a.name, e):
+                if forget == e["op"] and not shown and not same_account(a.name, e):
                     print(f"metacomputer: warning: nothing of operation {forget} is found at {a.manifest['label']} "
                           f"with these credentials, so it's forgotten, as you asked. If they aren't for the account or "
                           f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "
@@ -1690,8 +1691,9 @@ def cmd_cloud(args):
                 if shown:       # first: a teardown cut off from here on is finished by the next, though these show nowhere
                     update_unresolved(lambda entries: [dict(x, ended=[*shown]) if x.get("op") == e["op"] else x
                                                        for x in entries])
-                for iid in shown:
-                    ea.api.terminate(iid)
+                for iid, x in shown.items():
+                    if x.get("state") not in ("TERMINATING", "TERMINATED"):     # (a provider can refuse that for one that ended)
+                        ea.api.terminate(iid)
                 for iid in shown or e.get("ended") or ():
                     ea.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
                 forget_parts(ea, e["computer"], e["op"])

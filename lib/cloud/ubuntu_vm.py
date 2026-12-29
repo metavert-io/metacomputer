@@ -147,7 +147,8 @@ class RemoteVM(Adapter):
                 return f"{label} shows one that isn't this launch's under the id it gave"
             with contextlib.suppress(Exception):    # (the journal may be what can't be written)
                 made("launch_state", "made")
-            self.api.terminate(iid)
+            if cur.get("state") not in ("TERMINATING", "TERMINATED"):       # (it can have ended by itself)
+                self.api.terminate(iid)
         except AdapterError as e:
             return str(e)
         except Exception:   # noqa: BLE001  (what it says can quote the provider)
