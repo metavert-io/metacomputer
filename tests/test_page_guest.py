@@ -406,23 +406,27 @@ def page_checks(k):
           [e["name"] for e in boxes] == ["", "Security code", "Passcode", "", "Dear Ada"] and "163" not in json.dumps(out)
           and ["one-time-code field" in w for w in no] == [True] * 4 + [False] and said["elements"][-1]["name"] == "Send it again"
           and said["readable"].get("text", "").endswith("Enter the code we sent.\n\n| Your code |  |\n\nDear Ada"), (boxes, said["readable"], no))
-    # ...with words around it, and with elements of its own in it.
+    # ...with words around it, and with elements of its own in it. (Some elements that are no field have a value: their text.)
     fresh()
+    k.evaluate("void customElements.define('x-box', class extends HTMLElement { get value() { return this.textContent; } })")
     k.evaluate("void document.body.insertAdjacentHTML('beforeend', %s)" % json.dumps(
         "<main><h2>Your <b>code</b>: <span contenteditable=true id=otp>248163</span><div>Six digits</div><i style='display:none'>unseen</i></h2>"
         "<a href='#' id=send onclick='clicked.push(this.id); return false'>Send <b contenteditable=true id=otp-link>248163</b> again</a>"
         "<label for=box>Box for <i contenteditable=true id=otp-label>248163</i> Ada</label><input id=box>"
         "<div contenteditable=true id=memo>Dear Ada <u id=otp-memo>248163</u></div>"
         "<div contenteditable=true aria-label=Passcode><h2>248163</h2><a href='#'>248163</a><div contenteditable=true>248163</div>"
-        "<div contenteditable=false><h3>248163</h3><button>248163</button></div><input value=248163></div><h3>Thank you</h3></main>"))
+        "<div contenteditable=false><h3>248163</h3><button>248163</button></div><input value=248163></div><h3>Thank you</h3></main>"
+        "<x-box contenteditable=true aria-label=Note>Ring twice</x-box><x-box contenteditable=true id=otp-box>248163</x-box>"
+        "<output contenteditable=true id=otp-out>248163</output>"))
     out = attempt("page-read", name="t", text=True)
     said = out if isinstance(out, dict) else {"elements": [], "readable": {}}
     names, kept = [e["name"] for e in said["elements"]], json.dumps(json.load(open(pg.state_path("t"))))
     check("...nor in the words of a heading, a link, a label or an editable element that holds such an element, or of anything inside one; "
           "the words around it stay", "163" not in json.dumps(out) + kept and said["readable"].get("headings") == ["Your code: Six digits", "Thank you"]
-          and names[-10:] == ["Send again", "", "", "Box for Ada", "Dear Ada", "Passcode", "", "", "", ""], (names, said["readable"], out))
+          and names[-13:] == ["Send again", "", "", "Box for Ada", "Dear Ada", "Passcode", "", "", "", "", "Note", "", ""]
+          and [e["value"] for e in said["elements"][-3:]] == ["Ring twice", "", ""], (names, said["readable"], out))
     ref = {e["name"]: e["ref"] for e in said["elements"]}
-    inside = [e["ref"] for e in said["elements"]][-3:]
+    inside = [e["ref"] for e in said["elements"]][-6:-3]
     no = [str(attempt("page-fill", name="t", ref=r, value="1")) for r in (inside[0], inside[2])]
     k.evaluate("void (document.getElementById('otp-link').textContent = '975310')")
     out = attempt("page-click", name="t", ref=ref.get("Send again", "e1"))

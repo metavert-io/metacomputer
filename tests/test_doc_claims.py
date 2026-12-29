@@ -5751,7 +5751,7 @@ CLAIMS = [
      r"for a code \(one that's no input\), or in anything inside it, isn't in the list, in the page's\s+text or in its headings: the same "
      r"check decides\. The words around it stay\.",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
-         "value: typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
+         "value: entered(el) || typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
          "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
          "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (coded(el)) return;",
          "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",

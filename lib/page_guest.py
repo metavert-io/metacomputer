@@ -466,9 +466,9 @@ OWN_JS = r"""
   const tag = el => of(el, 'tagName').toUpperCase(), attr = (el, name) => ask(el, 'getAttribute', name) || '';
   const find = (el, what) => Array.from(ask(el, 'querySelectorAll', what));"""
 
-# What a password or a one-time code is typed in (secret): its value is never read out. An editable element that's no field has
-# no value (coded): what's typed in it is its text, and that of whatever stands in it (entered). So the words of an element that
-# are given out come from inner(), which leaves that out.
+# What a password or a one-time code is typed in (secret): its value is never read out. In an editable element that's no field
+# (coded) what's typed is its text, and the text of whatever stands in it (entered): neither is read out, nor a value they
+# have, and the words of any element come from inner(), which leaves that text out.
 SECRET_JS = r"""
   const asks = el => {
     const l = of(el, 'labels'), lbl = [of(el, 'autocomplete'), of(el, 'name'), of(el, 'id'), attr(el, 'aria-label'), of(el, 'placeholder'),
@@ -647,7 +647,7 @@ ELEMENTS_JS = r"""((read) => {
     if (!shown(el)) continue;
     const ref = 'e' + (++i); ask(el, 'setAttribute', 'data-mcomp-ref', ref + '-' + read);
     els.push({ref, was: was(el), ...named(el),
-              value: typed(el) && secret(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
+              value: entered(el) || typed(el) && secret(el) ? '' : String(of(el, 'value') === undefined ? '' : of(el, 'value')).slice(0, 200),
               checked: !!of(el, 'checked'), disabled: !!of(el, 'disabled'),
               options: tag(el) === 'SELECT' ? Array.from(of(el, 'options')).slice(0, 50).map(o => of(o, 'text').slice(0, 80)) : undefined});
     if (els.length >= 400) break;
