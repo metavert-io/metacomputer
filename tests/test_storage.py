@@ -891,6 +891,12 @@ def quiet(fn, *a):
         return fn(*a)
 
 
+def snapshot_of(volume, name):
+    """The file that holds volume's snapshot in this VM's checkpoint name, by the checkpoint's list."""
+    with open(storage.ckpt_manifest(storage.vm_name(), name)) as f:
+        return next(v["snapshot"] for v in json.load(f)["volumes"] if v["name"] == volume)
+
+
 def test_webdav_standin():
     """A real network filesystem on this Mac, with nothing outside it: the pinned rclone serves a folder over
     WebDAV on 127.0.0.1 and macOS's own mount_webdav mounts it (no root needed)."""
@@ -1080,8 +1086,10 @@ def test_copies_and_checkpoints():
     check("volumes only grow", raises(storage.cmd_volume_resize, Args(name="pv", size="8M")) is not None)
     quiet(storage.cmd_volume_resize, Args(name="pv", size="32M"))
     check("resize grows the image", os.stat(img).st_size == 32 << 20)
+    snap = snapshot_of("pv", "c1")
+    there = os.path.exists(snap)
     storage.cmd_checkpoint(Args(op="delete", name="c1"))
-    check("deleting the checkpoint deletes its snapshot", not os.path.exists(storage.snapshot_path(img, "testvm", "c1")))
+    check("deleting the checkpoint deletes its snapshot", there and not os.path.exists(snap), snap)
 
 
 def test_put():
@@ -2455,7 +2463,7 @@ def test_reservation_lifetimes():
     try:
         quiet(storage.cmd_checkpoint, Args(op="save", name="lc1"))
         man = storage.ckpt_manifest(storage.vm_name(), "lc1")
-        snap = storage.snapshot_path(rec["path"], storage.vm_name(), "lc1")
+        snap = snapshot_of("ckvol", "lc1")
         with storage.reserved([rec], "restore"):
             e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
         check("checkpoint delete is refused while a restore holds its volume (it would pull the snapshot away)",
@@ -3789,7 +3797,7 @@ def test_delete_refused_whole():
             quiet(storage.cmd_checkpoint, Args(op="save", name="dw"))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
-        return rec, storage.snapshot_path(rec["path"], storage.vm_name(), "dw")
+        return rec, snapshot_of(name, "dw")
 
     def left(rec, snap):
         """What's still there: the image (or what's in its place), the snapshot, the record, the checkpoint's list."""
@@ -3948,7 +3956,7 @@ def test_told_by_drive():
         e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="tbd")))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
-    snap = storage.snapshot_path(rec["path"], storage.vm_name(), "tbd")
+    snap = snapshot_of("tbd", "tbd")
     check("(the volume has a checkpoint)", e is None and os.path.exists(snap), e)
     os.rename(rec["path"], rec["path"] + ".orig")
     shutil.copyfile(rec["path"] + ".orig", rec["path"])
@@ -4026,7 +4034,7 @@ def test_checkpoint_order():
         os.environ["MCOMP_VOLUMES"] = "ckb"
         quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
         man_b = open(man_path).read()                 # the manifest a concurrent save of [ckb] writes
-        snap_b = storage.snapshot_path(b["path"], vm, "race")
+        snap_b = snapshot_of("ckb", "race")
         shutil.copy2(snap_b, snap_b + ".keep")
         os.environ["MCOMP_VOLUMES"] = "cka"
         quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
@@ -4156,6 +4164,94 @@ def test_checkpoint_all_volumes():
               e is not None and "VOLUMES: " in e and "no disk volumes" not in e and not made(), (e, made()))
     e = save("cwa cwb")
     check("(with both there, both are saved)", e is None and [v["name"] for v in json.load(open(man_path))["volumes"]] == ["cwa", "cwb"], e)
+
+
+def snapshots_beside(*recs):
+    """The snapshots of these volumes there are, listed by a checkpoint or not: the hidden files beside their images."""
+    return sorted(os.path.join(os.path.dirname(r["path"]), f) for r in recs for f in os.listdir(os.path.dirname(r["path"]))
+                  if f.startswith("." + os.path.basename(r["path"]) + ".ckpt-"))
+
+
+def test_checkpoint_snapshots_apart():
+    """Each checkpoint keeps a volume's snapshot in a file of its own, also where two computers' names and labels read the
+    same once a dash joins them (lab's a-b, lab-a's b). Of two that an earlier version kept in one file, the one saved last has
+    it: the other isn't rolled back to it, and deleting or replacing the other leaves it there."""
+    rec = make_volume("apt")
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def holds(path):
+        return open(path, "rb").read(4) if os.path.exists(path) else None
+
+    def step(vm, op, name):
+        os.environ.update(MCOMP_VM_NAME=vm, MCOMP_VOLUMES="apt")
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name=name))
+        finally:
+            os.environ.update(MCOMP_VM_NAME="testvm", MCOMP_VOLUMES="")
+
+    def saved():
+        """lab's a-b of when the volume said "one.", lab-a's b of when it said "two.", and the volume says "now!"."""
+        write(b"one.")
+        first = step("lab", "save", "a-b")
+        write(b"two.")
+        second = step("lab-a", "save", "b")
+        write(b"now!")
+        return first, second
+
+    def one_file():
+        """The two as an earlier version left them: one file, named by both, that holds the one saved last."""
+        saved()
+        shared = os.path.join(os.path.dirname(rec["path"]), ".apt.img.ckpt-lab-a-b")
+        for (vm, name), when in ((("lab", "a-b"), "2026-12-01T10:00:00-0500"), (("lab-a", "b"), "2026-12-01T09:00:00-0800")):
+            path = storage.ckpt_manifest(vm, name)
+            man = json.load(open(path))
+            if man["volumes"][0]["snapshot"] != shared:
+                os.replace(man["volumes"][0]["snapshot"], shared)
+            man["volumes"][0]["snapshot"], man["saved"] = shared, when
+            storage.atomic_json(path, man)
+        write(b"now!")
+        return shared
+    e = saved()
+    back = [(step(vm, "restore", name), holds(rec["path"])) for vm, name in (("lab", "a-b"), ("lab-a", "b"))]
+    check("two computers' checkpoints whose names read the same once joined: each rolls the volume back to its own moment",
+          e == (None, None) and back == [(None, b"one."), (None, b"two.")], (e, back))
+    e = step("lab-a", "delete", "b")
+    back = step("lab", "restore", "a-b"), holds(rec["path"])
+    check("...and deleting one leaves the other's snapshot", e is None and back == (None, b"one."), (e, back))
+    step("lab", "delete", "a-b")
+    check("...(with both deleted, no snapshot is left)", snapshots_beside(rec) == [], snapshots_beside(rec))
+
+    shared = one_file()
+    e = step("lab", "restore", "a-b")
+    man_path = storage.ckpt_manifest("lab", "a-b")
+    check("two that an earlier version kept in one file: the one saved first is refused, saying which one has it and how to go "
+          "back without its volumes, and nothing is rolled back", e is not None and "CRASH" not in e and "lab-a" in e
+          and man_path in e and holds(rec["path"]) == b"now!", (e, holds(rec["path"])))
+    e = step("lab-a", "restore", "b")
+    check("...the one saved last is rolled back", e is None and holds(rec["path"]) == b"two.", (e, holds(rec["path"])))
+    e = step("lab", "delete", "a-b")
+    check("...deleting the one saved first leaves the file to the other", e is None and not os.path.exists(man_path)
+          and holds(shared) == b"two.", (e, holds(shared)))
+    step("lab-a", "delete", "b")
+    check("...(and the other's delete takes it)", snapshots_beside(rec) == [], snapshots_beside(rec))
+    shared = one_file()
+    write(b"new!")
+    e = step("lab", "save", "a-b")
+    write(b"now!")
+    back = [(step(vm, "restore", name), holds(rec["path"])) for vm, name in (("lab", "a-b"), ("lab-a", "b"))]
+    check("...saving the first again leaves the file to the other too, and each goes back to its own moment", e is None
+          and back == [(None, b"new!"), (None, b"two.")], (e, back))
+    step("lab", "delete", "a-b")
+    step("lab-a", "delete", "b")
+    shared = one_file()
+    e = step("lab-a", "delete", "b")
+    after = step("lab", "restore", "a-b")
+    check("...and when the one saved last is deleted, its file goes: the other has none, and says so", e is None
+          and not os.path.exists(shared) and after is not None and "CRASH" not in after and "missing" in after, (e, after))
+    step("lab", "delete", "a-b")
 
 
 def test_space_pools():
@@ -4461,6 +4557,7 @@ def main():
         test_checkpoint_order()
         test_checkpoint_list_damaged()
         test_checkpoint_all_volumes()
+        test_checkpoint_snapshots_apart()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

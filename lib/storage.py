@@ -40,6 +40,7 @@ Settings come from bin/metacomputer's environment (MCOMP_*), else the config fil
 """
 import argparse
 import ctypes
+import datetime
 import errno
 import fcntl
 import json
@@ -2879,8 +2880,10 @@ def ckpt_manifest(vm, name):
 
 
 def snapshot_path(vol_path, vm, name):
+    """A new file beside the image, for a snapshot of it. The random end makes it this checkpoint's alone: both names may
+    have dashes in them, so without it lab's checkpoint a-b and lab-a's b would share one."""
     d, base = os.path.split(vol_path)
-    return os.path.join(d, f".{base}.ckpt-{vm}-{name}")
+    return os.path.join(d, f".{base}.ckpt-{vm}-{name}-{uuid.uuid4().hex[:8]}")
 
 
 def ckpt_item(vm, name):
@@ -2921,6 +2924,39 @@ def ckpt_read(path):
     return man
 
 
+def saved_at(man):
+    """When a checkpoint was saved (seconds since 1970); None when its manifest doesn't say."""
+    try:
+        return datetime.datetime.strptime(man.get("saved"), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def taken_over(man_path, man, v):
+    """The manifest of the other checkpoint that v's snapshot (one of man's) belongs to now, or None: earlier versions named
+    the file by the two names alone (snapshot_path), and where two checkpoints share one it holds what was saved last. When
+    that can't be told, it's the other's."""
+    vm, name = os.path.basename(os.path.dirname(man_path)), os.path.basename(man_path)[:-len(".json")]
+    both = f"{vm}-{name}"
+    if os.path.basename(v["snapshot"]) != f".{os.path.basename(v['path'])}.ckpt-{both}":
+        return None
+    for i in range(1, len(both) - 1):
+        path = ckpt_manifest(both[:i], both[i + 1:])
+        if both[i] != "-" or path == man_path:
+            continue
+        other = ckpt_read(path)
+        if v["snapshot"] in [o["snapshot"] for o in ckpt_volumes(other)]:
+            mine, its = saved_at(man), saved_at(other)
+            if mine is None or its is None or its >= mine:
+                return path
+    return None
+
+
+def own_snapshots(man_path, man):
+    """The snapshots that go when a checkpoint is deleted or replaced: its volumes', but one that's another's (taken_over)."""
+    return [v["snapshot"] for v in ckpt_volumes(man) if not taken_over(man_path, man, v)]
+
+
 def cmd_checkpoint(a):
     vm = vm_name()
     man_path = ckpt_manifest(vm, a.name)
@@ -2933,8 +2969,8 @@ def cmd_checkpoint(a):
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
             man = ckpt_read(man_path)
             with reserved(ckpt_volumes(man), "checkpoint-delete-volumes"):
-                for v in ckpt_volumes(man):
-                    unlink_walked(v["snapshot"])
+                for snap in own_snapshots(man_path, man):
+                    unlink_walked(snap)
                 try:
                     os.unlink(man_path)
                 except FileNotFoundError:
@@ -2966,7 +3002,7 @@ def cmd_checkpoint(a):
             if not man:      # (bin/metacomputer asks for a restore only of the volumes it found listed)
                 raise StorageError(f"checkpoint '{a.name}' has no list of volumes, so none was rolled back")
             with reserved(ckpt_volumes(man), "restore-volumes"):
-                return restore_checkpoint(man)
+                return restore_checkpoint(man_path, man)
     raise StorageError("usage: storage.py checkpoint save|restore|delete|list NAME")
 
 
@@ -2974,12 +3010,11 @@ def save_checkpoint(vols, vm, name, man_path):
     """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done."""
     for rec in vols:                                # each reachable without links, and the image that was made
         os.close(open_image(rec, held=True))        # ...its record says which file that is now
-    for v in ckpt_volumes(ckpt_read(man_path)):
-        unlink_walked(v["snapshot"])
+    for snap in own_snapshots(man_path, ckpt_read(man_path)):
+        unlink_walked(snap)
     out = []
     for rec in vols:
         snap = snapshot_path(rec["path"], vm, name)
-        unlink_walked(snap)
         how = clone_or_copy(rec["path"], snap, expect=rec["ident"])
         out.append({"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snap, "how": how})
         print(f"  ✓ volume '{rec['name']}' {'cloned' if how == 'clone' else 'copied'} with the checkpoint")
@@ -2987,13 +3022,19 @@ def save_checkpoint(vols, vm, name, man_path):
     return 0
 
 
-def restore_checkpoint(man):
+def restore_checkpoint(man_path, man):
     """With the checkpoint and exactly the volumes its manifest names held. Checked before anything changes: each
-    snapshot is there (reached without links), and a volume registered under a name the manifest uses is the same
-    volume (same image path and UUID). Each image is then replaced by renaming a copy of its snapshot over it,
-    in its own folder (walked), and the registry records the new file's identity."""
+    snapshot is this checkpoint's and is there (reached without links), and a volume registered under a name the manifest
+    uses is the same volume (same image path and UUID). Each image is then replaced by renaming a copy of its snapshot
+    over it, in its own folder (walked), and the registry records the new file's identity."""
     vols = ckpt_volumes(man)
     for v in vols:
+        other = taken_over(man_path, man, v)
+        if other:
+            raise StorageError(f"volume '{v['name']}': its snapshot in this checkpoint is another one's now, saved later ("
+                               f"{ckpt_item_at(other)['name']}): an earlier version kept both in one file. Nothing was rolled "
+                               f"back. To go back to this checkpoint without its volumes, move {man_path} away and run this "
+                               "again")
         try:
             os.close(walk_file(v["snapshot"]))
         except OSError:
