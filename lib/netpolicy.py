@@ -291,12 +291,13 @@ def gateway_running():
 
 
 def emit(type_, message, data, severity=None, vm=None):
-    """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails."""
+    """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails; False when
+    it couldn't be recorded (`events status` says why)."""
     try:
         import events
-        events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli")
+        return events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli") is not None
     except Exception:
-        pass
+        return False
 
 
 class Elsewhere:
@@ -350,15 +351,17 @@ class Elsewhere:
             was, new = self.told, self.state(now, ended)
             if not new["outside"] or new == was:    # (what can't be told now is left to the next command)
                 return
+            told = None
             try:
                 if new["names"] != was["names"]:
-                    self.event(was, new, terminal)
+                    told = self.event(was, new, terminal)
             finally:
-                self.keep(new)
+                if told is not False:               # (one that couldn't be recorded is left to the next command too)
+                    self.keep(new)
 
     def event(self, was, new, terminal):
         """One event, as one of a list here: a warning when it lets out more, and if this command made it (terminal), it
-        did at the user's own terminal (the provider's hooks refuse it anywhere else)."""
+        did at the user's own terminal (the provider's hooks refuse it anywhere else). Returns emit()'s answer."""
         before, after = was["names"], new["names"]
         if before is None:
             wider = was["outside"] not in ("internet", "open", "none")      # every name went out already
@@ -366,16 +369,15 @@ class Elsewhere:
             wider = new["outside"] != "off" if after is None else bool(set(after) - set(before))
         severity, where = "warn" if wider else "info", " at the terminal" if wider and terminal else ""
         if before is None:
-            emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names", {"names": len(after)},
-                 severity, self.vm)
-        elif after is None:
-            emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, self.vm)
-        elif wider:
-            emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
-                 {"names": len(after), "added": len(set(after) - set(before))}, severity, self.vm)
-        else:
-            emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
-                 {"names": len(after), "removed": len(set(before) - set(after))}, severity, self.vm)
+            return emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names",
+                        {"names": len(after)}, severity, self.vm)
+        if after is None:
+            return emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, self.vm)
+        if wider:
+            return emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
+                        {"names": len(after), "added": len(set(after) - set(before))}, severity, self.vm)
+        return emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
+                    {"names": len(after), "removed": len(set(before) - set(after))}, severity, self.vm)
 
     def state(self, now, ended=False):
         """What the stream is told of what's in force: what it lets out, and the list's names (None: no list). A list

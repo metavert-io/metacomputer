@@ -2109,11 +2109,16 @@ def list_events_elsewhere():
 
 
 def list_changes_told_late():
-    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    """A change of such a list whose answer is lost, then one made at the provider, whose event can't be recorded at first:
+    what each of four commands sends."""
     import tempfile
     import netpolicy
     told, real, there = [], netpolicy.emit, {"outside": "internet"}
-    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+
+    def emit(type_, _message, data, severity=None, vm=None):
+        told[-1].append((type_, severity, data))
+        return len(told) != 2
+    netpolicy.emit = emit
     adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
 
     def taken():
@@ -2121,7 +2126,7 @@ def list_changes_told_late():
         raise TimeoutError("no answer")
     try:
         with tempfile.TemporaryDirectory() as td:
-            for make in (taken, None, None):
+            for make in (taken, None, None, None):
                 told.append([])
                 net = netpolicy.Elsewhere(td, "box", "id", adapter)
                 net.read()
@@ -2132,8 +2137,8 @@ def list_changes_told_late():
                         there["allow"].append("b.example.com")
     finally:
         netpolicy.emit = real
-    return told == [[("net_allowlist_started", "info", {"names": 1})],
-                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+    changed = [("net_allowlist_changed", "warn", {"names": 2, "added": 1})]
+    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, []]
 
 
 def one_public_key():
@@ -5291,11 +5296,13 @@ CLAIMS = [
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
     ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
-                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+                    r"whose answer was lost, whose event couldn't be recorded, or that was\s+made at the provider, at the latest with "
+                    r"the next `net` command that reads the list",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
-                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
-                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+                       r"each; a change whose answer was lost, whose event couldn't be recorded, or that was made at the provider, at "
+                       r"the latest with the next `net` command that reads the list\. A command that leaves the list as it was "
+                       r"sends none of its own",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",

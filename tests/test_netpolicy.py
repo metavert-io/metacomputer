@@ -387,6 +387,24 @@ def told_checks():
     check("...and so does one that can't be written: the change is made and told", out["allow"] == [a, b] and not os.listdir(run)
           and [x[3] for x in sent(logs)] == [wide], sent(logs))
 
+    import events
+    run, there, logs, real = run_dir("t-full"), There(), os.path.join(TD, "t-full-logs"), events.append_log
+
+    def full(_ev):
+        raise OSError(28, "No space left on device")
+    with events_in(logs):
+        tell(run, there, [a])
+        events.append_log = full
+        try:
+            tell(run, there, [a, b])
+        finally:
+            events.append_log = real
+        for _ in range(2):
+            netpolicy.Elsewhere(run, "box", "id-1", there).read()
+    check("a change whose event can't be recorded (a full disk) is told by the next command that reads the list, once",
+          [(x[0], x[4]) for x in sent(logs)] == [("net_allowlist_started", {"names": 1}),
+                                                 ("net_allowlist_changed", {"names": 2, "added": 1})], sent(logs))
+
     run, there, logs = run_dir("t-two"), There(), os.path.join(TD, "t-two-logs")
 
     def after_the_other():

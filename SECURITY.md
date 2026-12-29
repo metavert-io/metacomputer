@@ -427,8 +427,8 @@ those names for that long:
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
   and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
   computer elsewhere has at its provider sends the same events when it changes, once
-  each; a change whose answer was lost, or that was made at the provider, at the latest
-  with the next `net` command that reads the list.
+  each; a change whose answer was lost, whose event couldn't be recorded, or that was
+  made at the provider, at the latest with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
