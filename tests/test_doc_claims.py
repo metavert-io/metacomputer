@@ -2958,6 +2958,13 @@ CLAIMS = [
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
      lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
      and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A record goes into the file whole or not at all, so a disk\s+that fills up doesn't make a log read as changed\. A "
+                    r"call whose record has no\s+room isn't sent, and its connection ends there\.",
+     lambda m: "self.f = _File(fd, \"a\")" in raw("lib/actionlog.py")
+     and "wholeline.append(self.fileno(), " in function_src("lib/actionlog.py", "_File.write")
+     and 0 < raw("lib/mcp_relay.py").index("                log.call(msg[\"id\"], name, ") < raw("lib/mcp_relay.py").index(
+         "sent = to_vm(line, answers=True)") < raw("lib/mcp_relay.py").index("        if not to_vm(line):\n")
+     and "a connection whose log has no more room ends, and its log verifies" in raw("tests/test_actionlog.py")),
     # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
     ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
      r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
@@ -2975,7 +2982,7 @@ CLAIMS = [
     ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
      r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
      r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
-     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     lambda m: "heads, said, at, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
      and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
      in raw("lib/actionlog.py")
      and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")

@@ -122,6 +122,9 @@ How it resists tampering:
 - **Final signature.** The final signature is the file's last record: anything
   after it was added once the log was closed, and fails verification. A file
   without one is still open, or was cut short.
+- **Whole records.** A record goes into the file whole or not at all, so a disk
+  that fills up doesn't make a log read as changed. A call whose record has no
+  room isn't sent, and its connection ends there.
 - **However the connection ends.** The relay signs the end when its client
   closes the connection. When it's cut off (killed, told to end, or the VM's
   side closes), a second process finishes the log: the follower, which the relay

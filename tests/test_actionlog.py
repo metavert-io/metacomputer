@@ -121,6 +121,69 @@ sys.exit(mcp_relay.main(sys.argv[2:]))
 '''
 
 
+# A log whose disk fills: this process's files may not grow past the log's size and 40 bytes more, so its next record gets
+# what a full disk gives it, a write that takes the first part and then an error.
+FULL_DISK = r'''
+import json, os, resource, sys, time
+sys.path.insert(0, sys.argv[1])
+import actionlog
+way, cfg, free = sys.argv[2], json.loads(sys.argv[3]), resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+
+class Quick:                                # the time module, with sleeps that are over at once
+    sleep = staticmethod(lambda _s, real=time.sleep: real(0.02))
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+def room(some):
+    resource.setrlimit(resource.RLIMIT_FSIZE, (free if some else os.path.getsize(log.path) + 40, free))
+
+def recorded(call):
+    try:
+        log.call(call, "click", {})
+        return True
+    except OSError:
+        return False
+
+def until(cond, seconds=10):
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    return cond()
+
+actionlog.time, tries, sign = Quick(), [], actionlog.ActionLog._sign
+def signs(self, final=False):               # how each signature went
+    try:
+        sign(self, final)
+        tries.append("made")
+    except OSError:
+        tries.append("no room")
+        raise
+actionlog.ActionLog._sign = signs
+log = actionlog.ActionLog({"bridge_pid": 1, "cwd": "/x"}, cfg, followed=way == "gone")
+said = [log.path, recorded("before")]
+room(False)
+if way == "timer":                          # it's the timer's signature that has no room
+    actionlog.EVERY_S = 0
+    said.append(until(lambda: "no room" in tries))
+    room(True)
+    said.append(until(lambda: "made" in tries))
+else:
+    cut = os.ftruncate
+    if way == "stays":                      # what the disk took can't even be taken back, for now
+        def no_room(*_):
+            raise OSError(28, "No space left on device")
+        os.ftruncate = no_room
+    said += [recorded("full"), recorded("full")]
+    os.ftruncate = cut
+    room(True)
+print(json.dumps(said), flush=True)
+if way == "gone":
+    os._exit(0)
+recorded("after")
+log.close()
+'''
+
+
 def until(cond, seconds=60):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -163,6 +226,9 @@ class Relay:
         if "SLOW" in env:
             relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
             open(relay[0], "w").write(SLOWED)
+        if "ROOM" in env:                       # (the bytes its log may have, and its follower's)
+            relay = ["-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (int(os.environ['ROOM']),) * 2); "
+                     "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])", *relay]
         self.p = subprocess.Popen(
             [sys.executable, *relay, sys.executable, driver], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
@@ -932,6 +998,78 @@ def kept_arguments(td):
           {"type_text", "set_value", "run_script"} <= typing <= actionlog.TYPING_TOOLS, typing)
 
 
+def full_disk(td):
+    """A record that the disk has no room for: whoever makes it hears of it, and the log reads as what it is, never as
+    changed."""
+    print("# a disk that fills in the middle of a record")
+    cfg = {"dir": os.path.join(td, "full"), "key": os.path.join(td, "keys", "full"), "keep_text": False}
+
+    def log_of(way):
+        """What the child said, how its log verifies, and the calls in it."""
+        p = subprocess.run([sys.executable, "-c", FULL_DISK, os.path.join(LAB, "lib"), way, json.dumps(cfg)],
+                           capture_output=True, text=True, timeout=60)
+        path, *said = json.loads(p.stdout or "[null]")
+        if path is None or not until(lambda: not followers(path)):
+            return p.stderr[-400:], {}, None
+        good = [json.loads(x) for x in lines(path) if x.endswith("}") and x.startswith('{"seq"') and x.count('{"seq"') == 1]
+        return said, verify(path, cfg["dir"], cfg["key"] + ".pub"), [r["id"] for r in good if r["type"] == "call"]
+    said, v, calls = log_of("record")
+    check("a call that the log has no room for isn't recorded, and says so; what comes after it follows the record before it",
+          said == [True, False, False] and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("stays")
+    check("...also when the part the disk took can't be taken back until there's room again",
+          said == [True, False, False] and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("timer")
+    check("a signature that the log has no room for is made when there's room again", said == [True, True, True]
+          and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("gone")
+    check("a writer that goes after records that didn't fit: its follower finishes the log, saying a record is missing",
+          said == [True, False, False] and v["ok"] and v["final"] and v["cut_off"] and v["unwritten"] and calls == ["before"],
+          (said, v, calls))
+    with Relay(ROOM="3000") as r:
+        n = 0
+        try:
+            while n < 50:
+                r.call()
+                n += 1
+        except (OSError, ValueError):           # (the relay closed its end)
+            pass
+        ended = r.p.wait(60) == 1 and until(lambda: not followers(r.td))
+        v = verify(r.path(), r.base, r.key + ".pub")
+        check("a connection whose log has no more room ends, and its log verifies with no final signature, not as changed",
+              0 < n < 50 and ended and v["ok"] and not v["final"] and n <= v["calls"] <= n + 1, (n, ended, v))
+    # The follower may read the part the disk took before it's taken back: the events are of the records that are there.
+    path, said = unfinished(cfg, 2)
+    ls, (source, w), heard, looks = lines(path), os.pipe(), [], []
+    real, tell, events_of = actionlog.select, lambda rec, _path: heard.append(rec), actionlog._record_events
+
+    class Select:
+        @staticmethod
+        def select(*a):
+            looks.append(1)
+            return real.select(*a)
+    open(path, "w").write("\n".join(ls[:-1] + [ls[-1][:9] + "half of another"]))
+    actionlog.select, actionlog._record_events = Select, lambda: (tell, None)
+    try:
+        t = threading.Thread(target=actionlog.follow, args=(path, cfg["key"], source))
+        t.start()
+        os.write(w, said)
+        read = until(lambda: len(heard) == len(ls) - 1) and until(lambda n=len(looks) + 2: len(looks) > n)
+        with open(path, "r+") as f:
+            f.truncate(len("\n".join(ls[:-1])) + 1)
+            f.seek(0, os.SEEK_END)
+            f.write(ls[-1] + "\n")
+        got = until(lambda: len(heard) == len(ls), 10)
+        os.close(w)
+        t.join(60)
+    finally:
+        actionlog.select, actionlog._record_events = real, events_of
+        os.close(source)
+    check("...and the events a follower sends are of the records in the log, whatever it read of one that didn't fit", read and got
+          and heard[:len(ls)] == [json.loads(x) for x in ls] and verify(path, cfg["dir"], cfg["key"] + ".pub")["final"],
+          (read, got, len(heard), len(ls)))
+
+
 def unfinished(cfg, pid, last=None, records=3):
     """A log whose writer went without closing it: its path, and what it announced."""
     r, w = os.pipe()
@@ -1093,8 +1231,8 @@ def follower_checks(td):
         os.close(r)
         os.close(w)
     unfinished(cfg, 451, one_more)
-    check("a record is announced before it's written", len(seen) == 1
-          and seen[0][0].decode() == f"{seen[0][1]['seq']} {seen[0][1]['hash']}\n", seen)
+    check("a record is announced before it's written, after the one it follows", len(seen) == 1 and seen[0][0].decode()
+          == "{} {prev}\n{seq} {hash}\n".format(seen[0][1]["seq"] - 1, **seen[0][1]), seen)
     # A log moved while its connection is open is finished where it is now.
     path, said = unfinished(cfg, 452)
     p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "_follow", path, key],
@@ -1327,6 +1465,7 @@ def main():
         commands_as_given(td)
         a_file_each(td)
         follower_checks(td)
+        full_disk(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{sum(results)}/{len(results)} passed")
