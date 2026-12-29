@@ -1092,6 +1092,22 @@ def test_printed_words():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_which_commit():
+    """The commit a run records is this checkout's, whatever GIT_* the caller has (a git hook's GIT_DIR)."""
+    td = tempfile.mkdtemp(prefix="mcomp-bench-git-")
+    try:
+        want = bench.git_info()
+        subprocess.run(["git", "init", "-q", td], check=True, capture_output=True)
+        os.environ["GIT_DIR"] = os.path.join(td, ".git")
+        try:
+            got = bench.git_info()
+        finally:
+            del os.environ["GIT_DIR"]
+        check("a run records this checkout's commit also when GIT_DIR names another repository", want["sha"] and got == want, (want, got))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -1371,6 +1387,7 @@ def main():
     test_run_folders()
     test_remetric()
     test_printed_words()
+    test_which_commit()
     test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()

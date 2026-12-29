@@ -764,8 +764,11 @@ def agent_version(agent, prog):
 
 
 def git_info():
+    # None of the caller's GIT_* (a git hook's GIT_DIR, say): git would answer for another repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
     def g(*a):
-        return subprocess.run(["git", "-C", LAB, *a], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", "-C", LAB, *a], capture_output=True, text=True, env=env).stdout.strip()
     return {"sha": g("rev-parse", "HEAD"), "branch": g("rev-parse", "--abbrev-ref", "HEAD"),
             "dirty": bool(g("status", "--porcelain", "--untracked-files=no"))}
 
