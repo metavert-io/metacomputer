@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import events  # noqa: E402
 import mcp_hub  # noqa: E402
+import owners  # noqa: E402
 import wirelimits  # noqa: E402
 
 FAKE_SERVER = r'''
@@ -163,6 +164,7 @@ class Relay:
         self.takes(0)
         open(driver, "w").write(DRIVER)
         self.base, self.key, self.n = os.path.join(self.td, "actions"), os.path.join(self.td, "keys", "action-log"), 0
+        self.sitting = os.path.join(self.td, "run", "owners", "sitting")
         relay = [os.path.join(LAB, "lib", "mcp_relay.py")]
         if "SLOW" in env:
             relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
@@ -171,7 +173,8 @@ class Relay:
             [sys.executable, *relay, sys.executable, driver], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
             env=dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=self.base, MCOMP_ACTION_LOG_KEY=self.key,
-                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), PATH=self.td + ":" + os.environ["PATH"], **env))
+                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), MCOMP_RUN_DIR=os.path.join(self.td, "run"),
+                     PATH=self.td + ":" + os.environ["PATH"], **env))
 
     def takes(self, seconds):
         open(self.keygen + ".takes.new", "w").write(str(seconds))
@@ -189,6 +192,21 @@ class Relay:
             return None
         n = self.n
         return until(lambda: any(r["type"] == "call" and r["id"] == n for r in self.records()))
+
+    def ask(self, method, name="count"):
+        """A request that isn't a call, and its whole answer."""
+        self.n += 1
+        self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": {"name": name}}) + "\n").encode())
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def sits(self, path=None):
+        """The computer's owner is approving it, from now on (this process stands in for their command)."""
+        path = path or self.sitting
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            json.dump({"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}, f)
+        os.replace(path + ".new", path)
 
     def signing(self):
         """A signature that won't end by itself is under way: the one after 20 records."""
@@ -499,6 +517,23 @@ def made_up_notices():
               [m.get("method") or m["id"] for m in said] == ["notifications/message", 1, 2, "notifications/message", 3]
               and got["signed"] and got["calls"] == 3 and not got["not one result"] and len(odd) == 1
               and "metacomputer's own name" in odd[0], (said, got, odd))
+
+
+def sittings():
+    """While the computer's owner is approving it at their terminal, nothing goes to the VM."""
+    print("# the owner's sitting")
+    with Relay() as r:
+        r.sits()
+        said = [r.ask(m) for m in ("initialize", "tools/list", "resources/read")]
+        calls = [r.call("click"), r.call("list_windows")]
+        os.remove(r.sitting)
+        after, read = r.ask("resources/read"), r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        check("a request that isn't a call is refused as a call is, reads included; the VM gets the next ones once it's over",
+              all("approving it at their own terminal" in t for t in [m.get("error", {}).get("message", "") for m in said] + calls)
+              and after.get("result", {}).get("content", [{}])[0].get("text") == "1" and read == "2" and not rest
+              and got["signed"] and got["calls"] == 1 and not got["not one result"], (said, calls, after, read, rest, got))
 
 
 def unread_messages():
@@ -1341,6 +1376,7 @@ def main():
         closed_meanwhile(td)
         made_up_answers()
         made_up_notices()
+        sittings()
         unread_messages()
         half_characters()
         kept_arguments(td)

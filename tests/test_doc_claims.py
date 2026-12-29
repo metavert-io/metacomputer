@@ -3019,8 +3019,9 @@ CLAIMS = [
      r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
      lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
      and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
-                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
-                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
+                                       "\"id\" in msg:\n") == 1
+     and raw("lib/mcp_relay.py").count("                going(msg[\"id\"])\n        else:\n            unread(line)\n"
+                                       "            continue\n        if not to_vm(line):\n") == 1),
     ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
@@ -4284,6 +4285,16 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the "
+                    r"driver \(its lists come from what it has\) and lets none claim the computer; the relay refuses the same",
+     lambda m: "not self.live_init and not held_by_owner():\n                self.connect()" in hub_fn("handle")
+     and "if self.connected() and not held_by_owner():\n                self.forward(client, msg)" in hub_fn("handle")
+     and "why = BOUNDED_END if client.expired else held_by_owner()\n"
+         "            busy = self.check_and_claim(client, tool) if not why else None" in hub_fn("handle")
+     and "err = held_by_owner() or self.connect() or held_by_owner()" in hub_fn("handle")
+     and hub_fn("handle").count("self.connect()") == 2 and hub_fn("handle").count("self.forward(") == 2
+     and pipeline("CALL")[0] == "controller.sitting" and "held = held_by_owner()" in step_src("controller.sitting")
+     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 2),
     ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
                     r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
                     r"`macos approve` was killed outright, keeps the computer held for as long as it runs",

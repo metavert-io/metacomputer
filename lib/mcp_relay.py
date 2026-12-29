@@ -287,13 +287,10 @@ def main(cmd):
                 name = p.get("name", "")
                 client = clients.pop(json.dumps(msg["id"]), None)
                 acting = not isinstance(name, str) or name not in mcp_hub.READ_ONLY
-                try:                        # the owner's sitting: no call, reads included (owners.open_sitting)
-                    st = owners.open_sitting()
-                except Exception:           # noqa: BLE001  (a check that can't be made lets none through)
-                    st = {"pid": None, "what": "", "unreadable": True}
-                h = None if st else owners.open_handoff() if acting else None
-                if st or h:                 # the user has the computer: not recorded as a call, nothing sent
-                    text = owners.sitting_refusal(st) if st else owners.handoff_refusal(h)
+                held = mcp_hub.held_by_owner()      # the owner's sitting: no call, reads included
+                h = None if held else owners.open_handoff() if acting else None
+                if held or h:               # the user has the computer: not recorded as a call, nothing sent
+                    text = held or owners.handoff_refusal(h)
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
                     refuse(msg["id"], text)
                     continue
@@ -329,6 +326,11 @@ def main(cmd):
                 unread(line)
                 continue
             elif method is not None and "id" in msg:
+                held = mcp_hub.held_by_owner()      # (nor any other request)
+                if held:
+                    to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": held}})
+                               + "\n").encode())
+                    continue
                 going(msg["id"])
         else:
             unread(line)

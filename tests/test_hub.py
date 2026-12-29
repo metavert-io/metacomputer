@@ -2173,6 +2173,42 @@ def sitting_checks():
               "driver sees neither", rd.is_error and act.is_error and "approving it at their own terminal" in rd.text
               and "reads included" in act.text and "macos approve" in rd.text and len(tool_calls()) == n0,
               (rd.text[:200], act.text[:200]))
+
+        # Everything else a client can ask for, before the hub has a connection to the driver and with one.
+        def asked(method, **params):
+            try:
+                return h.request(method, params)
+            except mcomp_sdk.HubError as e:
+                return str(e)
+
+        def others():
+            """What the other requests got; the messages the driver had of them; whether the computer was claimed."""
+            clear_claims()
+            n = len(calls())
+            got = {m: asked(m, **p) for m, p in (
+                ("initialize", {"protocolVersion": "2025-06-18"}), ("resources/list", {}),
+                ("resources/templates/list", {}), ("prompts/list", {}), ("resources/read", {"uri": "a://b"}),
+                ("prompts/get", {"name": "a"}), ("metacomputer/claim", {"tool": "web open"}))}
+            return got, [c["msg"].get("method") for c in calls()[n:]], [f for f in os.listdir(owners.OWNERS_DIR)
+                                                                       if f.endswith(".json")]
+
+        def held(got, reached, claims):
+            mine = "approving it at their own terminal"
+            return (not reached and not claims and got["initialize"]["serverInfo"] and got["resources/list"]["resources"] == []
+                    and got["resources/templates/list"] == {"resourceTemplates": []} and got["prompts/list"]["prompts"] == []
+                    and mine in got["resources/read"] and mine in got["prompts/get"]
+                    and got["metacomputer/claim"]["claimed"] is False and mine in got["metacomputer/claim"]["message"])
+        r.hub.cache = {}                             # (so a handshake has to ask the driver)
+        apart = others()
+        check("...and so is any other request, the handshake and a claim too: none of it opens a connection, and the lists "
+              "are answered from what the hub has", held(*apart), apart)
+        os.rename(path, path + ".kept")
+        before = h.call("list_windows", {})
+        os.rename(path + ".kept", path)
+        r.hub.cache = {}
+        there = others()
+        check("...the same when the hub's connection to the driver was there before the sitting", not before.is_error
+              and held(*there), (before.text[:200], there))
         h.close()
         r.stop()
         try:
