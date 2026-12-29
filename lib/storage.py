@@ -4024,11 +4024,27 @@ class Exchange:
             finally:
                 os.close(d)
 
+    def rename(self, side, folder, old, new):
+        """Give the file or folder called old in folder on side the name new. Whether that could be done."""
+        d = _dir_at(self.root[side], folder.split("/") if folder else [])
+        if d is None:
+            return False
+        try:
+            rename_excl(d, old, d, new)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(d)
+
     def respell(self, files, dirs):
         """Give each name one spelling on both sides. Names that differ only in capitals, or in how an accent is encoded, are
         one name to a Mac's disk (fold), so a file or a folder that the two sides spell differently was renamed on one: the
         side that still has the name of the last exchange gets the new one (the sync copy's, when neither has it). Taken as
-        they are, a rename would be a new file that the old one is in the way of, and a deleted one."""
+        they are, a rename would be a new file that the old one is in the way of, and a deleted one.
+        Returns the names to leave alone in this exchange: a file whose rename couldn't be made (it's locked, or its folder
+        is), and all that's in a folder like that. The record keeps the names it has for them: they tell which side renamed
+        them, and the next exchange tries again."""
         lone = {1: {}, 2: {}}
         for k, other in ((1, 2), (2, 1)):
             for rel in {*files[k], *dirs[k]} - {*files[other], *dirs[other]}:
@@ -4036,8 +4052,9 @@ class Exchange:
         pairs = sorted(((rels[0], lone[2][f][0]) for f, rels in lone[1].items() if len(rels) == len(lone[2].get(f, ())) == 1),
                        key=lambda p: p[0].count("/"))                 # (a folder before what's in it)
         if not pairs:
-            return
+            return set()
         had, now_ = set(), {1: {}, 2: {}}       # the last exchange's names by folder; {path as scanned: as it's spelled now}
+        stuck = set()                           # what couldn't be renamed (folded)
         for rel in {*self.base[1], *self.base[2]}:
             while rel:
                 rel, name = os.path.split(rel)
@@ -4051,40 +4068,44 @@ class Exchange:
         for one, two in pairs:
             rel = {1: one, 2: two}
             name = {k: os.path.basename(r) for k, r in rel.items()}
-            if name[1] == name[2] or (one in dirs[1]) != (two in dirs[2]):
-                continue
-            folder = fold(os.path.dirname(one))
+            at = now_at(1, os.path.dirname(one))
+            if name[1] == name[2] or (one in dirs[1]) != (two in dirs[2]) or at != now_at(2, os.path.dirname(two)):
+                continue                        # (the last: they're in a folder that wasn't renamed)
+            folder = fold(at)
             accent = unicodedata.normalize("NFD", name[1]) == unicodedata.normalize("NFD", name[2])
             new = 1 if not accent and (folder, name[2]) in had and (folder, name[1]) not in had else 2
             old = 3 - new
-            at = now_at(old, os.path.dirname(rel[old]))
-            if not accent:                      # (two encodings of an accent both lead to the file; some disks keep only one)
-                d = _dir_at(self.root[old], at.split("/") if at else [])
-                try:
-                    if d is not None:
-                        rename_excl(d, name[old], d, name[new])
-                except OSError:
-                    self.skipped.append(rel[old])
-                finally:
-                    if d is not None:
-                        os.close(d)
+            # (Two encodings of an accent both lead to the file, and some disks keep only one.)
+            if not accent and not self.rename(old, at, name[old], name[new]):
+                stuck.add(fold(one))
+                continue
             now_[old][rel[old]] = os.path.join(at, name[new])
         for k in (1, 2):
             files[k] = {now_at(k, rel): sig for rel, sig in files[k].items()}
             dirs[k] = {now_at(k, rel) for rel in dirs[k]}
+        left = set()
+        for rel in {*files[1], *files[2], *self.base[1], *self.base[2]} if stuck else ():
+            up = fold(rel)
+            while up and up not in stuck:
+                up = os.path.dirname(up)
+            if up:
+                left.add(rel)
+        in_vm = {fold(rel) for rel in left if rel in files[1]}         # (each file is named once: as the VM has it, if it does)
+        self.skipped += sorted(rel for rel in left if rel in files[1] or rel in files[2] and fold(rel) not in in_vm)
         here = {fold(rel): rel for rel in (*files[1], *files[2])}
         for b in self.base.values():            # what both had goes on under the new name
-            for rel in [r for r in b if r not in files[1] and r not in files[2] and here.get(fold(r), r) not in b]:
+            for rel in [r for r in b if r not in files[1] and r not in files[2] and here.get(fold(r), r) not in b and r not in left]:
                 b[here[fold(rel)]] = b.pop(rel)
+        return left
 
     def run(self):
         f1, d1 = stage_scan(self.root[1], self.deadline)
         f2, d2 = stage_scan(self.root[2], self.deadline, cleanup=self.cleanup)
         self.scanned = True
         scan, dirs = {1: f1, 2: f2}, {1: d1, 2: d2}
-        self.respell(scan, dirs)
+        left = self.respell(scan, dirs)
         B = self.base
-        taken = set(scan[1]) | set(scan[2]) | set(B[1]) | set(B[2])
+        taken = (set(scan[1]) | set(scan[2]) | set(B[1]) | set(B[2])) - left
         emptied = {1: set(), 2: set()}
         for rel in sorted(taken, key=lambda r: (r.count("/"), r)):
             if time.monotonic() > self.deadline:
@@ -4818,8 +4839,8 @@ def cmd_volume_sync(a):
     for c in r["conflicts"][:20]:
         print(f"    conflict: {esc(c)} (both copies kept)")
     for c in r.get("skipped", []):
-        print(f"    not synced: {esc(c)} (it's being changed, or something else has its name on the other side; the next sync "
-              "tries again)")
+        print(f"    not synced: {esc(c)} (it's being changed, it or its folder is locked and can't be renamed, or something else "
+              "has its name on the other side; the next sync tries again)")
     return 0 if r["ok"] else 1
 
 

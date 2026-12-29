@@ -7121,9 +7121,14 @@ CLAIMS = [
                 < f.find("src = 2 if s[1] is None else 1") < f.find("if self.delete(dst, rel, s[dst]):"))(
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
     ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
-                        r"What can't go across \([^)]*\) is left as it is, and `volume sync` names it",
-     lambda m: (lambda f: 0 < f.find("self.respell(scan, dirs)") < f.find("for rel in sorted(taken,")
-                and "rename_excl(d, name[old], d, name[new])" in f and f.count("self.skipped.append(rel)\n                return None") >= 2)(
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it; `volume sync` names it, and "
+                        r"the next sync tries again",
+     lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
+                and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
+                and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
+                    "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
+                and "self.skipped += sorted(rel for rel in left " in f
+                and f.count("self.skipped.append(rel)\n                return None") >= 2)(
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
      and '"--fix-case"' in py_top_fn("lib/storage.py", "s3_sync")
      and 'out["skipped"] = after["skipped"]' in py_top_fn("lib/storage.py", "s3_sync")

@@ -3757,6 +3757,70 @@ def test_s3_renamed_by_case():
         "to_vm", "from_vm", "deleted_in_vm", "deleted_from_vm", "conflicts", "skipped")), done)
 
 
+def test_s3_rename_not_made():
+    """A rename by case that can't be made on the other side (the file is locked there, or its folder can't be written to) isn't taken
+    for made: what it's about stays as it is on both sides, and every sync names it, until it can. The old name never goes back."""
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+    old = {"report.txt": "r\n", "box/docs/a.txt": "a\n", "box/docs/sub/b.txt": "b\n", "box/docs/gone.txt": "g\n", "other.txt": "o\n"}
+    new = {"Report.txt": "r\n", "box/Docs/A.txt": "a, changed\n", "box/Docs/sub/b.txt": "b\n", "box/Docs/new.txt": "n\n", "other.txt": "o\n"}
+    changes = ('mv "$D/report.txt" "$D/Report.txt"; D="$D/box/Docs"; mv "$D/../docs" "$D"; mv "$D/a.txt" "$D/A.txt"\n'
+               'echo a, changed > "$D/A.txt"; echo n > "$D/new.txt"; rm "$D/gone.txt"')
+    for name, where, other in (("stuckvm", "the bucket", "the VM's copy"), ("stucksync", "the VM", "the sync copy")):
+        rec, shared, sync = s3_stage(name)
+        for rel, text in old.items():
+            os.makedirs(os.path.dirname(os.path.join(shared, rel)), exist_ok=True)
+            open(os.path.join(shared, rel), "w").write(text)
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir(name), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        stuck, script = (shared, f'case "$1" in bisync) D="$2"; {changes} ;; esac\nexit 0\n') if where == "the bucket" else (sync, "exit 0\n")
+        os.chflags(os.path.join(stuck, "report.txt"), stat.UF_IMMUTABLE)
+        os.chmod(os.path.join(stuck, "box"), 0o555)
+        try:
+            if where == "the VM":
+                subprocess.run(["/bin/sh", "-c", changes], env={**os.environ, "D": shared}, check=True)
+            before, tries = tree(stuck), []
+            for s in (script, "exit 0\n", "exit 0\n"):
+                r, _ = sync_with(rec, s, resync=False)
+                tries.append((tree(shared), tree(sync), r))
+            both = (old, new) if stuck == shared else (new, old)
+            check(f"renamed by case in {where}, where {other} is locked: both sides stay as they are, at every sync",
+                  before == old and all((a, b) == both for a, b, _ in tries), [t[:2] for t in tries])
+            want = {*both[0], "box/Docs/new.txt", "box/docs/gone.txt"} - {"other.txt"}       # (as the VM has them, if it does)
+            check("...and each one names what isn't synced, a folder's files too",
+                  all(r["ok"] and sorted(r.get("skipped", [])) == sorted(want) for _, _, r in tries), [r.get("skipped") for *_, r in tries])
+        finally:
+            os.chflags(os.path.join(stuck, "report.txt"), 0)
+            os.chmod(os.path.join(stuck, "box"), 0o755)
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("...once it isn't, the next sync takes the renames across, and what was changed under them",
+              r["ok"] and tree(shared) == tree(sync) == new and not r["skipped"] and not r["conflicts"], (tree(shared), tree(sync), r))
+    rec, shared, sync = s3_stage("stuckaway")
+    box, away = os.path.join(shared, "box"), os.path.join(shared, "away")
+    os.makedirs(box)
+    open(os.path.join(box, "a.txt"), "w").write("a\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("stuckaway"), "bisync", "x.path1.lst"), "w").close()
+    real = storage.Exchange.respell
+
+    def moved_away(*a):                    # what a program in the VM does just then, for a moment
+        os.rename(box, away)
+        try:
+            return real(*a)
+        finally:
+            os.rename(away, box)
+    storage.Exchange.respell = moved_away
+    try:
+        r, _ = sync_with(rec, 'case "$1" in bisync) mv "$2/box/a.txt" "$2/box/A.txt" ;; esac\nexit 0\n', resync=False)
+    finally:
+        storage.Exchange.respell = real
+    check("...nor is it taken for made when the folder isn't there just then", r["skipped"] == ["box/a.txt"]
+          and tree(shared) == {"box/a.txt": "a\n"} and tree(sync) == {"box/A.txt": "a\n"}, (tree(shared), tree(sync), r))
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("...and the next sync makes it", tree(shared) == tree(sync) == {"box/A.txt": "a\n"} and not r["skipped"],
+          (tree(shared), tree(sync), r))
+
+
 def test_s3_two_names_in_bucket():
     """A bucket can hold two files whose names a Mac's disk takes for one. A sync that finds that stops before rclone changes anything,
     and names them: rclone would write one over the other, here and then in the bucket."""
@@ -4075,6 +4139,19 @@ def test_s3_real_renamed_by_case():
         r = sync()
         check("...and renamed so in the VM, the bucket has them so after one sync",
               r["ok"] and has({"REPORT.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
+        put("Report.txt", "r\n")
+        drop("REPORT.txt")
+        os.chflags(os.path.join(shared, "REPORT.txt"), stat.UF_IMMUTABLE)
+        try:
+            tries = [sync() for _ in "123"]
+            got = held()
+        finally:
+            os.chflags(os.path.join(shared, "REPORT.txt"), 0)
+        check("...renamed in the bucket while the VM's file is locked: the bucket keeps its new name, and each sync says it isn't synced",
+              all(r["ok"] and r["skipped"] == ["REPORT.txt"] and "1 file(s) not synced" in r["summary"] for r in tries)
+              and "Report.txt" in got["bucket"] and "REPORT.txt" in got["shared"], (got, [r["summary"] for r in tries]))
+        r = sync()
+        check("...until it's unlocked", r["ok"] and not r["skipped"] and has({"Report.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
 
 
 def test_s3_real_two_names():
