@@ -1347,9 +1347,9 @@ extension UnlockServer {
         }
         var value = Array(raw.utf8)
         defer { wipe(&value) }
-        guard !value.isEmpty, value.count <= maxMintValueBytes, !value.contains(0), !creds.contains(raw) else {
+        guard !value.isEmpty, value.count <= maxMintValueBytes, !value.contains(0), value.last != 0x0A, value.last != 0x0D, !creds.contains(raw) else {
             let (gone, said) = mintDeleteKey(ctx, kind: kind, target: target, keyID: kid, gen: k.gen, made: p)
-            if gone == .yes { return failure("the vendor's key wasn't one the vault keeps (1 to \(maxMintValueBytes) bytes), so it was deleted at the vendor again" + putBack()) }
+            if gone == .yes { return failure("the vendor's key wasn't one the vault keeps (1 to \(maxMintValueBytes) bytes, with no line break at the end), so it was deleted at the vendor again" + putBack()) }
             return unknown("the vendor's key wasn't one the vault keeps, and deleting it failed: \(said)", keyID: kid)
         }
         let fp = captureFingerprint(captureFingerprintKey(key), name: name, value)

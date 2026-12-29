@@ -1914,6 +1914,14 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
         check("an answer whose id ends in a line break: kept as unknown, with no id, and delivered nowhere", r.returncode == 4 and rc == 0
               and e.get("state") == "unknown" and "key_id" not in (e.get("unknowns") or [{"key_id": 0}])[0]
               and not os.path.exists(store_file(store, "cut/LINE")), (j, e))
+        for kid, end, what in (("7900000002", "\n", "a line break"), ("7900000003", "\r\n", "one with a carriage return")):
+            vendor_made(kid, "spy", tokens["now"])
+            json.dump({"outcome": "created", "key_id": kid, "value": "cutvalue" + rand(20) + end}, open(cut("answer.json"), "w"))
+            r, j = v.mint("cut-key", "--for", "spy", "--as", "cut/VALUE")
+            os.remove(cut("answer.json"))
+            check(f"a new key whose value ends in {what}: not one the vault keeps, so it's deleted at the vendor again and delivered nowhere",
+                  r.returncode == 4 and "wasn't one the vault keeps" in j.get("reason", "") and "deleted at the vendor again" in j.get("reason", "")
+                  and kid in cut_lines("gone") and not entry_of(v, "cut/VALUE") and not os.path.exists(store_file(store, "cut/VALUE")), j)
         n = len(cut_lines("made"))
         got = [raw_request(dict({"op": "mint", "kind": "cut-key", "target": "spy", "name": "cut/LINE2", "dests": []}, **x)).get("reason", "")
                for x in ({"name": "cut/LINE2\n"}, {"id_name": "cut/LINE3\n"}, {"dests": ["somewhere\n"]}, {"kind": "cut-key\n"})]
