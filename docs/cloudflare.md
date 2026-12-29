@@ -139,8 +139,9 @@ Cloudflare keeps every snapshot **30 days after it was made or last restored**, 
   until one works; it's never given up on before the snapshot expires. `status` says when its latest is kept until,
   and names any kept snapshot whose refresh keeps failing, with its tries, its last error and the date it expires;
   `cloud doctor cloudflare` checks every kept one and fails while one is failing.
-- **A snapshot the computer lets go** (the one a stop replaced, a checkpoint deleted or replaced) isn't renewed: it
-  expires 30 days after its last use. A computer stopped every day has about a month of them at Cloudflare.
+- **A snapshot the computer lets go** (its latest, once a stop or a checkpoint makes a newer one; a checkpoint deleted or
+  replaced) isn't renewed: it expires 30 days after its last use. A computer stopped every day has about a month of them
+  at Cloudflare.
 - **`vm delete`** deletes the Worker, its container, its application and the image, and then **says plainly what
   Cloudflare keeps, with dates**: every snapshot that hasn't expired. Each holds the computer's whole disk as it was
   then: its files, its browser profiles (sign-ins, cookies) and anything typed into it. The list is also written to the

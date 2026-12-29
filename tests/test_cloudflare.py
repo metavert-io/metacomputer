@@ -120,6 +120,8 @@ class FakeDO:
         self.fail_destroy = 0          # stops whose container Cloudflare doesn't end (the Worker's "stopping")
         self.fail_restore = None       # the Worker's words for a restore that fails
         self.refresh = []              # the Worker's refresh trouble (logic.js refreshTrouble), as status says it
+        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot
+        self.skew = 0                  # ms its clock is ahead
 
     def script(self):
         return self.cf.scripts[self.name]
@@ -127,10 +129,13 @@ class FakeDO:
     def plain(self, k):
         return next((b.get("text") for b in self.script()["bindings"] if b["name"] == k), None)
 
+    def now(self):
+        return int(time.time() * 1000) + self.skew
+
     def snap(self):
         self.n += 1
         sid = f"snap-{self.name}-{self.n}"
-        now = int(time.time() * 1000)
+        now = self.now()
         self.rec["snaps"][sid] = {"id": sid, "size": 1_200_000_000, "made": now, "fresh": now,
                                   "expires": now + 30 * 86400000}
         return sid
@@ -144,7 +149,7 @@ class FakeDO:
                           "allow": r["allow"], "in_force": r["force"] if r["running"] else None},
                "latest": r["snaps"].get(r["latest"]), "checkpoints": {k: r["snaps"].get(v) for k, v in r["checkpoints"].items()},
                "lost": r["lost"], "residue": [dict(v, labels=[]) for v in r["snaps"].values()] + r["dropped"],
-               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": int(time.time() * 1000)}
+               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": self.now()}
         out.update(self.answer_as or {})
         return out
 
@@ -157,6 +162,8 @@ class FakeDO:
                 return 200, {"already": True}
             if not r["latest"] and not b.get("from_image"):
                 return 409, {"error": "it has no snapshot to start from"}
+            if r["latest"]:
+                r["snaps"][r["latest"]]["fresh"] = self.now()
             r.update(running=True, state="running", lost=None,
                      force={"internet": r["internet"], "names": ({} if r["internet"] else
                                                                   {"metacomputer.invalid": "deny", **{n: "allow" for n in r["allow"]}})})
@@ -185,6 +192,7 @@ class FakeDO:
             sid = self.snap()
             old = r["checkpoints"].get(b["label"])
             r["checkpoints"][b["label"]] = sid
+            r["latest"] = r["latest"] if self.older else sid
             return 200, {"label": b["label"], "snapshot": r["snaps"][sid], "ms": 19000,
                          "let_go": {"id": old, "expires": 1} if old else None}
         if verb == "restore":
@@ -193,8 +201,9 @@ class FakeDO:
                 return 404, {"error": "no checkpoint"}
             if self.fail_restore:
                 return 502, {"error": self.fail_restore}
-            r.update(latest=sid, running=True, state="running")
-            return 200, {"ms": 4000}
+            r["snaps"][sid]["fresh"] = self.now()
+            r.update(latest=sid, running=True, state="running", lost=None)
+            return 200, {"ms": 4000, "started_ms": 200, "booted_ms": 3000}
         if verb == "uncheckpoint":
             sid = r["checkpoints"].pop(b["label"], None)
             return (404, {"error": "no checkpoint"}) if not sid else (200, {"let_go": {"id": sid, "expires": 1800000000000}})
@@ -1505,7 +1514,8 @@ def review_fixes():
     cf.IMAGE_DIGEST = FAKE_DIGEST
     try:
         for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said),
-                        ("[replay]", _nonce), ("[N1-body]", _body_signed)):
+                        ("[replay]", _nonce), ("[N1-body]", _body_signed),
+                        ("a start with an earlier Worker", _older_worker_start)):
             try:
                 fn()
             except Exception as e:      # noqa: BLE001
@@ -1622,6 +1632,53 @@ def _stop_honest():
     check("[P2-stop] ...cloud doctor: a failed check, saying so", k in doc and doc[k]["ok"] is False)
     out = a.sleep("box")
     check("[P2-stop] ...stop again once Cloudflare ends it: stopped", out["state"] == "stopped" and a.status("box")["state"] == "stopped", out)
+
+
+def _older_worker_start():
+    """A start after a stop by Cloudflare, with a control Worker an earlier metacomputer uploaded: it goes back to the last
+    stop's snapshot whatever was checkpointed since, and refuses when there was no stop. The Mac's start brings back the
+    newest."""
+    def computer_with(label):
+        c = CF()
+        a, _got, _j = made(c)
+        do = c.dos["metacomputer-box"]
+        do.older = True
+        a._worker.call("start", {"from_image": True, "boot": False})
+        return a, do, a.snapshot("box", label)["version"]
+
+    def ended(do):
+        r = do.rec
+        r.update(running=False, state="stopped", force=None,
+                 lost={"at": do.now(), "since": (r["snaps"].get(r["latest"]) or {}).get("made")})
+        do.skew += 86400000
+    a, do, base = computer_with("baseline")
+    ended(do)
+    e = raises(a.wake, "box")
+    check("a computer with an earlier Worker, ended by Cloudflare before its first stop: start brings its baseline back",
+          e is None and do.rec["running"] and do.rec["latest"] == base, (e, do.rec["latest"]))
+    a, do, base = computer_with("baseline")
+    a.sleep("box")
+    a.wake("box")
+    do.skew += 86400000
+    ck, day = a.snapshot("box", "ck")["version"], cf.days(do.now())
+    ended(do)
+    said = a.status("box")["note"]
+    out = a.wake("box")
+    check("...with a checkpoint newer than its last stop: start brings the checkpoint back, not the older stop",
+          do.rec["latest"] == ck and out["state"] == "awake", (do.rec["latest"], ck))
+    check("...and status before it, and the start, name the checkpoint's date as what it went back to",
+          f"its last snapshot ({day})" in said and f"its last snapshot ({day})" in (out["note"] or ""), (said, out["note"]))
+    do.skew += 86400000
+    a.restore("box", "baseline")
+    ended(do)
+    a.wake("box")
+    check("...put back to an older checkpoint since: that one stays (a restore isn't undone)", do.rec["latest"] == base, do.rec["latest"])
+    gone = a.snapshot("box", "ck", replace=True)["version"]
+    ended(do)
+    do.rec["snaps"][gone]["expires"] = do.now() - 1
+    e = raises(a.wake, "box")
+    check("...a newer checkpoint that has expired isn't tried: the start is the Worker's own", e is None and do.rec["latest"] == base,
+          (e, do.rec["latest"]))
 
 
 def _refresh_said():

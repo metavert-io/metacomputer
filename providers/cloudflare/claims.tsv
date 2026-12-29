@@ -38,6 +38,8 @@ SECURITY.md	Every start applies the recorded egress before the container runs \(
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	this.c.start(opts);
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	await this.launch(r, { snapshot: r.latest });
 SECURITY.md	a snapshot that fails stops nothing	worker/index.js	const s = await this.c.snapshotContainer({ name: L.snapName(r, why, t) });
+docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	worker/index.js	r.checkpoints[label] = s.id;\n    r.latest = s.id;
+docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	adapter.py	out = self.ask("restore", {"label": newer[0]}, 900)
 docs/cloudflare.md	every 30 s for `IDLE_STOP=1`	worker/logic.js	Math.max(10000, Math.min(MINUTE, Math.floor(r.idle_min * MINUTE / 2)))
 docs/cloudflare.md	the container's own inactivity timeout is `IDLE_STOP` plus 10 minutes	worker/logic.js	export const BACKSTOP_MIN = 10;
 docs/cloudflare.md	if the Worker's stop ever fails three times in a row	worker/logic.js	export const IDLE_TRIES = 3;

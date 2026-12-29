@@ -251,12 +251,15 @@ check("...anything else refused", !!(() => { try { L.wantNet({ egress: "open" })
 }
 
 // --- index.js: the computer, against a fake container -----------------------------------------------------------------
+// `disk` is what's on its disk (a word), `disks` what each snapshot holds: a start from one brings that back.
 class FakeContainer {
-  constructor() { this.running = false; this.images = { ubuntu: "registry.cloudflare.com/" + "0".repeat(32) + "/repo@sha256:" + "a".repeat(64) }; this.log = []; this.n = 0; this.failSnapshot = false; this.execCode = 0; this.names = {}; this.failStart = 0; this.failDestroy = 0; }
+  constructor() { this.running = false; this.images = { ubuntu: "registry.cloudflare.com/" + "0".repeat(32) + "/repo@sha256:" + "a".repeat(64) }; this.log = []; this.n = 0; this.failSnapshot = false; this.execCode = 0; this.names = {}; this.failStart = 0; this.failDestroy = 0; this.disk = null; this.disks = {}; }
   start(opts) {
     if (this.failStart > 0) { this.failStart--; this.log.push(["start-failed", opts]); throw new Error("no capacity in the region"); }
     this.running = true; this.opts = opts; this.log.push(["start", opts]);
+    this.disk = opts.containerSnapshot ? this.disks[opts.containerSnapshot.id] : "Ubuntu's image";
   }
+  end() { this.running = false; this.disk = null; }          // by Cloudflare, without warning
   async destroy() {
     if (this.failDestroy > 0) { this.failDestroy--; this.log.push(["destroy-failed"]); throw new Error("internal error"); }
     this.running = false; this.names = {}; this.log.push(["destroy"]);
@@ -264,7 +267,7 @@ class FakeContainer {
   async setInactivityTimeout(ms) { this.timeout = ms; }
   async interceptOutboundHttps(n, h) { this.names[n] = h.kind; this.log.push(["https", n, h.kind, h.props && h.props.host]); }
   async interceptOutboundHttp(n, h) { this.log.push(["http", n, h.kind]); }
-  async snapshotContainer(o) { if (this.failSnapshot) throw new Error("snapshot failed"); this.n++; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
+  async snapshotContainer(o) { if (this.failSnapshot) throw new Error("snapshot failed"); this.n++; this.disks["snap-" + this.n] = this.disk; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
   async exec(argv, opts) {
     this.log.push(["exec", argv, !!(opts && opts.stdin)]);
     const code = argv[0] === "true" ? 0 : this.execCode;
@@ -519,9 +522,9 @@ await section("[P2-running]", async () => {
   const c = new FakeContainer(), rc = new FakeContainer();
   const { d } = makeDO(c, rc);
   await d.call("start", { from_image: true, boot: false });
+  const base = (await d.call("snapshot", { label: "baseline" })).body.snapshot.id;
   await d.call("stop");
   await d.call("start", { boot: false });
-  const base = (await d.call("snapshot", { label: "baseline" })).body.snapshot.id;
   const latest = (await d.call("status")).body.latest.id;
   d.sockets = 1;
   d.idleSince(Date.now());
@@ -590,6 +593,7 @@ await section("[P2-stop]", async () => {
   // A restore whose destroy fails changes nothing.
   await d.call("start", { boot: false });
   await d.call("snapshot", { label: "ck" });
+  await d.call("snapshot", { label: "later" });
   const before = (await d.call("status")).body.latest.id;
   c.failDestroy = 1;
   r = await d.call("restore", { label: "ck" });
@@ -616,6 +620,60 @@ await section("a restore that fails late", async () => {
   st = (await d.call("status")).body;
   check("...one whose container doesn't start: the same", r.status === 502 && r.body.error.startsWith("the container didn't start (not found")
         && st.latest.id === "snap-2" && st.running === false, [r, st]);
+  skew = 0;
+});
+
+// Cloudflare ends the container without warning: the next start brings back its newest snapshot, a checkpoint as much as
+// a stop's (docs/cloudflare.md), told by what's on the disk then.
+await section("a start after a stop by Cloudflare", async () => {
+  skew = 0;
+  const c = new FakeContainer(), { d } = makeDO(c);
+  await d.call("start", { from_image: true, boot: false });
+  c.disk = "set up";
+  await d.call("snapshot", { label: "baseline" });
+  await d.call("setup-done");
+  c.end();
+  const r = await d.call("start", { boot: true });
+  check("ended by Cloudflare before its first stop: the start brings its baseline back", r.status === 200 && c.disk === "set up", [r, c.disk]);
+});
+await section("a start after a stop by Cloudflare, a checkpoint newer than the last stop", async () => {
+  const c = new FakeContainer(), { d, store } = makeDO(c);
+  await d.call("start", { from_image: true, boot: false });
+  await d.call("snapshot", { label: "baseline" });
+  await d.call("setup-done");
+  c.disk = "monday";
+  skew += L.DAY;
+  const stop = (await d.call("stop")).body.snapshot;
+  await d.call("start", { boot: false });
+  c.disk = "tuesday";
+  skew += L.DAY;
+  const older = structuredClone(store.get("rec"));
+  const ck = (await d.call("snapshot", { label: "ck" })).body;
+  c.disk = "since the checkpoint";
+  skew += L.MINUTE;
+  c.end();
+  let st = (await d.call("status")).body;
+  check("status: what was lost is what came after the checkpoint", st.state === "stopped" && st.lost
+        && st.lost.since === ck.snapshot.made && st.latest.id === ck.snapshot.id, [st.lost, stop, ck.snapshot]);
+  let r = await d.call("start", { boot: false });
+  check("...the start brings the checkpoint back, not the older stop", r.status === 200 && c.disk === "tuesday", [r, c.disk]);
+  check("...the stop's snapshot, which no start needs any more, is let go: listed with its date, not renewed; the "
+        + "checkpoint's own answer names only a checkpoint it replaced (none here)", ck.let_go === null
+        && st.residue.some((x) => x.id === stop.id && !x.labels.length && x.expires > Date.now()), st.residue);
+  skew += L.MINUTE;
+  await d.call("restore", { label: "baseline", boot: false });
+  c.end();
+  r = await d.call("start", { boot: false });
+  check("...put back to an older checkpoint since: that one, never the newer one", r.status === 200 && c.disk === "Ubuntu's image", [r, c.disk]);
+  // A record an older Worker wrote: a checkpoint left its latest as the last stop's.
+  older.checkpoints.ck = ck.snapshot.id;
+  older.snaps[ck.snapshot.id] = { id: ck.snapshot.id, size: 1, made: ck.snapshot.made, fresh: ck.snapshot.made };
+  store.set("rec", older);
+  c.end();
+  st = (await d.call("status")).body;
+  r = await d.call("restore", { label: "ck", boot: false });
+  check("...a record an older Worker wrote: its status shows the checkpoint is newer than its latest, and it's there to go back to",
+        st.lost && st.latest.id === stop.id && st.checkpoints.ck.made > st.latest.fresh && r.status === 200 && c.disk === "tuesday", [st, r]);
   skew = 0;
 });
 

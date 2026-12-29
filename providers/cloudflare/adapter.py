@@ -210,6 +210,24 @@ def days(ms):
     return time.strftime("%Y-%m-%d", time.gmtime(ms / 1000.0)) if isinstance(ms, (int, float)) and ms > 0 else "?"
 
 
+def newer_checkpoint(s):
+    """(name, when) of the checkpoint to go back to after a stop by Cloudflare, from the Worker's status: the newest,
+    when it was made after the snapshot the Worker would start from was last in use; else None. Only the Worker of a
+    computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there. A checkpoint
+    restored since was in use later than any made before it was, so a restore is never undone."""
+    used = (s.get("latest") or {}).get("fresh") or 0
+    made = [((c or {}).get("made") or 0, name) for name, c in (s.get("checkpoints") or {}).items()
+            if ((c or {}).get("expires") or 0) > (s.get("now") or 0)]
+    when, name = max(made, default=(0, None))
+    return (name, when) if s.get("lost") and when > used else None
+
+
+def lost_since(s):
+    """The date of the snapshot a start brings back after a stop by Cloudflare: what changed after it was lost."""
+    newer = newer_checkpoint(s)
+    return days(newer[1] if newer else (s.get("lost") or {}).get("since"))
+
+
 class Facade:
     """What lib/remote.py asks of a provider's facade before it starts, stops or changes the rules of a computer
     (owned: the instance read now must carry the computer's name and operation), and its scrub. The Worker answers
@@ -495,13 +513,18 @@ class Cloudflare(RemoteVM):
         t0 = time.monotonic()
         was = bool(s.get("running"))
         lost = s.get("lost")
-        out = self.ask("start", {"boot": True, "idle_min": idle, "from_image": bool(from_image)}, 900)
+        newer = newer_checkpoint(s)
+        if newer:
+            self.ask("settings", {"idle_min": idle}, 60)
+            out = self.ask("restore", {"label": newer[0]}, 900)
+        else:
+            out = self.ask("start", {"boot": True, "idle_min": idle, "from_image": bool(from_image)}, 900)
         notes = []
         if not was:
             notes.append(f"it started from its latest snapshot: {STOP_KEEPS}")
         if lost:
             notes.append(f"Cloudflare had stopped it on {days(lost.get('at'))} without warning: what changed after its "
-                         f"last snapshot ({days(lost.get('since'))}) was lost")
+                         f"last snapshot ({lost_since(s)}) was lost")
         return dict(self.status(name), woke_in_s=round((out.get("started_ms") or 0) / 1000.0, 2),
                     booted_in_s=round((out.get("booted_ms") or 0) / 1000.0, 2), total_s=round(time.monotonic() - t0, 2),
                     note="; ".join(notes) or None)
@@ -648,7 +671,7 @@ class Cloudflare(RemoteVM):
         lost = s.get("lost")
         if lost:
             notes.append(f"Cloudflare stopped it on {days(lost.get('at'))} without warning: what changed after its last "
-                         f"snapshot ({days(lost.get('since'))}) was lost")
+                         f"snapshot ({lost_since(s)}) was lost")
         if word == "stopping":
             p = s.get("stop_pending") or {}
             notes.append(f"stopping: its disk was saved, but Cloudflare hasn't ended its container yet "

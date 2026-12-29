@@ -440,9 +440,11 @@ export class Computer extends DurableObject {
     const s = await this.c.snapshotContainer({ name: L.snapName(r, "ckpt", t) });
     const now = Date.now();
     L.addSnap(r, s, now);
-    const old = r.checkpoints[label];
+    const old = r.checkpoints[label], prev = r.latest;
     r.checkpoints[label] = s.id;
+    r.latest = s.id;                            // its newest state: what a start brings back if Cloudflare ends it now
     const dropped = L.dropUnused(r, old, now);
+    L.dropUnused(r, prev, now);
     await this.save(r);
     if (!this.c.running) await this.schedule(r);
     return { label, snapshot: L.snapInfo(r, s.id), ms: now - t, let_go: dropped };
