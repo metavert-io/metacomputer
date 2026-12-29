@@ -1709,6 +1709,36 @@ def cursor_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def cursor_elsewhere_cases():
+    """Cursor's CLI keeps its settings where CURSOR_CONFIG_DIR or XDG_CONFIG_HOME says. The rule an install added there is taken
+    out there, however those are set when you uninstall; the same rule of yours, where the settings are by then, stays."""
+    print("Cursor: its CLI's settings in another folder when it was set up")
+    rule = "Mcp(metacomputer:*)"
+    for var, below in (("XDG_CONFIG_HOME", "cursor"), ("CURSOR_CONFIG_DIR", "")):
+        b = Box(agents=("cursor",))
+        try:
+            f, usual = os.path.join(b.t, "cfg", below, "cli-config.json"), cursor_files(b)["cli"]
+            b.install("--only-cursor", **{var: os.path.join(b.t, "cfg")})
+            made = open(f).read() if os.path.exists(f) else ""
+            write(usual, json.dumps({"permissions": {"allow": [rule]}}) + "\n")
+            write(f, "// mine\n" + made)
+            p = b.install("--uninstall")
+            said = [x for x in p.stdout.splitlines() if f'take "{rule}" out of permissions.allow in {f} yourself' in x]
+            check(f"set up with {var}, uninstalled without it: a file there it can't rewrite is named, and the uninstall isn't finished",
+                  rule in made and p.returncode == 1 and open(f).read() == "// mine\n" + made and len(said) == 1
+                  and said[0].startswith("  !"), (made, p.returncode, p.stdout[-900:]))
+            write(f, made)
+            p = b.install("--uninstall")
+            check("...once it can be, the rule goes from there, and the note of it; the same rule of yours, where the settings are "
+                  "now, stays (said)", p.returncode == 0 and jload(f)["permissions"]["allow"] == []
+                  and jload(usual) == {"permissions": {"allow": [rule]}} and not os.path.exists(cursor_files(b)["record"])
+                  and f'took "{rule}" out of {f} (' in p.stdout
+                  and f'"{rule}" in ~/.cursor/cli-config.json stays: metacomputer\'s install didn\'t add it' in p.stdout,
+                  (p.returncode, open(f).read(), p.stdout[-900:]))
+        finally:
+            b.close()
+
+
 def cursor_record_cases():
     """The note of what Cursor's install added (cursor-rules.json) is written to a new file put in its place: one whose
     write or replace fails leaves nothing behind, so the next run's note isn't stopped by it."""
@@ -1879,6 +1909,7 @@ def main():
         agent_cases(name)
     antigravity_cases()
     cursor_cases()
+    cursor_elsewhere_cases()
     cursor_record_cases()
     whole_file_cases()
     rule_left_cases()

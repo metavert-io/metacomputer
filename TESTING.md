@@ -2580,8 +2580,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   comments, a link, a change between the read and the write and another program's entry left; `${env:HOME}` and
   `${userHome}` forms read as metacomputer's own; its tools' approval (the CLI's rule made or added, an MCP allowlist
   already in permissions.json appended to and never made, a deny rule of yours winning) and its uninstall taking out
-  only what the install noted; the app alone (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a
-  stand-in `cursor-agent` in a throwaway home, every run with the credentials in memory. Its recognition cases pin the
+  only what the install noted, from the file it noted (the CLI's settings folder another one by then); the app alone
+  (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a stand-in `cursor-agent` in a throwaway home,
+  every run with the credentials in memory. Its recognition cases pin the
   CLI's node (by its versions folder's script and as `cursor-agent`), a node program merely named `agent`, the CLI's
   node running something else, the app's executables, helpers, agent-host daemon node and remote server node, and
   look-alikes; test_session_guard runs stand-ins for the CLI and the app's executables (at_user_terminal false under

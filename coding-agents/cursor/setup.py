@@ -63,7 +63,7 @@ class Cursor(Agent):
         if not d:
             xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
             d = os.path.join(xdg, "cursor") if xdg else os.path.join(home(env), ".cursor")
-        return os.path.join(d, "cli-config.json")
+        return os.path.abspath(os.path.join(d, "cli-config.json"))
 
     def permissions(self, env):
         return os.path.join(home(env), ".cursor", "permissions.json")
@@ -281,13 +281,13 @@ class Cursor(Agent):
     def _strings(v):
         return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
-    def _cli_rule(self, env, out, add):
+    def _cli_rule(self, path, env, out, add):
         """Add (add) or take out the CLI's rule for metacomputer's tools, exactly Mcp(metacomputer:*), in permissions.allow
-        of cli-config.json; nothing else in the file changes. A missing file is made (the CLI fills in its other settings
-        when it starts); one with comments, another shape or a link stays as it is (said: marked ! when the rule may still be
-        there after an uninstall). A deny rule of yours for them (or for every MCP tool) wins: no allow rule goes next to it.
-        "added", "removed", "there" (already as wanted), "theirs" or None (left, said)."""
-        path, rule, tell = self.cli_config(env), self.allow, "say" if add else "warn"
+        of path, a cli-config.json; nothing else in the file changes. A missing file is made (the CLI fills in its other
+        settings when it starts); one with comments, another shape or a link stays as it is (said: marked ! when the rule
+        may still be there after an uninstall). A deny rule of yours for them (or for every MCP tool) wins: no allow rule
+        goes next to it. "added", "removed", "there" (already as wanted), "theirs" or None (left, said)."""
+        rule, tell = self.allow, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{rule}\" {'to' if add else 'out of'} permissions.allow in "
                    f"{tilde(path, env)} yourself")
         data, doc, why = self._load(path)
@@ -323,14 +323,14 @@ class Cursor(Agent):
             return None
         return "added" if add else "removed"
 
-    def _allowlist(self, env, out, add):
-        """Append (add) metacomputer:* to mcpAllowlist in ~/.cursor/permissions.json, only when that list is already
+    def _allowlist(self, path, env, out, add):
+        """Append (add) metacomputer:* to mcpAllowlist in path, ~/.cursor/permissions.json, only when that list is already
         there (a list of words), or take it out. Never makes the file or the key: defining mcpAllowlist there replaces the
         allowlist kept in Cursor's settings. "added", "removed", "there" (already as wanted), "none" (no list there) or
         None (left, said as _cli_rule does)."""
-        path, entry, tell = self.permissions(env), self.listed, "say" if add else "warn"
+        entry, tell = self.listed, "say" if add else "warn"
         by_hand = (f"{'add' if add else 'take'} \"{entry}\" {'to' if add else 'out of'} mcpAllowlist in "
-                   "~/.cursor/permissions.json yourself")
+                   f"{tilde(path, env)} yourself")
         data, doc, why = self._load(path)
         if data is None and not why:
             return "none"
@@ -362,14 +362,14 @@ class Cursor(Agent):
         """This run added the server: the CLI's rule (when the CLI is installed or its settings are there), and the
         allowlist's entry when that list is there; else the one step in Cursor's settings."""
         if prog is not None or os.path.exists(self.cli_config(env)):
-            got = self._cli_rule(env, out, add=True)
+            got = self._cli_rule(self.cli_config(env), env, out, add=True)
             if got == "added" and not self._remember(env, "cli", {"rule": self.allow, "file": self.cli_config(env)}):
                 out("say", f"couldn't note that this install added \"{self.allow}\" to Cursor's cli-config.json, so "
                            "--uninstall will leave it: take it out yourself then")
             if got in ("added", "there"):
                 out("ok", f"its tools allowed in Cursor's CLI without asking (\"{self.allow}\" in "
                           f"{tilde(self.cli_config(env), env)}; take it out to be asked before each call)")
-        got = self._allowlist(env, out, add=True)
+        got = self._allowlist(self.permissions(env), env, out, add=True)
         if got == "added" and not self._remember(env, "allowlist", {"entry": self.listed, "file": self.permissions(env)}):
             out("say", f"couldn't note that this install added \"{self.listed}\" to Cursor's permissions.json, so "
                        "--uninstall will leave it: take it out yourself then")
@@ -380,14 +380,17 @@ class Cursor(Agent):
             out("say", SETTINGS_STEP)
 
     def removed(self, env, out):
-        """What this install added to the approvals goes (each as its note says, from the file it names), and the note
-        with it; the same words of yours stay."""
+        """What this install added to the approvals goes, from the file its note names (the CLI's settings can be in
+        another folder by now), and the note with it; the same words of yours stay."""
         rec, done = self._recorded(env), True
         for key, what, change, word, path in (
                 ("cli", self.allow, self._cli_rule, "rule", self.cli_config(env)),
                 ("allowlist", self.listed, self._allowlist, "entry", self.permissions(env))):
             mine = rec.get(key)
-            if not (isinstance(mine, dict) and mine.get(word) == what and mine.get("file") == path):
+            noted = mine.get("file") if isinstance(mine, dict) and mine.get(word) == what else None
+            if not (isinstance(noted, str) and os.path.basename(noted) == os.path.basename(path)):
+                noted = None
+            if noted != path:
                 try:
                     with open(path, "rb") as f:
                         theirs = f'"{what}"'.encode() in f.read(SETTINGS_CAP + 1)
@@ -395,14 +398,15 @@ class Cursor(Agent):
                     theirs = False
                 if theirs:
                     out("say", f"\"{what}\" in {tilde(path, env)} stays: metacomputer's install didn't add it")
+            if noted is None:
                 continue
-            got = change(env, out, add=False)
+            got = change(noted, env, out, add=False)
             if got is None:
                 done = False
                 continue
             self._remember(env, key, None)
             if got == "removed":
-                out("ok", f"took \"{what}\" out of {tilde(path, env)} (this install had added it)")
+                out("ok", f"took \"{what}\" out of {tilde(noted, env)} (this install had added it)")
         return done
 
 
