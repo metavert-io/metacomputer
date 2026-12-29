@@ -224,14 +224,49 @@ extension Payload {
         }
     }
 
+    /// The secret or sealed session a rule names, as it is here (its generation); nil for a rule that names neither.
+    func named(by r: UnattendedRule) -> String? {
+        r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }
+    }
+
+    /// Put in a rule that was confirmed, unless what it names isn't what it was then (`was`, by named(by:)): whether it was.
+    mutating func addRule(_ rule: UnattendedRule, was: String?) -> Bool {
+        guard named(by: rule) == was else { return false }
+        rules = (rules ?? []).filter { $0.live } + [rule]
+        return true
+    }
+
     /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
     /// was allowed for the one never covers the other. The ids of those that still held.
     mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
+        #if MCOMP_VAULT_TESTING
+        if testKeepsRules { return [] }
+        #endif
         let theirs = (rules ?? []).filter { (name != nil && $0.secret == name) || (session != nil && $0.session == session) }
         if !theirs.isEmpty { rules = (rules ?? []).filter { r in !theirs.contains { $0.id == r.id } } }
         return theirs.filter { $0.live }.map { $0.id }
     }
+
+    /// The rules still holding that name a secret or a sealed session that's gone, or that were made before the name got the value it
+    /// has now: v0.10.0 and earlier left them when they deleted or replaced what a rule named, whoever's account came next.
+    var rulesLeftBehind: [UnattendedRule] {
+        #if MCOMP_VAULT_TESTING
+        if testKeepsRules { return [] }
+        #endif
+        let iso = ISO8601DateFormatter()
+        return (rules ?? []).filter { r in
+            guard r.live, r.secret != nil || r.session != nil else { return false }
+            let s = r.secret.flatMap { secrets[$0] }, since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }
+            guard let there = since.flatMap({ iso.date(from: $0) }), let ruled = iso.date(from: r.created) else { return true }
+            return ruled < there
+        }
+    }
 }
+
+#if MCOMP_VAULT_TESTING
+/// Whether rules stay when what they name is deleted or replaced, as v0.10.0 and earlier left them.
+var testKeepsRules: Bool { ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_KEEP_RULES"] == "1" }
+#endif
 
 /// The audit records of rules dropped with what they named, and the words for the person (empty: there were none).
 func recordDroppedRules(_ paths: Paths, _ key: VaultKey, _ ids: [String], why: String) -> String {
@@ -257,10 +292,31 @@ func stillCoveredWords(_ rules: [UnattendedRule]) -> String {
     }.joined()
 }
 
+/// Why a rule that was confirmed isn't made: what it names has changed since (Payload.addRule).
+func ruleNotMade(_ rule: UnattendedRule) -> String {
+    "\(rule.secret ?? rule.session ?? "it") was replaced, deleted or changed after this was asked for: ask again"
+}
+
 let maxRuleSeconds = 30 * 86400
 
 /// The longest text a confirmation (macOS's dialog) is given: a rule whose text is longer can't be confirmed there.
 let maxConfirmText = 400
+
+/// What macOS's dialog says for a request: its id, how far allowing it reaches, and what it would do.
+func confirmRequestText(_ id: String, _ scope: ApprovalScope, name: String, _ summary: String) -> String {
+    "approve request \(id), \(scopeWords(scope, name: name)): \(summary)"
+}
+
+/// Whether what a request would do (the use, every site it names, its computer) is shown whole wherever it can be approved.
+/// macOS's dialog holds the least of those places, with the widest scope an approval could have named before it.
+func shownWhole(_ what: String, name: String, oneUse: Bool) -> Bool {
+    (oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {
+        confirmRequestText("00000000", $0, name: name, what).unicodeScalars.count <= maxConfirmText
+    }
+}
+
+/// Why a request that couldn't be shown whole is never asked: whatever was cut off would be allowed unseen.
+let tooLongToAsk = "what it would do is too long to be shown whole where you'd approve it, so it isn't asked: fewer sites at a time, or shorter names, may fit"
 
 /// What confirming a rule allows, from exactly the fields that are stored: the secret, site or session, the project
 /// and the absolute expiry. The dialog and the passphrase prompt show this text, and the rule stored must give it back
@@ -361,7 +417,7 @@ final class PendingRequest {
     var localAuth: LocalAuthAttempt?    // the dialog in flight, if any: it names one scope, and only grants that one
     var autoLocalAuth = false           // the dialog `unlock --touch-id` showed by itself
     var waiters: [Int32] = []           // `approve ID` clients waiting for the dialog's answer
-    var singleUse = false               // a one-time code or link: only this use, never a grant
+    var singleUse = false               // a purchase, a one-time code, a new key, a session save: only itself, never a grant
     var forceLocalAuth = false          // the person is at this Mac (the code dialog): macOS's dialog shows at once
     var dialogSummary: String?          // what macOS's dialog says, when it may say more than `summary` (a given link's host)
 
@@ -737,10 +793,16 @@ func cmdApprove(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if a.has("json") { printResult(res, ["ok", "id", "status", "state", "site", "kind", "reason"]); return exitFor(res) }
     if let st = res["state"] as? String {
         // A one-time code request: approving it acts at once (Codes.swift), and this says how that went.
-        let done = st == "filled" ? ((res["kind"] as? String) == "link" ? "the sign-in link was opened" : "the code was filled")
-            : (st == "given" ? "it waits for `fill --request \(id)`" : "it wasn't filled: \(res["reason"] as? String ?? st)")
-        if res["ok"] as? Bool == true || st == "given" { oprint(clean("Approved request \(id) for this one use: \(done).", max: 400)) } else {
-            eprint(clean("mcomp-vault: request \(id): \(res["reason"] as? String ?? "not approved")", max: 400))
+        let link = (res["kind"] as? String) == "link", why = res["reason"] as? String
+        if res["ok"] as? Bool == true {
+            let done = st == "filled" ? (link ? "the sign-in link was opened" : "the code was filled") : "it waits for `fill --request \(id)`"
+            oprint("Approved request \(id) for this one use: \(done).")
+        } else if st == "given" {
+            // Approved, but nothing of it was sent (its computer isn't the one bound, say). The reason comes last: it may be long.
+            eprint(clean("mcomp-vault: request \(id) is approved, but \(link ? "the sign-in link wasn't opened" : "the code wasn't filled")"
+                         + " (`fill --request \(id)` can try again until it expires): \(why ?? "no reason was given")", max: 600))
+        } else {
+            eprint(clean("mcomp-vault: request \(id): \(why ?? "not approved")", max: 400))
         }
         return exitFor(res)
     }
@@ -767,6 +829,25 @@ func cmdDeny(_ paths: Paths, _ argv: [String]) throws -> Int32 {
 }
 
 // MARK: - commands: rules
+
+/// Why no rule may be for the Claude Code sessions in `project`, or nil: it's an existing folder's own path (no link in it), and
+/// one project's, so not a folder that holds everything of yours. The unlock process checks it as the commands do: any program
+/// of yours can ask it directly.
+func ruleFolderProblem(_ project: String) -> String? {
+    var isDir: ObjCBool = false
+    guard clean(project, max: 4096) == project, realPath(project) == project,
+          FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else { return "an existing folder" }
+    let home = realPath(homeDirectory()) ?? homeDirectory()
+    return insideAny(home, [project]) ? "name the project's own folder, not your home folder or one above it" : nil
+}
+
+/// The unlock process's answer for a rule that Touch ID or the login password confirms. Stopping the command withdraws it, and a
+/// vault that locks meanwhile makes none.
+func requestRule(_ paths: Paths, _ req: [String: Any]) throws -> [String: Any] {
+    do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {
+        return ["ok": false, "status": "locked", "reason": "the vault locked before the rule was made"]
+    }
+}
 
 /// The rule a `rule add` command describes, checked against the vault: (rule, error).
 func buildRule(_ p: Payload, use: String, secret: String?, site: String?, session: String?, project: String, expires exp: Date,
@@ -837,14 +918,8 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             site = c
         }
         guard let pr = a.last("project") else { throw usageError("rule add: --project DIR (the Claude Code sessions it covers: those working in DIR or below)") }
-        var isDir: ObjCBool = false
         let project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else {
-            throw usageError("--project \(pr): an existing folder")
-        }
-        guard project != "/" && project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): name the project's own folder, not / or your home folder")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
         guard let f = a.last("for") else { throw usageError("rule add: --for DURATION is required (a rule always expires): like 30m, 8h or 7d, at most 30d") }
         guard let seconds = parseDuration(f), seconds <= maxRuleSeconds else { throw usageError("--for: like 30m, 8h or 7d (at most 30d)") }
         let unlocked = (try? request(paths, ["op": "status"], timeout: 10))?["ok"] as? Bool == true
@@ -862,7 +937,9 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
                                         expires: exp, confirmed: "passphrase")
             guard let rule else { throw VaultError(why ?? "can't make that rule") }
             guard rule.confirmText == shown else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }
-            try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
+            var added = false
+            try updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }
+            guard added else { throw VaultError("no rule made: " + ruleNotMade(rule), code: Exit.denied) }
             var rec = rule.record
             rec["op"] = "rule_add"
             rec["result"] = "ok"
@@ -874,7 +951,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let s = a.last("secret") { req["secret"] = s }
         if let s = site { req["site"] = s }
         if let s = a.last("session") { req["session"] = s }
-        let res = try request(paths, req, timeout: 200)
+        let res = try requestRule(paths, req)
         if res["ok"] as? Bool == true {
             oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: 500))
             return Exit.ok
@@ -963,14 +1040,8 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     guard linkHosts.count <= 8, linkHosts.allSatisfy(validSiteHost) else { throw usageError("--link-host: a host name like links.example.com (at most 8)") }
     var project = ""
     if let pr = a.last("project") {
-        var isDir: ObjCBool = false
         project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue else {
-            throw usageError("--project \(pr): an existing folder")
-        }
-        guard project != "/" && project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): name the project's own folder, not / or your home folder")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
     }
     var seconds = defaultCodeRuleSeconds
     if let e = a.last("expires") {
@@ -1003,7 +1074,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     var req: [String: Any] = ["op": "rule_add", "use": kind, "site": site, "for_s": seconds, "project": project]
     if let h = fromHost { req["from_host"] = h }
     if !linkHosts.isEmpty { req["link_hosts"] = linkHosts }
-    let res = try request(paths, req, timeout: 200)
+    let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
                      + ", until \(res["expires"] ?? "?").", max: 500))

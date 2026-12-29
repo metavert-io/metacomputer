@@ -64,7 +64,7 @@ print(("internet" if d.get("outside") == "internet" else "off") + (":running" if
     internet:running:off|off:running:internet)
       say "Cloudflare sets a container's internet at its start: going between the internet and off restarts $VM_NAME (its disk is snapshotted first; open apps close)" ;;
   esac
-  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "the egress wasn't changed (above); nothing else was"
+  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "the egress reads back as '$got', not $want; the setting wasn't changed"
   ok "Cloudflare's outbound rules: EGRESS=$want (in force now, outside the computer; or from its next start if it's stopped)"
   browser_set EGRESS "$want"
@@ -86,6 +86,11 @@ print(f"network of {vm}:")
 print(f"  setting (in {label})  EGRESS={setting}")
 where = "in force" if d.get("running") else "from its next start (it's stopped)"
 print(f"  Cloudflare's outbound rules, {where}  " + (f"allowlist: {', '.join(names)} (HTTP and HTTPS only; HTTPS through Cloudflare's TLS interception)" if kind == "allowlist" else f"{kind}: {words.get(kind, '')}"))
+then = d.get("next")
+if then:
+    k, back = then.get("outside") or "unknown", f", or go back: metacomputer --vm {vm} net egress {kind}" if kind in ("internet", "off") else ""
+    print("  ! from its next start  " + (f"allowlist: {', '.join(then.get('allow') or [])}" if k == "allowlist" else k)
+          + f" (a change of it failed: make it again{back})")
 if kind in ("internet", "off") and kind != setting:
     print(f"  ! that isn't the setting: metacomputer --vm {vm} net egress {setting}")
 if kind == "allowlist":
@@ -113,8 +118,8 @@ pv_cloudflare_net_list() { # allow NAME... | remove NAME... | clear: an allowlis
 # after its last use.
 pv_cloudflare_wait_desktop() {
   MC_REMOTE_STATUS=""; MC_T_USER=""
-  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after it started again (metacomputer status)"
-  wait_session 180 || die "the desktop didn't come back (metacomputer logs)"
+  wait_ssh ops 180 || die "SSH to $VM_NAME didn't answer after it started again ($(mc_cmd) status)"
+  wait_session 180 || die "the desktop didn't come back ($(mc_cmd) logs)"
 }
 pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
   local cmd="$1"; shift
@@ -127,7 +132,7 @@ pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS.
     checkpoint)
       vm_change_lock "metacomputer checkpoint"
       if [ "${1:-}" = --delete ]; then
-        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with metacomputer baseline (it replaces it)"
+        ckpt_name "${2:-}"; [ "$2" != baseline ] || die "the baseline goes with $(mc_cmd) baseline (it replaces it)"
         owners_check
         confirm "Forget checkpoint '$2' of $VM_NAME? Cloudflare keeps its snapshot until it expires (30 days after its last use): its API can't delete one"
         handoff_hold_unless_override
@@ -137,7 +142,7 @@ pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS.
       fi
       local name="" replace=0 a
       for a in "$@"; do case "$a" in --replace) replace=1 ;; -*) die "usage: metacomputer checkpoint NAME [--replace]" ;; *) name="$a" ;; esac; done
-      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: metacomputer baseline"
+      ckpt_name "$name"; [ "$name" != baseline ] || die "'baseline' is the baseline's name: $(mc_cmd) baseline"
       if remote_py checkpoint --vm "$VM_NAME" list 2>/dev/null | cut -f1 | grep -qx "$name"; then
         [ $replace = 1 ] || die "checkpoint '$name' exists (add --replace to overwrite it)"
       fi
@@ -152,7 +157,7 @@ pv_cloudflare_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS.
     baseline)
       vm_change_lock "metacomputer baseline"
       owners_check
-      confirm "Make the current state of '$VM_NAME' its baseline (what metacomputer reset goes back to)? A snapshot at Cloudflare (it keeps running); the earlier baseline's is kept by Cloudflare until it expires"
+      confirm "Make the current state of '$VM_NAME' its baseline (what $(mc_cmd) reset goes back to)? A snapshot at Cloudflare (it keeps running); the earlier baseline's is kept by Cloudflare until it expires"
       handoff_hold_unless_override
       out="$(remote_py checkpoint --vm "$VM_NAME" create baseline --replace)" || die "the baseline wasn't made (above)"
       ok "baseline saved (a snapshot at Cloudflare); $VM_NAME kept running"

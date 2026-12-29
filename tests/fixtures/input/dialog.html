@@ -19,10 +19,11 @@
  <button id="ok">OK</button></dialog>
 <div id="banner"><span>We use cookies.</span><button id="accept">Accept cookies</button><button id="decline">Decline</button></div>
 <script>
-// Everything the person does here is logged (with whether the browser calls it trusted), with which browser, and the
-// layout in page coordinates, so the test can aim at elements from one calibration click.
-var B = navigator.userAgent.indexOf("Firefox") >= 0 ? "firefox" : "chrome";
-function log(ev) { ev.b = B; navigator.sendBeacon("/log", JSON.stringify(ev)); }
+// Everything the person does here is logged (with whether the browser calls it trusted), with which browser, numbered in
+// the order it happened (each is a request of its own, and they can arrive in another), and the layout in page
+// coordinates, so the test can aim at elements from one calibration click.
+var B = navigator.userAgent.indexOf("Firefox") >= 0 ? "firefox" : "chrome", N = 0;
+function log(ev) { ev.b = B; ev.n = ++N; navigator.sendBeacon("/log", JSON.stringify(ev)); }
 function rect(id) { var r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }
 function layout(what) {
   var f = document.getElementById("frame").getBoundingClientRect();

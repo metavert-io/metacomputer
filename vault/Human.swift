@@ -896,7 +896,7 @@ func humanFillRemote() -> String { "exec /usr/bin/python3 -I -c " + shellQuote(h
 extension GuestRunner {
     /// One human-mode request (check, or fill with the value on ssh's stdin), as the desktop account. The answer is
     /// held to the form a page-mode fill's is (GuestRunner.fill), with the same rules: nothing the VM chose goes on.
-    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, minWithhold: Int = 1,
+    func human(_ t: GuestTarget, request: [String: Any], value: [UInt8]?, timeout: TimeInterval, deadline: Moment? = nil, minWithhold: Int = 1,
                release: (() -> String?)? = nil) throws -> [String: Any] {
         var req = request
         var valueString: String?
@@ -906,7 +906,7 @@ extension GuestRunner {
         var inputBytes = Array(encoded) + [0x0A]
         wipe(&encoded)
         defer { wipe(&inputBytes) }
-        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, release: release)
+        let r = try opsSSH(t, remote: humanFillRemote(), input: inputBytes, timeout: timeout, deadline: deadline, release: release)
         var stderr = String(decoding: r.stderr, as: UTF8.self)
         if let v = valueString, !v.isEmpty { stderr = stderr.replacingOccurrences(of: v, with: "[redacted]") }
         if r.cancelled { return ["ok": false, "status": "cancelled", "reason": requesterLeftReason] }
@@ -953,10 +953,11 @@ extension GuestRunner {
         }
         var req: [String: Any] = ["mode": "total", "origins": origins, "label": label]
         if let w = windowID { req["window_id"] = w }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: req),
-              let r = try? opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10) else {
-            return no(nil, "the VM couldn't be reached")
-        }
+        let r: ProcResult
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: req)
+            r = try opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10)
+        } catch { return no(nil, (error as? VaultError)?.message ?? "the VM couldn't be reached") }
         if r.cancelled { return no(nil, requesterLeftReason) }
         if r.timedOut || r.interrupted { return no(nil, "the VM didn't answer in time") }
         if r.status == 255 && String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") {

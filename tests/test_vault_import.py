@@ -295,7 +295,7 @@ def run(td, procs):
     rc, out = tty([BIN, "import-passwords", "--browser", "chrome"], [("Vault passphrase", PASS + "\n")])
     check("import from Chrome: 4 new logins, the v11 one and the others skipped, values never shown", rc == 0
           and "Imported 4 new" in out and "can't open" in out and not any(v in out for v in VALUES), out)
-    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="6"))
+    u = ts.Pty([BIN, "unlock", "--for", "1h", *allow], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30"))
     procs.append(u)
     u.expect("Vault passphrase: ")
     u.send(PASS + "\n")
@@ -961,6 +961,88 @@ def run(td, procs):
     check("--site outside what the session holds is refused before anything is sent", r.returncode == 2 and "only, not bank.example" in r.stdout + r.stderr,
           r.stdout + r.stderr)
 
+    # What a load would do is shown whole wherever it can be allowed (here, in `requests`, in macOS's dialog), or it isn't asked.
+    def load_for(sites, name="multi", vm="ivm"):
+        """A load of a session's cookies for these sites: the request it files (empty when it ends without one), and the command."""
+        proc = background("session", "load", name, "--vm", vm, *sum((["--site", x] for x in sites), []))
+        while proc.poll() is None:
+            waiting = json.loads(client("requests", "--json").stdout or "{}").get("requests")
+            if waiting:
+                return waiting[0], proc
+            time.sleep(0.2)
+        return {}, proc
+    under = [f"{x * 60}.{y * 60}.github.com" for x, y in ("ab", "cd", "ef")]
+    n = len(calls())
+    req, proc = load_for([*under, "localhost"])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("a load for more sites than can be shown whole isn't asked: the last one, and the computer it's for, would be allowed unseen",
+          not req and rc == 2 and "fewer sites" in js(out).get("reason", "") and not [c for c in calls()[n:] if c["kind"] == "cookies:load"],
+          (req.get("summary"), rc, out))
+    fits = [under[0], f"{'g' * 60}.{'h' * 30}.github.com"]
+    req, proc = load_for(fits)
+    rc, out = tty([BIN, "approve", req.get("id", "0" * 8), "--passphrase"], [("Vault passphrase", PASS + "\n")]) if req else (999, "")
+    if rc:
+        client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    whole = f"load the sealed session multi into profile work (only the cookies for {', '.join(fits)}) on VM ivm, asked by "
+    check("...one that fits is listed whole, and can be approved with the passphrase", req.get("summary", "").startswith(whole) and rc == rc2 == 0
+          and whole in out.replace("\r\n", ""), (req.get("summary"), rc, out[-600:], out2))
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", *sum((["--site", x] for x in under), []), "--name", "many",
+                   "--vm", "ivm", "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    at = len(u.text())
+    proc = background("session", "load", "many", "--vm", "ivm")
+    u.expect("Type many to allow")
+    u.send("many\n")
+    rc2, out2, _ = finish(proc)
+    check("a load of all a session holds asks, however many sites it was imported for, and names the profile and the computer", rc == rc2 == 0
+          and "the cookies imported for 4 sites" in u.text()[at:] and "into profile work on VM ivm?" in u.text()[at:], (rc, rc2, out2, u.text()[at:][:900]))
+    # The profile's cookie store is looked at before anyone is asked, and the provider of a computer elsewhere before that look: its second
+    # answer here, which names another computer, is no answer, or doesn't come until the command is stopped (from a pipe nobody writes to).
+    asked, second, far = (os.path.join(td, x) for x in ("far-asked", "far-second", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                         f"if [ $(wc -l < {asked}) = 2 ]; then exec cat {second}; fi\necho '{{\"id\": \"far-0001\"}}'\n")
+    os.chmod(far, 0o755)
+    open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+    rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                   "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                   sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a computer behind its provider's tunnel", rc == 0, out)
+    for says, want, why, what in (('{"id": "far-9999"}\n', 2, "isn't the one bound", "names another computer"),
+                                  ("try later\n", 4, "couldn't be asked", "can't say which computer it is")):
+        open(second, "w").write(says)
+        n = len(calls())
+        req, proc = load_for([], vm="farvm")
+        if req:
+            client("deny", req["id"])
+        rc, out, _ = finish(proc)
+        check(f"a load whose provider {what} at the look at the profile's cookie store: refused there, and nobody is asked", not req
+              and rc == want and why in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
+        for f in (asked, second):
+            os.remove(f)
+    open(os.path.join(stubdir, "remember-session-next"), "w").close()       # (the look's ssh ends with a status that no step uses)
+    n = len(calls())
+    req, proc = load_for([])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("...and one whose look comes to nothing in the VM: it ends there, and nobody is asked", not req and rc == 4
+          and "the VM couldn't load it" in js(out).get("reason", "") and [c["kind"] for c in calls()[n:]] == ["session:leak"],
+          (req.get("summary"), rc, out, [c["kind"] for c in calls()[n:]]))
+    os.mkfifo(second)
+    n, t0 = len(open(alog).read().splitlines()), time.time()
+    proc = background("session", "load", "multi", "--vm", "farvm")
+    while proc.poll() is None and time.time() - t0 < 60 and not (os.path.exists(asked) and len(open(asked).readlines()) == 2):
+        time.sleep(0.05)
+    there = proc.poll() is None
+    proc.send_signal(signal.SIGINT)
+    rc, out, _ = finish(proc)
+    ops = [(x["op"], x["result"]) for x in map(json.loads, open(alog).read().splitlines()[n:])]
+    check("...and one that's stopped (Ctrl-C) during that look ends there: nobody is asked", there and rc == 4 and ops == [("session_load", "cancelled")],
+          (there, rc, out, ops))
+
     # replacing keeps an identity provider's mark
     rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", "--name", "g", "--vm", "ivm", "--to-profile", "work",
                    "--replace"], [("Vault passphrase", PASS + "\n")])
@@ -1011,6 +1093,27 @@ def run(td, procs):
     again = asks()
     check("...and so does an answer that stood for it (`NAME unlock`), also when both were saved in the same second", rc == 0 and saved() == first
           and stood == (True, False) and again, (rc, first, saved(), stood, again))
+    stood = [asks()]
+    rc, out = tty([BIN, "session", "policy", "local", "--approval", "each"], [("Vault passphrase", PASS + "\n")])
+    stood += [asks(), asks()]
+    rc2, _ = tty([BIN, "session", "delete", "local"], [("Vault passphrase", PASS + "\n")])
+    rc3, _ = tty([BIN, *put_local], [("Vault passphrase", PASS + "\n")])
+    stood.append(asks())
+    check("...session policy --approval each ends that answer, and says so; a session imported under a deleted one's name asks too",
+          rc == rc2 == rc3 == 0 and "approvals already given for it have ended" in out and stood == [False, True, False, True], (out[-300:], stood))
+    # An earlier version left the rule for a session it deleted.
+    rc, out = tty([BIN, "rule", "add", "--session", "local", "--project", td, "--for", "1h", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    rid = (re.findall(r"Rule ([0-9a-f]{8})", out) or ["-"])[0]
+    t0 = time.time()
+    while int(time.time()) == int(t0):          # (times are kept to the second)
+        time.sleep(0.05)
+    for cmd in (["session", "delete", "local"], put_local):
+        tty([BIN, *cmd], [("Vault passphrase", PASS + "\n")], extra={"MCOMP_VAULT_TEST_KEEP_RULES": "1"})
+    was = [x.get("id") for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])]
+    rc2, out2 = tty([BIN, "session", "policy", "local", "--approval", "session"], [("Vault passphrase", PASS + "\n")])
+    left = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules")
+    check("a rule an earlier version left for a session it deleted goes the next time the passphrase is typed, not on to the one that has its "
+          "name now", rc == rc2 == 0 and was == [rid] and left == [] and rid in out2, (rid, was, left, out2[-400:]))
 
     # the loader itself, against a VM-side profile made here
     loader = shlex.split(load_cmd[load_cmd.index("exec python3"):])[4] if "exec python3" in load_cmd else ""
@@ -1045,6 +1148,32 @@ def run(td, procs):
 
     u.send("\x03")
     u.wait(15)
+
+    # Where the unlock terminal takes no typed answers, a question is as whole as anywhere: this one's first line is over 400 characters,
+    # and where the cookies go comes last in it.
+    long = [f"{x * 60}.{y * 36}.github.com" for x, y in ("kl", "mn", "pq")]
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "github.com", "--site", long[0], "--name", "near", "--vm", "ivm",
+                   "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    u = ts.Pty([BIN, "unlock", "--for", "1h", "--touch-id"], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30",
+                                                                TMUX="/tmp/tmux-test/default,1,0", MCOMP_VAULT_TEST_LOCAL_AUTH="wait"))
+    procs.append(u)
+    u.expect("Vault passphrase: ")
+    u.send(PASS + "\n")
+    u.expect("unlocked until")
+    for _ in range(600):
+        if os.path.exists(sock):
+            break
+        time.sleep(0.05)
+    req, proc = load_for(long[1:], "near")
+    if req:
+        u.expect("typed answers are refused here")
+    client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    client("lock")
+    u.wait(15)
+    check("inside tmux, a load's question is shown whole too: every site it's for, the profile and the computer", rc == 0 and bool(req) and rc2 == 2
+          and f"only the cookies for {', '.join(long[1:])} (of those imported for" in u.text() and "into profile work on VM ivm?" in u.text(),
+          (rc, req.get("summary"), rc2, out2, u.text()[-1500:]))
 
     # --- the audit log and every output -------------------------------------------------------------------
     text = open(alog).read()

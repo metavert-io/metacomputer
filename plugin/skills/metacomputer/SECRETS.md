@@ -39,7 +39,7 @@ A secret set to `each`, a vault unlocked with `--confirm each`, every sealed-ses
 
 In presence mode (the default on a Mac with Touch ID; `metacomputer secrets status` says which) a typed answer only chooses `NAME` / `NAME session` / `NAME unlock`, and the user then confirms with Touch ID or the passphrase: tell them to expect that.
 
-On an identity provider's page, and for a whole-profile session load, every use asks and `session` / `unlock` cover only that use: don't suggest them there. Inside tmux or screen typed answers are refused unless the user unlocked with `--allow-multiplexer` or `--touch-id`; the reason says so. If the user set up an unattended rule for this project (`rule list`), covered uses don't ask. A rule or an earlier answer never changes where a value goes: each fill is still checked against the focused page's site.
+On an identity provider's page, and for a session save or a whole-profile session load, every use asks and `session` / `unlock` cover only that use: don't suggest them there. Inside tmux or screen typed answers are refused unless the user unlocked with `--allow-multiplexer` or `--touch-id`; the reason says so. If the user set up an unattended rule for this project (`rule list`), covered uses don't ask. A rule or an earlier answer never changes where a value goes: each fill is still checked against the focused page's site.
 
 ## Signing in to a site (fill)
 

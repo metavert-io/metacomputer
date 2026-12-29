@@ -51,6 +51,7 @@ IDLE_MAX = 350
 STOP_KEEPS = "files, packages and settings are kept; every program closes (open apps are closed)"
 DAY_MS = 86400000
 EXPIRE_DAYS = 30
+RENEW_DAYS = 25                 # how long after its last use an earlier Worker renews a snapshot it keeps
 # Cloudflare's list prices (USD, developers.cloudflare.com/containers/platform/pricing, read 2026-11-26), past what
 # Workers Paid includes each month (25 GiB-hours of memory, 375 vCPU-minutes, 200 GB-hours of disk): memory and disk
 # as provisioned while it runs, CPU as used. Snapshots: free during the beta.
@@ -90,13 +91,10 @@ def parse_instance(iid):
 
 
 def broker_paths(lab, vm):
-    """The computer's broker's socket (in a private folder of this account's: a Unix socket's path is limited to about
-    104 bytes) for checkout `lab` and computer `vm`: the same for every program that asks."""
-    import hashlib
-    import os
-    h = hashlib.sha256(f"{os.path.realpath(lab)}:{check_name(vm)}".encode()).hexdigest()[:16]
-    d = f"/tmp/mcomp-{os.getuid()}-cloudflare"
-    return d, os.path.join(d, h + ".sock")
+    """(folder, socket) of the computer's broker, for checkout `lab` and computer `vm`: in a private folder of this
+    account's (lib/brokersock.py)."""
+    import brokersock
+    return brokersock.paths("cloudflare", lab, check_name(vm))
 
 
 def key_path(settings):
@@ -110,9 +108,10 @@ def opener(settings, state=None):
     that holds its key) to carry the connection to the container's sshd through the Worker. ssh's host name is the
     Worker's (the tunnel carries it; the host key is pinned under mcomp-NAME)."""
     import os
+    import brokersock
     worker = worker_of(settings)
     lab = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    _d, sock = broker_paths(lab, settings["VM_NAME"])
+    sock = brokersock.in_use("cloudflare", lab, check_name(settings["VM_NAME"]))
     tunnel = os.path.join(lab, "providers", "cloudflare", "tunnel.py")
     return {"host": worker, "port": 22, "proxy": [tunnel, "relay", "--sock", sock, "--worker", worker]}
 
@@ -145,7 +144,8 @@ def policy_for(egress=None, allow=None):
 
 def policy_kind(p):
     """("internet" | "off" | "allowlist" | "other", names) of a policy, or of what the Worker says is set or in force
-    ({"internet": bool, "names": {name: "allow"|"deny"}} or {"setting", "allow"})."""
+    ({"internet": bool, "names": {name: "allow"|"changing"|"deny"}} or {"setting", "allow"}). A name that's changing (a
+    change failed between its two handlers) counts as allowed."""
     if not isinstance(p, dict):
         return "other", []
     if "names" in p:
@@ -153,8 +153,8 @@ def policy_kind(p):
             return "other", []
         if p["internet"]:
             return ("internet", []) if not p["names"] else ("other", [])
-        allowed = sorted(n for n, k in p["names"].items() if k == "allow")
-        if any(k not in ("allow", "deny") for k in p["names"].values()):
+        allowed = sorted(n for n, k in p["names"].items() if k in ("allow", "changing"))
+        if any(k not in ("allow", "changing", "deny") for k in p["names"].values()):
             return "other", []
         return ("allowlist", allowed) if allowed else ("off", [])
     if isinstance(p.get("internet"), bool) and isinstance(p.get("allow"), list):
@@ -172,6 +172,14 @@ def breadth(kind, names):
     if kind == "allowlist":
         return frozenset(names)
     return False
+
+
+def egress_of(s):
+    """(what's in force: None when it's stopped, what the next start has) by a Worker's status, each as policy_kind says
+    it. The two differ after a change that failed halfway."""
+    e = s.get("egress") or {}
+    now = policy_kind(e["in_force"]) if s.get("running") and e.get("in_force") else None
+    return now, policy_kind({"internet": e.get("setting") == "internet", "allow": e.get("allow") or []})
 
 
 def widens(cur_kind, cur_names, new_policy):
@@ -208,6 +216,47 @@ def refresh_words(trouble):
 
 def days(ms):
     return time.strftime("%Y-%m-%d", time.gmtime(ms / 1000.0)) if isinstance(ms, (int, float)) and ms > 0 else "?"
+
+
+def newer_checkpoint(s):
+    """(name, when, sure) of the newest checkpoint after a stop by Cloudflare, from the Worker's status, when it was made
+    after the snapshot the Worker would start from; else None. Only the Worker of a computer made by an earlier
+    metacomputer has one: a checkpoint didn't become its latest snapshot there.
+    Sure: it was made after that snapshot was last in use, so it's the newer state, and a start goes back to it. A restore
+    is never undone: a checkpoint restored since was in use later than any made before it was. If its container didn't
+    start, it's the latest snapshot all the same, and at the stop that was another one (`since`).
+    Such a Worker writes a renewal down as a use too. Where its date can be a renewal's, it can't be told whether the
+    snapshot was restored after the checkpoint was made (one whose name was deleted since looks like a stop's). Not sure:
+    the Worker's own start is left as it is, since the other choice would let go of a snapshot that nothing else names."""
+    latest, kept = s.get("latest") or {}, s.get("checkpoints") or {}
+    made, used = latest.get("made") or 0, latest.get("fresh") or 0
+    when, name = max([((c or {}).get("made") or 0, n) for n, c in kept.items()
+                      if ((c or {}).get("expires") or 0) > (s.get("now") or 0)], default=(0, None))
+    lost = s.get("lost")
+    if not lost or (s.get("v") or 1) > 1 or when <= made or made != (lost.get("since") or 0):
+        return None
+    if when <= used and used - made < RENEW_DAYS * DAY_MS:
+        return None
+    return name, when, when > used
+
+
+def lost_since(s):
+    """The date of the snapshot a start brings back after a stop by Cloudflare: what changed after it was lost."""
+    newer = newer_checkpoint(s)
+    return days(newer[1] if newer and newer[2] else (s.get("lost") or {}).get("since"))
+
+
+def other_checkpoint(name, s):
+    """Where a start can't tell whether a checkpoint is computer `name`'s newer state: what it goes back to, and how to
+    have the checkpoint. Else None."""
+    newer = newer_checkpoint(s)
+    if not newer or newer[2]:
+        return None
+    (later, when, _), latest = newer, s.get("latest") or {}
+    restored = next((n for n, c in (s.get("checkpoints") or {}).items() if (c or {}).get("id") == latest.get("id")), None)
+    to = f"its checkpoint {restored}, the last one restored" if restored else f"its snapshot of {days(latest.get('made'))}"
+    return (f"back to {to}. The checkpoint {later} was made later ({days(when)}) and may have newer work: metacomputer --vm "
+            f"{name} restore {later} goes back to that one")
 
 
 class Facade:
@@ -342,7 +391,7 @@ class Cloudflare(RemoteVM):
                                    "was made with (deleted and made again since?); nothing was done") from None
             if code == 404:
                 raise AdapterError("the control Worker isn't there (deleted at Cloudflare?): nothing was done "
-                                   "(metacomputer vm delete forgets it)") from None
+                                   f"(metacomputer vm delete {next(iter(self.computers), 'NAME')} forgets it)") from None
             raise AdapterError(f"the control Worker refused or didn't answer ({self.worker.scrub(e)})") from None
 
     def _live(self, name):
@@ -439,8 +488,11 @@ class Cloudflare(RemoteVM):
                                    "uploaded nothing (choose another name: vm create --worker NAME)")
             made("worker_sent", worker)
             rest.upload(worker, modules, {"MCOMP_COMPUTER": name, "MCOMP_OP": op, "MCOMP_SIZE": size}, key, ref, size)
-            got = rest.script_settings(worker)
-        if got is not None and not self.owns_script(name, got, op, rest):
+            got = rest.uploaded(worker)
+        if got is None:
+            raise AdapterError(f"Cloudflare took the upload of {worker} but shows no Worker of that name, so nothing says "
+                               "it's this build's: this computer wasn't made")
+        if not self.owns_script(name, got, op, rest):
             raise AdapterError(f"the Worker named {worker} carries another computer's or operation's bindings just after "
                                "this upload (another vm create replaced it): metacomputer leaves it alone, and this "
                                "computer wasn't made")
@@ -495,13 +547,21 @@ class Cloudflare(RemoteVM):
         t0 = time.monotonic()
         was = bool(s.get("running"))
         lost = s.get("lost")
-        out = self.ask("start", {"boot": True, "idle_min": idle, "from_image": bool(from_image)}, 900)
+        newer = newer_checkpoint(s)
+        if newer and newer[2]:
+            self.ask("settings", {"idle_min": idle}, 60)
+            out = self.ask("restore", {"label": newer[0]}, 900)
+        else:
+            out = self.ask("start", {"boot": True, "idle_min": idle, "from_image": bool(from_image)}, 900)
         notes = []
         if not was:
             notes.append(f"it started from its latest snapshot: {STOP_KEEPS}")
         if lost:
             notes.append(f"Cloudflare had stopped it on {days(lost.get('at'))} without warning: what changed after its "
-                         f"last snapshot ({days(lost.get('since'))}) was lost")
+                         f"last snapshot ({lost_since(s)}) was lost")
+        other = other_checkpoint(name, s)
+        if other:
+            notes.append(f"it went {other}")
         return dict(self.status(name), woke_in_s=round((out.get("started_ms") or 0) / 1000.0, 2),
                     booted_in_s=round((out.get("booted_ms") or 0) / 1000.0, 2), total_s=round(time.monotonic() - t0, 2),
                     note="; ".join(notes) or None)
@@ -538,8 +598,8 @@ class Cloudflare(RemoteVM):
         latest = s.get("latest") or {}
         return (f"{name}'s disk was saved (its latest snapshot, kept until {days(latest.get('expires'))}), but Cloudflare "
                 f"didn't end its container ({str(p.get('error') or 'no answer')[:120]}): it's still running, and its "
-                "control Worker tries to end it again every minute. Nothing is lost. metacomputer status says when it's "
-                "stopped; stop again to try now, or start to take it up again")
+                f"control Worker tries to end it again every minute. Nothing is lost. metacomputer --vm {name} status says "
+                "when it's stopped; stop again to try now, or start to take it up again")
 
     def exec(self, name, argv, input=None, timeout=None, max_output=None):
         """A command in the container as root, through the Worker, only until the computer is set up (the Worker refuses
@@ -642,13 +702,19 @@ class Cloudflare(RemoteVM):
         word = "stopping" if s.get("state") == "stopping" else ("running" if s.get("running") else str(s.get("state") or "stopped"))
         out = {"name": name, "place": self.manifest["place"], "state": STATES.get(word, "stopped"),
                "provider_state": word.upper() if word in ("stopping", "running") else "STOPPED", "persist": "disk",
-               "size": s.get("size"), "worker": self._worker_name(name), "arch": "x86_64",
-               "egress": (s.get("egress") or {}).get("setting")}
+               "size": s.get("size"), "worker": self._worker_name(name), "arch": "x86_64"}
+        now, then = egress_of(s)
+        out["egress"] = (now or then)[0]
         notes = []
+        if now and (now[0], sorted(now[1])) != (then[0], sorted(then[1])):
+            notes.append(f"its next start has another egress than the one in force: metacomputer --vm {name} net status")
         lost = s.get("lost")
         if lost:
             notes.append(f"Cloudflare stopped it on {days(lost.get('at'))} without warning: what changed after its last "
-                         f"snapshot ({days(lost.get('since'))}) was lost")
+                         f"snapshot ({lost_since(s)}) was lost")
+        other = other_checkpoint(name, s)
+        if other:
+            notes.append(f"a start goes {other}")
         if word == "stopping":
             p = s.get("stop_pending") or {}
             notes.append(f"stopping: its disk was saved, but Cloudflare hasn't ended its container yet "
@@ -680,7 +746,7 @@ class Cloudflare(RemoteVM):
         check_name(label)
         s, _st = self._live(name)
         if not s.get("running"):
-            raise AdapterError(f"{name} is stopped: a checkpoint is taken of a running computer (metacomputer start)")
+            raise AdapterError(f"{name} is stopped: a checkpoint is taken of a running computer (metacomputer --vm {name} start)")
         out = self.ask("snapshot", {"label": label, "replace": bool(replace)}, 900)
         snap = out.get("snapshot") or {}
         return {"label": label, "version": snap.get("id"), "size_gb": round((snap.get("size") or 0) / 1e9, 2),
@@ -722,26 +788,46 @@ class Cloudflare(RemoteVM):
         st = self.states.get(name) or {}
         if st.get("instance") and self._worker is not None:
             w, _st = self._live(name)
-            e = w.get("egress") or {}
-            src = e.get("in_force") if w.get("running") and e.get("in_force") else {"internet": e.get("setting") == "internet",
-                                                                                    "allow": e.get("allow") or []}
-            kind, names = policy_kind(src)
-            out.update(outside=kind, allow=names, running=bool(w.get("running")),
-                       in_force=bool(w.get("running") and e.get("in_force")))
+            now, then = egress_of(w)
+            kind, names = now or then
+            out.update(outside=kind, allow=names, running=bool(w.get("running")), in_force=now is not None)
+            if (kind, sorted(names)) != (then[0], sorted(then[1])):
+                out["next"] = {"outside": then[0], "allow": then[1]}       # the next start's, when it's another
         return out
 
     def set_policy(self, name, policy):
         """The egress, recorded by the Worker (the next start has it) and put in force on a running container: live
         within off and allowlists, by a restart (its disk snapshotted first) between those and the internet. Read
-        back."""
+        back. A change that failed may have been made in part: what it left is said."""
         self._live(name)
         body = {"egress": "internet" if policy["internet"] else "off"} if policy["internet"] or not policy["allow"] \
             else {"allow": list(policy["allow"])}
-        out = self.ask("net", body, 900)
+        try:
+            out = self.ask("net", body, 900)
+        except AdapterError as e:
+            raise AdapterError(f"{e}. {self._egress_left(name)}") from None
         e = self.egress(name)
-        if (e.get("outside"), sorted(e.get("allow") or [])) != (policy_kind(policy)[0], sorted(policy_kind(policy)[1])):
-            raise AdapterError(f"the Worker reads the egress back as {e.get('outside')}, not {policy_kind(policy)[0]}")
+        if (e.get("outside"), sorted(e.get("allow") or [])) != (policy_kind(policy)[0], sorted(policy_kind(policy)[1])) \
+                or e.get("next"):
+            raise AdapterError(f"the Worker reads the egress back as {e.get('outside')}, not {policy_kind(policy)[0]}. "
+                               f"{self._egress_left(name)}")
         return dict(e, restarted=bool(out.get("restarted")))
+
+    def _egress_left(self, name):
+        """What a change of the egress that failed left, in words: what's in force, and what the next start has."""
+        def word(e):
+            n = len(e["allow"])
+            return f"an allowlist of {n} name{'' if n == 1 else 's'}" if e["outside"] == "allowlist" else e["outside"]
+        look = f"metacomputer --vm {name} net status"
+        try:
+            e = self.egress(name)
+        except AdapterError:
+            return f"What's in force now can't be read: {look}"
+        if not e["running"]:
+            return f"{name} is stopped, and its next start has {word(e)} ({look})"
+        if not e.get("next"):
+            return f"In force, now and at its next start: {word(e)} ({look})"
+        return f"In force now: {word(e)}. Its next start has {word(e['next'])} ({look})"
 
     def apply_egress(self, name, egress):
         return self.set_policy(name, policy_for(check_egress(egress)))

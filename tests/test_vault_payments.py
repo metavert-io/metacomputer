@@ -2346,6 +2346,21 @@ def run(td, procs):
         sunflag("human-befores")
         check("F12: human mode: a \"total\" the browser shows right after \"Sub-\" isn't the payable total: refused",
               r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", ""), r.stdout[-300:])
+        # The provider of a computer elsewhere is asked before every connection: this one names another computer from its second answer on.
+        far, asked = os.path.join(td, "far-standin"), os.path.join(td, "far-asked")
+        open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                             f"if [ $(wc -l < {asked}) = 1 ]; then echo '{{\"id\": \"far-0001\"}}'; else echo '{{\"id\": \"far-9999\"}}'; fi\n")
+        os.chmod(far, 0o755)
+        open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+        rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                       "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                       sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                      [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+        n8 = len(calls())
+        r = client("pay", "visa", "--vm", "farvm", "--origin", SITE, "--human")
+        check("human mode: the provider of a computer elsewhere names another one by the time the total is read: refused, and it says why",
+              rc == 0 and r.returncode == 2 and "isn't the one bound" in js(r.stdout).get("reason", "") and len(calls()) == n8,
+              (rc, r.returncode, r.stdout[-300:]))
         sflag("human-totals", json.dumps(["Total: \n $9.99 \n Pay now", "Total savings: \n $2.00"]))     # (nodes joined as page_text does)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         u.expect("Type visa to allow this one purchase", timeout=60)

@@ -50,7 +50,11 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   (chosen on the Mac when it was created). A disk with any other filesystem, or ext4
   with another UUID, is refused: never formatted, never mounted.
 - **Mounted** `nodev,nosuid,noatime`, owned by the desktop user. Before each mount
-  the VM runs `e2fsck -p`; a filesystem it can't repair is refused.
+  the VM runs `e2fsck -p`; a filesystem it can't repair is refused. Checking or enlarging
+  a large volume on a slow drive can take hours. Nothing in the VM cuts that off, and the
+  Mac waits 15 minutes and, on top, as long as reading the volumes once at 64 MB/s takes.
+  `start` says when it's still at it: let it finish, because stopped half way it can leave
+  the volume damaged.
 - **One VM at a time.** A lock, held by the VM's own process while it runs, keeps
   another VM (from this checkout or any other on this Mac) from attaching the same
   image; that VM's `start` refuses and names the holder. A lock counts until its process
@@ -88,22 +92,44 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
 - **Deleting.** `volume delete NAME` deletes the image, its checkpoint snapshots and the
   files on it (copy out what you need first). All of them, the lock file beside the image
   and the records of them are looked at before anything goes: where one is locked, or the
-  image can't be told to be the volume's, nothing is deleted. With `--keep-image` the image
+  image can't be told to be the volume's, nothing is deleted. Nor is anything while their
+  drive isn't connected: a file that isn't there counts as gone only when its drive is there
+  (its folder, for an item that doesn't name its drive yet). With `--keep-image` the image
   file stays where it is, no longer a volume and no longer protected; it can't be attached
-  again (create a new volume instead).
+  again (create a new volume instead). That's also the way to give up a volume whose drive is
+  gone for good.
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant
-  and takes no space until either copy changes; a copy otherwise).
+  and takes no space until either copy changes; a copy otherwise). When one of them can't be
+  found, or its record can't be read, nothing is saved. Saved again (`--replace`), the new
+  snapshots are made before the old ones go: when one can't be, the checkpoint there is stays
+  as it was. Where they're copies, there has to be room for both.
   `metacomputer restore NAME` then rolls those volumes back with the VM, and says so
   before it asks. Without `--with-volumes`, checkpoints leave volumes alone.
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes
-  their snapshots too. Saving, restoring and deleting a checkpoint each take the
-  checkpoint's lock first, then read its manifest (which nothing else can change now), then
-  hold exactly the volumes it names until every change is made (registry entries
-  included), so they take turns, and no VM can attach a volume meanwhile; a restore checks
-  that each volume is still the one in the checkpoint before it changes anything. A
-  `volume delete` takes the locks of the checkpoints that hold the volume too. Snapshots are copied from the
+  their snapshots first, then the VM's copy, also while the computer runs. When one of them
+  can't go (its drive isn't connected, say), the checkpoint stays. A checkpoint saved without volumes removes the snapshots
+  that are still there under its name. The snapshots change before the VM's copy does, so a delete, or a save over a
+  checkpoint that's there, leaves one that isn't whole when it's stopped in between or the old copy can't be deleted:
+  `checkpoints` says so, and `restore` refuses it until it's saved again or deleted. (To go back to its VM alone, first save
+  the computer as it is under another name, since that copy may be only part of one; then move the checkpoint's list,
+  `~/.local/share/metacomputer/storage/checkpoints/VM/NAME.json`, away and restore it.)
+  What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in `checkpoints` too,
+  and goes with `checkpoint --delete NAME` or the next save by that name.
+  Saving, restoring and deleting a checkpoint each take the
+  checkpoint's lock first, then read its manifest (which nothing else can change now).
+  Saving and restoring then hold exactly the volumes they copy or roll back until every
+  change is made (registry entries included), so they take turns, and no VM can attach a
+  volume meanwhile; a restore checks
+  that each volume is still the one in the checkpoint before it changes anything, and copies
+  every snapshot before one replaces an image: while one can't be copied, no volume is
+  rolled back. A restore that's stopped or killed part way leaves every volume usable, with the
+  files it had or with the checkpoint's: run it again. A
+  `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
+  that's there and can't be read stops each of them, `restore` before it asks, and every
+  `volume delete` (it may name that volume too): it's never taken for a checkpoint without
+  volumes. Snapshots are copied from the
   image's own descriptor (a link in its place is refused), sparse where they aren't clones,
   never past the size that was checked, and only with the free-space reserve left.
 
@@ -277,8 +303,19 @@ again, and its first sync brings the bucket's files back.
   - a change on one side goes to the other; a file changed on both since the last
     exchange keeps both (the newer under its name, the other as `NAME.conflictN.EXT`),
     unless the two have the same contents (compared by SHA-256: the same size and time
-    isn't taken as proof); a deletion goes across unless the other side changed the file. Empty folders aren't
-    carried, as with rclone's bisync (buckets have no folders).
+    isn't taken as proof); a deletion goes across unless the other side changed the file,
+    and only once the file has been looked for again: one that a program was just swapping
+    for another (or a folder with it) when the sync read the copy stays, and the next sync
+    takes what's there then. Empty folders aren't
+    carried, as with rclone's bisync (buckets have no folders);
+  - names that differ only in capitals (or in how an accent is encoded) are one name to a
+    Mac's disk, unless it's a case-sensitive one: a file or folder renamed that way, in the
+    VM or in the bucket, is renamed on the other side in the same sync. With both copies on
+    disks that keep two such names apart, each is a file of its own. What can't go across (a
+    file that's being written just then or can't be read, one whose name something else has on
+    the other side, or a file or folder that can't be renamed there because it's locked, or the
+    folder it's in is) is left as it is, a folder with all that's in it. A sync says how many
+    files that is, `volume sync` names them (up to twenty), and the next sync tries again.
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
   an older one on the Mac going to the backup folder below), every `S3_SYNC_INTERVAL`
@@ -319,14 +356,22 @@ again, and its first sync brings the bucket's files back.
   `--force`, and for a larger one the sync fails with an error event and
   `volume sync NAME --force` after you've checked. A failed sync never drops a write: the
   files stay where they are until the next sync succeeds (`task.s3_sync_failed` says so).
+- **Two names that are one on a Mac.** A bucket can hold `README.txt` beside `readme.txt`,
+  or a folder `Docs` beside `docs`; a Mac's disk takes the two for one name, and rclone
+  would write one file over the other, here and then in the bucket. So a sync lists the
+  bucket's names first and, when two of them are one here, stops before rclone changes
+  anything and says which two: rename or move one of them in the bucket, then sync again.
 - **Resyncs only when you ask.** A resync (rclone's `--resync`) doesn't rename conflicts:
   wherever both sides have a different file it keeps the newer one. So it's never run on
   its own: when rclone says one is needed, the sync fails with an event and the command to
   run (`volume sync NAME --resync`), and the first sync of a local copy that already holds
-  files waits for the same command (the first sync of an empty one is just a download).
+  files waits for the same command, unless the bucket is empty (with files on one side only,
+  a first sync just copies them). A sync that finds no file on either side leaves nothing to
+  go by, so the one after it is a first sync again.
   A resync keeps the Mac's older copies in the backup folder and, when the volume has a
-  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it; with bucket
-  versioning on, nothing is lost either way.
+  prefix, the bucket's older copies in `PREFIX.metacomputer-backup` beside it. Without a
+  prefix, an older copy in the bucket is lost, unless versioning is on there (`volume test`
+  says whether it is): the message that asks for a resync says which of the two it is.
 - **Keys** go into the macOS login Keychain (service `metacomputer-s3:NAME`, accounts
   `access_key_id` and `secret_access_key`) through `volume keys`, which runs macOS's own
   `security add-generic-password ... -w` prompt in your terminal: a key is never a
@@ -337,6 +382,13 @@ again, and its first sync brings the bucket's files back.
   go in arguments, rclone.conf, logs, events or the VM, and rclone's output is scrubbed of
   them before it's logged (`storage/s3/NAME/rclone.log`). `volume delete` removes them
   from the Keychain (the bucket and the local copy stay).
+- **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
+  volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the
+  backups). The bucket and the local copy stay. It asks first, and says how many older
+  versions of files are in the backups: they may be nowhere else. When that folder can't be deleted, or only in
+  part, the volume stays too and the command says so: run it again. What the syncs go by goes
+  first, so one that comes in between takes no missing file for a deleted one. A new S3 volume
+  isn't made while the private folder of an earlier one by that name is still there.
 - **rclone** is pinned by version and SHA-256 in `config/defaults.env` and downloaded on
   first use by `scripts/fetch-artifacts.sh rclone`, like the build's other artifacts:
   rclone's `SHA256SUMS` must be signed by rclone's release key (fingerprint pinned; only
@@ -355,7 +407,7 @@ again, and its first sync brings the bucket's files back.
 ```bash
 metacomputer refdisk create NAME --from FOLDER [--dir PATH]
 metacomputer refdisk list [--json]
-metacomputer refdisk delete NAME [--yes]
+metacomputer refdisk delete NAME [--yes] [--keep-image]
 ```
 
 `create` packs a copy of the folder into a hybrid UDF and ISO 9660 image. Every file
@@ -372,7 +424,9 @@ anything else that goes into the VM ([below](#what-may-not-go-into-the-vm)).
 It's read-only at the hypervisor: the first reference disk is attached with
 `lume run --mount`, the others as USB storage, both read-only, and the VM mounts them
 read-only, `nodev,nosuid`. So any number of VMs can attach the same one at once, and
-none can change it. To update one, delete it and create it again.
+none can change it. To update one, delete it and create it again. While the drive its image
+is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the reference
+disk and leaves the image file.
 
 ## Attaching: VOLUMES and REFDISKS
 
@@ -656,8 +710,9 @@ What isn't offered:
   (`RUN_DIR/storage-snap-NAME.json`, through descriptors), and the watcher starts from
   that, with the VM's process. Every folder attachment takes a record (read-write ones
   exclusive, read-only ones shared), so later starts can refuse the overlaps above.
-- `checkpoint --with-volumes`, `restore`, `checkpoint --delete`, `volume resize` and
-  `volume delete` hold each disk volume they work on (and a checkpoint its own lock) through
+- `checkpoint --with-volumes`, `restore`, `volume resize` and
+  `volume delete` hold each disk volume they work on (and a checkpoint its own lock, all that
+  `checkpoint --delete` needs) through
   the same locks, from before they check it until every change is made, registry entries
   included, so no VM can attach it in between (and they're refused while a VM holds it). An
   S3 sync holds its shared copy the same way. The rules between records are symmetric and

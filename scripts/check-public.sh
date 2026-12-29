@@ -5,10 +5,11 @@
 #
 # Scans the repository (default: the one containing the current folder):
 #   - every TRACKED file's contents and path, for real-looking email addresses (anything not on a placeholder
-#     domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term;
-#   - every commit message reachable from HEAD (with -a: from every local branch and tag), for the same;
+#     domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term; one that can't be
+#     read is a finding, and one that isn't text is read for the plain words in it (the last line says how many);
+#   - every commit message reachable from HEAD (with -a: and from every local branch and tag), for the same;
 #   - every author and committer email in those commits, which must be a placeholder or on an allow list;
-#   - the history for secrets, with gitleaks when it's installed.
+#   - the history for secrets, with gitleaks (without it, -a fails; otherwise a line says they weren't looked for).
 #
 # Deny-lists hold one case-insensitive term per line; `term | allow: glob,glob` exempts matching files. With no
 # DENYLIST arguments, both of these are used when they exist (neither is ever committed):
@@ -18,7 +19,7 @@
 # check-public.allow in the repository and from allow.txt in the same config folder.
 # Paths to skip (globs, one per line) come from scripts/check-public.skip or check-public.skip. Lockfiles, certificates
 # and minified/map files are always skipped (their encoded text matches short terms by accident).
-# Exit status 1 when anything is found.
+# Exit status 1 when anything is found, or when not all of that could be checked (a list or a git command that fails).
 . "$(/usr/bin/dirname "$0")/strictargs.sh"
 if ! sa_check check-public.sh "check-public.sh [-r REPO] [-a] [DENYLIST ...]" 0 n "-a" "-r" "$@"; then
   sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0     # usage only
@@ -29,7 +30,8 @@ while [ $# -gt 0 ]; do
   case $1 in
     -r) repo=$2; shift 2 ;;
     -a) all_refs=1; shift ;;
-    *) lists+=("$1"); shift ;;
+    /*) lists+=("$1"); shift ;;
+    *) lists+=("$PWD/$1"); shift ;;       # (named from this folder; what follows runs in the repository's own)
   esac
 done
 set -- ${lists[@]+"${lists[@]}"}
@@ -43,22 +45,33 @@ if command -v gitleaks >/dev/null 2>&1; then
     echo "gitleaks: possible secrets — run: gitleaks git . --no-banner --redact"
     status=1
   fi
+elif [ -n "$all_refs" ]; then
+  echo "check-public.sh: -a looks for secrets in the history with gitleaks, which isn't installed (nothing was checked): brew install gitleaks" >&2
+  exit 1
 else
   echo "(gitleaks not installed — secret scan skipped)"
 fi
 
 CONF="$conf" ALL_REFS="$all_refs" python3 -I - "$@" <<'PY' || status=1
-import fnmatch, os, re, subprocess, sys
+import codecs, fnmatch, os, re, subprocess, sys
 
 conf = os.environ["CONF"]
-def git(*a):
-    return subprocess.run(["git", *a], capture_output=True, text=True).stdout
+def git(*a, none=0):
+    """What a git command prints. One that fails ends the check (none: the exit status by which it says there's nothing)."""
+    r = subprocess.run(["git", *a], stdout=subprocess.PIPE)
+    if r.returncode not in (0, none):
+        sys.exit(f"check-public.sh: git {a[0]} failed, so not everything was checked")
+    return r.stdout.decode("utf-8", "surrogateescape")
+def there(*paths):
+    return [p for p in paths if os.path.lexists(p)]
 def lines_of(path):
-    if not os.path.isfile(path):
-        return []
-    return [l.strip() for l in open(path, encoding="utf-8") if l.strip() and not l.lstrip().startswith("#")]
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+    except (OSError, UnicodeDecodeError):
+        sys.exit(f"check-public.sh: can't read {path}, so the files weren't checked")
 
-deny_paths = sys.argv[1:] or [p for p in ("local/publish-denylist.txt", os.path.join(conf, "denylist.txt")) if os.path.isfile(p)]
+deny_paths = sys.argv[1:] or there("local/publish-denylist.txt", os.path.join(conf, "denylist.txt"))
 if not deny_paths:
     print(f"(no deny-list found — only the generic checks ran; see the header of this script)")
 deny = []
@@ -68,10 +81,10 @@ for p in deny_paths:
         globs = [g.strip() for g in allow.replace("allow:", "").split(",") if g.strip()]
         deny.append((term.strip().lower(), globs))
 allowed = set()
-for p in ("scripts/check-public.allow", "check-public.allow", os.path.join(conf, "allow.txt")):
+for p in there("scripts/check-public.allow", "check-public.allow", os.path.join(conf, "allow.txt")):
     allowed |= {l.lower() for l in lines_of(p)}
 skip = ["*.lock", "*-lock.json", "*-lock.yaml", "go.sum", "*.crt", "*.cer", "*.min.js", "*.min.css", "*.map"]
-for p in ("scripts/check-public.skip", "check-public.skip"):
+for p in there("scripts/check-public.skip", "check-public.skip"):
     skip += lines_of(p)
 
 # Placeholder domains (RFC 2606 names, one-letter domains like x.com) and automated senders are not people.
@@ -120,24 +133,43 @@ def report(where, hits, line):
     global found
     for h in hits:
         found += 1
-        print(f"{where}: [{h}] {line.strip()[:110]}")
+        said = f"{where}: [{h}] {line.strip()[:110]}"
+        print("".join(c if c.isprintable() or c == "\t" else "?" for c in said))
 
-files = [f for f in git("ls-files").split("\n") if f]
-for f in files:
+not_text = []
+def text_of(f):
+    """What a tracked file publishes: where a link leads, text, or a file's bytes as they are when it isn't text."""
+    if os.path.islink(f):
+        return os.readlink(f)
+    with open(f, "rb") as file:
+        data = file.read()
+    if data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return data.decode("utf-16", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        not_text.append(f)
+        return data.decode("latin-1")
+
+# (-z: every name as it is. Git writes one that isn't plain ASCII in quotes otherwise, and no file is called that.)
+files = [r.split("\t", 1) for r in git("ls-files", "--stage", "-z").split("\0") if r]
+for entry, f in files:
     if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(os.path.basename(f), g) for g in skip):
         continue
     report(f"{f} (path)", [h for h in hits_in(f, f) if h.startswith("deny-list")], f)
-    if not os.path.isfile(f):
+    if entry.startswith("160000 "):          # another repository's commit, named here: its files aren't published with this one's
         continue
     try:
-        text = open(f, encoding="utf-8").read()
-    except UnicodeDecodeError:
+        text = text_of(f)
+    except OSError:
+        report(f, ["can't be read, so what's in it wasn't checked"], "")
         continue
     for n, line in enumerate(text.split("\n"), 1):
         report(f"{f}:{n}", hits_in(line, f), line)
 
-refs = ["--branches", "--tags"] if os.environ.get("ALL_REFS") else ["HEAD"]
-for rec in git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e").split("\x1e"):
+# HEAD by its commit: it may be on no branch, and before the first commit there's none to look at.
+refs = git("rev-parse", "--quiet", "--verify", "HEAD", none=1).split() + (["--branches", "--tags"] if os.environ.get("ALL_REFS") else [])
+for rec in (git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e") if refs else "").split("\x1e"):
     if not rec.strip():
         continue
     sha, ae, ce, body = (rec.strip("\n").split("\x1f") + ["", "", "", ""])[:4]
@@ -148,6 +180,9 @@ for rec in git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e").split("\x1e"
         report(f"commit {sha[:7]} message", hits_in(line, ""), line)
 
 print(f"\n{found} finding(s) in {len(files)} tracked files and their commit history.")
+if not_text:
+    print(f"({len(not_text)} of the files aren't UTF-8 text, so only the plain words in them were looked at: "
+          f"{', '.join(map(ascii, not_text[:3]))}{', ...' if len(not_text) > 3 else ''})")
 sys.exit(1 if found else 0)
 PY
 exit $status

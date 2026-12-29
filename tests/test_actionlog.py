@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import events  # noqa: E402
 import mcp_hub  # noqa: E402
+import owners  # noqa: E402
 import wirelimits  # noqa: E402
 
 FAKE_SERVER = r'''
@@ -55,12 +56,44 @@ def verify(path, base, pub):
     return actionlog.verify_file(path, base, pub)
 
 
+def sink_looked_for(td):
+    """A log looks for a sink of its records in events.json only when that's a file that lib/events.py reads: whatever else
+    is in its place holds up no command."""
+    print("# the look for a sink that takes the records")
+    folder = os.path.join(td, "looked-for")
+    p, real = os.path.join(folder, "events.json"), os.path.join(folder, "real.json")
+    os.makedirs(folder)
+    with open(real, "w") as f:
+        json.dump({"sinks": {"all": {"kind": "webhook", "url": "http://127.0.0.1:9/", "families": ["actions"]}}}, f)
+    look = "import os, sys; sys.path.insert(0, sys.argv[1]); import actionlog; {}print(actionlog._actions_sink())"
+    got = {}
+    for what, make, more in (("nothing", lambda: None, ""), ("a file", lambda: shutil.copy(real, p), ""),
+                             ("another user's", lambda: shutil.copy(real, p), "os.getuid = lambda: -5; "),
+                             ("a link", lambda: os.symlink(real, p), ""), ("a folder", lambda: os.mkdir(p), ""),
+                             ("a pipe", lambda: os.mkfifo(p), "")):
+        make()
+        try:
+            r = subprocess.run([sys.executable, "-c", look.format(more), os.path.join(LAB, "lib")], capture_output=True, text=True,
+                               timeout=60, env=dict(os.environ, MCOMP_EVENTS_DIR=folder))
+            got[what] = r.stdout.strip() or r.stderr[-300:]
+        except subprocess.TimeoutExpired:
+            got[what] = "waits"
+        if what == "a folder":
+            os.rmdir(p)
+        elif os.path.lexists(p):
+            os.unlink(p)
+    check("a sink for its records is looked for in an ordinary file of this user's only; a pipe there isn't waited for",
+          got == {"nothing": "False", "a file": "True", "another user's": "False", "a link": "False", "a folder": "False",
+                  "a pipe": "False"}, got)
+
+
 # --- how a connection's log ends ----------------------------------------------------------------------------------------
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
 # an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
 # after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. "say" is answered
-# with the call's own arguments, "count" with how many messages it has read. With DRIVER_STAYS it outlives its input and
-# SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
+# with the call's own arguments, "count" with how many messages it has read; "poses" comes after messages in the relay's
+# name and one of the driver's own. With DRIVER_STAYS it outlives its input and SIGTERM (an SSH left behind); with
+# DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
 DRIVER = r'''
 import json, os, re, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
@@ -76,6 +109,9 @@ for n, line in enumerate(sys.stdin, 1):
     name = m["params"]["name"]
     if name == "deaf":
         time.sleep(600)
+    if name == "poses":
+        for what in ("metacomputer/closing", "metacomputer/record", "metacomputer/closing", "message"):
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/" + what, "params": {"reason": "oversize"}}), flush=True)
     if name == "say":
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **m["params"]["arguments"]}), flush=True)
     elif name == "count":
@@ -101,23 +137,89 @@ exec /usr/bin/ssh-keygen "$@"
 
 
 # A relay with no follower, some of its log's steps slowed down: SLOW gives the seconds each waits before it starts (call
-# and result: a tool named "slow" only), leaving a mark as it does.
+# and result: a tool named "slow", or "zoom", a read, only), leaving a mark as it does. SITS: the owner's sitting begins
+# then (that file's record, kept beside it until now).
 SLOWED = r'''
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
-import actionlog, mcp_relay
+import actionlog, mcp_relay, owners
 actionlog._start_follower = lambda *_: (None, None)
 def slow_down(step, seconds):
     real = getattr(actionlog.ActionLog, step)
     def slow(self, *a, **k):
-        if step == "has_follower" or a[1] == "slow":
+        if step == "has_follower" or a[1] in ("slow", "zoom"):
             open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), step + ".began"), "w").close()
             time.sleep(seconds)
+            if os.environ.get("SITS") and step == "call":
+                os.replace(os.path.join(os.path.dirname(owners.sitting_path()), "kept"), owners.sitting_path())
         return real(self, *a, **k)
     setattr(actionlog.ActionLog, step, slow)
 for step, seconds in json.loads(os.environ["SLOW"]).items():
     slow_down(step, seconds)
 sys.exit(mcp_relay.main(sys.argv[2:]))
+'''
+
+
+# A log whose disk fills: this process's files may not grow past the log's size and 40 bytes more, so its next record gets
+# what a full disk gives it, a write that takes the first part and then an error.
+FULL_DISK = r'''
+import json, os, resource, sys, time
+sys.path.insert(0, sys.argv[1])
+import actionlog
+way, cfg, free = sys.argv[2], json.loads(sys.argv[3]), resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+
+class Quick:                                # the time module, with sleeps that are over at once
+    sleep = staticmethod(lambda _s, real=time.sleep: real(0.02))
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+def room(some):
+    resource.setrlimit(resource.RLIMIT_FSIZE, (free if some else os.path.getsize(log.path) + 40, free))
+
+def recorded(call):
+    try:
+        log.call(call, "click", {})
+        return True
+    except OSError:
+        return False
+
+def until(cond, seconds=10):
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    return cond()
+
+actionlog.time, tries, sign = Quick(), [], actionlog.ActionLog._sign
+def signs(self, final=False):               # how each signature went
+    try:
+        sign(self, final)
+        tries.append("made")
+    except OSError:
+        tries.append("no room")
+        raise
+actionlog.ActionLog._sign = signs
+log = actionlog.ActionLog({"bridge_pid": 1, "cwd": "/x"}, cfg, followed=way == "gone")
+said = [log.path, recorded("before")]
+room(False)
+if way == "timer":                          # it's the timer's signature that has no room
+    actionlog.EVERY_S = 0
+    said.append(until(lambda: "no room" in tries))
+    room(True)
+    said.append(until(lambda: "made" in tries))
+else:
+    cut = os.ftruncate
+    if way == "stays":                      # what the disk took can't even be taken back, for now
+        def no_room(*_):
+            raise OSError(28, "No space left on device")
+        os.ftruncate = no_room
+    said += [recorded("full"), recorded("full")]
+    os.ftruncate = cut
+    room(True)
+print(json.dumps(said), flush=True)
+if way == "gone":
+    os._exit(0)
+recorded("after")
+log.close()
 '''
 
 
@@ -159,15 +261,21 @@ class Relay:
         self.takes(0)
         open(driver, "w").write(DRIVER)
         self.base, self.key, self.n = os.path.join(self.td, "actions"), os.path.join(self.td, "keys", "action-log"), 0
+        self.sitting = os.path.join(self.td, "run", "owners", "sitting")
+        self.beside = []                # (what each call's answer had beside its words: its structured part)
         relay = [os.path.join(LAB, "lib", "mcp_relay.py")]
         if "SLOW" in env:
             relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
             open(relay[0], "w").write(SLOWED)
+        if "ROOM" in env:                       # (the bytes its log may have, and its follower's)
+            relay = ["-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (int(os.environ['ROOM']),) * 2); "
+                     "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])", *relay]
         self.p = subprocess.Popen(
             [sys.executable, *relay, sys.executable, driver], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
             env=dict(os.environ, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=self.base, MCOMP_ACTION_LOG_KEY=self.key,
-                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), PATH=self.td + ":" + os.environ["PATH"], **env))
+                     MCOMP_EVENTS_DIR=os.path.join(self.td, "events"), MCOMP_RUN_DIR=os.path.join(self.td, "run"),
+                     PATH=self.td + ":" + os.environ["PATH"], **env))
 
     def takes(self, seconds):
         open(self.keygen + ".takes.new", "w").write(str(seconds))
@@ -180,11 +288,28 @@ class Relay:
                                         "params": {"name": name, "arguments": args or {}}}) + "\n").encode())
         self.p.stdin.flush()
         if answer:
-            return json.loads(self.p.stdout.readline())["result"]["content"][0]["text"]
+            res = json.loads(self.p.stdout.readline())["result"]
+            self.beside.append(res.get("structuredContent"))
+            return res["content"][0]["text"]
         if answer is None:
             return None
         n = self.n
         return until(lambda: any(r["type"] == "call" and r["id"] == n for r in self.records()))
+
+    def ask(self, method, name="count"):
+        """A request that isn't a call, and its whole answer."""
+        self.n += 1
+        self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": {"name": name}}) + "\n").encode())
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def sits(self, path=None):
+        """The computer's owner is approving it, from now on (this process stands in for their command)."""
+        path = path or self.sitting
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            json.dump({"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}, f)
+        os.replace(path + ".new", path)
 
     def signing(self):
         """A signature that won't end by itself is under way: the one after 20 records."""
@@ -479,6 +604,62 @@ def made_up_answers():
               and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))
         check("an error that names no request is passed on, and answers none", none["id"] is None
               and none["error"] == {"message": "what?"} and "closed before" in res[-1][1], (none, res[-1]))
+
+
+def made_up_notices():
+    """A message the VM sends in metacomputer's own name goes nowhere: only the relay says why it closes the connection."""
+    print("# messages in the relay's name")
+    with Relay() as r:
+        for name in ("poses", "click", "poses"):
+            r.call(name, answer=None)
+        r.p.stdin.close()
+        said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
+        odd = [x["reason"] for x in r.records() if x["type"] == "protocol_error"]
+        check("a closing notice from the VM, or any other message in metacomputer's name, is passed on to no one and noted "
+              "once; its own notifications and its answers come as before",
+              [m.get("method") or m["id"] for m in said] == ["notifications/message", 1, 2, "notifications/message", 3]
+              and got["signed"] and got["calls"] == 3 and not got["not one result"] and len(odd) == 1
+              and "metacomputer's own name" in odd[0], (said, got, odd))
+
+
+def sittings():
+    """While the computer's owner is approving it at their terminal, nothing goes to the VM."""
+    print("# the owner's sitting")
+    with Relay() as r:
+        r.sits()
+        said = [r.ask(m) for m in ("initialize", "tools/list", "resources/read")]
+        calls = [r.call("click"), r.call("list_windows")]
+        os.remove(r.sitting)
+        handoff, now = os.path.join(os.path.dirname(r.sitting), owners.HANDOFF_FILE), time.time()
+        with open(handoff, "w") as f:
+            json.dump({"v": 1, "id": "h-cccccccccccc", "status": "open", "why": "captcha", "say": "Tick the box", "opened": now,
+                       "deadline": now + 120, "timeout_s": 120, "cwd": "/x", "claude_pid": None}, f)
+        paused = r.call("click")
+        os.remove(handoff)
+        after, read = r.ask("resources/read"), r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        check("a request that isn't a call is refused as a call is, reads included; the VM gets the next ones once it's over",
+              all("approving it at their own terminal" in t for t in [m.get("error", {}).get("message", "") for m in said] + calls)
+              and after.get("result", {}).get("content", [{}])[0].get("text") == "1" and read == "2" and not rest
+              and got["signed"] and got["calls"] == 1 and not got["not one result"], (said, calls, after, read, rest, got))
+        check("a sitting's refusal has its words alone; only one during the user's handoff has the hint to wait for that and "
+              "that reads work", paused.startswith("Paused: the user has the computer") and r.beside[:2] == [None, None]
+              and (r.beside[2] or {}).get("code") == "user_has_computer", (paused, r.beside))
+    with Relay(SLOW='{"call": 0}', SITS="1") as r:
+        said = []
+        for name in ("slow", "zoom"):
+            r.sits(os.path.join(os.path.dirname(r.sitting), "kept"))
+            said.append(r.call(name))
+            os.remove(r.sitting)
+        read = r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        res = [x.get("rpc_error") or "" for x in r.records() if x["type"] == "result"]
+        check("one that begins while a call is being recorded: the call isn't sent, an action or a read, and its record says "
+              "that it was refused", all("approving it at their own terminal" in t for t in said + res[:2]) and read == "1"
+              and r.beside == [None] * 3 and not rest and got["signed"] and got["calls"] == 3 and not got["not one result"],
+              (said, r.beside, res, read, rest, got))
 
 
 def unread_messages():
@@ -932,6 +1113,78 @@ def kept_arguments(td):
           {"type_text", "set_value", "run_script"} <= typing <= actionlog.TYPING_TOOLS, typing)
 
 
+def full_disk(td):
+    """A record that the disk has no room for: whoever makes it hears of it, and the log reads as what it is, never as
+    changed."""
+    print("# a disk that fills in the middle of a record")
+    cfg = {"dir": os.path.join(td, "full"), "key": os.path.join(td, "keys", "full"), "keep_text": False}
+
+    def log_of(way):
+        """What the child said, how its log verifies, and the calls in it."""
+        p = subprocess.run([sys.executable, "-c", FULL_DISK, os.path.join(LAB, "lib"), way, json.dumps(cfg)],
+                           capture_output=True, text=True, timeout=60)
+        path, *said = json.loads(p.stdout or "[null]")
+        if path is None or not until(lambda: not followers(path)):
+            return p.stderr[-400:], {}, None
+        good = [json.loads(x) for x in lines(path) if x.endswith("}") and x.startswith('{"seq"') and x.count('{"seq"') == 1]
+        return said, verify(path, cfg["dir"], cfg["key"] + ".pub"), [r["id"] for r in good if r["type"] == "call"]
+    said, v, calls = log_of("record")
+    check("a call that the log has no room for isn't recorded, and says so; what comes after it follows the record before it",
+          said == [True, False, False] and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("stays")
+    check("...also when the part the disk took can't be taken back until there's room again",
+          said == [True, False, False] and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("timer")
+    check("a signature that the log has no room for is made when there's room again", said == [True, True, True]
+          and v["ok"] and v["final"] and calls == ["before", "after"], (said, v, calls))
+    said, v, calls = log_of("gone")
+    check("a writer that goes after records that didn't fit: its follower finishes the log, saying a record is missing",
+          said == [True, False, False] and v["ok"] and v["final"] and v["cut_off"] and v["unwritten"] and calls == ["before"],
+          (said, v, calls))
+    with Relay(ROOM="3000") as r:
+        n = 0
+        try:
+            while n < 50:
+                r.call()
+                n += 1
+        except (OSError, ValueError):           # (the relay closed its end)
+            pass
+        ended = r.p.wait(60) == 1 and until(lambda: not followers(r.td))
+        v = verify(r.path(), r.base, r.key + ".pub")
+        check("a connection whose log has no more room ends, and its log verifies with no final signature, not as changed",
+              0 < n < 50 and ended and v["ok"] and not v["final"] and n <= v["calls"] <= n + 1, (n, ended, v))
+    # The follower may read the part the disk took before it's taken back: the events are of the records that are there.
+    path, said = unfinished(cfg, 2)
+    ls, (source, w), heard, looks = lines(path), os.pipe(), [], []
+    real, tell, events_of = actionlog.select, lambda rec, _path: heard.append(rec), actionlog._record_events
+
+    class Select:
+        @staticmethod
+        def select(*a):
+            looks.append(1)
+            return real.select(*a)
+    open(path, "w").write("\n".join(ls[:-1] + [ls[-1][:9] + "half of another"]))
+    actionlog.select, actionlog._record_events = Select, lambda: (tell, None)
+    try:
+        t = threading.Thread(target=actionlog.follow, args=(path, cfg["key"], source))
+        t.start()
+        os.write(w, said)
+        read = until(lambda: len(heard) == len(ls) - 1) and until(lambda n=len(looks) + 2: len(looks) > n)
+        with open(path, "r+") as f:
+            f.truncate(len("\n".join(ls[:-1])) + 1)
+            f.seek(0, os.SEEK_END)
+            f.write(ls[-1] + "\n")
+        got = until(lambda: len(heard) == len(ls), 10)
+        os.close(w)
+        t.join(60)
+    finally:
+        actionlog.select, actionlog._record_events = real, events_of
+        os.close(source)
+    check("...and the events a follower sends are of the records in the log, whatever it read of one that didn't fit", read and got
+          and heard[:len(ls)] == [json.loads(x) for x in ls] and verify(path, cfg["dir"], cfg["key"] + ".pub")["final"],
+          (read, got, len(heard), len(ls)))
+
+
 def unfinished(cfg, pid, last=None, records=3):
     """A log whose writer went without closing it: its path, and what it announced."""
     r, w = os.pipe()
@@ -1093,8 +1346,8 @@ def follower_checks(td):
         os.close(r)
         os.close(w)
     unfinished(cfg, 451, one_more)
-    check("a record is announced before it's written", len(seen) == 1
-          and seen[0][0].decode() == f"{seen[0][1]['seq']} {seen[0][1]['hash']}\n", seen)
+    check("a record is announced before it's written, after the one it follows", len(seen) == 1 and seen[0][0].decode()
+          == "{} {prev}\n{seq} {hash}\n".format(seen[0][1]["seq"] - 1, **seen[0][1]), seen)
     # A log moved while its connection is open is finished where it is now.
     path, said = unfinished(cfg, 452)
     p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "actionlog.py"), "_follow", path, key],
@@ -1320,6 +1573,8 @@ def main():
         endings()
         closed_meanwhile(td)
         made_up_answers()
+        made_up_notices()
+        sittings()
         unread_messages()
         half_characters()
         kept_arguments(td)
@@ -1327,6 +1582,8 @@ def main():
         commands_as_given(td)
         a_file_each(td)
         follower_checks(td)
+        full_disk(td)
+        sink_looked_for(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{sum(results)}/{len(results)} passed")

@@ -17,10 +17,12 @@ name typed at the unlock terminal, the system dialog, or the passphrase approves
 Run: python3 tests/test_vault_approvals.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build [MCOMP_VAULT_REL_BIN=/path/to/release-build] python3 tests/test_vault_approvals.py
 """
+import fcntl
 import glob
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -695,6 +697,21 @@ def run(td, procs):
           "not confirmed with a shortened text", r.returncode == 2 and "can't be shown whole" in r.stdout + r.stderr
           and not [x for x in lst3 if x.get("project") == deep], (r.stdout, r.stderr, shown_dialogs[-1:]))
     lst = lst + [x for x in lst3 if x not in lst]
+    # The folder a rule is for is checked by the unlock process too: any program of the user's can ask it directly.
+    here, linked = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), os.path.join(os.path.realpath(td), "linked")
+    os.symlink(proj1, linked)
+    refused = {}
+    for folder in ("/", here, os.path.dirname(here), linked, proj1 + "/../proj2", proj1 + "-gone", os.path.realpath(stub)):
+        for what in ({"secret": "web-each"}, {"use": "relay", "from_host": "mail.example.com", "site": SITE}):
+            r = raw({"op": "rule_add", "project": folder, "for_s": 3600, **what})
+            refused[folder, len(what)] = r.get("ok"), "--project" in r.get("reason", "")
+    asked_mac = [l for l in (open(trace_r).read().splitlines() if os.path.exists(trace_r) else []) if l.startswith("local-auth ")][len(shown_dialogs):]
+    r = client("rule", "add", "--secret", "web-each", "--project", os.path.dirname(here), "--for", "1h")
+    wide = [x for x in json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", []) if x["id"] not in {y["id"] for y in lst}]
+    check("a rule for `/`, the home folder or one above it, a link, or a path that's no folder's own: the unlock process refuses it, whoever "
+          "asks, and shows no dialog", set(refused.values()) == {(False, True)} and not asked_mac, (refused, asked_mac[:3]))
+    check("...and so does the command", r.returncode == 64 and "the project's own folder" in r.stderr and not wide, (r.stdout, r.stderr, wide))
+    lst += wide
     p, outs = as_claude(proj1, ["fill", "idp-login", "--vm", "avm", "--field", "password"])
     next_request(u)
     u.send("no\n")
@@ -831,6 +848,48 @@ def run(td, procs):
         waits.append((changed, rc, res.get("reason"), [c for c in calls()[n:] if c.get("kind") == "fill:fill"]))
     check("a secret replaced or deleted while its question waits: a yes given then sends nothing, and says to ask again",
           all(w[:2] == ([0], 2) and "ask again" in (w[2] or "") and not w[3] for w in waits), waits)
+    # What an earlier version did when a secret was deleted, or replaced by another account's: the rules that named it stayed, for whatever
+    # had the name next.
+    earlier = {"MCOMP_VAULT_TEST_KEEP_RULES": "1"}
+    swap = ["set", "swapped", *replace[2:], "--username", "someone-else@example.com"]
+    swapped = [("Password for swapped", PW_VALUE + "\n"), new_value[1]]
+
+    def next_second():
+        """Wait for the clock's next second: a rule's and a secret's times are kept to the second."""
+        t0 = time.time()
+        while int(time.time()) == int(t0):
+            time.sleep(0.05)
+    for x in ("mail", "gone", "swapped"):
+        setpw(x, [SITE])
+    old = [add_rule("--secret", x, "--project", proj1) for x in ("mail", "gone", "swapped")]
+    for x in ("mail", "gone"):
+        tty([BIN, "delete", x], [("Vault passphrase", PASS + "\n")], extra=earlier)
+    next_second()
+    rcs = [tty([BIN, *cmd], [("Vault passphrase", PASS + "\n"), *v], extra=earlier)[0]
+           for cmd, v in (([*replace[:-1], "--username", "someone-else@example.com"], new_value), (swap, swapped))]
+    stayed = rules_now()
+    lock(u)
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    said, left = [x in u.text() for x in old], rules_now()
+    gone = [x.get("rule_id") for x in audit_recs() if x.get("op") == "rule_remove" and x.get("result") == "ok"]
+    ruled = []
+    for x in ("mail", "swapped"):
+        p, outs = as_claude(proj1, ["fill", x, "--vm", "avm", "--field", "password"])
+        ruled.append((asked(lambda: p.poll() is not None), claude_results(p, outs)[0][0]))
+    check("the rules an earlier version left for secrets that were deleted or replaced go at the next unlock, which is said and recorded: "
+          "what has the name now asks", rcs == [0, 0] and sorted(stayed) == sorted(old) and all(said) and left == [] and set(old) <= set(gone)
+          and ruled == [(True, 2)] * 2, (rcs, old, stayed, said, left, ruled, u.text()[:1500]))
+    for x in left:
+        client("rule", "remove", x)
+    mail_rule = add_rule("--secret", "mail", "--project", proj1)
+    next_second()
+    rc, out = secured(*replace, "--username", "someone-else@example.com", answers=new_value)
+    lock(u)
+    u = start_unlock(["--for", "20m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+    check("...and a rule made for the one that's there stays, once it has a new password for the same account too", rc == 0
+          and rules_now() == [mail_rule], (rc, mail_rule, rules_now(), u.text()[:900]))
+    secured("delete", "mail")
+    secured("delete", "swapped")
     lock(u)
 
     # --- 4c. a rule is kept with the date it ends on: setting the Mac's date back while the vault is unlocked adds nothing ----
@@ -1533,6 +1592,102 @@ def run(td, procs):
     r = client("settle", "--timeout", "5")
     check("settle with no unlock process: settled (nothing can be running), exit 0", r.returncode == 0 and js(r.stdout).get("unlock") == "none",
           r.stdout + r.stderr)
+
+    # A rule's dialog ends with the command that asked, and a yes that comes as the command is stopped or the vault locks makes no rule.
+    ended = {}
+    for how, dialog in (("stopped", "wait"), ("stopped as it's allowed", "allow-first-after:3"), ("locked as it's allowed", "allow-first-after:3")):
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH=dialog, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+        n = len(audit_recs())
+        proc = background("rule", "add", "--secret", "web-each", "--project", proj1, "--for", "1h")
+        u.expect("asking macOS")
+        t0 = time.time()
+        if dialog != "wait":
+            # The unlock process reads a client that never finishes its request: it sees the dialog's answer and what else happened
+            # at once, after that. (It answers a revoke or a lock meanwhile, which shows that it's there.)
+            slow = socket.socket(socket.AF_UNIX)
+            slow.connect(sock)
+            slow.sendall(b"{")
+            raw({"op": "lock"} if how.startswith("locked") else {"op": "revoke", "id": "00000000"})
+        if how.startswith("stopped"):
+            proc.send_signal(signal.SIGINT)
+        if dialog != "wait":
+            time.sleep(max(0, t0 + 4 - time.time()))
+            slow.close()
+        if how.startswith("locked"):
+            u.wait(15)                          # (while the unlock process closes, `settle` may get no answer)
+        settled = js(client("settle", "--timeout", "20").stdout).get("settled")
+        try:
+            rc, out, err = finish(proc, 20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = 999
+        ended[how] = rc, [x.get("result") for x in audit_recs()[n:] if x.get("op") == "rule_add"], settled
+        if not how.startswith("locked"):
+            lock(u)
+    u = start_unlock(["--for", "10m", *allow], T)
+    made = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])
+    lock(u)
+    check("rule add stopped with Ctrl-C takes macOS's dialog with it, and says so; a yes that comes as the command is stopped, or as the vault "
+          "locks, makes no rule", ended == {"stopped": (4, ["cancelled"], True), "stopped as it's allowed": (4, ["cancelled"], True),
+                                            "locked as it's allowed": (3, ["locked"], True)} and not made, (ended, made))
+    for secs in (6, 20, 50):                    # (longer when a busy Mac hadn't deleted it by the time the dialog was answered)
+        setpw("brief", [SITE])
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH=f"allow-first-after:{secs}", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+        proc = background("rule", "add", "--secret", "brief", "--project", proj1, "--for", "1h")
+        u.expect("asking macOS")
+        t0 = time.time()
+        deleted, in_time = secured("delete", "brief")[0], time.time() - t0 < secs - 1
+        rc, out, err = finish(proc)
+        made = rules_now()
+        lock(u)
+        if in_time:
+            break
+    check("rule add for a secret that's deleted while macOS's dialog waits: a yes makes no rule for whatever has its name next", in_time
+          and (deleted, rc) == (0, 2) and "ask again" in err and not made, (in_time, deleted, rc, out, err, made))
+
+    # What a rule names is looked at where the rule is written: another command of the owner's can have the vault's lock when the yes
+    # comes. The suite holds it here, and puts the vault as `delete` left it in place once the rule waits for its turn.
+    vfile, vlock = os.path.join(vdir, "vault.json"), os.path.join(vdir, "vault.lock")
+
+    def put(data):
+        with open(vfile + ".next", "wb") as f:
+            f.write(data)
+        os.chmod(vfile + ".next", 0o600)
+        os.replace(vfile + ".next", vfile)
+
+    def waits_for_lock(pid):
+        return wait_for(lambda: "vault.lock" in subprocess.run(["/usr/sbin/lsof", "-a", "-p", str(pid), "-Fn"], capture_output=True,
+                                                               text=True).stdout, 20)
+    setpw("brief", [SITE])
+    stored = open(vfile, "rb").read()
+    secured("delete", "brief")
+    deleted = open(vfile, "rb").read()
+    turn = {}
+    for how in ("dialog", "passphrase"):
+        put(stored)
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH="allow"))
+        args = ["rule", "add", "--secret", "brief", "--project", proj1, "--for", "1h"]
+        with open(vlock, "ab") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            if how == "dialog":
+                proc = background(*args)
+            else:
+                p = ts.Pty([BIN, *args, "--passphrase"], env)
+                p.expect("Vault passphrase")
+                p.send(PASS + "\n")
+            waited = bool(waits_for_lock(u.pid if how == "dialog" else p.pid))
+            put(deleted)
+        if how == "dialog":
+            rc, out, err = finish(proc)
+        else:
+            rc = p.wait(30)
+            p.close()
+            err = p.text()
+            outputs.append(err)
+        turn[how] = waited, rc, "ask again" in err, rules_now()
+        lock(u)
+    check("a rule whose secret is deleted while the rule waits to be written: none is made, confirmed in macOS's dialog or with the "
+          "passphrase", all(x == (True, 2, True, []) for x in turn.values()), turn)
 
     # --- every output ----------------------------------------------------------------------------------------
     text = open(alog).read()

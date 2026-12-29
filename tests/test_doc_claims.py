@@ -250,6 +250,109 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def checkpoint_lists_strict():
+    """lib/storage.py reads a checkpoint's manifest in one place, strictly (ckpt_read: none is {}, one that can't be read raises),
+    and bin/metacomputer ends a restore, or a checkpoint's delete, that can't have the list, before it asks."""
+    read = py_top_fn("lib/storage.py", "ckpt_read")
+    return ("read_json_strictly(path" in read and "if man is ABSENT:\n        return {}" in read and "raise ckpt_unknown(path" in read
+            and all("ckpt_read(" in f and "read_json(" not in f for f in (
+                py_top_fn("lib/storage.py", n) for n in ("cmd_checkpoint", "snapshots_of", "delete_disk")))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$name")" || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_restore"))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$2")" || rc=$?')
+                 < f.find('[ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_checkpoint")))
+
+
+def checkpoint_saved_first():
+    """A checkpoint saved again keeps the old one until the new snapshots are listed: lib/storage.py's save_checkpoint names what
+    it makes in the manifest that's there, copies, writes the new manifest and only then removes the old snapshots; and
+    bin/metacomputer deletes the old VM copy after that."""
+    save, cmd = py_top_fn("lib/storage.py", "save_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    return (0 < save.find("atomic_json(man_path, dict(old or ") < save.find("clone_or_copy(rec[") < save.find(
+                "atomic_json(man_path, dict(man, unfinished=gone))") < save.find("except BaseException") < save.find("settle(man_path, man, gone)")
+            and "unlink" not in save
+            and 0 < cmd.find("storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_deleted_whole():
+    """A checkpoint's delete: lib/storage.py looks at every snapshot, and at the manifest, before any goes, holding the checkpoint and
+    none of its volumes; bin/metacomputer has it do that before the runner deletes the VM's copy, and ends where it can't. A
+    checkpoint saved without volumes does the same with what's there by its name."""
+    st = py_top_fn("lib/storage.py", "cmd_checkpoint")
+    st = st[st.find('if a.op in ("clear", "delete"):'):st.find('if a.op == "saved":')]
+    cmd = fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
+            and 0 < st.find('unlink_walked(v["snapshot"], of=volume_of(v), look=True)')
+            < st.find("unlink_walked(os.path.realpath(man_path), look=True)") < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            < st.find("os.unlink(man_path)")
+            and st.find("look=True)") < st.find('if a.op == "clear":') < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            and "said = settle(man_path, man, snaps)" in py_top_fn("lib/storage.py", "clear_checkpoint")
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            and 0 < rest.find('storage_py checkpoint clear "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
+            < rest.find('"$LUME" clone'))
+
+
+def checkpoint_not_whole():
+    """From the write that has a checkpoint's list name other snapshots, or none, until bin/metacomputer has copied (or deleted) the
+    VM, the list says that it isn't whole: lib/storage.py's `list` ends with a code of its own, which `checkpoints` tells, and a
+    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume. Saved without volumes, the
+    list goes then, whatever is in it."""
+    ops, cmd = py_top_fn("lib/storage.py", "cmd_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('"volumes": new, "half": True}' in py_top_fn("lib/storage.py", "save_checkpoint")
+            and '"volumes": [], "half": True}, snaps)\n                return 0' in ops
+            and 'if not man.get("half"):\n        return None' in py_top_fn("lib/storage.py", "ckpt_half")
+            and "NOT_WHOLE = 3 " in raw("lib/storage.py") and "return NOT_WHOLE if why else 0" in ops
+            and 0 < ops.find('if a.op == "restore":') < ops.find("why = ckpt_half(man, a.name)\n            if why:\n                "
+                                                                "raise StorageError(why)") < ops.find('"restore-volumes"')
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            < first.find('storage_py checkpoint delete "$2" || die ')
+            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find(
+                'if [ $withvol = 1 ]; then\n    storage_py checkpoint saved "$name"\n  else\n    storage_py checkpoint delete "$name"\n'
+                "  fi || die ")
+            and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
+
+
+def checkpoint_left_shown():
+    """What there is of a checkpoint without a VM is found by its list of volumes alone (lib/storage.py checkpoints: the names of the
+    lists, whatever they hold): bin/metacomputer's `checkpoint --delete` goes ahead on it, and `checkpoints` has a line for it."""
+    names, delete, shown = (py_top_fn("lib/storage.py", "cmd_checkpoints"), fn_src("bin/metacomputer", "do_checkpoint"),
+                            fn_src("bin/metacomputer", "do_checkpoints"))
+    return ("for f in os.listdir(d) if f.endswith(" in names and "ckpt_read(" not in names and "raise ckpt_unknown(d" in names
+            and 0 < delete.find('left="$(storage_py checkpoints)" || die ') < delete.find('[[ " $left " == *" $2 "* ]] || die "no checkpoint')
+            < delete.find("confirm ") and delete.count('die "no checkpoint') == 1
+            and 0 < shown.find('left="$(storage_py checkpoints)" || die ') < shown.find('[ -n "$names$left" ] || { echo "no checkpoints')
+            < shown.find("for n in $left; do") < shown.find('echo "$n   (no VM: '))
+
+
+def checkpoint_restored_whole():
+    """A restore makes the copy of every snapshot (lib/storage.py restore_checkpoint) before the first goes in an image's place
+    (swap_image, which alone renames one), and bin/metacomputer rolls the volumes back before it deletes the VM."""
+    st, swap = py_top_fn("lib/storage.py", "restore_checkpoint"), py_top_fn("lib/storage.py", "swap_image")
+    cmd = fn_src("bin/metacomputer", "restore_from")
+    return (0 < st.find("raise StorageError(f\"volume '{v['name']}' is now another volume") < st.find('unlink_walked(v["path"], look=True)')
+            < st.find("for v, copy in zip(vols, copies):") < st.find('clone_or_copy(v["snapshot"], copy)')
+            < st.rfind("for v, copy in zip(vols, copies):") < st.find("swap_image(v, copy)")
+            and "rename(" not in st and swap.count("os.rename(") == 1
+            and 0 < cmd.find("storage_py checkpoint restore ") < cmd.find('runner_delete "$VM_NAME"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_restore_recorded():
+    """A restore's last step before an image is replaced is the registry's: each volume's record names the copy that's to be its
+    image (lib/storage.py expect_image), and what a file is known by (by_numbers) takes that one or the one there was. One that's
+    stopped goes by the files that are there for which of the two it is, not by a note it may not have come to."""
+    st, numbers = (py_top_fn("lib/storage.py", n) for n in ("restore_checkpoint", "by_numbers"))
+    return (0 < st.find('clone_or_copy(v["snapshot"], copy)') < st.find("expect_image(v, rec, copy)") < st.find("swap_image(v, copy)")
+            and 'reg_save("volume", {**new, "next": made}' in py_top_fn("lib/storage.py", "expect_image")
+            and st.find("expect_image(v, rec, copy)") < st.find("placing = True ") < st.find("swap_image(v, copy)")
+            and st.count("done = ") == 1 and "done.append(" not in st
+            and st.find("except BaseException as e:") < st.find('done = [v["name"] for v, copy in zip(vols, copies) if placing and '
+                                                                "not os.path.lexists(copy)]") < st.find('reg_save("volume", rec)')
+            and 'for r in (dict(rec, next=None), rec["next"])]' in numbers and "return True if True in either" in numbers)
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -936,6 +1039,22 @@ def replace_asks():
             < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
 
 
+def replace_asks_who():
+    """build --replace looks for another session in the VM before its question, and again after the downloads, before anything is
+    saved, stopped or deleted; only --override, or nobody there, goes on (tests/test_build_refusals.py runs it)."""
+    build, look = raw("scripts/build-vm.sh"), fn_src("scripts/build-vm.sh", "build_owners_check")
+    calls = [m.start() for m in re.finditer(r"^build_owners_check$", build, re.M)]
+    return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
+            and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
+            and 0 < look.find('was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0\n')
+            < look.find('"$PY" "$LAB_ROOT/lib/owners.py" check --besides-handoff || rc=$?\n')
+            < look.find("[ $rc != 0 ] || return 0\n") < look.find('die "another session is using $VM_NAME')
+            and look.count("return 0") == 2
+            and (lambda f: 0 < f.find('if "--besides-handoff" in argv:\n            found = [o for o in found if o["kind"] != "handoff"]\n')
+                 < f.find('found.append({**h, "kind": "session", "active": True,') < f.find('busy = [o for o in found if o["active"]]'))(
+                     py_top_fn("lib/owners.py", "main")))
+
+
 def unfinished_goes_on():
     """The VM of a build that didn't finish is one that's marked, never called built, and there without a baseline. Only from it
     does build --replace give up what can't be copied, trying the copy all the same, and its question says so; `reset`
@@ -1152,6 +1271,123 @@ def hidden_event_has_no_text():
     blob = json.dumps([msg, data]).lower()
     return (set(data) == {"tool", "hidden", "instruction_like", "signals", "patterns", "host", "complete"}
             and not any(w in blob for w in ("secretword", "assistants reading", "ignore previous", "do not tell")), data)
+
+
+def unlogged_run_said():
+    """A run whose log can't be written or signed is refused before anything is sent, and said to be unlogged once the script
+    ran, with its output (tests/test_vm_shell.py full_disk_checks and signer_checks)."""
+    return (said_in_turn(function_src("lib/vm_shell.py", "run_guarded"), "        log.call(args)\n", "if not log.sign_now():",
+                         "msg = msg or f\"the action log couldn't be written (", "res, code = execute(o, transport", "log.result(int(",
+                         'why = "signed (ACTION_LOG_KEY)"', 'why = f"written (', "treat this run as unlogged")
+            and all(x in raw("tests/test_vm_shell.py") for x in (
+                "no room for the log's start, for the run's call or for its signature: refused (125)",
+                "no room for the run's result or for the log's end: exit 255")))
+
+
+def vm_events_apart():
+    """What a VM sets off by itself counts in a window of that VM's own, and the rest of its family in the family's. Only
+    metacomputer's own code may emit the former, so nothing else gets the use of a second window."""
+    def key(t, vm):
+        return events.limit_key({"family": "security", "type": t, "vm": vm})
+    return (events.SET_OFF_BY_VM <= events.RESERVED and key("actions_verify_failed", "a") == "security"
+            and all(len({key(t, "a"), key(t, "b"), "security"}) == 3 for _, t in events.SET_OFF_BY_VM)
+            and "limit_key(ev)" in function_src("lib/events.py", "record"))
+
+
+def said_in_turn(text, *parts):
+    """Each of the parts is in the text, the first one of each after the one before it."""
+    at = [text.find(p) for p in parts]
+    return -1 not in at and at == sorted(at)
+
+
+def sinks_file_known():
+    """An events.json that isn't a file of the user's isn't read (nor does a command's action log look for a sink in it),
+    which counts as a change of it; what a change that can be read left is remembered whole, for the next one to be compared
+    with."""
+    return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
+            and said_in_turn(function_src("lib/actionlog.py", "_actions_sink"), "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                             "if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():", "json.load(")
+            and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
+            and "parse_config(read_config())" in function_src("lib/events.py", "load_config")
+            and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
+
+
+def untold_is_kept():
+    """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
+    where it is, and a count of held-back events that can't be told is put back. An event counts against its limit once it's
+    recorded, however often it was tried."""
+    from types import SimpleNamespace
+    real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
+    events.emit_dict = lambda *a, **kw: None
+    try:
+        lost = events.blocked_step(st, SimpleNamespace(poll=lambda: seen.pop() if seen else []), "vm")
+    finally:
+        events.emit_dict = real
+    ill, health = {"vm": "stopped"}, {}
+    evs = [events.health_events(health, ill, "vm"), events.health_untold(health, {}, "vm_off"),
+           events.health_events(health, ill, "vm"), events.health_events(health, ill, "vm")]
+    return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
+            and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
+            and said_in_turn(function_src("lib/events.py", "_tell_held"), "_set_held(family_window(), key, 0)", "append_log(ev)",
+                             "except (EventsError, OSError):", "_set_held(family_window(), key, held)")
+            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "_count(key, now)")
+            and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
+                             "break", "if quarantine(dfd, qfd, f):"))
+
+
+def recorded_is_final():
+    """Once an event is in the local log, a sink's backlog and a limit's count that can't be written are noted: whoever
+    recorded it isn't told that it wasn't, and the other sinks get it. The same for the mark of a repeat and the sending."""
+    from unittest import mock
+    log, got, noted, sink = [], [], [], {"kind": "webhook", "url": "https://h.example/x"}
+
+    def full():
+        raise OSError(28, "No space left on device")
+    with mock.patch.multiple(events, append_log=log.append, note_error=noted.append, next_seq=lambda cfg: 7,
+                             _window=lambda path, key, limits, now, take: full() if take else (True, 0),
+                             _put=lambda ev, cfg, name, sink: full() if name == "shut" else got.append(name)):
+        ev = events.record(events.build_event("task", "finished", "x"), {"sinks": {"shut": sink, "well": sink}})
+    return ((log, got, len(noted)) == ([ev], ["well"], 2) and "sink shut: task.finished 7 couldn't be queued" in noted[1]
+            and said_in_turn(function_src("lib/events.py", "emit_built"), "record(ev, cfg, ", 'noting("the mark of a repeat")',
+                             "mark_debounce(key)", 'noting("delivery")', "flush_all(", "flush_admin("))
+
+
+def odd_entry_named():
+    """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
+    shown or announced; a file whose sinks aren't an object can't be read."""
+    web = {"kind": "webhook", "url": "https://h.example/x"}
+    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"},
+                                                         "../x": web, "": web}}).encode())
+    said = events.not_sinks(["z", "y"])
+    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["", "../x", "y", "z"] and ": y, z (" in said
+            and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
+                                                "failing": []}) for n in (0, 1))
+            and events.entry_names(["y", "https://h.example/x", "%2Fx", ""]) == ["one with a / in its name", "one without a name", "y"]
+            and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
+            and 'out["unusable"] = entry_names(odd)' in function_src("lib/events.py", "status_info")
+            and "**odd, **cfg[\"sinks\"]" in function_src("lib/events.py", "change_sink")
+            and said_in_turn(function_src("lib/events.py", "_config_drift"), 'diff["unusable"] = entry_names(',
+                             "', '.join(diff['unusable'])"))
+
+
+def odd_entry_hidden():
+    """What such an entry holds counts as a sink's secrets do, and while the file can't be read, the last known one's."""
+    src = function_src("lib/events.py", "known_secrets")
+    return ({"in-its-path", "in-its-header"} <= set(events.entry_secrets(["https://h.example/in-its-path"], usable=False)
+                                                    + events.entry_secrets({"headers": {"X": "in-its-header"}}, usable=False))
+            and "for s in odd.values() for v in entry_secrets(s, usable=False)" in src and "cfg, odd = known_config()" in src)
+
+
+def failure_words_fixed():
+    """Why a delivery failed, from exceptions whose text quotes a URL, a header or a server's bytes: none of it comes out."""
+    import http.client
+    import socket
+    import ssl
+    said = "quoted-in-its-text"
+    made = [http.client.InvalidURL(said), http.client.BadStatusLine(said), http.client.UnknownProtocol(said),
+            ValueError(said), UnicodeError(said), ssl.SSLError(1, said), socket.gaierror(8, said), OSError(54, said),
+            OSError(said), RuntimeError(said)]
+    return all(events.short_error(e) and said not in events.short_error(e) for e in made)
 
 
 def hidden_note_in_field():
@@ -1489,20 +1725,33 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (O_EXCL, no
-    link followed, the target's mode), the target read again right before the rename (_still: its content through a
-    descriptor that follows no link, and the same file before, after and at the path now), which comes last."""
-    f = function_src("lib/agent_setup.py", "replace_if_unchanged")
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole: a
+    name of its own, O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
+    last."""
+    f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
-    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in f
+    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
+            and 'tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False' in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
-            and f.index('return "link"') < f.index("os.open(tmp,")
-            and "if not _still(path, data):" in f and f.index("if not _still(path, data):") < f.index("os.replace(tmp, path)")
-            and f[f.index("if not _still(path, data):"):f.index("os.replace(tmp, path)")].count("\n") <= 3
+            and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
+            and "f.write(new)" in put and "os.write(fd" not in put
+            and put.index("f.write(new)") < put.index("        if still():\n            os.replace(tmp, path)")
             and 'with open(path, "rb", opener=_nofollow) as f:' in still
             and "return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)" in still
             and "return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns" in function_src("lib/agent_setup.py", "_identity")
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
+
+
+def codex_config_kept():
+    """coding-agents/codex/setup.sh: config.toml is replaced only by replace_if_unchanged, over exactly what was read, and
+    its answers for a link and a changed file each say what to do."""
+    edit = raw("coding-agents/codex/setup.sh").split("\ncodex_config_edit() {", 1)[1].split("\nPY\n", 1)[0]
+    says = sh_function("coding-agents/codex/setup.sh", "codex_server_settings")
+    return ('got = replace_if_unchanged(path, data, new.encode("utf-8"))\n    if got != "ok":\n        fail(got)' in edit
+            and "os.replace(" not in edit and "write(" not in edit
+            and '    link)\n      warn "$CODEX_DIR/config.toml is a link' in says
+            and '    changed)\n      warn "$CODEX_DIR/config.toml changed while the install ran' in says)
 
 
 def shop_waits_for_required_sinks():
@@ -1579,7 +1828,7 @@ def nothing_after_lock():
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
             and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
-            and "guard !stopping else {" in cd
+            and 'if stopping || remaining() < 1 { return lockedResult("the vault locked before the value was sent") }' in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
 
 
@@ -1888,6 +2137,54 @@ def answers_for_the_secret_as_it_was():
             and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
 
 
+def every_session_save_asks():
+    """A session save is a single use: approve() looks for no standing answer and no rule for one, and keeps none after it."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    save = s[s.index("    func opSessionSave("):s.index("    func opSessionLoad(")]
+    return (save.count('let o = approve("session_save", ') == 1 and 'proposedID: req["request_id"] as? String, singleUse: true)' in save
+            and save.index("if !o.yes {") < save.index("runner.opsSSH(")
+            and "        if !identityProvider && !singleUse {\n            if let g = gen, let how = granted(" in f
+            and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
+
+
+def shown_whole_or_not_asked(limit):
+    """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
+    before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
+    cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
+    a, s, c = (raw(f"vault/{x}.swift") for x in ("Approvals", "Server", "Codes"))
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    d = c[c.index("    func codeDecide("):c.index("    func codeAct(")]
+    return (swift_num("vault/Approvals.swift", r"let maxConfirmText = ([^\n]+)") == limit
+            and "(oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {\n        confirmRequestText(" in a
+            and 0 < f.find("allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })") < f.find("pendingRequests[id] = p")
+            and "question.prefix(while: { $0 != \"\\n\" }).unicodeScalars.count <= 500 else {" in f and ".map { clean($0, max: 500) }" in f
+            and len(re.findall(r"            say\(q \+ [^\n]*,\n {16}max: 500\)", f)) == len(re.findall(r"say\(q\b", f)) == 1
+            and "oprint(clean(String(line), max: max))" in s
+            and 'let tail = at + (note.map { ", for: \\($0)" } ?? "") + ", asked by \\(who.describe)"' in f
+            and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
+            and 0 < d.find("            park(cr)") < d.find('approve("code", ')
+            and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
+            and '"continue_url", "requests"]' in s)
+
+
+def every_question_says_where_and_who():
+    """Each question given to approve() has a line for who asks and names the computer it's for (a mint makes its key at a vendor: it has
+    none). The dialog and `requests` get both from approve() itself."""
+    asked = 0
+    for f in sorted(glob.glob(os.path.join(LAB, "vault", "*.swift")) + glob.glob(os.path.join(LAB, "payments", "*", "vault", "*.swift"))):
+        s = open(f).read()
+        calls = [x.start() for x in re.finditer(r"= approve\(", s)]
+        for before, at in zip([0, *calls], calls):
+            near = s[max(before, at - 2500):at + 700]
+            if not (re.search(r'VM \\\((?:t\.|cr\.)?vm\)|first = "Capture\\\(at\): ', near) or 'approve("mint", name, q, who, vm: "-"' in near):
+                return False
+        if s.count("Asked by \\(") != len(calls):
+            return False
+        asked += len(calls)
+    return asked >= 10
+
+
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
     covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
@@ -1903,6 +2200,18 @@ def asking_ends_what_was_allowed():
             and "return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))" in k
             and k.count("q.storeCaptured(") == k.count("recordRulesOfAnother(vname, rules") == 2
             and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
+
+
+def rules_left_go_once():
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
+    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
+    u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
+    return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
+            and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
+            and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
+            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
 def replace_keeps_settings():
@@ -2030,31 +2339,41 @@ def list_events_elsewhere():
 
 
 def list_changes_told_late():
-    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    """A change of such a list whose answer is lost, then one made at the provider and the end of the list, whose events can't
+    be recorded at first: what each of seven commands sends."""
     import tempfile
     import netpolicy
     told, real, there = [], netpolicy.emit, {"outside": "internet"}
-    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+
+    def emit(type_, _message, data, severity=None, vm=None):
+        told[-1].append((type_, severity, data))
+        return len(told) not in (2, 5)
+    netpolicy.emit = emit
     adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
 
     def taken():
         there.update(outside="allowlist", allow=["a.example.com"])
         raise TimeoutError("no answer")
+
+    def ends():
+        there.update(outside="off")             # (EGRESS=off: a list without names lets out as much)
+        return dict(there)
     try:
         with tempfile.TemporaryDirectory() as td:
-            for make in (taken, None, None):
+            for make in (taken, None, None, None, ends, None, None):
                 told.append([])
                 net = netpolicy.Elsewhere(td, "box", "id", adapter)
                 net.read()
                 if make:
                     try:
-                        net.change(make)
+                        net.change(make, ended=make is ends)
                     except TimeoutError:
                         there["allow"].append("b.example.com")
     finally:
         netpolicy.emit = real
-    return told == [[("net_allowlist_started", "info", {"names": 1})],
-                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+    changed = [("net_allowlist_changed", "warn", {"names": 2, "added": 1})]
+    lifted = [("net_allowlist_lifted", "info", {"why": "cleared"})]
+    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, [], lifted, lifted, []]
 
 
 def one_public_key():
@@ -2422,6 +2741,26 @@ CLAIMS = [
      and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
      and re.search(r"if reads\[i\] is not None:.*?if acts:\s*continue\s*# a read between actions: skipped",
                    hub_src(), re.S) is not None),
+    ("SECURITY.md", r"a pid whose app it doesn't say \(`(app_unknown)`: its window isn't there yet, or no list came; only a "
+                    r"name the driver gave is remembered, so the next call asks again\)",
+     lambda m: '"app": (APP_UNKNOWN, "%s")' % m[1] in hub_src() and "if None in apps.values():" in hub_fn("app_verdict")
+     and 'return None, "app"' in hub_fn("app_verdict")
+     and 0 < hub_fn("app_name").find('return "" if apps else None') < hub_fn("app_name").find("self._remember(")),
+    ("SECURITY.md", r"A `run_script` is refused when its script names Chrome: by name, or by a pid, a window id or an element "
+                    r"token the hub knows is Chrome's",
+     lambda m: "SCRIPT_REFUSED if self.script_guarded(script) else None" in hub_fn("chrome_guard")
+     and all(t in hub_fn("script_guarded") for t in ("GUARDED_RE.search(script)", "self.app_of.items()",
+                                                     "self.window_pid.items()", "w in wids and w >= least", "self.snapshots.get(s)"))),
+    ("SECURITY.md", r"A number counts as a window's id beside `window_id` or `windowId`, and elsewhere from ([\d,]+) up: a smaller one "
+                    r"can be a pause or a size\. The id of a window that a whole list no longer has doesn't count, until an answer shows a "
+                    r"window with that id again \(one opened later can get it\)",
+     lambda m: "LOOSE_WINDOW_ID = 1 << 16\n" in raw("lib/hubguards/chrome_guard.py") and int(m[1].replace(",", "")) == 1 << 16
+     and "[(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "[(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)]" in hub_fn("script_guarded")
+     and "if p in pids and not self.window_closed(w)}" in hub_fn("script_guarded")
+     and ".get(wid, float(\"inf\")) < self.closed_windows.get(wid, 0)" in hub_fn("window_closed")
+     and "if whole and not n:\n                self.closed_windows = {w: seq for w, " in hub_fn("remember_listed")
+     and "self.saw_window(wid)" in hub_fn("learn_apps") and "self.saw_window(wid)" in hub_fn("saw_windows")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -2719,6 +3058,9 @@ CLAIMS = [
      lambda m: copied_only_here() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
+    *[(doc, r"`baseline`,\s+`build --replace`(?:,| and) `test`.{0,140}refuse (?:while another session is using the VM; "
+            r"`--override` proceeds anyway|unless given `--override`)", lambda m: replace_asks_who())
+      for doc in ("docs/commands.md", "docs/guide.md")],
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
      lambda m: replace_asks()),
     ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "
@@ -2958,6 +3300,13 @@ CLAIMS = [
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
      lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
      and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A record goes into the file whole or not at all, so a disk\s+that fills up doesn't make a log read as changed\. A "
+                    r"call whose record has no\s+room isn't sent, and its connection ends there\.",
+     lambda m: "self.f = _File(fd, \"a\")" in raw("lib/actionlog.py")
+     and "wholeline.append(self.fileno(), " in function_src("lib/actionlog.py", "_File.write")
+     and 0 < raw("lib/mcp_relay.py").index("                log.call(msg[\"id\"], name, ") < raw("lib/mcp_relay.py").index(
+         "sent = to_vm(line, answers=True)") < raw("lib/mcp_relay.py").index("        if not to_vm(line):\n")
+     and "a connection whose log has no more room ends, and its log verifies" in raw("tests/test_actionlog.py")),
     # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
     ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
      r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
@@ -2975,7 +3324,7 @@ CLAIMS = [
     ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
      r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
      r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
-     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     lambda m: "heads, said, at, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
      and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
      in raw("lib/actionlog.py")
      and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")
@@ -2997,12 +3346,21 @@ CLAIMS = [
      and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
      and raw("lib/mcp_relay.py").count("pending[") == 1
      and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"\(`protocol_error`\)\. So is a message\s+from the VM in metacomputer's own name \(`(notifications/metacomputer/)\.\.\.`\), "
+     r"such as the relay's own notice of why it\s+closes the connection; with no action log there's no relay, and the hub takes no such notice",
+     lambda m: f'OURS = "{m[1]}"' in raw("lib/mcp_relay.py") and f'CLOSING = "{m[1]}closing"' in raw("lib/mcp_relay.py")
+     and '                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):\n'
+     "                    if not posed:                    # (said once for a connection)\n                        posed = True\n"
+     '                        log.event("protocol_error", reason=POSED)\n                    continue' in raw("lib/mcp_relay.py")
+     and f'if self.action_log and isinstance(msg, dict) and msg.get("method") == "{m[1]}closing":' in raw("lib/mcp_hub.py")
+     and raw("lib/mcp_hub.py").count(f'"{m[1]}closing"') == 1),
     ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
      r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
      lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
      and raw("lib/mcp_relay.py").count("unread(line)\n                continue\n            elif method is not None and "
-                                       "\"id\" in msg:\n                going(msg[\"id\"])\n        else:\n"
-                                       "            unread(line)\n            continue\n        if not to_vm(line):\n") == 1),
+                                       "\"id\" in msg:\n") == 1
+     and raw("lib/mcp_relay.py").count("                going(msg[\"id\"])\n        else:\n            unread(line)\n"
+                                       "            continue\n        if not to_vm(line):\n") == 1),
     ("SECURITY.md", r"An error's text in one is the VM's\s+own words, so they print it escaped, each record on one line \(`show "
      r"--json`\s+prints it exactly\)\.",
      lambda m: "print(termsafe.escape_for_terminal(line).replace(\"\\n\", \"\\\\n\"))" in raw("lib/actionlog.py")
@@ -3213,6 +3571,35 @@ CLAIMS = [
                        r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
+    ("docs/events.md", r"these are replaced by `\[redacted\]` wherever they appear, as they were given or with their `%XX` escapes "
+                       r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
+     lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
+     and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
+    ("docs/events.md", r"It's recorded once it's in the local log\. One that couldn't be is noted in `events-state/errors\.log`, when "
+                       r"there's room for that line; what the watcher found \(blocked connections, the VM's health\), the files in the "
+                       r"spool and the counts of what a limit held back are kept then, and told at a later look\.",
+     lambda m: untold_is_kept()),
+    ("docs/events.md", r"One that was recorded isn't recorded again: a sink whose backlog couldn't be written doesn't get that event, "
+                       r"later either, which is noted there \(`events status` shows it\) and holds up neither the other sinks nor what "
+                       r"comes after\. An event whose place in its limit couldn't be written is sent all the same\.",
+     lambda m: recorded_is_final()),
+    ("docs/events.md", r"isn't consumed at all \(said once; checked again after a minute\)\. Nor is one that can't be written, or "
+                       r"is open to others and can't be closed to them, until it can: other events are recorded meanwhile\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "drain_spool"), "why = spool_guard(dfd)",
+                            'if not why and not os.access(".", os.W_OK, dir_fd=dfd):', "return 0, 0\n        qfd = _open_dir(")
+     and said_in_turn(function_src("lib/events.py", "_open_dir"), "        except OSError:\n            pass ",
+                      "            os.fchmod(fd, st.st_mode & 0o700)\n        except OSError:\n            os.close(fd)\n"
+                      "            return None\n")),
+    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all\. .{0,900}? If a backlog holds an "
+                       r"event that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
+                       r"there too\.",
+     lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
+     and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
+     and "couldn't be read back" in function_src("lib/events.py", "compact")),
+    ("docs/events.md", r"`service\.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_\*` "
+                       r"variables name\.",
+     lambda m: 'if not k.startswith("GIT_")' in function_src("lib/events.py", "service_version")
+     and '_attr("service.version", E.service_version())' in raw("sinks/otlp/sink.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -3221,8 +3608,37 @@ CLAIMS = [
     ("SECURITY.md", r"The health report's numbers don't either", lambda m: health_categories_only()),
     ("docs/events.md", r"At most (\d+) events of a family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
-    ("docs/guide.md", r"\(10 per family in 10 minutes; a phone also (\d+) an hour\)",
-     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS),
+    ("docs/guide.md", r"\(10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also (\d+) an hour\)",
+     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS and vm_events_apart()),
+    # Sink changes: one that was cut short, an edit by hand, and a file that isn't read
+    ("docs/events.md", r"an interruption either announces what was written \(before anything else is done with the sinks\) or drops "
+                       r"what wasn't\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "_config_drift"), "finish_change(raw, cur)", "known = known_hash()")
+     and said_in_turn(function_src("lib/events.py", "change_sink"), "_config_drift()", "save_config(cfg, text)")),
+    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\.",
+     lambda m: sinks_file_known()),
+    ("docs/events.md", r"If the file can't be read, or is a link, nothing is sent until it's fixed: events still reach the local log, "
+                       r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, its families aren't a list, or its name has "
+                       r"a `/` in it\) is named in that announcement, by `events status` and by `events sink list`, and left alone: "
+                       r"the sinks go on getting their events\. A name with a `/` may be a sink's address, so it's said to be there, "
+                       r"not shown\.", lambda m: odd_entry_named()),
+    ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
+     lambda m: odd_entry_named()),
+    ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "
+                       r"known configuration held", lambda m: odd_entry_hidden()),
+    ("SECURITY.md", r"A file that can't be read, or that is a link, stops sending until it's fixed; that's announced too, and `events "
+                    r"status` and the local log say why\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"show each sink's backlog and last error, in metacomputer's own words or the system's: it never quotes the "
+                       r"sink's URL, a header or what the server sent \(but for a collector's message about records it refused, "
+                       r"below, which is cleaned like an event\)",
+     lambda m: failure_words_fixed() and "E.clean_str(msg, 160)" in raw("sinks/otlp/sink.py")),
+    ("docs/events.md", r"What a VM can set off by itself \(([^)]*)\) counts apart, with the same limit for each VM, so a flood of it "
+                       r"holds back no other event\.",
+     lambda m: {("security", t) for t in re.findall(r"`(\w+)`", m[1])} == events.SET_OFF_BY_VM and vm_events_apart()),
+    ("SECURITY.md", r"what a VM can set off by itself \(blocked connections, marked page text, what the folder watcher undoes\) "
+                    r"counts apart, with the same limit for each VM, so a flood of it holds back no other alert\.",
+     lambda m: vm_events_apart()),
     # Blocked connections: the first after a quiet spell at once, the rest batched (lib/events.py)
     ("SECURITY.md", r"The first blocked connection after (\d+) quiet minutes is reported at once \(within a few seconds; at "
                     r"most (\d+) such reports in any hour\); what follows it is batched, at most once a minute, and "
@@ -3330,6 +3746,13 @@ CLAIMS = [
      lambda m: claude_env_allowlist()),
     ("docs/shell.md", r"The VM's half reads the header with a 1 MB cap before it parses it", lambda m: claude_env_allowlist()),
     ("SECURITY.md", r"the request header isn't logged, even with `ACTION_LOG_TEXT=keep`", lambda m: claude_header_unlogged()),
+    ("SECURITY.md", r"a run whose log can't be opened, written or signed is refused; if its result can't be logged or the final "
+                    r"signature fails, the command exits (\d+) and says the run is unlogged\.",
+     lambda m: int(m[1]) == vm_shell.EXIT_FAILED and unlogged_run_said()),
+    ("docs/shell.md", r"otherwise the run is refused \((\d+)\) rather than run unlogged\. If its result can't be logged \(the disk is "
+                      r"full, say\) or the final signature fails, the command exits (\d+) and says the run is unlogged, though the "
+                      r"script did run and its output is shown\.",
+     lambda m: (int(m[1]), int(m[2])) == (vm_shell.EXIT_REFUSED, vm_shell.EXIT_FAILED) and unlogged_run_said()),
     ("SECURITY.md", r"never in the session record on the Mac \(`RUN_DIR/claude/NAME\.json`: the id, the secret's name, the "
                     r"expiry, the folder asked for\)\. What the VM's half reports back is checked field by field against "
                     r"fixed shapes", lambda m: claude_record_without_token()),
@@ -3747,7 +4170,7 @@ CLAIMS = [
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
      lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
-     in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
+     in raw("lib/mcp_relay.py") and "text = held or STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
      lambda m: re.search(r'case "\$rc" in\n\s+0\|1\|2\|3\|4\|6\|7\|64\) rm -f "\$inflight" ;;\n\s+\*\) "\$VAULT_BIN" settle ',
@@ -3759,8 +4182,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
-     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: re.search(r"with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n"
+                         r" +going\(msg\[\"id\"\], \(name,\)\)\n +sent = to_vm\(line, answers=True\)", raw("lib/mcp_relay.py"))
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -3883,7 +4306,8 @@ CLAIMS = [
      and "        delete_inventory(td)\n" in raw("tests/test_multi_vm.py")
      and all(f in raw(p) for p, f in (("scripts/fetch-artifacts.sh", 'safe-rmtree.sh" "$R/x"'),
                                       ("guests/ubuntu/build.sh", 'safe-rmtree.sh" "$SEED"'),
-                                      ("lib/storage.py", "safedelete.rmtree(d)"), ("install.sh", "safe-rmtree.sh")))),
+                                      ("lib/storage.py", 'safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),'),
+                                      ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
      and "tuple(c.casefold() for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
@@ -3926,6 +4350,16 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however it's spelled: it or its folder in another case, or its folder through a link",
+     lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
+     and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
+     and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
+     and all(s in fn_src("scripts/lib.sh", "mc_given_config") for s in (
+         '"${p:-/}" -ef "$d"', 'set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env',
+         '[ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }'))
+     and all(s in py_top_fn("lib/labconfig.py", "_given_config") for s in ('_same_file(p or "/", d)', '_same_file(f"{d}/{n}", given)'))
+     and "os.path.samefile(a, b)" in py_top_fn("lib/labconfig.py", "_same_file")
+     and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",
      lambda m: '[ -z "$MC_DEFAULT_PTR" ] || { mc_sel_name="$MC_DEFAULT_PTR"; MC_FROM_DEFAULT=1; }' in raw("scripts/lib.sh")
@@ -4266,6 +4700,22 @@ CLAIMS = [
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("SECURITY.md", r"the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the "
+                    r"driver \(its lists come from what it has\) and lets none claim the computer; the relay refuses the same",
+     lambda m: "not self.live_init and not held_by_owner():\n                self.connect()" in hub_fn("handle")
+     and "if self.connected() and not held_by_owner():\n                self.forward(client, msg)" in hub_fn("handle")
+     and "why = BOUNDED_END if client.expired else held_by_owner()\n"
+         "            busy = self.check_and_claim(client, tool) if not why else None" in hub_fn("handle")
+     and "err = held_by_owner() or self.connect() or held_by_owner()" in hub_fn("handle")
+     and hub_fn("handle").count("self.connect()") == 2 and hub_fn("handle").count("self.forward(") == 2
+     and pipeline("CALL")[0] == "controller.sitting" and "held = held_by_owner()" in step_src("controller.sitting")
+     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 4),
+    ("SECURITY.md", r"The hub and the relay look first of all at a call, and again right before it's sent, so one that\s+waited on a "
+                    r"guard or on its signed record while the sitting began isn't sent",
+     lambda m: all(pipeline(p)[0] == "controller.sitting" for p in ("CALL", "SEND", "SEND_READ"))
+     and re.search(r"log\.call\(msg.*with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n.*"
+                   r"sent = to_vm\(line, answers=True\).*held = mcp_hub\.held_by_owner\(\)\n +if held:\n +log\.result\(.*"
+                   r"going\(msg\[\"id\"\], \(name,\)\)\n", raw("lib/mcp_relay.py"), re.S)),
     ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
                     r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
                     r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
@@ -5183,10 +5633,43 @@ CLAIMS = [
      and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
+    ("SECURITY.md", r"Anything written to ssh counts as sent; a step that ends before that \(the computer's provider refuses,\s+or can't be asked\) leaves "
+                    r"the request as a refused check does",
+     lambda m: "            runner.sent = false\n            do {\n                let rel = value == nil ? nil : release\n" in raw(CODES)
+     and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
+     and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
+     and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"the step that ended before the value was sent, `check` or `value`",
+     lambda m: set(re.findall(r'return unsent\(.*step: "(\w+)"\)', raw(CODES))) == {"check", "value"} and '"reason": reason, "step": step])' in raw(CODES)),
+    ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
+     lambda m: raw(CODES).count("requesterGone() {\n                // Withdrawn: it ends, and its value goes, whatever it was waiting for.\n"
+                                '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
+     and raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 1
+     and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
+     and 'return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")' in raw(CODES)
+     and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
-     lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
-    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)),
+     lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
+     and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
+     and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
+                    r"the\s+request expires\)",
+     lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
+     and 'if !cr.final, cr.expires.timeIntervalSinceNow < 1 { codeFinish(cr, state: "expired"' in raw(CODES)
+     and "let end = min(deadline ?? .distantFuture, " in raw("vault/Guest.swift")
+     and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
+     and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
+     and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
+     and raw(CODES).count("        if let out = over() { return out }          // it ended while the page was read") == 1),
+    ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
+     lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
+     and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
     ("SECURITY.md", r"and stopping it \(Ctrl-C, a signal, its wrapper killed\) withdraws it",
@@ -5241,11 +5724,13 @@ CLAIMS = [
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
     ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
-                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+                    r"whose answer was lost, whose event couldn't be recorded, or that was\s+made at the provider, at the latest with "
+                    r"the next `net` command that reads the list",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
-                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
-                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+                       r"each; a change whose answer was lost, whose event couldn't be recorded, or that was made at the provider, at "
+                       r"the latest with the next `net` command that reads the list\. A command that leaves the list as it was "
+                       r"sends none of its own",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
@@ -5568,23 +6053,28 @@ CLAIMS = [
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
      lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
      and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
-     and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any "
+     and "self.resolve_named(spec, every=True, rec=rec)" in hub_fn("bot_target") and '"code": "bot_check"' in hub_src()),
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`, nothing cut short\) no longer shows the check, or any "
                     r"`get_window_state` of it does after a handoff opened \(one a call met while it was open, or a "
                     r"`--why captcha` handoff you handed back\)",
      lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
-     and "res, whole_read(args, res), not res.get(\"isError\"))]" in hc_fn("window_reads")
+     and "res, whole_read(args, res), not res.get(\"isError\"),\n" in hc_fn("window_reads")
      and "whole = read.whole and not r.withheld" in hub_fn("mark_bot_check")
+     and "gone = whole and (read.full or self.moved_on(read, clear))" in hub_fn("mark_bot_check")
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
      and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
      and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
      < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
+    ("SECURITY.md", r"That goes for every tool that isn't a read, a menu \(`invoke_menu`\) and a tool the hub doesn't know "
+                    r"included, except the ones that press, type and pick nothing in a window: `([^.]+)`\. An element token",
+     lambda m: tuple(re.split(r"`, `|` and `", m[1])) == human_checks_mod().NOT_LOOKED_AT
+     and "if name in READ_ONLY or name in NOT_LOOKED_AT:" in hub_fn("bot_snapshot")),
     ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
-                    r"any window is marked, `run_script`, a page tool whose target the hub didn't see bound and an "
-                    r"element token whose read it can't place \(one out of its memory, or a read that named no window\) "
-                    r"are refused too",
+                    r"any window is marked, `run_script`, `replay_trajectory`, a page tool whose target the hub didn't see "
+                    r"bound, an element token whose read it can't place \(one out of its memory, or a read that named no "
+                    r"window\) and an app or title it can't look up in the driver's whole window list are refused too",
      lambda m: bot_routes_placed()),
     ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
                     r"and y, directly or in a batch\): it lands on whatever window is there",
@@ -5594,6 +6084,23 @@ CLAIMS = [
      and all(human_checks_mod().desktop_pixels(t, {"scope": "desktop"}) for t in human_checks_mod().CLICK_TOOLS)
      and human_checks_mod().desktop_pixels("type_text", {"scope": "desktop", "x": 1, "y": 1})
      and human_checks_mod().desktop_pixels("click", {"x": 1, "y": 1}, {"scope": "desktop"})),
+    ("SECURITY.md", r"So is input that names\s+no window \(keys and typing on the desktop, a held button moved or let go at a "
+                    r"point, a batch's step with no window\): it lands wherever the focus or the pointer is\. For both, the "
+                    r"refusal says to name the window to work in another one",
+     lambda m: all(human_checks_mod().placed(t, a, s) == [human_checks_mod().UNPLACED] for t, a, s in (
+         ("press_key", {"scope": "desktop"}, [{"scope": "desktop"}]), ("type_text", {"target": {"kind": "desktop"}}, [{"pid": 5}]),
+         ("mouse_drag", {"x": 1, "y": 1}, [{"x": 1, "y": 1}]), ("mouse_button_up", {"x": 1, "y": 1}, [{}]), ("hotkey", {}, [])))
+     and human_checks_mod().placed("press_key", {}, [{"window_id": 8}]) == [{"window_id": 8}]
+     and "return placed(name, args, [window_keys(args)])" in hub_fn("call_specs")
+     and "placed(t, a, wins)" in hub_fn("call_parts")
+     and "unaimed=unaimed(hub, name, args)" in step_src("human_checks.gate")
+     and "to work in another one, name it" in botcheck_mod().refusal("recaptcha", 7, unaimed=True)),
+    ("SECURITY.md", r"Letting go of a held button where it is \(`(\w+)` with no point\) goes on in every window",
+     lambda m: human_checks_mod().lets_go(m[1], {"window_id": 7}) and not human_checks_mod().lets_go(m[1], {"x": 1, "y": 1})
+     and human_checks_mod().placed(m[1], {"window_id": 7}, [{"window_id": 7}]) == []
+     and not human_checks_mod().desktop_pixels(m[1], {"coordinate_frame": "desktop"})),
+    ("docs/commands.md", r"pixel input on the desktop, and input that names no window, anywhere",
+     lambda m: "placed(t, a, wins)" in hub_fn("call_parts")),
     ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
                     r"goes with it\. While a `--why captcha` handoff that opened within (\d+) minutes of a mark is "
                     r"open, the mark's age counts only until the handoff opened \(a read during it ends nothing\), and "
@@ -5610,6 +6117,10 @@ CLAIMS = [
      and 'reads[i] = read._replace(scan=botcheck.scan(read.res, bare=r.tool == "run_script"),' in step_src("human_checks.look")
      and "kind, checked, matches = read.scan if read.scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read asked for as an element list \(`tree_format: \"elements\"`\) is looked at row by row, but it "
+                    r"lacks the rows that can't be acted on, so it counts as a narrow one: it can mark a window, and lifts a "
+                    r"mark only after a handoff",
+     lambda m: element_list_reads()),
     ("SECURITY.md", r"What a `run_steps` batch observes is a read of that window too \(its `observe`, and the read\s+the "
                     r"driver makes by itself after a step that failed\), and so is a window's state that a\s+`run_script` "
                     r"returns \(the first (\d+), as what it returned or right inside that; one more counts as\s+a read the "
@@ -5641,6 +6152,19 @@ CLAIMS = [
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
                     r"\(it doesn't look past those\), no text at all, or the check failing",
      lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"A read that stops short of the window \(the driver's limit of elements or of time, or a cap the call "
+                    r"set\) can show a check, but not that one is gone: it ends a mark, or what you cleared, only when the "
+                    r"window's title shows another page than the check's\. A title that differs only in digits or case, or of "
+                    r"which one holds the other \(\"(.+?)\" and \"(.+?)\"\), can be the same page's\. Else the hub's note says that "
+                    r"the window stays marked, and to read it with a larger `max_elements`",
+     lambda m: "secretmask.read_problem(args, res) is None" in hc_fn("full_read")
+     and "full=full_read(args, res))]" in hc_fn("window_reads")
+     and all(x in hub_fn("mark_bot_check") for x in ("if gone or (self.handoff_seen", "elif clear is not None and gone:",
+                                                     "elif gone and checked:"))
+     and "return was not in now and now not in was" in hub_fn("moved_on")
+     and human_checks_mod().title_words(m[1]) in human_checks_mod().title_words(m[2])
+     and human_checks_mod().title_words("Step 1 of 3") == human_checks_mod().title_words("STEP 2 of 3")
+     and "larger max_elements" in botcheck_mod().cut_note(7, "recaptcha")),
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
@@ -5701,8 +6225,9 @@ CLAIMS = [
     ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
      lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
      and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
-    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
-     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed, and so do the program's menus",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")
+     and 'return None if tool == "invoke_menu" else "unclear"' in hub_fn("cleared_why")),
     ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
      lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
      and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
@@ -5710,12 +6235,12 @@ CLAIMS = [
      and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
     ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
      lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
-    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+    ("SECURITY.md", r'a description, label or value that is that note word for word \("([^"]+)"',
      lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note(" " + m[1] + "\n")
      and not hidden_text._driver_note("off-screen: " + "x" * 50)
-     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
-    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a label or\s+value that only "
-                    r"starts like it, carries an invisible character, or runs on past padding of\s+any length still counts",
+     and all(f"not _driver_note(e.get(\"{k}\"))" in raw("lib/hidden_text.py") for k in ("label", "value", "description"))),
+    ("SECURITY.md", r"with at most (\d+) characters of whitespace around it and nothing else; a description, label or value "
+                    r"that only starts like it, carries an invisible character, or runs on past padding of any length still counts",
      lambda m: int(m[1]) == hidden_text.DRIVER_NOTE_SLACK
      and not hidden_text._driver_note("\u200b" + hidden_text.DRIVER_OFFSCREEN_NOTE)
      and not any(hidden_text._driver_note(hidden_text.DRIVER_OFFSCREEN_NOTE + pad * hidden_text.MAX_UNIT_CHARS + "x")
@@ -5741,12 +6266,23 @@ CLAIMS = [
     ("SECURITY.md", r"only as PNG files, within 60 seconds",
      lambda m: 'timeout=60' in raw("lib/browser_tools.py") and 'if head != b"\\x89PNG\\r\\n\\x1a\\n":' in raw("lib/browser_tools.py")),
     ("SECURITY.md", r"checked again after the field\s+is focused and after it's filled\), and a field's name never comes from what's in it",
-     lambda m: raw("lib/page_guest.py").count("secret()") >= 3 and "if (a || field(el)) return a;" in raw("lib/page_guest.py")),
+     lambda m: raw("lib/page_guest.py").count("if (kind !== 'click' && secret(el))") == 3
+     and "return a || field(el) ? a : inner(el);" in raw("lib/page_guest.py")),
+    ("SECURITY.md", r"What's\s+typed in such a field isn't in a read's list either, and what's typed in an editable element\s+"
+     r"for a code \(one that's no input\), or in anything inside it, isn't in the list, in the page's\s+text or in its headings: the same "
+     r"check decides\. The words around it stay\.",
+     lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
+         "value: entered(el) || typed(el) && secret(el) ? '' : ", "const coded = el => of(el, 'isContentEditable') && asks(el);",
+         "const entered = el => { for (; el; el = of(el, 'parentElement')) if (coded(el)) return true; return false; };",
+         "const secret = el => asks(el) || entered(el);", "if (entered(el)) return '';", "if (entered(el)) return;",
+         "if (!find(el, '*').some(coded)) return of(el, 'innerText') || '';", "if (l && l[0]) return inner(l[0]);",
+         ".filter(h => !entered(h)).slice(0, 60).map(h => inner(h)."))
+     and raw("lib/page_guest.py").count("'innerText'") == 5),        # (the other four only measure it or look for a word in it)
     ("SECURITY.md", r"An action is refused, and says to read the page again,\s+when its ref isn't one of the last read's, when no element or more "
      r"than one has it, or when\s+that element is hidden or isn't what was read any more \(its kind, its name, the words a\s+button or a link shows\)",
      lambda m: all(raw("lib/page_guest.py").count(x) == 1 for x in (
          "for (const el of find(document, '[data-mcomp-ref]')) ask(el, 'removeAttribute', 'data-mcomp-ref');",
-         "const words = !field(el) ? edited ? '' : of(el, 'innerText') :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
+         "const words = !field(el) ? edited ? '' : inner(el) :", "edited ? attr(el, 'aria-label') : name, cut(words)]",
          'if action != "page-read" and ref not in refs:', "if (!el) return no('no element ' + ref);", "if (all.length > 1) return no(",
          "if (!shown(el)) return no(", "if (JSON.stringify(was(el)) !== JSON.stringify(before)) return no(", 'out = act("look")',
          "if len(node) != 1:"))),
@@ -5782,6 +6318,11 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"which computer is your default and the records of Mac hosts and their computers "
+                        r"\(`config/default-vm`, `config/hosts/`, `\.hosted/`, `\.run-hosts/`\)",      # (accepted: nothing runs or sources them)
+     lambda m: "config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;" in sh_function("get.sh", "data_problems")
+     and not any(re.search(r"(?:^|[;&|{(])\s*(?:\.|source|mc_source_strict)\s[^\n]*(?:hosts/|default-vm|DEFAULT_FILE|\.hosted)", raw(p), re.M)
+                 for p in ("install.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "bin/metacomputer"))),
     ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
                         r"before anything in the checkout runs",
      lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
@@ -5796,6 +6337,24 @@ CLAIMS = [
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
      and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
      and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
+    # What isn't pinned (the makers' own installers and repositories)
+    ("PRIVACY.md", r"The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature\. These aren't "
+                   r"pinned: they're the ones current when they're installed\. - Homebrew's own installer, which get\.sh downloads whole from Homebrew's "
+                   r"repository on GitHub and runs only if you agree, and the packages Homebrew installs",
+     lambda m: 'HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"' in raw("get.sh")
+     and (lambda f: 0 < f.find('elif ask "Run Homebrew\'s installer now?" Y; then') < f.find('-o "$brew_inst" "$HOMEBREW_INSTALL_URL" || [ ! -s "$brew_inst" ]; then')
+          < f.find('/bin/bash "$brew_inst" </dev/tty'))(sh_function("get.sh", "prereqs"))),
+    ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
+     lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
+                         r"current ones, and so are Claude Code in the VM and browser extensions, if you ask for them",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs") and D["BROWSER_EXTENSIONS"] == ""
+     and raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("README.md", r"what the build downloads is pinned or signed, and checked",      # (signed: the VM's packages, by the repositories' pinned keys)
+     lambda m: 'image_ok "$U/$UBUNTU_IMAGE" || {' in raw("guests/ubuntu/build.sh") and re.fullmatch(r"[0-9a-f]{64}", D["UBUNTU_IMAGE_SHA256"])
+     and '"$MOZILLA_KEY_FPR" "$M/pinned-key.asc"' in raw("guests/ubuntu/build.sh") and '"$GOOGLE_KEY_FPR" "$G/pinned-key.asc"' in raw("guests/ubuntu/build.sh")
+     and "\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" in raw("guests/ubuntu/provision/rootfs/etc/apt/sources.list.d/mozilla.sources")
+     and "\nSigned-By: /etc/apt/keyrings/google-chrome.asc\n" in raw("guests/ubuntu/provision/provision.sh")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
@@ -5812,7 +6371,8 @@ CLAIMS = [
      and 'CMD_LINK="$HOME/.local/bin/metacomputer"' in install_steps()),
     ("docs/commands.md", r"anything else: never removed or changed, at a terminal or not, with `--yes` or without",
      lambda m: re.search(r"\n    foreign\)\n(\s+warn [^\n]*\n)+\s+REG_LEFT=other; return 1 ;;\n", sh_function("coding-agents/claude-code/setup.sh", "register_server")) is not None
-     and len(re.findall(r'\|\| ask "Claude Code.*" N; then :$', install_steps(), re.M)) == 1
+     and [q.split(" another checkout")[0] for q in re.findall(r'\|\| ask "Claude Code(.*)" N; then :$', install_steps(), re.M)]
+     == ["'s skill link is", "'s MCP server metacomputer runs"]
      and re.search(r"\n    checkout\)\n      if \[ \"\$SWITCH\" = 1 \] \\\n\s+\|\| ask ", install_steps()) is not None
      and "add-json" not in install_steps()),
     ("docs/commands.md", r"Only metacomputer's own registration is ever removed, and it's read again right before that and left as it is when it changed since \(variables included",
@@ -5831,7 +6391,7 @@ CLAIMS = [
      lambda m: install_steps().count("if register_server; then") == 4
      and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n\s+plugin_server_check", install_steps()) is not None
      and re.search(r"if register_server; then\n\s+plugin_switch \|\| sw=\$\?", install_steps()) is not None
-     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\) remove_plugin \|\| CLAUDE_FAILED=1", install_steps()) is not None
+     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\)\n\s+if \[ \"\$linked\" = 1 \]; then remove_plugin \|\| CLAUDE_FAILED=1\n", install_steps()) is not None
      and re.search(r'directory"\$TAB"\*\)\n(\s+#[^\n]*\n)+\s+case "\$\(plugin_state\)" in\n\s+on\|absent\) return 4 ;;\n\s+off\)[^\n]*\n[^\n]*return 2 ;;\n\s+\*\)[^\n]*\n[^\n]*return 5 ;;', install_steps()) is not None
      and re.search(r"\n      5\) #[^\n]*\n\s+#[^\n]*\n\s+CLAUDE_FAILED=1 ;;", install_steps()) is not None
      and 'isinstance(p.get("enabled"), bool)' in install_steps()
@@ -5894,6 +6454,9 @@ CLAIMS = [
      and "metacomputer's tools are missing in new Claude Code sessions until this is fixed" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and "(metacomputer update tries this step again)" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and '[ "$plug" != present ] || return 0' in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")),
+    ("docs/codex.md", r"The install never replaces a `config\.toml` that is a link \(a\s+file you keep elsewhere\) or that changed while it "
+                      r"ran: it leaves the file as it is and says what to do",
+     lambda m: replaces_only_unchanged() and codex_config_kept()),
     ("docs/codex.md", r"The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude Code's",
      lambda m: (lambda f: 'if kind == "stdio" and args == mcp_entry.MCP_ARGS:' in f
                 and 'if cmd in (os.path.join(root, "bin", "metacomputer"), link):' in f
@@ -5937,7 +6500,7 @@ CLAIMS = [
     ("SECURITY.md", r"Every operation \(the network policy, checkpoints,\s+restore, `sprite exec`, each SSH connection, the vault's binding\) checks against Fly's API that the Sprite of that\s+name has that id",
      lambda m: raw("providers/sprites/adapter.py").count("self._live(name)") >= 6
      and "check_sprite(R, args, ep)" in raw("providers/sprites/remote.py")
-     and "if let problem = providerProblem(t.binding) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and 'body["labels"] = list(labels)' in raw("providers/sprites/cli.py") and "if OP_LABEL + op in labels" in raw("providers/sprites/adapter.py")),
     ("SECURITY.md", r"it's read with a byte cap on each stream \(4 MB of\s+output, 1 MB for `exec`, 64 KB of errors\)",
      lambda m: "MAX_STDOUT = 4 << 20" in raw("providers/sprites/cli.py") and "MAX_STDERR = 64 << 10" in raw("providers/sprites/cli.py")
@@ -5958,6 +6521,19 @@ CLAIMS = [
      lambda m: "    leave_group()\n    return run(argv[1:], parent=parent, check=check, want=want)" in raw("lib/proxywrap.py") and "os.setsid()" in raw("lib/proxywrap.py")
      and "if parent <= 1 or os.getppid() != parent or stop:" in raw("lib/proxywrap.py")
      and "_ = setsid()" in raw("vault/Guest.swift") and "WRAPPER = (sys.executable, os.path.join(LIB, \"proxywrap.py\"))" in raw("lib/remote.py")),
+    ("SECURITY.md", r"The socket is 0600, in a 0700 folder in the account's\s+own temporary folder, never the shared `/tmp`.*?"
+                    r"the programs that ask send nothing unless the folder is the account's alone and the program that answers is the\s+account's",
+     lambda m: 'os.path.join(runtime_dir(), f"mcomp-{kind}")' in raw("lib/brokersock.py")
+     and "own = os.confstr(_CS_DARWIN_USER_TEMP_DIR)" in raw("lib/brokersock.py")
+     and "return uid if version == 0 else None" in raw("lib/brokersock.py")
+     and in_order(raw("lib/brokersock.py").split("def ask(", 1)[1], "if not private(os.path.dirname(sock_path)):", "c.connect(sock_path)",
+                  "if peer_uid(c) != os.getuid():", "c.sendall(")
+     and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
+                      "c, why, step = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+    ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
+                           r"there only for computers made from then on", lambda m: worker_uploaded_once()),
+    ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
+                    r"for a computer made by this version", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")
@@ -5969,8 +6545,13 @@ CLAIMS = [
      and '< <("$PY" "$LAB_ROOT/lib/remote.py" tunnel' not in raw("bin/metacomputer")
      and 'raise Refused(f"the {ep[\'transport\']} transport gives the vault no provider id to check: nothing to bind")' in raw("lib/remote.py")),
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
-     lambda m: "if let problem = providerProblem(b) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
+     lambda m: "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
      and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+    ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
+     lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
+     and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
+     and raw(SERVER).count("stepFailed(e)") == 8 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
+     and "return e.code == Exit.denied ? denied(e.message) : failed(e.message) }" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(
          g in raw("providers/sprites/cli.sh").split("pv_sprites_snapshot() {", 1)[1].split(call, 1)[0].rsplit(start, 1)[1]
@@ -5996,10 +6577,11 @@ CLAIMS = [
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
      lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
      and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
-    ("docs/sprites.md", r"The command's path can't have a space in it: if it does, `vm create` says so and makes nothing\. "
+    ("docs/sprites.md", r"The command's path can't have a space in it, nor can the path a link leads to: `vm create` says so and makes nothing\. "
                         r"(Put the command itself \(a copy, not a link\) in a folder without spaces, and set `SPRITE_CLI` to its path there): "
                         r"the vault goes by the path a link leads to",
-     lambda m: (lambda f: 0 < f.index('.cli_path({"SPRITE_CLI": sys.argv[2]})') < f.index("rlines="))(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"))
+     lambda m: in_order(sh_function("providers/sprites/cli.sh", "pv_sprites_vm_create"), 'p = sprites.cli_path({"SPRITE_CLI": sys.argv[2]})',
+                        'sprites.cli_path({"SPRITE_CLI": os.path.realpath(p)})', "rlines=")
      and 're.fullmatch(r"[A-Za-z0-9._/+@_-]{1,400}", p)' in function_src("providers/sprites/adapter.py", "cli_path")
      and "let tp = URL(fileURLWithPath: absolutePath(t)).resolvingSymlinksInPath().path\n" in raw("vault/Commands.swift")
      and m[1][1:] in doc("CHANGELOG.md")
@@ -6185,8 +6767,8 @@ CLAIMS = [
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
-     and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
-     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
+     and raw("vault/Guest.swift").index("if let problem = providerProblem(b, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
+     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",
      lambda m: 'if secrets_pay_is_end "$@"; then exec "$VAULT_BIN" pay "$@"; fi' in raw("bin/metacomputer")
@@ -6564,11 +7146,38 @@ CLAIMS = [
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",
      lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
+                    r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
+                    r"say it's for, may be\s+cut short\.",
+     lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
+     lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
+     and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
+    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
+     lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
+     < raw(SERVER).find("updateVault(paths, key) { p in added = p.addRule(rule, was: was) }")
+     and "updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }" in raw("vault/Approvals.swift")
+     and "        guard named(by: rule) == was else { return false }\n" in raw("vault/Approvals.swift")
+     and 'r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }' in raw("vault/Approvals.swift")),
+    ("SECURITY.md", r"and a yes that comes just then makes no rule\.",
+     lambda m: 0 < raw(SERVER).find("var stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.addRule(rule, was: was)")),
+    ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
+                    r"that itself",
+     lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")
+     and "insideAny(home, [project])" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
                     r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
                     r"rule allowed",
      lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"So the first `unlock` after an earlier version has written the vault removes\s+every rule older than the value its secret or "
+                    r"session has now, and says which",
+     lambda m: rules_left_go_once() and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
     ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
                     r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
                     r"provider keeps that mark",
@@ -6753,7 +7362,8 @@ CLAIMS = [
                             r"is added next to it.*?Only a run that adds the server adds the rule.*?`--uninstall` takes out exactly "
                             r"that rule once metacomputer's server is gone.*?and only when this install added it: the install notes that "
                             r"it did in\s+`~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you \(before the "
-                            r"install, or after you\s+took it out\) stays",
+                            r"install, or after you\s+took it out\) stays.*?When it can't take the rule out \(a file with "
+                            r"comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone",
      lambda m: 'allow = f"mcp({NAME}/*)"' in raw("coding-agents/antigravity/setup.py")
      and "d = json.loads(data.decode(\"utf-8\"))" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and 'x == "mcp(*)" or x.startswith(f"mcp({NAME}/") or x == f"mcp({NAME})"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
@@ -6765,7 +7375,11 @@ CLAIMS = [
      and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
      < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
-     and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
+     and function_src("lib/agent_setup.py", "_unregister").count("return agent.removed(env, out)") == 2
+     and 'tell = self.settings(env), self.allow, "say" if add else "warn"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and 'if not add and self._without_rule(data):\n                    return "there"'
+     in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and "if got is None:\n            return False" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
      and "if not self._recorded(env):" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and function_src("coding-agents/antigravity/setup.py", "Antigravity.removed").split("if not self._recorded(env):", 1)[1]
@@ -6775,9 +7389,11 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+    ("docs/install.md", r"Codex's `config\.toml` \(its timeout and approval mode\), Antigravity CLI's and Cursor's\s+files read again "
+                        r"and compared right before they're replaced\. One that is a link \(a file you keep elsewhere\) is never\s+"
+                        r"replaced: the install says what to change yourself\. Reading again\s+narrows "
                         r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
-     lambda m: replaces_only_unchanged()
+     lambda m: replaces_only_unchanged() and codex_config_kept()
      and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),
@@ -7098,11 +7714,122 @@ CLAIMS = [
      lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
      and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
-          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:\n'
+                   "        try:\n            unlink_walked(path, of=here, look=True)")
           < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
-          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+          < f.find('unlink_walked(v["snapshot"], of=here)') < f.find('for path in (restoring_path(rec["path"]), sidecar_path(rec)):'))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"Nor is anything while their drive isn't connected: a file that isn't there counts as gone only when its drive is "
+                        r"there \(its folder, for an item that doesn't name its drive yet\)",
+     lambda m: py_top_fn("lib/storage.py", "unlink_walked").count("except FileNotFoundError:\n        return look_away(path, item, kind)") == 2
+     and "if not drive or drive_of(fd)[0] == drive:\n                return\n" in py_top_fn("lib/storage.py", "look_away")
+     and "except Away:\n            if not keep:\n                raise\n" in py_top_fn("lib/storage.py", "delete_disk")),
+    ("docs/storage.md", r"While the drive its image is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the "
+                        r"reference disk and leaves the image file",
+     lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
+    ("docs/storage.md", r"It asks first, and says how many older versions of files are in the backups: they may be nowhere else",
+     lambda m: (lambda f: 0 < f.find("kept = kept_versions(a.name)") < f.find("confirm(f\"Remove volume '{a.name}'? \"")
+                < f.find("remove_stage(rec)") < f.find('"delete-generic-password"') < f.find("safedelete.rmtree("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and 'os.path.join(s3_dir(name), "backup")' in py_top_fn("lib/storage.py", "kept_versions")),
+    ("docs/storage.md", r"a deletion goes across unless the other side changed the file, and only once the file has been looked for again",
+     lambda m: (lambda f: 0 < f.find("if any(b[k] and s[k] is None and not self.gone(k, rel) for k in (1, 2)):\n"
+                                     "                self.skipped.append(rel)")
+                < f.find("src = 2 if s[1] is None else 1") < f.find("if self.delete(dst, rel, s[dst]):"))(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
+    ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
+                        r"With both copies on disks that keep two such names apart, each is a file of its own\. "
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it\. A sync says how many files "
+                        r"that is, `volume sync` names them \(up to twenty\), and the next sync tries again",
+     lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
+                and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
+                and "for k in (1, 2)}\n            if not any(is_one.values()):\n                continue\n" in f
+                and "return os.path.samestat(*found)" in f
+                and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
+                    "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
+                and "self.skipped += sorted(rel for rel in left " in f
+                and f.count("self.copy(") == 1 and f.count("self.carry(") == 2
+                and "        elif not self.gone(src, rel):\n            self.skipped.append(rel)\n" in f
+                and "                else:\n                    self.skipped.append(rel)\n            else:\n                self.carry(" in f)(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
+     and (lambda f: '"--fix-case"' in f and "skipped = list(dict.fromkeys(ex.skipped + back.skipped))" in f
+          and 'out["skipped"] = skipped[:20]' in f and "{len(skipped)} file(s) not synced" in f)(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
+    ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
+                        r"64 MB/s takes\. `start` says when it's still at it",
+     lambda m: (lambda f: f.count("timeout=None)") == 4 == sum(f.count(f'run(["{p}"') for p in ("mkfs.ext4", "e2fsck", "resize2fs"))
+                == f.count("run(["))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "attach_disk"))
+     and 'return 900 + sum(d["size"] for d in disks) // ATTACH_RATE' in py_top_fn("lib/storage.py", "attach_seconds")
+     and re.search(r"^ATTACH_RATE = 64 << 20\b", raw("lib/storage.py"), re.M) is not None
+     and (lambda f: "timeout=attach_seconds(disks))" in f and "slow.start()" in f)(py_top_fn("lib/storage.py", "cmd_attach"))),
+    ("docs/storage.md", r"a sync lists the bucket's names first and, when two of them are one here, stops before rclone changes anything "
+                        r"and says which two",
+     lambda m: (lambda f: 0 < f.find('run_rclone(["lsf", "-R", "--files-only"') < f.find('twice = one_name_twice(text.split("\\n"), sync)')
+                < f.find("raise StorageError(f\"the bucket has two names that this Mac's disk takes for one")
+                < f.find("rc, text = run(base_args + extra") and "whole=True" in f and f.count("run(base_args") == 2)(
+         py_top_fn("lib/storage.py", "s3_sync"))
+     and "name = os.path.dirname(name)" in py_top_fn("lib/storage.py", "one_name_twice")),
+    ("docs/storage.md", r"the first sync of a local copy that already holds files waits for the same command, unless the bucket is "
+                        r"empty \([^)]*\)\. A sync that finds no file on either side leaves nothing to go by, so the one after it is a "
+                        r"first sync again",
+     lambda m: (lambda f: 0 < f.find('first = nothing_recorded(os.path.join(d, "bisync"))') < f.find('run_rclone(["lsf", "-R"')
+                < f.find('if first and not resync and text.strip("\\n") and not folder_empty(sync):\n'
+                         '                            raise StorageError(')
+                < f.find("rc, text = run(base_args + extra"))(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if not lines or not all(ln.startswith("#") for ln in lines):\n                return False\n'
+         in py_top_fn("lib/storage.py", "nothing_recorded")),
+    ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
+                        r"whether it is\): the message that asks for a resync says which of the two it is",
+     lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")
+     and py_top_fn("lib/storage.py", "s3_sync").count("({resync_keeps(rec)})") == 2 == raw("lib/storage.py").count("({resync_keeps(rec)})")
+     and (lambda f: 0 < f.find('.get("prefix"):\n        return "the older one goes to the backup folders"')
+          < f.find("an older one in the bucket is lost, unless versioning is on there"))(
+         py_top_fn("lib/storage.py", "resync_keeps"))),
+    ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
+                        r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
+                        r"volume isn't made while the private folder of an earlier one by that name is still there",
+     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),')
+                < f.find('with GlobalLock():\n                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)\n'
+                         '                        reg_delete("volume", a.name)\n')
+                < f.find("except OSError as e:\n                    raise StorageError("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and (lambda f: 0 < f.find("kept = s3_dir(a.name)\n    if os.path.lexists(kept):\n        raise StorageError(") < f.find("with reserved("))(
+         py_top_fn("lib/storage.py", "create_s3"))),
+    ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
+                        r"be read, nothing is saved",
+     lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
+                and 0 < f.find("if not rec:\n                raise StorageError(") < f.find("return save_checkpoint("))(
+         py_top_fn("lib/storage.py", "cmd_checkpoint"))),
+    ("docs/storage.md", r"Saved again \(`--replace`\), the new snapshots are made before the old ones go: when one can't be, the "
+                        r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
+     lambda m: checkpoint_saved_first()),
+    ("docs/storage.md", r"`checkpoint --delete` removes their snapshots first, then the VM's copy, also while the computer runs\. When "
+                        r"one of them can't go \(its drive isn't connected, say\), the checkpoint stays\. A checkpoint saved without "
+                        r"volumes removes the snapshots that are "
+                        r"still there under its name",
+     lambda m: checkpoint_deleted_whole()),
+    ("docs/storage.md", r"The snapshots change before the VM's copy does, so a delete, or a save over a checkpoint that's there, leaves "
+                        r"one that isn't whole when it's stopped in between or the old copy can't be deleted: `checkpoints` says so, and "
+                        r"`restore` refuses it until it's saved again or deleted\. \(To go back to its VM alone,[^)]* then move the "
+                        r"checkpoint's list, `~/\.local/share/metacomputer/storage/checkpoints/VM/NAME\.json`, away",
+     lambda m: checkpoint_not_whole()
+     and 'os.path.join(state_home(), "checkpoints", vm, name + ".json")' in py_top_fn("lib/storage.py", "ckpt_manifest")),
+    ("docs/storage.md", r"What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in "
+                        r"`checkpoints` too, and goes with `checkpoint --delete NAME` or the next save by that name",
+     lambda m: checkpoint_left_shown()),
+    ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
+                        r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
+     lambda m: checkpoint_restored_whole()),
+    ("docs/storage.md", r"A restore that's stopped or killed part way leaves every volume usable, with the files it had or with the "
+                        r"checkpoint's",
+     lambda m: checkpoint_restore_recorded()),
+    ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
+                        r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
+     lambda m: checkpoint_lists_strict()),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
                         r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
@@ -7267,6 +7994,14 @@ CLAIMS = [
      lambda m: "if need_scope and not in_scope(task, me):" in function_src("lib/tasks.py", "load_task")
      and "task is None or not in_scope(task, me)" in function_src("lib/tasks.py", "cmd_list")
      and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
+    ("SECURITY.md", r"an agent's or a program's `task verify` is refused while another session is using\s+the computer, and has it "
+                    r"to itself while the checks run\. At your own terminal it's\s+your decision: yours goes ahead",
+     lambda m: "    with holding_computer(me) as renew:\n        results, intact, problems = run_checks("
+     in function_src("lib/tasks.py", "cmd_verify")
+     and "        with owners.lock():\n            busy = [o for o in owners.others() if o[\"active\"]]\n            if not busy:\n"
+         "                claim()\n" in function_src("lib/tasks.py", "holding_computer")
+     and 'if me.get("kind") == "person":\n        yield lambda: None\n        return' in function_src("lib/tasks.py", "holding_computer")
+     and "        before()" in function_src("lib/tasks.py", "run_checks").split("check.run(")[0]),
     ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
      lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
      and 'items["action_log"] = tasks.action_log_refs(' in fn_src("bin/metacomputer", "do_task")),
@@ -7372,7 +8107,7 @@ def volume_users_strict():
             py_top_fn("lib/storage.py", "_related")
             and "users_check=same_users" in sy and 'handoff_gate.refuse(f"volume' in sy
             and s3.index("if users_check:\n                    users_check()") < s3.index("root1 = open_copy_root(rec)")
-            and s3.index("if users_check:\n                        users_check()") < s3.index("after = Exchange("))
+            and s3.index("if users_check:\n                        users_check()") < s3.index("after = back.run()"))
 
 
 def config_computer():
@@ -7719,19 +8454,19 @@ def hc_fn(name):
 def bot_routes_placed():
     """The bot check places every route to a window: an element token by its own read's window beside window_id
     (spec_windows, read by bot_target and cleared_reach), parallel_mouse_drag by its drags, a page tool by the window its
-    target was bound to (learn_target from get_browser_state), and run_script or a page target it can't place reach
-    every marked or cleared window."""
+    target was bound to (learn_target from get_browser_state), and a script, a replay or a page target it can't place
+    reach every marked or cleared window."""
     hc = human_checks_mod()
-    return (all(t in hc.ACTING for t in ("run_script", "parallel_mouse_drag", "browser_click", "browser_type",
-                                         "browser_navigate", "browser_pointer", "browser_select"))
+    return (hc.SCRIPT_TOOLS == ("run_script", "replay_trajectory")
             and "out.append(snap[1])" in hub_fn("spec_windows") and "self.spec_windows(spec)" in hub_fn("bot_target")
             and "self.spec_windows(spec)" in hub_fn("cleared_reach")
             and "return drag_specs(args)" in hub_fn("call_specs")
             and 'return [{"window_id": w} if _int(w) else UNPLACED]' in hub_fn("call_specs")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
+            and all("if found is None or not rec.complete:" in hub_fn(f) for f in ("bot_target", "cleared_reach"))
             and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
-            and 'if name == "run_script":' in hub_fn("bot_target") and 'if name == "run_script":' in hub_fn("bot_cleared_target")
+            and "if name in SCRIPT_TOOLS:" in hub_fn("bot_target") and "if name in SCRIPT_TOOLS:" in hub_fn("bot_cleared_target")
             and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")
             and hc.drag_specs({"drags": [{"window_id": 7}, {}]}) == [{"window_id": 7}, hc.UNPLACED]
             and all(hc.desktop_pixels(t, {"scope": "desktop"}) for t in hc.CLICK_TOOLS))
@@ -7839,11 +8574,11 @@ def handed_back_only_by_the_person():
 
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
-    ended), the hidden-text check after apply() and after its failure note."""
+    check in each of its six branches (unchecked, a check the person handled, a check, a mark lifted, a mark that stays
+    after a read cut short, a clearance ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 6 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
@@ -7996,6 +8731,17 @@ def other_window_reads():
             and "reads = window_reads(r)" in step_src("human_checks.look")
             and "for read in window_reads(r) if r.bot_reads is None else r.bot_reads:" in step_src("human_checks.mark")
             and "read.lifts and not r.withheld" in hub_fn("mark_bot_check"))
+
+
+def element_list_reads():
+    """A get_window_state answer whose rows are an element list: the bot check finds a check in it, and it's a read that
+    isn't of the whole window (it lacks the tree) but lifts a mark after a handoff."""
+    import hubguards
+    rows = [{"role": "check box", "label": "I'm not a robot"}]
+    res = {"content": [{"type": "text", "text": "window_id=7"}], "structuredContent": {"window_id": 7, "elements": rows}}
+    r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {}, res, None)
+    return ([(x.whole, x.lifts) for x in human_checks_mod().window_reads(r)] == [(False, True)]
+            and botcheck_mod().scan(res)[:2] == ("recaptcha", True))
 
 
 def each_read_on_its_own():
@@ -8820,7 +9566,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline("SEND") == ["controller.sitting", STEP["claim_again"], STEP["before_send"],
+                                     "replay.inflight"]                    # (the owner's sitting first, its marker last)
             and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
@@ -9049,6 +9796,12 @@ def owner_looked_first():
                 "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: ",
                 "SSH sign-in with a password, which the server's own settings would keep on "))
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
+
+
+def worker_uploaded_once():
+    """Cloudflare's control Worker is uploaded in one place, where a computer is made."""
+    calls = "".join(raw(f"providers/cloudflare/{f}") for f in sorted(os.listdir(os.path.join(LAB, "providers", "cloudflare"))) if f.endswith(".py"))
+    return calls.count(".upload(") == 1 and "rest.upload(worker, modules, " in function_src("providers/cloudflare/adapter.py", "Cloudflare.create")
 
 
 def stop_cleared():
@@ -9368,6 +10121,20 @@ def codes_left_out():
     return all(list(secretmask.find_values([t])) == [v] and secretmask.mask_text(t) == t.replace(v, secretmask.MASK) for t, v in texts)
 
 
+def run_together():
+    """(how many of its characters are left, its length) as the handle of a value that starts inside another says them, when
+    what the hub puts back for a capture is the text to the character; else None."""
+    import secretmask
+    text = "S" + "G." + "DummyMailKeyForTests01." + "DummyMailKeyBodyForTests0123456789abcdefghi" + "_extra12345678"
+    st, box = secretmask.CaptureState("t", None, None), {"value": text}
+    st.begin(7, None, 600)
+    with st.lending():
+        st.mask_message(box, 7, 1, None, capture=True)
+        back = st.unmask(box["value"], strict=True)
+    last = re.search(r"\u27e7\u27e6secret \w+: the last (\d+) of (\d+) chars, ", box["value"])
+    return (int(last[1]), int(last[2])) if last and back == text else None
+
+
 def own_labels_kept():
     """A label an agent gave its session is no guess, whole and by its own words; the same characters elsewhere are."""
     import secretmask
@@ -9531,7 +10298,7 @@ def capture_claims():
          lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
         ("SECURITY.md", r"Every destination is named in what's\s+asked, whole, or nothing is asked",
          lambda m: "if (summary + suffix).unicodeScalars.count > captureSummaryMax" in cap and "let captureSummaryMax = 400" in cap
-         and "clean(summary + \" on VM \\(vm), asked by \\(who.describe)\", max: 400)" in raw("vault/Server.swift")),
+         and "guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })" in raw("vault/Server.swift")),
         ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process\s+group, from `/`: never in the VM, never through the agent's shell, never through a shell at all",
          lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
          and "timeout: timeout, maxStdout: 1 << 16, cwd: \"/\")" in cap
@@ -9546,7 +10313,21 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("c[name] = entry; q.captured = c } } catch {\n            return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
+         lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
+         < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
+         < cap.index("        let old = p.captured?[name]\n") < cap.index("captureExists(p, name: name, targets: targets, deadline: deadline)")
+         < cap.index("        let dests = p.capture_dests ?? [:]\n        var unchanged = false\n") < cap.index("let d = dests[t]!")),
+        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, or store a secret under a name that "
+                        r"was new to the vault\. One you store\s+after that, while the destinations get the value, stays \(a mint's\s+delivery into the "
+                        r"vault leaves it too\)",
+         lambda m: "unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }\n"
+                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })\n"
+                   "                    && (rotate || !q.hasSecret(for: name, in: targets))\n" in cap
+         and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
+         and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
+         and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
@@ -9697,7 +10478,14 @@ def capture_claims():
          and "values = dict.fromkeys([*found, *held, *took, *live], None)" in sm and "mine = ({home} | named) - {None}" in sm
          and "if of and own is None and h is None and v not in found:" in sm
          and "self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held(), words_ok=False)" in hub),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
+        ("SECURITY.md", r"One longer than (\d+) KiB characters that is a single run of letters, digits and\s+`\+/=_-`, as every guess is, "
+                        r"is looked for by its first ([\d,]+) characters and masked to its end",
+         lambda m: secretmask.MAX_DIGEST_VALUE == int(m[1]) * 1024 and secretmask.MAX_VALUE == int(m[2].replace(",", ""))
+         and secretmask._TOKEN.pattern == "[A-Za-z0-9+/=_-]{16,}"
+         and "if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):\n            return [(hash(value[:DIGEST_Q]), FIRST_PART, _digest(self._salt, value[:MAX_VALUE] + " in sm
+         and secretmask.FIRST_PART == -secretmask.MAX_VALUE
+         and "end = i + n\n                    if first:\n                        end = past = _TOKEN_REST.match(s, end).end()\n                    found.add(s[i:end])" in sm),
+        ("SECURITY.md", r"A value shorter than (\d+) or\s+any other longer than (\d+) KiB characters, one holding a control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.FORMS_BUDGET == int(m[4]) << 20
          and secretmask.SCAN_MAX == int(m[5]) << 20
@@ -9785,6 +10573,26 @@ def capture_claims():
          and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(own)" in sm and "self._make_room(True)" in sm
          and "if bool(x.sticky) == bool(sticky) and hid != keep]" in sm
          and "self.handles.popitem" not in sm),
+        ("SECURITY.md", r"One\s+counts at any length: past ([\d,]+) characters it's judged by its first ([\d,]+) and hidden whole, without a handle "
+                        r"\(the\s+vault stores none that long\), unless it's a picture's or a sound's own bytes in base64",
+         lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
+         and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
+         and "for n in heads[s[i:i + q]]:" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
+        ("SECURITY.md", r"What's found is hidden\s+everywhere in its message, and one where looking for it all takes more than about a "
+                        r"second \(past (\d+) Mi characters,\s+each counted once for every different start of a value, (\d+) at "
+                        r"most, with the places checked\) isn't passed on",
+         lambda m: secretmask.LOOK_MAX == int(m[1]) << 20 and secretmask.FEW_VALUES == int(m[2])
+         and "spend(sum(map(len, texts)) * min(len(heads), FEW_VALUES))" in sm
+         and "if left[0] < 0:\n            raise Unfinished(" in sm and "spend(256) " in sm and "spend(n)\n" in sm),
+        ("SECURITY.md", r"A label\s+counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
+                        r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
+                        r"name, or a plain string\)\. In such a row's label or\s+name, or in a string that is one, what reads as a name "
+                        r"is left: parts that are words or numbers, as in\s+`([^`]+)` or a file's name",
+         lambda m: f"w = text[max(0, s - {m[1]}):s]" in sm and 'return "\\n".join(text.rsplit("\\n", 3)[-3:])' in sm
+         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == {"label", "name"}
+         and {"value", "text"} <= secretmask.VALUE_KEYS and secretmask.reads_as_name(m[2])
+         and "cue = ROW if field is None or field_name(field) in ROW_KEYS else False" in sm
+         and "if lab and (cue and not (cue == ROW and reads_as_name(tok)) or self.cue_before(text, start, cues)):" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
@@ -9808,6 +10616,11 @@ def capture_claims():
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"Where one value starts inside another, the second one's handle says\s+how much of its end is left there "
+                        r"\(`the last (\d+) of (\d+) chars`\), so a `--from` capture of such a text stores each\s+character once",
+         lambda m: run_together() == (int(m[1]), int(m[2]))
+         and "out += s[at:i], text if i >= at else last_of(text, end - at)" in sm
+         and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
          lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub
          and "OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,\n             cardmask.NAME_MASK, CLIPBOARD_CLEARED)" in hub
@@ -10155,8 +10968,10 @@ def mint_claims():
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
         ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
-                        r"read",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+                        r"read and a vault destination still\s+has no secret under a new name",
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
+         < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
+         < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

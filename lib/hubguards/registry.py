@@ -67,6 +67,7 @@ EVERY = (
 
 # Acting calls, under the dispatch lock (a handoff opened meanwhile refuses) and the send gate, right before the send.
 SEND = (
+    controller.sitting,             # the owner's sitting, again: one can begin while the guards run
     controller.one_controller_again,   # one controller, again: the guards above can wait
     devices.renew,                  # an input reset since the devices were used: a fresh driver first, or refused
     replay.inflight,                # a covered call's marker, for a hub that starts while it's in flight (last: it's sent)
@@ -74,6 +75,7 @@ SEND = (
 
 # Reads, under the send gate, right before the send.
 SEND_READ = (
+    controller.sitting,             # the owner's sitting, again
     runtime_ids.stale,              # a reconnect since the call's ids were checked: refused
 )
 
