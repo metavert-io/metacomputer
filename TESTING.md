@@ -427,19 +427,20 @@ memory (its HTTP and its output stream).
   errors scrubbed of the token and the IDs.
 - The adapter: create, the identity checks (another creation time or tag refused), wake (boot as root; never an exec
   that starts a session), stop (the replaced snapshot deleted, checkpoints kept), checkpoints, restore, delete with
-  every snapshot, status, rates; a change of the network policy waits for a session that's starting, and `net status` shows
-  a running session whose own policy is another.
+  every snapshot, status, rates; a change of the network policy waits for a session that's starting, is judged on what
+  that one has, and is looked for in its record, which may be late; `net status` shows a running session whose own
+  policy is another; a stopped computer whose record comes without its session.
 - `lib/remote.py` with the hooks: the launch journal, a lost launch found by its tag (one without it left alone),
   abort, wake, delete, plan, the transport's checks from the record alone; `remote.py target` run with the credentials
   prints none of them.
-- The broker in this process with a stand-in, and `tunnel.py` as a program: the identity check, random bytes both
-  ways, another sandbox's or a stopped one's connection refused (never started), the session extended only while a
-  connection is open, up to the plan's cap, quit; what each end checks first (tests/broker_sockets.py, which Cloudflare's
-  suite runs too: a folder others can enter, a link, another account's program or one that can't be told, and nothing sent
-  to any of them), a broker of an earlier version, which listens in `/tmp` (its connections go on, a start replaces it,
-  `vm delete` ends it), and a connection whose input has ended, closed also when macOS doesn't wake the one who waits for
-  it; the credentials off every shell's environment; the guest's boot script (the agent port's block before sshd), bootstrap
-  and relay.
+- The broker in this process with a stand-in, and `tunnel.py` as a program: the identity check, random bytes both ways,
+  another sandbox's or a stopped one's connection refused (never started), the session extended only while a connection
+  is open, up to the plan's cap, quit; what each end checks first (tests/broker_sockets.py, which Cloudflare's suite
+  runs too: a folder others can enter, a link, another account's program or one that can't be told, nothing sent to any
+  of them, and what's said to do about each), a broker of an earlier version, which listens in `/tmp` (its connections
+  go on, a start replaces it, `vm delete` ends it; one that was killed doesn't count), and a connection whose input has
+  ended, closed also when macOS doesn't wake the one who waits for it; the credentials off every shell's environment;
+  the guest's boot script (the agent port's block before sshd), bootstrap and relay.
 
 ## Cloudflare Containers: `tests/test_cloudflare.py`
 
@@ -455,7 +456,8 @@ request's signature with its secret, written again in the test, not imported).
   quiesce, snapshot, destroy in that order, a failed snapshot stopping nothing, checkpoints, restore (and one that fails
   once the old container is gone), exec closed after the setup, the idle stop (its failures counted from the last use), a
   stop by Cloudflare and the start after it (from the newest snapshot, a checkpoint's too), a change of the egress that
-  fails on the way (what's recorded is what's in force), the refresh of snapshots 25 days old, forget).
+  fails on the way (what's recorded is what's in force, and a name whose handlers are set only in part counts as let
+  out), the refresh of snapshots 25 days old, forget).
 - The `cloudflare` transport, the egress as policies and widening; wire.py's signed requests (the key never sent),
   workers.dev only, the websocket's handshake (the Durable Object's id read first) and frames.
 - api.py (the upload's bindings, secret, container and exports, sent once; the application with Cloudflare's SSH off;
@@ -463,8 +465,8 @@ request's signature with its secret, written again in the test, not imported).
   credential, an upload address elsewhere refused, what Cloudflare won't delete listed).
 - The adapter: create (refused unless the Worker it uploaded is read back as its own), every operation refused when the
   Worker answers for another computer, operation or Durable Object or refuses the key, stop, start (with a Worker of an
-  earlier version too, which would start from an older snapshot), checkpoints, restore, egress read back, delete (never
-  another's; residue with dates), status's notes.
+  earlier version too, which would start from an older snapshot and takes a renewal for a use), checkpoints, restore,
+  egress read back, delete (never another's; residue with dates), status's notes.
 - `lib/remote.py` with the hooks: the launch journal, the key made first (0600) and given to the broker on its standard
   input only, daily use with the key alone and delete refused without the token, a lost upload found by its bindings
   over the visibility window (one without them left alone, one never seen looked for over the whole window), abort,
@@ -2131,7 +2133,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
   EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
   list; nothing for a refused one; `net remove` of a name that isn't on the list, or that a wildcard left on it covers,
-  refused, saying which; the commands that the providers' messages give name the computer).
+  refused, saying which, and the command it gives instead closes the name; the commands that the providers' messages give
+  name the computer).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few minutes, most of it whole setups of a stand-in guest).
   The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
