@@ -1074,7 +1074,7 @@ def test_skill_link_owner():
     """~/.claude/skills/metacomputer is replaced (--no-plugin) or removed (with the plugin) only when it's metacomputer's:
     this checkout's, however it's written, or a checkout's that's gone (said where it led). Another checkout's moves here
     with --switch, or a yes at a terminal. A link to a copy of your own and a folder stay, said, the step unfinished; the
-    MCP server is set up all the same."""
+    MCP server is set up all the same. Wherever the link isn't this checkout's in the end, --no-plugin leaves the plugin."""
     name, ours = ".claude/skills/metacomputer", os.path.join(LAB, "skills", "metacomputer")
     b = Box()
     at, say = os.path.join(b.home, name), "~/.claude/skills/metacomputer"
@@ -1117,6 +1117,30 @@ def test_skill_link_owner():
             rc, out, _ = install_pty(b, ["--only-claude", "--no-plugin"], "Point it at this one?", lambda: None, answer)
             check(f"...at a terminal, it's asked about: {answer.strip()}", b.link(name) == left and rc == (left != ours),
                   (b.link(name), rc, out[-600:]))
+        # --no-plugin takes the plugin away for the link that brings the skill instead: only when that link is here.
+        os.remove(at)
+        skills = os.path.dirname(at)
+        for why, before in (("a link to a copy of your own there", lambda: os.symlink(fork, at)),
+                            ("another checkout's link there", lambda: os.symlink(theirs, at)),
+                            ("a skills folder that can't be written", lambda: os.chmod(skills, 0o500)),
+                            ("a file where the skills folder goes", lambda: (os.rmdir(skills), write(skills, "")))):
+            b.install("--only-claude")
+            before()
+            p, calls = b.install("--only-claude", "--no-plugin")
+            check(f"--no-plugin over the plugin, {why}: no skill link of this checkout's, so the plugin stays, said; the MCP "
+                  "server registered all the same, exit 1", b.link(name) != ours and "metacomputer@metacomputer" in b.plugins()
+                  and not ran(calls, "plugin", "uninstall") and "stays until the skill link can take its place" in p.stdout
+                  and b.registered() and p.returncode == 1 and "didn't finish" in p.stderr,
+                  (b.link(name), sorted(b.plugins()), p.returncode, p.stdout[-600:], p.stderr[-300:]))
+            if os.path.isfile(skills):
+                os.remove(skills)
+                os.makedirs(skills)
+            os.chmod(skills, 0o755)
+            if os.path.lexists(at):
+                os.remove(at)
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("...and with nothing in the way, the link's made and the plugin goes, exit 0", b.link(name) == ours
+              and not b.plugins() and p.returncode == 0, (b.link(name), sorted(b.plugins()), p.returncode, p.stdout[-600:]))
         gone = os.path.join(b.t, "moved-away", "skills", "metacomputer")
         os.remove(at)
         os.symlink(gone, at)

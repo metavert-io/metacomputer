@@ -1300,7 +1300,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   the place only of metacomputer's own (this checkout's, however it's written; a gone
   checkout's, said where it led; another checkout's with `--switch` or a yes at a
   terminal): a link to a copy of your own, from the link's own folder too, and a folder
-  stay, said, exit 1, and the plugin's install doesn't remove such a link.
+  stay, said, exit 1, and the plugin's install doesn't remove such a link. Where the link
+  isn't this checkout's in the end, one that can't be made included, the plugin stays.
 - `--no-claude` runs no `claude` command: nothing is added to a fresh setup and
   nothing removed from an existing one. The project's own GitHub
   marketplace is kept (by `owner/repo` or git URL); one named `metacomputer` from

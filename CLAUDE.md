@@ -658,7 +658,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `openclaw`, `hermes`, `gemini`, `antigravity`, `cursor`; install.sh's `agent_cmd` maps a name to its command, `agy`, `cursor-agent`), and `--uninstall` removes only metacomputer's own (`agent_uninstall`, before the
   command links). Every Cursor CLI run metacomputer makes has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`
   (its default store writes into the login keychain). Its output is lines of kinds (`ok`, `warn`, `say`, `keep`), never a configured value. `--no-plugin` keeps the server and swaps the
-  plugin for a skill link; `--uninstall` reads and removes metacomputer's servers before the command links, and keeps
+  plugin for a skill link (the plugin stays while that link isn't this checkout's); `--uninstall` reads and removes metacomputer's servers before the command links, and keeps
   the links while any entry that stays (Claude Code's or Codex's, owned or not) runs them. The plugin's launcher tells a checkout whose
   install.sh lacks the `CLAUDE_MCP=user` line (it left the server to the plugin) to run `metacomputer update`. Keep
   `mcpServers` and `hooks` out of plugin.json (test_plugin fails on them). Its contents: copies of `skills/metacomputer`,

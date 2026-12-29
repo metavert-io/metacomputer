@@ -630,6 +630,7 @@ there, so the skill isn't listed twice. The link takes the place only of
 metacomputer's own (this checkout's, or one whose checkout is gone); another
 checkout's moves here with `--switch`. Anything else of that name, a link to your own
 copy of the skill or a folder, is left as it is, and the step counts as unfinished.
+Until the link is there, `--no-plugin` leaves the plugin where it is.
 
 **Updates.** Installed from the checkout, the plugin loads in place: after a
 `git pull`, new sessions pick up the new skills. Installed from GitHub
