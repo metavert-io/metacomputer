@@ -116,8 +116,8 @@ check_public() { # standalone, gated on its exit code (never piped)
   if "$ROOT/scripts/check-public.sh" -a; then
     ok "check-public: nothing found"
   else
-    die "scripts/check-public.sh -a found something (above), so nothing was released" \
-      "Fix it, commit through a PR, and run this again."
+    die "scripts/check-public.sh -a didn't pass (above), so nothing was released" \
+      "Put it right (a file's change through a PR), and run this again."
   fi
 }
 gen_checks() { # DIR die|warn: each of GENERATOR_CHECKS on DIR's files, standalone, each gated on its own exit status
@@ -421,7 +421,7 @@ ok "committed the CHANGELOG on $BRANCH ($(git rev-parse --short=12 HEAD))"
 say "  scripts/check-public.sh -a, again, before the push"
 if ! "$ROOT/scripts/check-public.sh" -a; then
   back
-  die "check-public found something after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
+  die "check-public didn't pass after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
 fi
 git push -q -u "$REMOTE" "HEAD:refs/heads/$BRANCH" || { back; die "couldn't push $BRANCH (it stays here)"; }
 ok "pushed $BRANCH to $REMOTE"

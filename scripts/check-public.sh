@@ -9,7 +9,7 @@
 #     read is a finding, and one that isn't text is read for the plain words in it (the last line says how many);
 #   - every commit message reachable from HEAD (with -a: and from every local branch and tag), for the same;
 #   - every author and committer email in those commits, which must be a placeholder or on an allow list;
-#   - the history for secrets, with gitleaks when it's installed.
+#   - the history for secrets, with gitleaks (without it, -a fails; otherwise a line says they weren't looked for).
 #
 # Deny-lists hold one case-insensitive term per line; `term | allow: glob,glob` exempts matching files. With no
 # DENYLIST arguments, both of these are used when they exist (neither is ever committed):
@@ -19,7 +19,7 @@
 # check-public.allow in the repository and from allow.txt in the same config folder.
 # Paths to skip (globs, one per line) come from scripts/check-public.skip or check-public.skip. Lockfiles, certificates
 # and minified/map files are always skipped (their encoded text matches short terms by accident).
-# Exit status 1 when anything is found, or a list can't be read.
+# Exit status 1 when anything is found, or when not all of that could be checked (a list or a git command that fails).
 . "$(/usr/bin/dirname "$0")/strictargs.sh"
 if ! sa_check check-public.sh "check-public.sh [-r REPO] [-a] [DENYLIST ...]" 0 n "-a" "-r" "$@"; then
   sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0     # usage only
@@ -45,6 +45,9 @@ if command -v gitleaks >/dev/null 2>&1; then
     echo "gitleaks: possible secrets — run: gitleaks git . --no-banner --redact"
     status=1
   fi
+elif [ -n "$all_refs" ]; then
+  echo "check-public.sh: -a looks for secrets in the history with gitleaks, which isn't installed (nothing was checked): brew install gitleaks" >&2
+  exit 1
 else
   echo "(gitleaks not installed — secret scan skipped)"
 fi
@@ -53,8 +56,12 @@ CONF="$conf" ALL_REFS="$all_refs" python3 -I - "$@" <<'PY' || status=1
 import codecs, fnmatch, os, re, subprocess, sys
 
 conf = os.environ["CONF"]
-def git(*a):
-    return subprocess.run(["git", *a], capture_output=True).stdout.decode("utf-8", "surrogateescape")
+def git(*a, none=0):
+    """What a git command prints. One that fails ends the check (none: the exit status by which it says there's nothing)."""
+    r = subprocess.run(["git", *a], stdout=subprocess.PIPE)
+    if r.returncode not in (0, none):
+        sys.exit(f"check-public.sh: git {a[0]} failed, so not everything was checked")
+    return r.stdout.decode("utf-8", "surrogateescape")
 def there(*paths):
     return [p for p in paths if os.path.lexists(p)]
 def lines_of(path):
@@ -161,7 +168,7 @@ for entry, f in files:
         report(f"{f}:{n}", hits_in(line, f), line)
 
 # HEAD by its commit: it may be on no branch, and before the first commit there's none to look at.
-refs = git("rev-parse", "--quiet", "--verify", "HEAD").split() + (["--branches", "--tags"] if os.environ.get("ALL_REFS") else [])
+refs = git("rev-parse", "--quiet", "--verify", "HEAD", none=1).split() + (["--branches", "--tags"] if os.environ.get("ALL_REFS") else [])
 for rec in (git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e") if refs else "").split("\x1e"):
     if not rec.strip():
         continue

@@ -1045,7 +1045,7 @@ Issues and pull requests are welcome. Before you change code:
   are modules in `lib/hubguards/`, run in the order `lib/hubguards/registry.py` lists; when you move hub or payment
   code, `tests/test_hub_parity.py` and `tests/test_payments_parity.py --old-ref <base>` check that what the hub and
   the vault answer stays the same.
-- Run the tests in [TESTING.md](TESTING.md) that cover your change, and `scripts/check-public.sh -a`, which checks the tree and history for anything personal. For a change to how the agent works the desktop, the benchmark shows whether it helps.
+- Run the tests in [TESTING.md](TESTING.md) that cover your change, and `scripts/check-public.sh -a` (it needs gitleaks: `brew install gitleaks`), which checks the tree and history for anything personal. For a change to how the agent works the desktop, the benchmark shows whether it helps.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md#reporting-a-vulnerability)
 describes. Bugs in Cua Driver or Lume themselves belong upstream at

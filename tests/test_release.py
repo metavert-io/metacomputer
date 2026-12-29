@@ -29,7 +29,8 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
   file it's made from changed after the PR), and with --draft-release attaches it to the draft.
 - scripts/check-public.sh itself, on small repositories: whatever a tracked file's name and however it's written, what it says
   is looked at, and one that can't be read is a finding; a deny-list is found from the folder it's named in, and one that
-  can't be read fails the check; -a takes in the commits of a HEAD that's on no branch.
+  can't be read fails the check; -a takes in the commits of a HEAD that's on no branch, and fails without gitleaks; a git
+  command that fails, fails the check.
 """
 import json
 import os
@@ -254,7 +255,7 @@ def refusals(w):
           and not w.log("suite"), r.stderr[-300:])
     w.git("-C", w.work, "pull", "-q", "--ff-only", "origin", "main")
     before = w.state()
-    refused("check-public failing: refused, and no suite runs", ["0.3.0"], "check-public.sh -a found something",
+    refused("check-public failing: refused, and no suite runs", ["0.3.0"], "check-public.sh -a didn't pass",
             STUB_CHECK_FAIL="1")
     check("…check-public ran with -a", w.log("check") == ["check-public -a"] and not w.log("suite"), w.log("check"))
     check("…and no generator check ran either", not w.log("gen"), w.log("gen"))
@@ -547,6 +548,24 @@ def publish_check(w):
     (none, _), (rc, out) = asked(d), asked(d, "-a")
     check("... and with a HEAD that has no commit yet, those of the other branches (-a), or none", none == 0 and rc == 1 and mail in out,
           (none, rc, out))
+
+    d, bare = repository("whole", {"plain.txt": b"nothing in here\n"}), os.path.join(w.td, "no-gitleaks")
+    write(os.path.join(bare, "python3"), f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', 0o755)
+    rc, out = asked(d, "-a", PATH=f"{bare}:/usr/bin:/bin")
+    check("check-public.sh -a without gitleaks: it stops, says how to install it, and doesn't say how much it found", rc == 1
+          and "brew install gitleaks" in out and "finding(s)" not in out, (rc, out))
+    rc, out = asked(d, PATH=f"{bare}:/usr/bin:/bin")
+    check("... without -a, a note that the secrets weren't looked for", rc == 0 and "gitleaks not installed" in out and "0 finding(s)" in out, (rc, out))
+    first = w.git("-C", d, "rev-parse", "HEAD")
+    write(os.path.join(d, "more.txt"), "nothing in here either\n")
+    commit(d, "more")
+    os.remove(os.path.join(d, ".git", "objects", first[:2], first[2:]))
+    index = repository("index", {"plain.txt": b"nothing in here\n"})
+    write(os.path.join(index, ".git", "index"), "not an index\n")
+    for what, where in (("a commit of the history's that's missing", d), ("a list of files that git can't read", index)):
+        rc, out = asked(where)
+        check(f"a git command that fails ({what}): the check fails, and doesn't say how much it found", rc == 1 and "so not everything was checked" in out
+              and "Traceback" not in out and "finding(s)" not in out, (rc, out))
 
 
 def main():
