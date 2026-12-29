@@ -6,6 +6,123 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A weaker promise: not every program that metacomputer installs is pinned** (PRIVACY.md, the README, the plugin's
+  page). These are the current version when they're installed, which the pages didn't all say: the VM's packages from
+  Ubuntu, Mozilla and Google, Homebrew's own installer and the packages it installs, and, if you ask for them, browser
+  extensions and Claude Code in the VM. What is installed, and how it's checked, is as before.
+- **`volume delete` asks before it deletes an S3 volume**, and says how many older versions of files go with it: the
+  ones that its syncs kept, which may be nowhere else. A script needs `--yes`.
+- **`build --replace` refuses while another session is using the computer**, with `--yes` too, as `reset` does, and
+  also while you have the computer yourself (a handoff). Ask before you take over; `--override` goes ahead.
+  `./install.sh --replace-vm` stops there as well, and names the command to go on with.
+
+### Fixed
+
+- **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
+  `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
+  15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a
+  page's events once all have arrived. The stand-in computers of `tests/test_recording.py` no longer take the settings file of the
+  run they're part of.
+- **The agents' settings files are written whole or not at all.** With no room left on the disk, a settings file that the
+  install was changing (Cursor's, Antigravity CLI's, Codex's) stays as it was.
+- **Codex's `config.toml` stays a link when it is one**, and what's saved in it while the install or a benchmark runs isn't
+  lost. For a link, the install says which two lines to add to the file yourself. After a session, a benchmark puts the file
+  back exactly as it was; one with Windows line ends (CRLF) lost them.
+- **An empty `settings.json` of Antigravity CLI's counts as one that isn't there**: the install puts metacomputer's rule in
+  it, instead of asking you to add the line yourself.
+- **Your own link or folder at `~/.claude/skills/metacomputer` stays** when metacomputer is installed without the plugin.
+  The run says to move it away if you want metacomputer's skill there, and ends with exit 1. A link into another checkout
+  of metacomputer moves to this one with `--switch`, or when you say yes. Until metacomputer's own link is there,
+  `--no-plugin` leaves the plugin where it is.
+- **Uninstalling a spare checkout leaves what the installed one uses**: the secrets vault's program, and the Claude Code
+  plugin from GitHub.
+- **A settings file of this checkout that `MCOMP_CONFIG` names is that VM's own, however it's spelled**: the file or its
+  folder in another case, or the folder through a link. It could be taken for a separate file: `vm list` showed the VM
+  twice, and `stop` ended the main VM's network instead of its own.
+- **The commands for the VM's runner that `install.sh --uninstall` and a VM that won't stop tell you to run name the VM's
+  storage location**, when it has one (`VM_STORAGE`), so they reach that VM.
+- **`setup` from the plugin takes a checkout that has a default computer or Mac hosts.** It refused one as holding files it
+  didn't know.
+- **`get.sh`'s lines and errors no longer end in the name of an option**, and its colours end where they should.
+- **A script run through a link to the checkout (`scripts/build-vm.sh`, say) finds the VM's running gateway.** It left it
+  running, on the VM's ports.
+- **`metacomputer update` stops your main computer's idle hub from any agent session.** From one whose tools act on another
+  computer it was refused, and the hub went on with the older code until it ended by itself. What an update couldn't do,
+  it now says why in one whole line.
+- **`restore` rolls back all of a checkpoint's volumes, or none.** Every snapshot is copied before one takes the place
+  of a volume's image. While one can't be copied, no volume changes, the computer isn't replaced, and the message says
+  so. One that's stopped in the last step says which volumes are rolled back already: run it again. On a drive that
+  isn't APFS there has to be room for all the copies at once.
+- **A checkpoint saved again keeps its old volumes until the new ones are there**
+  (`checkpoint NAME --replace --with-volumes`). When one can't be copied, the checkpoint there was stays as it was, and
+  nothing of the new one is left behind. On a drive that isn't APFS there has to be room for both; where there isn't,
+  delete the old checkpoint first.
+- **A checkpoint that isn't whole can't be restored.** When a save over an old one (`--replace`) or a delete is stopped
+  or fails half way, the computer and the volumes in it may not belong together. `checkpoints` marks it and `restore`
+  refuses it: save it again, or delete it.
+- **`checkpoint --with-volumes` holds every disk volume that `VOLUMES` lists, or isn't saved.** One that can't be
+  found, or whose record can't be read, used to be left out; now it's named.
+- **Each checkpoint has its own snapshots of its volumes.** Two computers whose names and checkpoints read the same
+  once joined (`lab` with `a-b`, `lab-a` with `b`) shared one file. Where an earlier version did that, the file belongs
+  to the checkpoint that was saved last. Restoring the other one is refused, and the message says how to go back to it
+  without its volumes.
+- **`checkpoint --delete` deletes the snapshots of volumes while the computer runs, too.** Earlier versions left them
+  there, and a checkpoint saved later by the same name, without volumes, brought them back when it was restored. What's
+  left of such a checkpoint, or of a save that was killed, is now shown by `metacomputer checkpoints`, and
+  `metacomputer checkpoint --delete NAME` removes it.
+- **A checkpoint whose list of volumes can't be read isn't taken for one without volumes.** `restore`,
+  `checkpoint --delete` and `volume delete` stop, name the file and say what to do.
+- **A volume can be used after a restore, however that ended**: one that was stopped or killed, or that ran out of
+  room, could leave a volume that everything refused.
+- **`volume delete`, `refdisk delete` and `checkpoint --delete` stop while the drive isn't connected.** They used to
+  say "deleted", with the files still on the drive. Connect it and run the command again. If the drive is gone for
+  good, `--keep-image` gives the item up (new for `refdisk delete`).
+- **Deleting an S3 volume deletes its private folder on this Mac, or the volume stays** and the message says why: run it
+  again. Where the folder is locked, it says what unlocks it; a sync says so too, and no longer ends a `stop` half way.
+  A sync that was waiting meanwhile ends, and no longer brings the volume back. Keys that can't be taken out of the
+  Keychain are named. `volume create --s3` refuses a name whose earlier private folder is still there: with what's in
+  it, the new volume could have deleted files.
+- **A folder or a file that a program replaces while an S3 sync reads it is no longer deleted in the bucket.**
+- **A file or folder renamed only by case (`report.txt` to `Report.txt`) goes across an S3 sync**, from the VM and from
+  the bucket. It used to be deleted on the other side. A volume whose syncs have failed since such a rename goes on
+  after `metacomputer volume sync NAME --resync`. One that's locked on the other side can't be renamed there: it stays
+  as it is, and every sync tries again.
+- **An S3 sync says how many files it left for the next one, and `volume sync` names them**: one that's being written
+  just then, that can't be read, or that couldn't be renamed on the other side. It used to say only that it was done.
+- **An S3 bucket with two names that are one to a Mac's disk (`README.txt` beside `readme.txt`) is no longer synced**,
+  because one of the files would be written over the other. The sync stops and names the two: rename one in the bucket,
+  then sync again.
+- **A new S3 volume on an empty bucket goes on syncing.** Once a first sync had found no file on either side, every
+  later one failed. A volume that's stuck this way goes on by itself, or asks for `--resync` when both sides hold files
+  by now. One whose local copy holds files no longer waits for `--resync` when the bucket is empty.
+- **The message that asks for `volume sync NAME --resync` says what becomes of the older copies.** For a volume on a
+  whole bucket (no `--prefix`), older copies in the bucket are lost, unless versioning is on there;
+  `metacomputer volume test NAME` says whether it is.
+- **Checking or enlarging a large volume is no longer cut off after 10 minutes**, which could leave it damaged. `start`
+  waits longer for larger volumes, and says after a minute that it's still at it: let it finish. A computer built by an
+  earlier version still cuts it off, until you rebuild it (`metacomputer build --replace`; volumes stay). Until then,
+  don't enlarge a large volume on a slow drive.
+
+### Security
+
+- **Only `--yes` on the command itself answers for you** in `reset`, `restore`, `checkpoint --delete`, `baseline` and the
+  other commands that ask first. Nothing in the environment does any more. If a script of yours counted on that, give the
+  command `--yes`.
+- **A question that gets no answer counts as a no**: Ctrl-D, or a terminal that's gone, in `get.sh`, in `install.sh` and
+  after an update. `get.sh --confirm` then ends with nothing changed.
+- **An uninstall that can't take back an approval of metacomputer's tools says so** (Cursor's CLI and allowlist,
+  Antigravity CLI). It names the line to take out, and the file, and ends with exit 1 instead of saying that it's done.
+- **Uninstalling takes the rule for Cursor's CLI out of the file it was added to**, also when Cursor's settings folder
+  (`CURSOR_CONFIG_DIR`, `XDG_CONFIG_HOME`) is another one by now.
+- **`scripts/check-public.sh`, the check before a push, looks at every tracked file**, whatever its name, links and files
+  that aren't text included, and fails when there's a file, a deny-list or a part of the history that it couldn't read.
+  `-a` also takes in the commit that's checked out when it's on no branch, and needs gitleaks now: `brew install gitleaks`.
+- **`scripts/release.sh VERSION --tag` runs that check on the commit it tags**, not on the checkout it's started from.
+
+## [0.11.0] - 2026-12-28
+
 ### Added
 
 - **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
@@ -61,6 +178,11 @@ All notable changes to metacomputer are recorded here. The format follows
   its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
   does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
   that now. `./install.sh --replace-vm` works as before.
+- **A release's test suites run side by side** (`scripts/release.sh`, `tests/test_release.py`): a third of the processors
+  at once, between two and six. One after the other, they had grown to more than three hours. A suite that fails runs once
+  more on its own at the end; that run decides, and the pull request names a suite that passed only then. When one fails,
+  the logs of both runs are kept. And where a version's list of changes is longer than GitHub takes in a pull request's or a
+  release's text, that text says where to read it; the last step failed there before.
 
 ### Fixed
 

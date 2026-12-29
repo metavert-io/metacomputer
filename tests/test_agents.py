@@ -398,7 +398,7 @@ LINT_ALLOW = [
     # Claude Code's environment variable, taken out for every agent alike
     ("bench/bench.py", 'env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}', "the variable Claude Code "
      "sets in what it runs, taken out of every agent's session so a bench run from a Claude Code session isn't nested"),
-    ("scripts/release.sh", "env -u MCOMP_CONFIG -u CLAUDECODE MCOMP_SESSIONS_DIR=", "the same variable, taken out of "
+    ("scripts/release.sh", 'if k not in ("MCOMP_CONFIG", "CLAUDECODE")}', "the same variable, taken out of "
      "the release's test runs (a release is often made from a Claude Code session)"),
     ("bench/metrics.py", '"permissionMode", "claude_code_version",', "a field of the stream-json init event, the "
      "events' format bench reads (every launcher's events are in it)"),

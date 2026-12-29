@@ -51,8 +51,10 @@ Stdlib only; Python 3.11 or later (as lib/agents.py).
 import contextlib
 import json
 import os
+import re
 import stat
 import sys
+import time
 
 if __name__ == "__main__":         # the agents' setup.py import this module by its name: the same module, not a second
     sys.modules.setdefault("agent_setup", sys.modules[__name__])
@@ -80,8 +82,8 @@ def home(env):
 # --- JSON with comments (an agent's settings file) -------------------------------------------------------------
 def jsonc_loads(text, trailing_commas=False):
     """JSON with // and /* */ comments, as an agent may read its settings (one refuses trailing commas, and so does
-    this unless trailing_commas: another reads them); ValueError when it isn't that. Comment marks inside strings
-    are kept."""
+    this unless trailing_commas: another reads them); ValueError when it isn't that. Nothing but blanks and comments is
+    an empty document. Comment marks inside strings are kept."""
     out, i, n = [], 0, len(text)
     if text.startswith("\ufeff"):
         i = 1
@@ -129,7 +131,7 @@ def jsonc_loads(text, trailing_commas=False):
             out.append(c)
             i += 1
         text = "".join(out)
-    return json.loads(text)
+    return json.loads(text) if text.strip() else {}
 
 
 # --- the agents --------------------------------------------------------------------------------------------------
@@ -240,7 +242,8 @@ class Agent:
 
     def removed(self, env, out):
         """After an uninstall finds the agent with no MCP server named metacomputer, or removed metacomputer's (under the
-        agent's lock): True when what goes with the server is gone too."""
+        agent's lock): True when what goes with the server is gone too. Else said, marked !, with what to take out by hand,
+        and the uninstall isn't finished."""
         return True
 
 
@@ -461,16 +464,56 @@ def _still(path, data):
     return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)
 
 
+NEW = ".metacomputer-new"           # after a file's name: the new one put_whole is writing beside it
+LEFT_S = 3600                       # nobody writes one for this long: it was left by a run that was ended
+
+
+def _clear_left(path):
+    """Take away what runs that were ended left beside path: only put_whole's own files for it, by their whole name
+    (earlier versions gave them all the first part alone), and only an hour after, so never what another run is writing
+    now. One that can't be taken away stays: it's in nobody's way."""
+    folder, name = os.path.split(path)
+    with contextlib.suppress(OSError):
+        for n in os.listdir(folder):
+            if re.fullmatch(re.escape(name + NEW) + "(-[0-9a-f]{16})?", n):
+                with contextlib.suppress(OSError):
+                    st = os.lstat(os.path.join(folder, n))
+                    if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_S:
+                        os.unlink(os.path.join(folder, n))
+
+
+def put_whole(path, new, mode=0o600, still=lambda: True):
+    """Put a new file that holds new, with that mode, in path's place: written beside it to the last byte first, so with
+    no room for all of it path stays as it is. still, asked right before the rename: False leaves path too. True once
+    it's there, False when still said no, an OSError when it couldn't be written; nothing stays beside path then. The
+    new file's name is its own each time: another run that writes path too (a benchmark's clean-up takes no install
+    lock) can't take it away or put it in place half written."""
+    _clear_left(path)
+    tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with open(fd, "wb") as f:       # (every byte or an error; os.write may stop short and only say so in its count)
+            f.write(new)
+            f.flush()
+            os.fchmod(fd, mode)         # (whatever the umask took off)
+            os.fsync(fd)
+        if still():
+            os.replace(tmp, path)
+            done = True
+        return done
+    finally:
+        if not done:
+            os.unlink(tmp)
+
+
 def replace_if_unchanged(path, data, new):
-    """Write new to a file beside path, then put it in path's place only if path still holds exactly data (None: path
-    must still be missing), with path's mode (a new one: 0600). A path that is a link is never replaced (a dotfile kept
-    elsewhere stays linked): "link", and the caller says what to change by hand. "ok", "changed" (left as it is),
-    "link" or "error".
+    """Put new in path's place (put_whole) only if path still holds exactly data (None: path must still be missing), with
+    path's mode (a new one: 0600). A path that is a link is never replaced (a dotfile kept elsewhere stays linked):
+    "link", and the caller says what to change by hand. "ok", "changed" (left as it is), "link" or "error" (left too).
 
     The check is as close to the replace as a file allows: right before it, path's content is read again and its
     identity compared (_still). A program that writes the file in the very instant between that check and the replace
     can still lose its change: a file can't be compared and swapped against any writer (docs/install.md)."""
-    tmp = path + ".metacomputer-new"
     try:
         try:
             st = os.lstat(path)
@@ -482,25 +525,9 @@ def replace_if_unchanged(path, data, new):
             return "changed"
         if data is None:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            mode = 0o600
-        else:
-            mode = stat.S_IMODE(st.st_mode)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-        try:
-            os.write(fd, new)
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        if not _still(path, data):
-            os.unlink(tmp)
-            return "changed"
-        os.replace(tmp, path)
-        return "ok"
+        mode = 0o600 if data is None else stat.S_IMODE(st.st_mode)
+        return "ok" if put_whole(path, new, mode, lambda: _still(path, data)) else "changed"
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
         return "error"
 
 
@@ -622,8 +649,7 @@ def _unregister(agent, prog, root, link, env, out):
     res = agent.read(prog, env)
     own = classify(res, root, link)
     if own == "absent":
-        agent.removed(env, out)         # no server named metacomputer: what went with metacomputer's goes too
-        return True
+        return agent.removed(env, out)  # no server named metacomputer: what went with metacomputer's goes too
     if own == "error":
         out("warn", f"couldn't read {agent.label}'s MCP server {NAME} ({res.get('why')}), so it was left as it is;")
         out("warn", f"run ./install.sh --uninstall again, or remove it yourself: {agent.remove_line()}")
@@ -653,8 +679,7 @@ def _unregister(agent, prog, root, link, env, out):
         agent.run(argv, env)
     if agent.read(prog, env)["kind"] == "absent":
         out("ok", f"removed {agent.label}'s {NAME} MCP server")
-        agent.removed(env, out)
-        return True
+        return agent.removed(env, out)
     out("warn", f"couldn't remove {agent.label}'s {NAME} MCP server (or confirm it's gone); remove it yourself: "
                 f"{agent.remove_line()}")
     out("keep", f"{agent.label}'s")
@@ -673,9 +698,10 @@ def _mentioned_elsewhere(agent, env):
 
 def uninstall(agent, root, link, env, out):
     """Remove what this checkout set up for one agent: its MCP server when it's metacomputer's own and runs this
-    checkout (read again right before, and checked after), and the skill links metacomputer made. An entry that can't be
-    read keeps the command links (keep), and so does any other profile or configuration location of the agent's that
-    may run the command or can't be read, whether or not its CLI is there. True when it finished."""
+    checkout (read again right before, and checked after), what went with it, and the skill links metacomputer made. An
+    entry that can't be read keeps the command links (keep), and so does any other profile or configuration location of the
+    agent's that may run the command or can't be read, whether or not its CLI is there. True when it finished; what else
+    stays (an approval of its tools, a skill link) doesn't run the command, so it doesn't keep it."""
     prog, _ = agents.trusted(agent.prog)
     if prog:
         env, why = agent.pin(prog, env)

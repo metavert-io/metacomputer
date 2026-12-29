@@ -1608,20 +1608,33 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (O_EXCL, no
-    link followed, the target's mode), the target read again right before the rename (_still: its content through a
-    descriptor that follows no link, and the same file before, after and at the path now), which comes last."""
-    f = function_src("lib/agent_setup.py", "replace_if_unchanged")
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole: a
+    name of its own, O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
+    last."""
+    f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
-    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in f
+    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
+            and 'tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False' in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
-            and f.index('return "link"') < f.index("os.open(tmp,")
-            and "if not _still(path, data):" in f and f.index("if not _still(path, data):") < f.index("os.replace(tmp, path)")
-            and f[f.index("if not _still(path, data):"):f.index("os.replace(tmp, path)")].count("\n") <= 3
+            and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
+            and "f.write(new)" in put and "os.write(fd" not in put
+            and put.index("f.write(new)") < put.index("        if still():\n            os.replace(tmp, path)")
             and 'with open(path, "rb", opener=_nofollow) as f:' in still
             and "return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)" in still
             and "return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns" in function_src("lib/agent_setup.py", "_identity")
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
+
+
+def codex_config_kept():
+    """coding-agents/codex/setup.sh: config.toml is replaced only by replace_if_unchanged, over exactly what was read, and
+    its answers for a link and a changed file each say what to do."""
+    edit = raw("coding-agents/codex/setup.sh").split("\ncodex_config_edit() {", 1)[1].split("\nPY\n", 1)[0]
+    says = sh_function("coding-agents/codex/setup.sh", "codex_server_settings")
+    return ('got = replace_if_unchanged(path, data, new.encode("utf-8"))\n    if got != "ok":\n        fail(got)' in edit
+            and "os.replace(" not in edit and "write(" not in edit
+            and '    link)\n      warn "$CODEX_DIR/config.toml is a link' in says
+            and '    changed)\n      warn "$CODEX_DIR/config.toml changed while the install ran' in says)
 
 
 def shop_waits_for_required_sinks():
@@ -4049,6 +4062,16 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however it's spelled: it or its folder in another case, or its folder through a link",
+     lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
+     and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
+     and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
+     and all(s in fn_src("scripts/lib.sh", "mc_given_config") for s in (
+         '"${p:-/}" -ef "$d"', 'set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env',
+         '[ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }'))
+     and all(s in py_top_fn("lib/labconfig.py", "_given_config") for s in ('_same_file(p or "/", d)', '_same_file(f"{d}/{n}", given)'))
+     and "os.path.samefile(a, b)" in py_top_fn("lib/labconfig.py", "_same_file")
+     and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",
      lambda m: '[ -z "$MC_DEFAULT_PTR" ] || { mc_sel_name="$MC_DEFAULT_PTR"; MC_FROM_DEFAULT=1; }' in raw("scripts/lib.sh")
@@ -5824,6 +5847,11 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"which computer is your default and the records of Mac hosts and their computers "
+                        r"\(`config/default-vm`, `config/hosts/`, `\.hosted/`, `\.run-hosts/`\)",      # (accepted: nothing runs or sources them)
+     lambda m: "config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;" in sh_function("get.sh", "data_problems")
+     and not any(re.search(r"(?:^|[;&|{(])\s*(?:\.|source|mc_source_strict)\s[^\n]*(?:hosts/|default-vm|DEFAULT_FILE|\.hosted)", raw(p), re.M)
+                 for p in ("install.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "bin/metacomputer"))),
     ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
                         r"before anything in the checkout runs",
      lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
@@ -5838,6 +5866,24 @@ CLAIMS = [
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
      and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
      and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
+    # What isn't pinned (the makers' own installers and repositories)
+    ("PRIVACY.md", r"The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature\. These aren't "
+                   r"pinned: they're the ones current when they're installed\. - Homebrew's own installer, which get\.sh downloads whole from Homebrew's "
+                   r"repository on GitHub and runs only if you agree, and the packages Homebrew installs",
+     lambda m: 'HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"' in raw("get.sh")
+     and (lambda f: 0 < f.find('elif ask "Run Homebrew\'s installer now?" Y; then') < f.find('-o "$brew_inst" "$HOMEBREW_INSTALL_URL" || [ ! -s "$brew_inst" ]; then')
+          < f.find('/bin/bash "$brew_inst" </dev/tty'))(sh_function("get.sh", "prereqs"))),
+    ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
+     lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
+                         r"current ones, and so are Claude Code in the VM and browser extensions, if you ask for them",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs") and D["BROWSER_EXTENSIONS"] == ""
+     and raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("README.md", r"what the build downloads is pinned or signed, and checked",      # (signed: the VM's packages, by the repositories' pinned keys)
+     lambda m: 'image_ok "$U/$UBUNTU_IMAGE" || {' in raw("guests/ubuntu/build.sh") and re.fullmatch(r"[0-9a-f]{64}", D["UBUNTU_IMAGE_SHA256"])
+     and '"$MOZILLA_KEY_FPR" "$M/pinned-key.asc"' in raw("guests/ubuntu/build.sh") and '"$GOOGLE_KEY_FPR" "$G/pinned-key.asc"' in raw("guests/ubuntu/build.sh")
+     and "\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" in raw("guests/ubuntu/provision/rootfs/etc/apt/sources.list.d/mozilla.sources")
+     and "\nSigned-By: /etc/apt/keyrings/google-chrome.asc\n" in raw("guests/ubuntu/provision/provision.sh")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
@@ -5854,7 +5900,8 @@ CLAIMS = [
      and 'CMD_LINK="$HOME/.local/bin/metacomputer"' in install_steps()),
     ("docs/commands.md", r"anything else: never removed or changed, at a terminal or not, with `--yes` or without",
      lambda m: re.search(r"\n    foreign\)\n(\s+warn [^\n]*\n)+\s+REG_LEFT=other; return 1 ;;\n", sh_function("coding-agents/claude-code/setup.sh", "register_server")) is not None
-     and len(re.findall(r'\|\| ask "Claude Code.*" N; then :$', install_steps(), re.M)) == 1
+     and [q.split(" another checkout")[0] for q in re.findall(r'\|\| ask "Claude Code(.*)" N; then :$', install_steps(), re.M)]
+     == ["'s skill link is", "'s MCP server metacomputer runs"]
      and re.search(r"\n    checkout\)\n      if \[ \"\$SWITCH\" = 1 \] \\\n\s+\|\| ask ", install_steps()) is not None
      and "add-json" not in install_steps()),
     ("docs/commands.md", r"Only metacomputer's own registration is ever removed, and it's read again right before that and left as it is when it changed since \(variables included",
@@ -5873,7 +5920,7 @@ CLAIMS = [
      lambda m: install_steps().count("if register_server; then") == 4
      and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n\s+plugin_server_check", install_steps()) is not None
      and re.search(r"if register_server; then\n\s+plugin_switch \|\| sw=\$\?", install_steps()) is not None
-     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\) remove_plugin \|\| CLAUDE_FAILED=1", install_steps()) is not None
+     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\)\n\s+if \[ \"\$linked\" = 1 \]; then remove_plugin \|\| CLAUDE_FAILED=1\n", install_steps()) is not None
      and re.search(r'directory"\$TAB"\*\)\n(\s+#[^\n]*\n)+\s+case "\$\(plugin_state\)" in\n\s+on\|absent\) return 4 ;;\n\s+off\)[^\n]*\n[^\n]*return 2 ;;\n\s+\*\)[^\n]*\n[^\n]*return 5 ;;', install_steps()) is not None
      and re.search(r"\n      5\) #[^\n]*\n\s+#[^\n]*\n\s+CLAUDE_FAILED=1 ;;", install_steps()) is not None
      and 'isinstance(p.get("enabled"), bool)' in install_steps()
@@ -5936,6 +5983,9 @@ CLAIMS = [
      and "metacomputer's tools are missing in new Claude Code sessions until this is fixed" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and "(metacomputer update tries this step again)" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and '[ "$plug" != present ] || return 0' in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")),
+    ("docs/codex.md", r"The install never replaces a `config\.toml` that is a link \(a\s+file you keep elsewhere\) or that changed while it "
+                      r"ran: it leaves the file as it is and says what to do",
+     lambda m: replaces_only_unchanged() and codex_config_kept()),
     ("docs/codex.md", r"The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude Code's",
      lambda m: (lambda f: 'if kind == "stdio" and args == mcp_entry.MCP_ARGS:' in f
                 and 'if cmd in (os.path.join(root, "bin", "metacomputer"), link):' in f
@@ -6795,7 +6845,8 @@ CLAIMS = [
                             r"is added next to it.*?Only a run that adds the server adds the rule.*?`--uninstall` takes out exactly "
                             r"that rule once metacomputer's server is gone.*?and only when this install added it: the install notes that "
                             r"it did in\s+`~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you \(before the "
-                            r"install, or after you\s+took it out\) stays",
+                            r"install, or after you\s+took it out\) stays.*?When it can't take the rule out \(a file with "
+                            r"comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone",
      lambda m: 'allow = f"mcp({NAME}/*)"' in raw("coding-agents/antigravity/setup.py")
      and "d = json.loads(data.decode(\"utf-8\"))" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and 'x == "mcp(*)" or x.startswith(f"mcp({NAME}/") or x == f"mcp({NAME})"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
@@ -6807,7 +6858,11 @@ CLAIMS = [
      and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
      < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
-     and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
+     and function_src("lib/agent_setup.py", "_unregister").count("return agent.removed(env, out)") == 2
+     and 'tell = self.settings(env), self.allow, "say" if add else "warn"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and 'if not add and self._without_rule(data):\n                    return "there"'
+     in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and "if got is None:\n            return False" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
      and "if not self._recorded(env):" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and function_src("coding-agents/antigravity/setup.py", "Antigravity.removed").split("if not self._recorded(env):", 1)[1]
@@ -6817,9 +6872,11 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+    ("docs/install.md", r"Codex's `config\.toml` \(its timeout and approval mode\), Antigravity CLI's and Cursor's\s+files read again "
+                        r"and compared right before they're replaced\. One that is a link \(a file you keep elsewhere\) is never\s+"
+                        r"replaced: the install says what to change yourself\. Reading again\s+narrows "
                         r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
-     lambda m: replaces_only_unchanged()
+     lambda m: replaces_only_unchanged() and codex_config_kept()
      and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),

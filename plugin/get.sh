@@ -108,12 +108,14 @@ act() {
 
 HAVE_TTY=0
 ( : </dev/tty ) 2>/dev/null && HAVE_TTY=1
-ask() { # QUESTION DEFAULT(Y|N) -> 0 = yes. --yes answers yes; with no terminal, the default.
+# A question at the terminal -> 0 = yes. --yes answers yes; with no terminal, the default. The end of the input (Ctrl-D, a
+# terminal that's gone) is no answer: a no.
+ask() { # QUESTION DEFAULT(Y|N)
   local a
   if [ "$YES" = 1 ]; then return 0; fi
   if [ "$HAVE_TTY" = 0 ]; then [ "$2" = Y ]; return; fi
   printf '  %s [%s] ' "$1" "$([ "$2" = Y ] && echo Y/n || echo y/N)" >/dev/tty
-  read -r a </dev/tty || a=""
+  read -r a </dev/tty || { echo >/dev/tty; return 1; }
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
@@ -458,13 +460,16 @@ few() {
     | LC_ALL=C awk 'length($0) { if (++n <= 3) l = l (n > 1 ? ", " : "") $0 } END { printf "%s", l (n > 3 ? " and " n - 3 " more" : "") }'
 }
 # The names on stdin are files in DIR that git ignores. Data is accepted: logs, recordings and notes, run state, verified
-# downloads, and settings that only set values (env_is_data). Anything else is something the installer could run or would
-# replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't know.
+# downloads, settings that only set values (env_is_data), which computer is the default, and the records of Mac hosts and
+# their computers (a name or fields each, checked where they're read, never run). Anything else is something the installer
+# could run or would replace: build outputs (vendor/, .cache/cua-src, .cache/mcomp-vm, __pycache__), or a file it doesn't
+# know.
 data_problems() { # DIR
   local d="$1" p="" bad="" e why
   while IFS= read -r e; do
     case "$e" in
       ''|logs/*|results/*|recordings/*|screenshots/*|.run/*|local/*|.run-vms/*|logs-vms/*) ;;
+      config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;
       .cache/ubuntu-*/*|.cache/cua-driver-*/*|.cache/mozilla/*|.cache/google/*) ;;
       .cache/rclone-v*/*) rclone_download "${e#.cache/rclone-v*/}" || bad="$bad$e"$'\n' ;;
       config/local.env|config/*.local.env|config/vms/*.env) why="$(env_is_data "$d/$e")" || p="${p:+$p; }$(few <<<"$e") $why" ;;
@@ -483,17 +488,19 @@ data_problems() { # DIR
 }
 # Whether PATH is the folder DIR or something in it. The disk is asked about each folder from PATH up (from its nearest one,
 # when it isn't there yet), since a path can go through a link, or have a name in another case. A link to what isn't there
-# counts by where it leads. Can't tell counts as in it, and so does what's there but can't be entered.
+# counts by where it leads. Can't tell counts as in it, and so does what's there but can't be entered. ($(...) takes the
+# line breaks off the end of what it reads, and a name can end in one: another folder's then.)
 inside() ( # PATH DIR
   links=0
+  case "$1" in /*) ;; *) set -- "./$1" "$2" ;; esac     # (a step up takes off the last slash and what's after it)
   while ! cd -P "$1" 2>/dev/null; do
     set -- "${1%"${1##*[!/]}"}" "$2"            # (with a slash after its name, a link or a closed folder isn't seen)
     if [ -L "$1" ] && [ ! -e "$1" ] && [ "$((links += 1))" -le 40 ]; then
-      to="$(readlink "$1")" && [ -n "$to" ] || exit 0
-      case "$to" in /*) ;; *) cd -P "$(dirname "$1")" 2>/dev/null || exit 0; to="./$to" ;; esac     # (from the link's own folder)
+      to="$(readlink -n "$1" && echo .)" && to="${to%.}" && [ -n "$to" ] || exit 0
+      case "$to" in /*) ;; *) cd -P "${1%/*}/" 2>/dev/null || exit 0; to="./$to" ;; esac     # (from the link's own folder)
       set -- "$to" "$2"
     elif [ -e "$1" ] || [ -L "$1" ]; then exit 0
-    else set -- "$(dirname "$1")" "$2"; fi
+    else set -- "${1%/*}/" "$2"; fi
   done
   while [ ! . -ef / ]; do [ ! . -ef "$2" ] && cd -P .. || exit 0; done
   [ . -ef "$2" ]
@@ -855,7 +862,7 @@ main() {
   # metacomputer's command-line rules (scripts/strictargs.sh; this file runs on its own, so they're here): exactly -h or
   # --help prints the usage; each option once; a value never starts with '-'; anything else is refused (exit 2), and
   # nothing is done.
-  local a o seen=" "
+  local a opt seen=" "                 # (not o, which is one of the output's colours)
   # Its options (each case below is one of these; tests/test_help.py makes every misuse from this declaration):
   local flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --no-cursor --replace-vm --confirm --yes --dry-run"
   local vals="--dir --ref --repo"
@@ -864,10 +871,10 @@ main() {
     case "$1" in
       -h?*|--h|--he|--hel|--help=*) echo "get.sh: '$1' isn't a request for usage: -h or --help (see --help)" >&2; exit 2 ;;
     esac
-    o="${1%%=*}"; [ "$o" = -y ] && o=--yes
-    case " $flags $vals " in *" $o "*) ;; *) echo "get.sh: unknown option: $1 (see --help)" >&2; exit 2 ;; esac
-    case "$seen" in *" $o "*) echo "get.sh: $o given twice (see --help)" >&2; exit 2 ;; esac
-    seen="$seen$o "
+    opt="${1%%=*}"; [ "$opt" = -y ] && opt=--yes
+    case " $flags $vals " in *" $opt "*) ;; *) echo "get.sh: unknown option: $1 (see --help)" >&2; exit 2 ;; esac
+    case "$seen" in *" $opt "*) echo "get.sh: $opt given twice (see --help)" >&2; exit 2 ;; esac
+    seen="$seen$opt "
     case "$1" in --dir|--ref|--repo) case "${2:-}" in -*) echo "get.sh: $1 needs a value, not '${2:-}' (see --help)" >&2; exit 2 ;; esac ;;
                  --dir=-*|--ref=-*|--repo=-*) echo "get.sh: ${1%%=*} needs a value, not '${1#*=}' (see --help)" >&2; exit 2 ;; esac
     case "$1" in

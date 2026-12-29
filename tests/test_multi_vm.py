@@ -210,7 +210,7 @@ def resolution(td):
         check("--vm demo: config/vms/demo.env", rc == 0 and s.get("VM_NAME") == "demo" and s.get("KIND") == "vm", (rc, err))
         check("...its baseline, keys and runtime folders are its own",
               s.get("BASELINE_NAME") == "demo-baseline" and s.get("SSH_DIR") == f"{home}/.ssh/metacomputer-demo"
-              and s.get("RUN_DIR") == f"{co}/.run-vms/demo" and s.get("LOG_DIR") == f"{co}/logs-vms/demo", s)
+              and s.get("RUN_DIR") == os.path.realpath(co) + "/.run-vms/demo" and s.get("LOG_DIR") == os.path.realpath(co) + "/logs-vms/demo", s)
         check("...and its own vault folder and spool", s.get("VAULT") == f"{app}/demo"
               and s.get("EVENTS_SPOOL") == f"{app}/demo/events/spool", s)
         check("...passed on to what it starts as its settings file (MCOMP_CONFIG), not a name",
@@ -2706,8 +2706,8 @@ def final2_fixes(td):
             drop(os.path.join(co, f"config/vms/{n}.env"))
         b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
         rc, s, err = b.resolve("demo")
-        check("a per-VM file's own folders (the defaults) are in nobody's", rc == 0 and s.get("RUN_DIR") == f"{co}/.run-vms/demo"
-              and s.get("LOG_DIR") == f"{co}/logs-vms/demo" and s.get("VAULT") == f"{b.app}/demo", (err[-300:], s))
+        check("a per-VM file's own folders (the defaults) are in nobody's", rc == 0 and s.get("RUN_DIR") == os.path.realpath(co) + "/.run-vms/demo"
+              and s.get("LOG_DIR") == os.path.realpath(co) + "/logs-vms/demo" and s.get("VAULT") == f"{b.app}/demo", (err[-300:], s))
         drop(os.path.join(co, "config/vms/demo.env"))
 
         # 4. build-vm.sh: the identity rule before anything is deleted (the seed folder under RUN_DIR), for the main VM
@@ -3470,6 +3470,14 @@ DELETE_WALK_EXCEPTIONS = {
                                          ["write_json(STAMP, new_stamp)"]),
     ("lib/update.py", "record_build"): ("build-vm.sh: hashes the guest files; writes only RUN_DIR/vm-build.json",
                                         ['write_json(os.path.join(run_dir, "vm-build.json")']),
+    # An agent's settings file, or a note of metacomputer's own, and what's beside it:
+    ("lib/agent_setup.py", "_clear_left"): ("beside the file about to be written: only put_whole's own new files for it, by "
+                                            "their whole name, regular files, an hour old at least",
+                                            ['re.fullmatch(re.escape(name + NEW) + "(-[0-9a-f]{16})?", n)',
+                                             "if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_S:"]),
+    ("lib/agent_setup.py", "put_whole"): (NAMED + ": the new file it's writing, put in the old one's place",
+                                          ['tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False', "os.replace(tmp, path)",
+                                           "os.unlink(tmp)"]),
     # A developer's tool in the checkout, never run by an installed metacomputer:
     ("scripts/build-openai-plugin.py", "main"): ("packages the plugin's skills for OpenAI's plugin directory: lists only "
                                                  "the checkout's plugin/ skill folders to read them; writes only the ZIP "

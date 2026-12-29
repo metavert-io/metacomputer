@@ -1620,7 +1620,7 @@ class Computer:
         with open(os.path.join(tools, "ssh"), "w") as f:
             f.write(STREAMING_SSH)
         os.chmod(f.name, 0o755)
-        self.env = {"PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
+        self.env = {"MCOMP_CONFIG": "", "PATH": tools + os.pathsep + os.environ["PATH"], "STEP_DIR": td, "GUEST_VIDEO": video,
                     "MCOMP_RUN_DIR": self.run, "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
 
     def cli(self, body, cfg="", answer=None, **more):
