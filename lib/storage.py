@@ -474,7 +474,11 @@ def made_at(fd):
 
 def by_numbers(rec, st, drive):
     """is_made as far as the numbers say, a file's (st, its stat) and its drive's (drive_of): True, False, or None when
-    they can't. They take no permission to read the file."""
+    they can't. They take no permission to read the file. A restore that was stopped leaves two files that it may be: the
+    one there was, and the copy that was to take its place ("next", expect_image)."""
+    if rec.get("next"):
+        either = [by_numbers(r, st, drive) for r in (dict(rec, next=None), rec["next"])]
+        return True if True in either else None if None in either else False
     dev, ino = (list(rec["ident"]) + [None, None])[:2]
     here, keeps = drive
     if st.st_ino == ino and (here == rec["drive"] if rec.get("drive") else st.st_dev == dev):
@@ -520,7 +524,7 @@ def says_whose(rec, fd):
 def remember(kind, rec, fd, **more):
     """rec's item is held and fd is it (is_made): rec gets where it is under today's mount and its drive, and more, and so
     does the registry, unless it has another record by now. One that can't be written waits for the next time."""
-    new = dict(rec, **made_at(fd), **more)
+    new = {**{k: v for k, v in rec.items() if k not in ("drive", "next")}, **made_at(fd), **more}
     if new == rec:
         return
     try:
@@ -529,6 +533,7 @@ def remember(kind, rec, fd, **more):
                 reg_save(kind, new)
     except OSError:
         pass
+    rec.clear()
     rec.update(new)
 
 
@@ -3081,9 +3086,9 @@ def restore_checkpoint(man_path, man):
     """With the checkpoint and exactly the volumes its manifest names held. Checked before anything changes: each
     snapshot is this checkpoint's and is there (reached without links), a volume registered under a name the manifest
     uses is the same volume (same image path and UUID), and its image can be replaced. Then every snapshot is copied, and
-    only when all the copies are there does each go in its image's place (swap_image): while one can't be made, no volume
-    is rolled back."""
-    vols = ckpt_volumes(man)
+    only when all the copies are there, and the registry names them (expect_image), does each go in its image's place
+    (swap_image): while one can't be made, no volume is rolled back. Whenever it ends, each volume can be used."""
+    vols, recs = ckpt_volumes(man), []
     for v in vols:
         other = taken_over(man_path, man, v)
         if other:
@@ -3096,26 +3101,42 @@ def restore_checkpoint(man_path, man):
         except OSError:
             raise StorageError(f"volume '{v['name']}': its snapshot {v['snapshot']} is missing or can't be reached "
                                "without following a link")
-        rec = reg_load("volume", v["name"])
+        rec, entry = reg_load("volume", v["name"]), reg_path("volume", v["name"])
+        if not rec and os.path.lexists(entry):
+            raise StorageError(f"volume '{v['name']}': its record can't be read ({entry}), so whether it's still the one in this "
+                               "checkpoint can't be told; nothing was rolled back. Make it readable again (chmod u+rw), or put "
+                               "it back from a backup. If it's lost, move it away: the restore makes another")
         if rec and (rec.get("kind") != "disk" or fold(rec.get("path", "")) != fold(v["path"])
                     or rec.get("uuid") != v.get("uuid")):
             raise StorageError(f"volume '{v['name']}' is now another volume than the one in this checkpoint; nothing "
                                "was rolled back")
         unlink_walked(v["path"], look=True)
+        recs.append(settled(rec) if rec else {})
     copies, done = [restoring_path(v["path"]) for v in vols], []
     try:
         for v, copy in zip(vols, copies):
             unlink_walked(copy)                     # (what a restore that was killed left)
             clone_or_copy(v["snapshot"], copy)
+        for v, rec, copy in zip(vols, recs, copies):
+            expect_image(v, rec, copy)
         for v, copy in zip(vols, copies):
             swap_image(v, copy)
             done.append(v["name"])
     except BaseException as e:
-        for copy in copies:
+        for v, rec, copy in zip(vols, recs, copies):
+            if v["name"] in done:
+                continue
             try:
                 unlink_walked(copy)
             except StorageError:
                 pass                                # (the next restore removes it, or the volume's delete)
+            try:
+                if rec:
+                    reg_save("volume", rec)
+                else:
+                    reg_delete("volume", v["name"])
+            except OSError:
+                pass                                # (it names a copy that never came, until the volume's next use)
         why = f" ({e.strerror})" if isinstance(e, OSError) else ""
         if done and len(done) < len(vols):
             left = [v["name"] for v in vols[len(done):]]
@@ -3125,30 +3146,42 @@ def restore_checkpoint(man_path, man):
             raise StorageError(f"the volumes couldn't be rolled back{why}; none of them was") from None
         raise
     for v in vols:
+        settled(reg_load("volume", v["name"]) or {})
         print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
     return 0
 
 
+def settled(rec):
+    """The record of a volume that's held, brought up to date when the file there is its image (open_image): one that a
+    restore left with two files that may be (expect_image) names the one that is."""
+    try:
+        os.close(open_image(rec, held=True))
+    except StorageError:
+        pass
+    return rec
+
+
+def expect_image(v, rec, copy):
+    """The registry's record of a volume (rec; {} when it has none) says that the file at copy may be its image from now on
+    ("next", by_numbers takes either), before it takes the image's place (swap_image)."""
+    fd = walk_file(copy)
+    try:
+        os.fchmod(fd, 0o600)
+        made = made_at(fd)
+    finally:
+        os.close(fd)
+    new = rec or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"], "created": now()}
+    reg_save("volume", {**new, "next": made} if new.get("ident") else {**new, **made})
+
+
 def swap_image(v, copy):
     """The copy of a snapshot goes in the place of its volume's image (v, as the manifest has it): renamed over it, in its
-    own folder (walked). The registry records the new file's identity."""
+    own folder (walked)."""
     dfd, leaf = walk_parent(v["path"])
     try:
-        tmp = os.path.basename(copy)
-        os.chmod(tmp, 0o600, dir_fd=dfd, follow_symlinks=False)
-        os.rename(tmp, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
-        fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
-        try:
-            made = made_at(fd)
-        finally:
-            os.close(fd)
+        os.rename(os.path.basename(copy), leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
     finally:
         os.close(dfd)
-    rec = reg_load("volume", v["name"]) or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"],
-                                            "created": now()}
-    rec.pop("drive", None)
-    rec.update(made)
-    reg_save("volume", rec)
 
 
 # --- S3-backed folder volumes ----------------------------------------------------------------

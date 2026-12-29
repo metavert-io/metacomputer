@@ -4488,6 +4488,123 @@ def test_checkpoint_restore_whole():
     step("delete")
 
 
+def test_checkpoint_restore_recorded():
+    """A volume can be used after a restore however that ended: its record says which file is to be its image before that one is
+    put in place, so one killed between the two, or whose last write to the record fails, leaves nothing to put right."""
+    rec = make_volume("rrec")
+    entry, copy = storage.reg_path("volume", "rrec"), rec["path"] + ".restoring"
+    real_json = storage.atomic_json
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def holds():
+        return open(rec["path"], "rb").read(4)
+
+    def step(op):
+        os.environ["MCOMP_VOLUMES"] = "rrec"
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name="rec"))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def usable():
+        """What the volume says when it's opened for a start and, held, for a checkpoint or a resize: each None, and its record
+        names the file there is, that one alone."""
+        out = [refusal(lambda: os.close(storage.open_image(storage.reg_load("volume", "rrec"), held=h))) for h in (False, True)]
+        now = json.load(open(entry))
+        return out + [now["ident"] == numbers(rec["path"]) and not set(now) - set(rec)]
+    fine = [None, None, True]
+    write(b"then")
+    step("save")
+    for what, full, after in (
+            ("whose record can't be written", lambda: True, b"now!"),
+            ("whose record can't be written any more once the image is in place", lambda: holds() == b"then", b"then")):
+        write(b"now!")
+
+        def on_full_disk(path, obj, *args, **kw):
+            if path == entry and full():
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_json(path, obj, *args, **kw)
+        storage.atomic_json = on_full_disk
+        try:
+            e = step("restore")
+        finally:
+            storage.atomic_json = real_json
+        now = holds()
+        check(f"a restore of a volume {what}: " + ("it isn't rolled back" if after == b"now!" else "it's rolled back")
+              + ", and can be used", (e is None) == (after == b"then") and "CRASH" not in str(e) and now == after
+              and not os.path.exists(copy) and usable() == fine, (e, now, usable()))
+    killed = ("import os, signal, types\nreal = os.rename\ndef rename(src, dst, *args, **kw):\n    if dst == 'rrec.img':\n"
+              "        if sys.argv[1] == 'after':\n            real(src, dst, *args, **kw)\n        os.kill(os.getpid(), signal.SIGKILL)\n"
+              "    return real(src, dst, *args, **kw)\nos.rename = rename\n"
+              "storage.cmd_checkpoint(types.SimpleNamespace(op='restore', name='rec'))\nprint('DONE')\n")
+    for when, after in (("before", b"now!"), ("after", b"then")):
+        write(b"now!")
+        said = [elsewhere(killed, when) for _ in range(2)]        # (twice: a second one doesn't undo what the first recorded)
+        now = holds()
+        check(f"a restore killed right {when} the image is put in place, twice: the volume can be used", "DONE" not in "".join(said)
+              and now == after and usable() == fine, (said, now, usable()))
+    write(b"now!")
+    e = step("restore")
+    check("...and a restore after that goes through", e is None and holds() == b"then" and not os.path.exists(copy)
+          and usable() == fine, (e, holds(), usable()))
+    # After the drive was connected again, the numbers alone don't tell the file that a killed restore put there from the one
+    # that was there before: the volume's own filesystem on it does.
+    formatted(rec)
+    step("save")
+    elsewhere(killed, "after")
+    found, drive = json.load(open(entry)), storage.drive_of
+    storage.reg_save("volume", {k: ({**x, "ident": [x["ident"][0] + 1, x["ident"][1]], "drive": None} if k == "next" else
+                                    [x[0] + 1, x[1]] if k == "ident" else None if k == "drive" else x)
+                                for k, x in found.items()})
+    storage.drive_of = lambda fd: (None, True)
+    try:
+        e = refusal(lambda: os.close(storage.open_image(storage.reg_load("volume", "rrec"))))
+    finally:
+        storage.drive_of = drive
+    check("...a volume whose restore was killed, on a drive that was connected again since: known by what's on it",
+          "next" in found and e is None, (e, found))
+    storage.reg_save("volume", found)
+    step("restore")
+    # A record that's there and can't be read may be another volume's by now: it isn't written over, nor its image.
+    write(b"now!")
+    whole = open(entry).read()
+    with open(entry, "w") as f:
+        f.write(whole[:20])
+    e = step("restore")
+    check("a restore of a volume whose record is damaged: refused, naming it, with nothing rolled back", e is not None
+          and "CRASH" not in e and entry in e and holds() == b"now!" and open(entry).read() == whole[:20], (e, holds()))
+    os.remove(entry)
+    e = step("restore")
+    check("...while with none (moved away, as that says) it's rolled back, and registered again", e is None and holds() == b"then"
+          and usable() == fine, (e, holds()))
+    # One of two that can't be put in place: neither is rolled back, and the registry is as it was, for both.
+    other = make_volume("rrec2")
+    os.environ["MCOMP_VOLUMES"] = "rrec rrec2"
+    quiet(storage.cmd_checkpoint, Args(op="save", name="rec"))
+    write(b"now!")
+    whole = open(entry).read()
+    os.remove(storage.reg_path("volume", "rrec2"))
+    real = os.rename
+
+    def refused(src, dst, *args, **kw):
+        if dst in ("rrec.img", "rrec2.img"):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(src, dst, *args, **kw)
+    os.rename = refused
+    try:
+        e = step("restore")
+    finally:
+        os.rename = real
+    left = [open(entry).read() == whole, os.path.exists(storage.reg_path("volume", "rrec2")), holds(),
+            [os.path.exists(r["path"] + ".restoring") for r in (rec, other)]]
+    check("a restore that can put no volume in place says so, and leaves the registry as it was", "none of them was" in str(e)
+          and left == [True, False, b"now!", [False, False]], (e, left))
+    step("delete")
+
+
 def test_space_pools():
     """Recheck 2 N4: APFS volumes in one container share one claim; a long copy re-checks free space."""
     a, b = TMP, "/System/Volumes/VM"          # the Data volume and the VM volume: one container, two devices
@@ -4794,6 +4911,7 @@ def main():
         test_checkpoint_snapshots_apart()
         test_checkpoint_save_whole()
         test_checkpoint_restore_whole()
+        test_checkpoint_restore_recorded()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()
