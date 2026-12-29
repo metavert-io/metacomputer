@@ -9723,6 +9723,12 @@ def capture_claims():
          lambda m: secretmask.MAX_VALUE == int(m[1].replace(",", "")) == int(m[2].replace(",", ""))
          and 't = tok.strip("=")[:MAX_VALUE]' in sm and "if len(tok) > MAX_VALUE and media_bytes(tok):" in sm
          and "long = [x for x in values if len(x) > MAX_VALUE]" in sm and "if len(v) > MAX_VALUE or (v not in found" in sm),
+        ("SECURITY.md", r"A label counts for what\s+follows it on its line and the next two \(up to (\d+) characters\), and in a result's "
+                        r"fields for the value beside it and\s+the next two rows of its list \(an element's value, text, label or "
+                        r"name, or a plain string\)",
+         lambda m: f"w = text[max(0, s - {m[1]}):s]" in sm and 'return "\\n".join(text.rsplit("\\n", 3)[-3:])' in sm
+         and "prev = collections.deque(maxlen=2)" in sm and secretmask.ROW_KEYS == secretmask.VALUE_KEYS | {"label", "name"}
+         and {"value", "text"} <= secretmask.VALUE_KEYS and "cue = cue and (field is None or field_name(field) in ROW_KEYS)" in sm),
         ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
          lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
          and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),

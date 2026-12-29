@@ -74,6 +74,7 @@ MAX_STICKY = 16                           # ...and values a --from capture took,
                                           # by found ones)
 MAX_RELEASED = 256                        # values the owner released, per computer, for the hub's life (then refused)
 MAX_TAKEN = 256                           # values --from captures took that the hub still looks for (then refused)
+ROW_WORDS = 32                            # how many of a table row's cells are looked at for a label
 MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
 MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 MAX_DIGESTS = 65536                       # values every window's display keeps digests of (past it: it can't end)
@@ -130,6 +131,9 @@ SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦sec
 # as field_name() gives a field's name: the card masks (lib/cardmask.py) read the same ones.
 CUE_KEYS = {"name", "label", "title", "description", "placeholder", "arialabel", "help", "roledescription"}
 VALUE_KEYS = {"value", "text", "content", "currentvalue", "valuetext"}
+# ...and the fields of a row of a list that a label in a row before it counts for: its value's, and its own words, which can
+# be all it shows (not its title: a window's or a tab's, whose list is no page's rows).
+ROW_KEYS = VALUE_KEYS | {"label", "name"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
                "screenshot_file_path")
 # The tools whose results say which page a window shows, and how: a window's read (its tree, the browser's own address
@@ -991,6 +995,19 @@ def field_name(key):
     return _NOT_LETTERS.sub("", str(key).lower())
 
 
+def _row_label(row, det):
+    """Whether a row of a list (an object, a string, or a list of strings: a table's) names a key for the rows after it, and
+    shows none itself."""
+    if isinstance(row, dict):
+        words = [y for k, y in row.items() if isinstance(y, str) and field_name(k) in CUE_KEYS | VALUE_KEYS]
+        shown = row.values()
+    else:
+        words = shown = row[:ROW_WORDS] if isinstance(row, list) else (row,)
+    if not det.labels.search(" ".join(y for y in words if isinstance(y, str) and len(y) <= 200)):
+        return False
+    return not any(isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0) for y in shown)
+
+
 def _walk_strings(value):
     """Every string in a JSON value (keys too), with whether it's a key, its field's name, whether its object or a row
     before it is labelled as a secret, and how to put a new one in its place. Bounded, without recursion."""
@@ -1017,16 +1034,9 @@ def _walk_strings(value):
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
             for i, x in enumerate(v):
-                row_cue = cue or any(prev)
-                stack.append((v, i, field, row_cue))
-                if isinstance(x, dict):
-                    words = " ".join(str(y) for kk, y in x.items() if isinstance(y, str) and len(y) <= 200
-                                     and field_name(kk) in CUE_KEYS | VALUE_KEYS)
-                    prev.append(bool(det.labels.search(words)) and not any(
-                        isinstance(y, str) and _TOKEN.search(y) and entropic(_TOKEN.search(y).group(), 16, 3.0)
-                        for y in x.values()))
-                else:
-                    prev.append(False)
+                after = any(prev)               # (a string that is a row itself has no field)
+                stack.append((v, i, None if after else field, cue or after))
+                prev.append(isinstance(x, (dict, list, str)) and _row_label(x, det))
         elif isinstance(v, str):
             yield ("value", holder, k, field, cue)
     return root[0]
@@ -1042,8 +1052,8 @@ def find_values(value, strong=False, words_ok=False, names=None):
         s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
-        for a, b, kind in det.spans(s, strong=strong, cue=cue and field_name(field or "") in VALUE_KEYS, words_ok=words_ok,
-                                    names=names):
+        cue = cue and (field is None or field_name(field) in ROW_KEYS)
+        for a, b, kind in det.spans(s, strong=strong, cue=cue, words_ok=words_ok, names=names):
             val = s[a:b]
             if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind

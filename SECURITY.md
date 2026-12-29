@@ -4840,7 +4840,9 @@ running meanwhile.)
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). One
   counts at any length: past 8,192 characters it's judged by its first 8,192 and hidden whole, without a handle (the
-  vault stores none that long), unless it's a picture's or a sound's own bytes in base64. A
+  vault stores none that long), unless it's a picture's or a sound's own bytes in base64. A label counts for what
+  follows it on its line and the next two (up to 160 characters), and in a result's fields for the value beside it and
+  the next two rows of its list (an element's value, text, label or name, or a plain string). A
   guess is never made from the driver's own ids (told by their exact shape), from an agent's own labels for its session
   or cursor (above), from the host of an address (`https://host/...`; the rest of the address is judged like any text,
   and so is all that comes before an `@` in it, a user's name) or from the number in a `name=number`
