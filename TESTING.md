@@ -53,7 +53,7 @@ its own, so a second run in the same hub isn't refused as an ended session.
 
 ## The VM runner: `tests/test_vm_runner.py`
 
-`python3 tests/test_vm_runner.py` (163 checks) needs no VM: fake runners in a
+`python3 tests/test_vm_runner.py` (215 checks) needs no VM: fake runners in a
 temporary home, and `install.sh` run from a temporary copy of the checkout with
 a fake `git`.
 - `scripts/lib.sh` picks `~/.local/bin/mcomp-vm` by default. While the configured
@@ -311,7 +311,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (231 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (255 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -916,7 +916,7 @@ rebuild means approving again. Run with `--from mctest-maca`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 
-`python3 tests/test_session_guard.py` (208 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
+`python3 tests/test_session_guard.py` (209 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
 settings (`mainvm` in `config/local.env`, `demo` in `config/vms/`) and `test_multi_vm.py`'s fake runner; a small program
 named `codex`, built with `cc` (`tests/userterm.py`), stands in for the agent session, so everything it starts has a
 real agent session above it; session records in a private folder (`MCOMP_SESSIONS_DIR`); the hubs it starts serve the
@@ -1073,7 +1073,7 @@ loaded or run. A plain Python, shell and git started there take them, which show
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (713 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (725 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1133,7 +1133,7 @@ config/local.env and other VMs beside it is started by its name (the command tak
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
-`python3 tests/test_plugin.py` (426 checks) needs no VM. `install.sh` runs against a
+`python3 tests/test_plugin.py` (445 checks) needs no VM. `install.sh` runs against a
 stub `claude` that records its arguments and keeps its state in a temporary home,
 so this Mac's own Claude Code setup is never touched. The stub keeps MCP servers in
 three scopes as Claude Code does (user-scope ones in the temporary home's
@@ -1386,7 +1386,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (448 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (474 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1647,7 +1647,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (218 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (225 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1716,7 +1716,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (272 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (327 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1828,7 +1828,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (123 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (134 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1908,7 +1908,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (145 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (149 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -2292,7 +2292,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (65 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (75 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
   with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
@@ -2312,7 +2312,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (438 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (439 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -2659,7 +2659,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
   clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
   loads no such library). The Mac's own clocks are never touched.
-- `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (122 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
@@ -2698,7 +2698,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (190 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (191 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -3016,7 +3016,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (629 checks, about 5 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (635 checks, about 5 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -3416,7 +3416,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (433 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (480 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -4077,7 +4077,7 @@ runs the test:
 - renewal records hold only the vault's own fields; no key, passphrase or token in any
   output, the audit log or the unlock terminal.
 
-`python3 tests/test_vault_approvals.py` (145 checks, about 5 minutes) reuses the same stub
+`python3 tests/test_vault_approvals.py` (152 checks, about 5 minutes) reuses the same stub
 and pseudo-terminal for approvals beyond the unlock terminal. A test build never shows
 macOS's Touch ID dialog: `MCOMP_VAULT_TEST_LOCAL_AUTH=allow|deny|wait` stands in for the
 person at it, and without it there is none. It covers:
@@ -4156,7 +4156,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 115 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 130 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -4271,7 +4271,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (843 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (890 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
