@@ -417,22 +417,30 @@ def probe(R, args, ep):
 # --- the network policy ---------------------------------------------------------------------------------------------
 def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
     """A change of the network policy whose end state lets out anything the policy in force doesn't (or the next session's,
-    when that's another) runs only at the user's own terminal, however it's split into steps (adapter.widens). The one
-    exception is the setup's own: --setup, while this computer's setup hasn't finished (setup_done), opens it to
-    EGRESS=internet for its downloads."""
+    when that's another) runs only at the user's own terminal, however it's split into steps (adapter.widens). It's judged
+    now and, by the adapter, right before each change, on what that one takes the place of: what a session that's starting
+    has isn't known before it runs. The one exception is the setup's own: --setup, while this computer's setup hasn't
+    finished (setup_done), opens it to EGRESS=internet for its downloads."""
     import owners
-    cur = a.egress(s["VM_NAME"])
-    if not any(vc.widens(e.get("outside"), e.get("allow") or [], new_policy) for e in (cur, cur.get("next")) if e):
-        return
-    if setup:
-        if st.get("setup_done"):
-            raise R.Refused(f"{s['VM_NAME']} is set up already: the setup's exception doesn't apply. Nothing changed")
-        if new_policy != vc.policy_for("internet"):
-            raise R.Refused("the setup opens the policy to EGRESS=internet, and nothing else. Nothing changed")
-        return
-    if not owners.at_user_terminal((0, 2)):
-        raise R.Refused(f"{what} lets the computer reach more than the policy in force (or at its next start) does: only at "
-                        f"your own terminal: metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
+    name = s["VM_NAME"]
+
+    def judge(policy, there, saved=False):
+        if not any(vc.widens(kind, names, policy) for kind, names in there):
+            return
+        left = f"{name}'s next start has the change; the session running now was left as it is" if saved else "Nothing changed"
+        if setup:
+            if st.get("setup_done"):
+                raise R.Refused(f"{name} is set up already: the setup's exception doesn't apply. {left}")
+            if policy != vc.policy_for("internet"):
+                raise R.Refused(f"the setup opens the policy to EGRESS=internet, and nothing else. {left}")
+            return
+        if not owners.at_user_terminal((0, 2)):
+            more = (f"what's in force can't be told, and {what} may let the computer reach more" if ("other", []) in there else
+                    f"{what} lets the computer reach more than the policy in force (or at its next start) does")
+            raise R.Refused(f"{more}: only at your own terminal: metacomputer --vm {name} {what}. {left}")
+    cur = a.egress(name)
+    judge(new_policy, [(e.get("outside"), e.get("allow") or []) for e in (cur, cur.get("next")) if e])
+    a.judge = judge
 
 
 def egress_check(R, s, a, st, args):

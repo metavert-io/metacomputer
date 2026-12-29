@@ -159,8 +159,8 @@ the one layer, and the manifest's `outside_egress` says so.
   into steps; narrowing it runs anywhere. Addresses can't be listed: only names. HTTPS reaches a listed name; plain HTTP
   and bare addresses are reset (a name can only be matched in TLS), and an unlisted name fails at DNS.
 - **While it's starting**, a change waits until it runs, about a minute, and past that is refused: make it again once
-  `status` says it's running (a start from a checkpoint takes minutes). `net status` shows what's in force and, if it's
-  another, what the next start has.
+  `status` says it's running (a start from a checkpoint takes minutes). Whether it lets out more is judged then, on what
+  that session has. `net status` shows what's in force and, if it's another, what the next start has.
 - **What Vercel says**: names are matched by SNI, so a listed name can carry traffic for another site on the same
   servers (domain fronting); a list constrains which name a connection asks for, not where the request ends up.
 - **The browsers' own DNS over HTTPS is locked off** (Firefox's and Chrome's policies), as on a Sprite.

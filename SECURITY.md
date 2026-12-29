@@ -3149,10 +3149,11 @@ the first connection, read over Vercel's authenticated API), with these differen
   for the next ones, and both are read back. Whether a session that's still starting has a change can't be told: it's
   waited for, and the change is refused when it goes on starting. A change whose resulting policy lets out anything the
   one in force doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it
-  ends; the one exception is a computer's own setup opening it for its packages, until its setup has finished. Vercel's
-  policy matches names by TLS SNI, so a listed name can carry traffic for another site on the same servers (domain
-  fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route out). The manifest's `outside_egress` claims what
-  was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
+  ends and, right before it's made, on what it takes the place of (a running session whose own policy Vercel doesn't say
+  counts as one that lets out nothing); the one exception is a computer's own setup opening it for its packages, until
+  its setup has finished. Vercel's policy matches names by TLS SNI, so a listed name can carry traffic for another site
+  on the same servers (domain fronting), and it takes IPv4 ranges only (a sandbox has no IPv6 route out). The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **SSH only through Vercel's API.** sshd listens on the sandbox's own loopback; each connection is a command the
   broker runs through Vercel's API (`/opt/metacomputer/vercel/relay`, as Vercel's `ubuntu` account), then
   metacomputer's own keys and the pinned host key. No port is published (a published port is a public URL Vercel

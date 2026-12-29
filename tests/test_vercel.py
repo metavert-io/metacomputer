@@ -11,7 +11,8 @@
   snapshots never expiring, tags, the policy), a stop with a body, the running session's policy changed (not the
   sandbox's alone), commands with their standard input at offsets, errors scrubbed of the token and the IDs.
 - A session that's starting: waited for before its network policy or its checkpoint is changed, or the change refused;
-  a running session's own policy is what's in force, said apart from the next start's when they differ.
+  whether a change lets out more, and so needs the user's terminal, judged on what that session has once it runs. A
+  running session's own policy is what's in force, said apart from the next start's when they differ.
 - The adapter: create (refused over a sandbox of that name), every operation checked against the sandbox's creation
   time and tags, wake (a session, then the boot script as root; never an exec that starts one), stop (and the snapshot
   it replaced deleted, checkpoints kept), checkpoints (a snapshot stops it), restore, delete with every snapshot (those
@@ -42,6 +43,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
@@ -627,6 +629,74 @@ def policy_and_sessions(td):
     check("...net status shows both, and how to make them one", rc == 0 and "internet: every name" in said
           and "! from its next start  off (the last change didn't reach both: make it again, or keep what's in force: "
               "metacomputer --vm box net egress internet)" in said and "isn't the setting: metacomputer --vm box net egress off" in said, said)
+    # What's in force counts when it's changed, not when it's looked at: a session on its way up may have begun with less
+    # than the sandbox keeps by now.
+    def net(a, what, *names, terminal=False, setup=False):
+        """One `net` command, as lib/remote.py runs it: what it's refused with, or None. terminal: at the user's own (an
+        agent has none)."""
+        s, real = dict(a.computers["box"], RUN_DIR=td), (owners.at_user_terminal, remote.adapter_for)
+        remote.write_state(td, a.states["box"])
+        owners.at_user_terminal, remote.adapter_for = lambda fds=(0,): terminal, lambda *_: a
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, events):
+                if what == "egress":
+                    return raises(remote.cmd_egress, s, A(set=names[0], setup=setup))
+                return raises(hooks.cmd_allow, remote, s, a, a.states["box"], A(show=False, clear=False, exact=True, names=names,
+                                                                                remove=what == "remove"))
+        finally:
+            owners.at_user_terminal, remote.adapter_for = real
+    events = {"MCOMP_EVENTS_DIR": td, "MCOMP_EVENTS_SPOOL": os.path.join(td, "spool"), "MCOMP_LOG_DIR": td}
+    only = vc.policy_for(allow=["example.com"], exact=True)
+
+    def began(keeps=internet, looks=3, **kw):
+        """A session on its way up that began with nothing let out, while its sandbox keeps `keeps` by now."""
+        st, a, sb = stopped(looks=looks, **kw)
+        a.api.set_policy("box", off)
+        st.begin("box")
+        a.api.set_policy("box", keeps)
+        del st.log[:]
+        return st, a, sb
+    wrong = []
+    for keeps, what in ((internet, ("allow", "example.com")), (internet, ("egress", "internet")), (only, ("allow", "example.com")),
+                        (vc.policy_for(allow=["example.com", "a.org"], exact=True), ("remove", "a.org"))):
+        st, a, sb = began(keeps)
+        e = net(a, *what) or ""
+        if (f"only at your own terminal: metacomputer --vm box net {' '.join(what)}" not in e or "Nothing changed" not in e
+                or sb["policy_live"] != off or any(x["method"] != "GET" for x in st.log)):
+            wrong.append((what, e, sb["policy_live"]))
+    check("a session that's starting and began with less than its sandbox keeps by now: what lets out more than that session "
+          "does, only at the user's own terminal, and nothing is sent", not wrong, wrong)
+    st, a, sb = began()
+    e = net(a, "allow", "example.com", terminal=True)
+    check("...at the user's own terminal it's changed, once it runs", e is None and sb["policy_live"] == only
+          and sb["policy_saved"] == only, (e, sb["policy_live"]))
+    st, a, sb = began()
+    e = net(a, "egress", "off")
+    check("...what lets out nothing more goes through anywhere", e is None and sb["policy_live"] == sb["policy_saved"] == off,
+          (e, sb["policy_live"]))
+    st, a, sb = began()
+    e = net(a, "egress", "internet", setup=True)
+    st2, a2, sb2 = began()
+    a2.states["box"]["setup_done"] = 1
+    e2 = net(a2, "egress", "internet", setup=True) or ""
+    check("...and the setup opens it for its downloads, until it has finished", e is None and sb["policy_live"] == internet
+          and "is set up already" in e2 and sb2["policy_live"] == off, (e, e2, sb2["policy_live"]))
+    st, a, sb = stopped(says_own=False)
+    a.wake("box")
+    e, e2 = net(a, "allow", "example.com") or "", net(a, "egress", "off")
+    check("a running session that doesn't say its own policy may let out nothing: an agent only closes it", "what's in force "
+          "can't be told" in e and "only at your own terminal: metacomputer --vm box net allow example.com --exact. Nothing changed" in e
+          and e2 is None and sb["policy_live"] == off, (e, e2, sb["policy_live"]))
+    st, a, sb = stopped(looks=2)
+
+    def closed_and_started():
+        a.api.set_policy("box", off)
+        st.begin("box")
+    st.meanwhile = closed_and_started
+    e = net(a, "allow", "example.com") or ""
+    check("a session that began, with less, right before the sandbox's policy changed: left as it is, and said", "only at your "
+          "own terminal" in e and "box's next start has the change; the session running now was left as it is" in e
+          and "Nothing changed" not in e and sb["policy_live"] == off, (e, sb["policy_live"]))
     # A restore, cut off while Vercel starts the computer from the checkpoint (minutes), then a restore of another one
     st, a, sb = stopped()
     a.wake("box")

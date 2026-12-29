@@ -20,9 +20,14 @@ docs/vercel.md	Its snapshots never\s+expire by themselves \(`snapshotExpiration`
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	api.py	/network-policy"
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
 SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	for got in (own or now, then):
-SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	want, own = policy_kind(policy), None\n        sandbox, cur = self.settled(name)
+SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	want, own, saved = policy_kind(policy), None, False\n        sandbox, cur = self.settled(name)
 SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	raise AdapterError(f"{name} is still {STATES.get(state, 'changing')} at Vercel
-SECURITY.md	or the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e):\n        return
+SECURITY.md	or the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e])\n    a.judge = judge
+SECURITY.md	right before it's made, on what it takes the place of	adapter.py	self.judge(policy, replaced(cur))\n            self.api.set_policy(sandbox, policy)
+SECURITY.md	right before it's made, on what it takes the place of	adapter.py	self.judge(policy, replaced(cur), saved)\n            own = own_policy(self.api.set_policy(
+SECURITY.md	right before it's made, on what it takes the place of	remote.py	a.judge = judge
+SECURITY.md	a running session whose own policy Vercel doesn't say\s+counts as one that lets out nothing	adapter.py	return [own_policy(s.get("networkPolicy")) or ("other", []), kept] if s.get("status") == "running"
+docs/vercel.md	Whether it lets out more is judged then, on what\s+that session has	adapter.py	self.judge(policy, replaced(cur), saved)\n            own = own_policy(self.api.set_policy(
 docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
 docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	cli.sh	then = d.get("next")
 docs/vercel.md	A restore made while an earlier start is\s+still under way waits for it, about a minute, and past that is refused	adapter.py	sandbox, cur = self.settled(name)\n        if cur["session"]["status"] == "running":\n            self.api.stop(

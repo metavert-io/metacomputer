@@ -175,6 +175,13 @@ def egress_of(cur):
     return (own_policy(s.get("networkPolicy")) if s.get("status") == "running" else None) or kept, kept
 
 
+def replaced(cur):
+    """The policies that a change made now takes the place of, each as policy_kind says it: a running session's own ("other",
+    which counts as the narrowest, when it doesn't say one), and the one that the sandbox keeps for the next."""
+    kept, s = policy_kind(cur["sandbox"].get("networkPolicy")), cur.get("session") or {}
+    return [own_policy(s.get("networkPolicy")) or ("other", []), kept] if s.get("status") == "running" else [kept]
+
+
 def same(a, b):
     """Whether two policies, as policy_kind says them, are one."""
     return a[0] == b[0] and set(a[1]) == set(b[1])
@@ -245,6 +252,9 @@ class Vercel(RemoteVM):
     manifest = MANIFEST
     SOFT_STOP = "api"
     thing = "sandbox"
+    # Who may change the network policy to what (remote.py require_narrowing): judge(policy, the policies that it takes the
+    # place of, whether the sandbox's own is changed already) raises, and then set_policy goes no further.
+    judge = staticmethod(lambda policy, there, saved=False: None)
 
     def __init__(self, computers=None, states=None, api=None):
         super().__init__(computers, states)
@@ -693,13 +703,17 @@ class Vercel(RemoteVM):
         return out
 
     def set_policy(self, name, policy):
-        """The network policy, in force at once on a running session and kept for the next ones, each read back."""
-        want, own = policy_kind(policy), None
+        """The network policy, in force at once on a running session and kept for the next ones, each read back. Each change
+        is judged first (judge), on what it takes the place of at that moment."""
+        want, own, saved = policy_kind(policy), None, False
         sandbox, cur = self.settled(name)
         if cur["session"]["status"] != "running":
+            self.judge(policy, replaced(cur))
             self.api.set_policy(sandbox, policy)
+            saved = True
             sandbox, cur = self.settled(name)       # one that began meanwhile may have the policy from before
         if cur["session"]["status"] == "running":
+            self.judge(policy, replaced(cur), saved)
             own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
         _sandbox, cur, _st = self._live(name)
         now, then = egress_of(cur)
