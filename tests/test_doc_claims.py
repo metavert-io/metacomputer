@@ -7538,6 +7538,12 @@ CLAIMS = [
                     r"folder\s+goes\s+in;\s+a\s+computer\s+whose\s+settings\s+file\s+lies\s+outside\s+`config/`\s+counts\s+only\s+while\s+"
                     r"`MCOMP_CONFIG`\s+names\s+it\)",
      lambda m: computers_folders_protected()),
+    ("docs/storage.md", r"When\s+a\s+volume's\s+or\s+reference\s+disk's\s+record\s+can't\s+be\s+read,\s+no\s+folder\s+is\s+shared\s+and\s+no\s+"
+                        r"disk\s+volume\s+or\s+reference\s+disk\s+is\s+made\s+until\s+it's\s+fixed\s+or\s+moved\s+away",
+     lambda m: "for rec in reg_all(kind, strict=True):" in py_top_fn("lib/storage.py", "image_dirs")
+     and 'for r in reg_all("volume", strict=True) if r.get("kind") == "s3"' in py_top_fn("lib/storage.py", "protected_paths")
+     and 'for rec in reg_all("volume", strict=True):' in py_top_fn("lib/storage.py", "destination")
+     and "rec = read_json_strictly(path, follow=True)" in py_top_fn("lib/storage.py", "reg_load")),
     ("docs/storage.md", r"the\s+folders\s+each\s+computer\s+of\s+this\s+checkout\s+keeps\s+its\s+SSH\s+keys,\s+its\s+vault,\s+its\s+event\s+"
                         r"spool,\s+its\s+logs\s+and\s+its\s+running\s+state\s+in",
      lambda m: computers_folders_protected()),

@@ -221,13 +221,53 @@ def reg_path(kind, name):
     return os.path.join(state_home(), "registry", KINDS[kind], name + ".json")
 
 
-def reg_load(kind, name):
-    rec = read_json(reg_path(kind, name))
-    return rec if isinstance(rec, dict) and rec.get("name") == name else None
+def reg_load(kind, name, strict=False):
+    """A volume's or reference disk's record; None when there's none. One that's there and can't be read is None too,
+    unless STRICT: then it's a StorageError (for what may only go ahead when it's known)."""
+    path = reg_path(kind, name)
+    if not strict:
+        rec = read_json(path)
+        return rec if isinstance(rec, dict) and rec.get("name") == name else None
+    try:
+        rec = read_json_strictly(path, follow=True)
+        if rec is ABSENT:
+            if not os.path.islink(path):
+                return None
+            raise ValueError("it's a link to a file that isn't there")
+        if not isinstance(rec, dict) or rec.get("name") != name or not isinstance(rec.get("path"), str) \
+                or not rec["path"].startswith("/"):
+            raise ValueError("it isn't the record of one by that name")
+    except OSError as e:
+        raise reg_unknown(path, e.strerror) from None
+    except json.JSONDecodeError:
+        raise reg_unknown(path, "it's damaged") from None
+    except UnicodeDecodeError:
+        raise reg_unknown(path, "it's damaged") from None
+    except ValueError as e:
+        raise reg_unknown(path, e) from None
+    return rec
 
 
-def reg_all(kind):
+def reg_unknown(path, why):
+    return StorageError(f"{path} can't be read ({why}), so where that volume or reference disk is isn't known; nothing was "
+                        "changed. If it's only its permissions, chmod 600 that file (chmod 700 for a folder). If it's "
+                        "damaged, move it out of that folder: the volume's own files stay where they are, and "
+                        "metacomputer no longer knows them, so don't share a folder that holds them")
+
+
+def reg_all(kind, strict=False):
+    """Every volume's or reference disk's record. One that can't be read is left out, or, when STRICT, a StorageError
+    (as is a folder of them that can't be listed): for the refusals that need every one."""
     d = os.path.join(state_home(), "registry", KINDS[kind])
+    if strict:
+        try:
+            names = sorted(os.listdir(d))
+        except FileNotFoundError:
+            return []
+        except OSError as e:
+            raise reg_unknown(d, e.strerror) from None
+        recs = [reg_load(kind, f[:-5], strict=True) for f in names if f.endswith(".json") and not f.startswith(".")]
+        return [r for r in recs if r]
     out = []
     try:
         names = sorted(os.listdir(d))
@@ -737,10 +777,10 @@ def canon_or_abs(path):
 
 def image_dirs():
     """The folders holding a registered disk volume's or reference disk's image (and its checkpoint
-    snapshots, which sit beside it)."""
+    snapshots, which sit beside it). StorageError when a record can't be read: its image's folder isn't known."""
     out = []
     for kind in KINDS:
-        for rec in reg_all(kind):
+        for rec in reg_all(kind, strict=True):
             if rec.get("kind", kind) in ("disk", "refdisk") and rec.get("path"):
                 out.append(os.path.dirname(rec["path"]))
     return out
@@ -885,7 +925,7 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
     trees += [strict_dir(p, what, "where this checkout's computers keep their keys and vaults can't be told")
               for what, p in computers_folders()]
     # S3 staging folders (stage_folder), where files bound for a shared copy are made before they're quarantined
-    trees += [c(stage_folder(r)) for r in reg_all("volume") if r.get("kind") == "s3" and r.get("path")]
+    trees += [c(stage_folder(r)) for r in reg_all("volume", strict=True) if r.get("kind") == "s3" and r.get("path")]
     return home, data, exact, trees
 
 
@@ -2339,7 +2379,7 @@ def destination(sub, given, what):
             raise StorageError(f"STORAGE_DIR {data_dir()}: its parent folder doesn't exist (is the drive connected?)")
         target, create = canon_dir_path(os.path.join(data_dir(), sub)), True
     if what == "image":
-        for rec in reg_all("volume"):
+        for rec in reg_all("volume", strict=True):
             if rec.get("kind") in FOLDER_KINDS and rec.get("path") and inside(target, rec["path"]):
                 raise StorageError(f"{target} is inside volume '{rec['name']}' ({rec['path']}), a folder a VM can be "
                                    "given; images go where no VM can reach")
@@ -2361,7 +2401,7 @@ def open_destination(target, create):
 
 def cmd_volume_create(a):
     check_name(a.name)
-    if reg_load("volume", a.name):
+    if reg_load("volume", a.name, strict=True):
         raise StorageError(f"there's already a volume named {a.name} (metacomputer volume list)")
     if getattr(a, "folder", None):
         return create_folder(a)
@@ -2989,7 +3029,7 @@ def stage_tree(src, dst, ident=None):
 
 def cmd_refdisk_create(a):
     check_name(a.name, "reference disk")
-    if reg_load("refdisk", a.name):
+    if reg_load("refdisk", a.name, strict=True):
         raise StorageError(f"there's already a reference disk named {a.name} (metacomputer refdisk list)")
     if not a.src:
         raise StorageError("usage: metacomputer refdisk create NAME --from FOLDER [--dir PATH]")

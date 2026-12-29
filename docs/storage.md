@@ -614,7 +614,9 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
   or can't be read, no folder is shared), `STORAGE_DIR`
   itself and the storage registry;
 - the folder holding any disk volume's or reference disk's image (a VM writing there
-  could swap an image or a checkpoint snapshot for a link), and so any parent of it;
+  could swap an image or a checkpoint snapshot for a link), and so any parent of it. When a
+  volume's or reference disk's record can't be read, no folder is shared and no disk
+  volume or reference disk is made until it's fixed or moved away; the message names the file;
 - an S3 volume's staging folder (`.NAME.mcstage.noindex`, beside its local copy), and so
   the folder holding both. Cleanup there removes only what metacomputer made: temporary names
   carry the sync's own session prefix, recorded before any is used, and only those, after an

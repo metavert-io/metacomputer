@@ -482,6 +482,67 @@ def test_computers_folders_refused():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
+def test_registry_unread():
+    """A volume whose record is there and can't be read is still a volume: nothing that depends on knowing them all goes
+    ahead, and the file is named."""
+    print("\na volume's record that can't be read")
+    base, home = os.path.join(TMP, "unread"), os.environ.get("MCOMP_STORAGE_HOME")
+    d, shared, own = (os.path.join(base, x) for x in ("disks", "shared/sub", "own"))
+    for x in (d, shared, own):
+        os.makedirs(x)
+    os.environ["MCOMP_STORAGE_HOME"] = os.path.join(base, "home")
+
+    def rec(name, kind="volume"):
+        return storage.reg_path(kind, name)
+    try:
+        storage.reg_save("volume", {"name": "work", "kind": "disk", "path": os.path.join(d, "work.img"), "size": 1 << 30})
+        storage.reg_save("volume", {"name": "pics", "kind": "folder", "path": os.path.dirname(shared)})
+        storage.reg_save("refdisk", {"name": "ref", "kind": "refdisk", "path": os.path.join(d, "ref.iso")})
+        check("(a folder holding a volume's image is refused, one of its own isn't)",
+              "volume images" in (raises(storage.check_shareable, d, runner=[]) or "")
+              and raises(storage.check_shareable, own, runner=[]) is None, raises(storage.check_shareable, own, runner=[]))
+        folder = os.path.dirname(rec("work"))
+        elsewhere = os.path.join(base, "elsewhere.json")
+
+        def linked():
+            os.rename(rec("work"), elsewhere)
+            os.symlink(elsewhere, rec("work"))
+        for what, change, back, named in (
+                ("a volume's record without permission to read it", lambda: os.chmod(rec("work"), 0), lambda: os.chmod(rec("work"), 0o600), rec("work")),
+                ("a damaged one", lambda: open(rec("work"), "w").write('{"name": "wo'), None, rec("work")),
+                ("one that's another volume's", lambda: open(rec("work"), "w").write('{"name": "x", "path": "/x"}'), None, rec("work")),
+                ("one that says no path", lambda: open(rec("work"), "w").write('{"name": "work", "kind": "disk"}'), None, rec("work")),
+                ("a reference disk's", lambda: os.chmod(rec("ref", "refdisk"), 0), lambda: os.chmod(rec("ref", "refdisk"), 0o600), rec("ref", "refdisk")),
+                ("the folder of the records", lambda: os.chmod(folder, 0), lambda: os.chmod(folder, 0o700), folder)):
+            was = open(rec("work")).read()
+            change()
+            try:
+                e = [raises(storage.check_shareable, own, runner=[]) or ""]
+                if "refdisk" not in named:
+                    e.append(raises(storage.destination, "volumes", shared, "image") or "")
+            finally:
+                if back:
+                    back()
+                else:
+                    open(rec("work"), "w").write(was)
+            check(f"{what}: no folder goes into a VM and no image is made, naming it", all(named in x and "CRASH" not in x for x in e), e)
+        os.chmod(rec("pics"), 0)
+        e = raises(storage.cmd_volume_create, types.SimpleNamespace(name="pics", folder=own)) or ""
+        os.chmod(rec("pics"), 0o600)
+        check("...and its name isn't given to another volume", rec("pics") in e and storage.reg_load("volume", "pics")["path"] == os.path.dirname(shared), e)
+        linked()
+        check("a record reached through a link still counts", "volume images" in (raises(storage.check_shareable, d, runner=[]) or ""))
+        os.unlink(elsewhere)
+        check("...and a link to a record that isn't there can't be read", rec("work") in (raises(storage.check_shareable, own, runner=[]) or ""))
+        os.unlink(rec("work"))
+        for other in ("._work.json", ".DS_Store"):
+            open(os.path.join(folder, other), "wb").write(b"\0")
+        check("what macOS keeps beside the records isn't one", raises(storage.check_shareable, own, runner=[]) is None,
+              raises(storage.check_shareable, own, runner=[]))
+    finally:
+        os.environ.pop("MCOMP_STORAGE_HOME") if home is None else os.environ.__setitem__("MCOMP_STORAGE_HOME", home)
+
+
 def test_runner_storage():
     """The runner's storage folders are read strictly (lib/storage.py runner_dir): one that isn't absolute, has .. in
     it or can't be read refuses every folder; one not made yet, under a linked parent, is judged where it really is;
@@ -6579,6 +6640,7 @@ def main():
         test_refusals()
         test_runner_storage()
         test_computers_folders_refused()
+        test_registry_unread()
         test_locks()
         test_told_apart()
         test_held_strictly()
