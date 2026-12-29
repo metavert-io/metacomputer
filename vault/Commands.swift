@@ -1371,14 +1371,17 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        var rules: [String] = []
-        try updateVault(paths, key) { p in
+        var rules: [String] = [], left: [String] = []
+        try updateVault(paths, key, then: { left = removeSealed(paths, $0, name) }) { p in
             p.sessions[name] = nil
             rules = p.dropRules(session: name)
         }
-        unlink(paths.sessions + "/\(name).sealed")
         audit(paths, ["op": "session_delete", "result": "ok", "name": name], macKey: vaultAuditKey(paths, key))
         oprint("Deleted the sealed session \(name)." + recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was deleted"))
+        if !left.isEmpty {
+            throw VaultError((left.count == 1 ? "its sealed file couldn't be deleted and is" : "its sealed files couldn't be deleted and are")
+                             + " still there: \(left.joined(separator: ", ")). Delete \(left.count == 1 ? "it" : "them") yourself")
+        }
         return Exit.ok
     }
     guard sub == "save" || sub == "load" else { throw usageError(usage) }

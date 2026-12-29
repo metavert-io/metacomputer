@@ -3482,7 +3482,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - the VM is bound;
    - the program listening on the VM's SSH port is named `mcomp-netgw` (or `cua-netgw`, built by an earlier version), is the gateway
      program pinned at bind (the kernel's path for that process), and that file still
-     has the contents pinned at bind.
+     has the contents pinned at bind. A look that doesn't finish within 45 seconds, or is
+     cut short, counts for nothing: the request fails, and you can try again.
 4. If the secret or the unlock says `each`, it first asks the VM to check the page
    without the value. It then asks in your terminal, naming the real site, the Chrome
    profile, any selector and who asked, for example:
@@ -3570,6 +3571,12 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
   named Chrome profiles in the VM (cookies and site storage, not caches). It
   encrypts the profile with a key kept inside the vault and stores it on the Mac.
   Saving always asks you, and so does replacing a saved session (`--replace`).
+- A replacement, `import-session --replace`'s too, takes the old session's place once the
+  vault is saved with its record. One that fails or is stopped on the way leaves the old
+  session whole or the new one whole, never one's cookies under the other's sites and approval.
+  When its file can't take the old one's place, loads use it where it waits, and a
+  change of its record that would lose it is refused (`session policy --approval each`). A load sends only what the record's hash is of (a
+  session saved by v0.11.0 or earlier has none).
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),
   so it won't use a renamed copy.
@@ -4611,7 +4618,9 @@ asked, whole, or nothing is asked, and everything is checked again on the vault 
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
 destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
-after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too). The name of a
+key the vault made (`secrets mint`), or of its id, is never a capture's while the vendor may still have such a key, with
+`--rotate` or without: it's refused before anything is asked. A capture and a mint of one name never overlap.
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -4621,7 +4630,8 @@ those sites: capture, then fill into another console) or `--vault --kind api --a
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
 `.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
 than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
-rules that name it are removed, which is said and recorded.
+rules that name it are removed, which is said and recorded, and a 2FA code that belonged to it belongs to no login (a
+capture and its rollback say and record that too).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -5656,6 +5666,11 @@ the parts go to the VM only on ssh's standard input, like every value.
   passphrase: keep it offline.
 - `init --no-enclave`: passphrase only, no recovery key; the file then opens on any Mac
   with the passphrase.
+- **After an update**, an unlock that's still running goes on as the version it was
+  started with until it locks: lock the vault and unlock it again to have what's new. When
+  it saves the vault meanwhile, what a later version stored there and it doesn't know stays
+  in the vault, with the record it belongs to. (v0.11.0 and earlier drop it: lock the
+  vault when you update from one of those.)
 
 **Rotation:**
 - `set NAME ... --replace` changes a value and records a rotation; `list` shows each
@@ -5702,7 +5717,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
-| `totp_unlinked` | on `delete` or a `set --replace` of another kind: the 2FA codes no longer tied to that login |
+| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
 | `sites`, `cookies` | the sites a cookie session's load was narrowed to (`--site`), and how many cookies went |
 | `identity_provider` | `true` on a request for an identity provider's site |
 | `requester` | `client`, `client_pid`, `claude_pid`, `project`; `on_behalf` (`claude_pid`, `project`, `client_pid`, `verified: false`) when a client named a process with `--on-behalf-pid`, which is never trusted |

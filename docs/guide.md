@@ -543,9 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
-`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
-projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
-more than before. To drop a setting, delete the secret and set it again.
+`set --replace` changes the value and what you type with it. Type again what the secret is: its `--kind`, and all its
+sites (`--origin`) or an API key's `--api-host`; a card needs only its `--kind`. Everything else stays: whether the
+secret asks, its projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names
+whatever allows more than before. To drop a setting, delete the secret and set it again.
 
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The

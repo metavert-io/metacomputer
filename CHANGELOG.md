@@ -211,6 +211,25 @@ All notable changes to metacomputer are recorded here. The format follows
 - **An EC2 Mac host that keeps no VM of yours is named, with what it bills and the command that ends it**: by the
   `vm create` that failed there, and by each later command that asks Amazon EC2. So is one whose end was cut off.
 - An EC2 Mac host gets this checkout's commit also when `GIT_DIR` is set in your shell.
+- **Lock the vault and unlock it again after an update** (`metacomputer secrets lock`, then `metacomputer secrets
+  unlock`). An unlock that's still running goes on as the version it was started with. From this version on, what a later
+  version stored in the vault stays there when such an unlock saves it. The unlocks of v0.11.0 and earlier drop it.
+- **`import-session` fails when none of the cookies can be opened.** It used to say that it had saved the session, and
+  with `--replace` an empty one took the place of one that worked.
+- **`import-session` doesn't write over a session that was saved, changed or deleted while it waited for you.** It says
+  so and saves nothing: look at the session, then run it again.
+- **`session delete` says when a file of the session couldn't be deleted**, and where it is (exit 1).
+- **`session save` saves nothing when the program that asked goes away before the whole profile has come.** With
+  `--replace`, part of a profile could take the saved one's place.
+- **The same password export imported again brings no second copy of a 2FA code.** Copies that an earlier version stored
+  stay: `metacomputer secrets list` shows them, and `metacomputer secrets delete NAME` removes one.
+- **A busy Mac isn't taken for a computer that's off.** The look at which program listens on a computer's port has 45
+  seconds now, not 15. When it can't tell, the message says so and to try again, instead of "nothing listens on
+  127.0.0.1:PORT: is the VM running?".
+- **A `session save` or `session load` that was stopped or ran out of time is always an error** (exit 4). It could end as
+  a refusal (exit 2, `denied` in the audit log).
+- The `needs_you.approval_waiting` event for a session's load says "session load of NAME", with `session_load` in its
+  data, also when it's for some of the session's sites or for another computer. It had internal words there.
 
 ### Security
 
@@ -352,6 +371,20 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A server that a launch was just answered with is deleted only once the provider shows it as that launch's.** This is
   for one that can't be recorded on your Mac, or that its firewall can't be put on. When it can't be checked it's left
   alone, and the build says that it may be running, and billing.
+- **A sealed browser session and the vault's record of it change together.** When `session save --replace` or
+  `import-session --replace` fails or is stopped on the way (a full disk, say), the session you had stays whole and can
+  be loaded, or the new one is there whole: never one's cookies under the other's sites and approval. A load sends only
+  what was sealed with that record. While the new file can't take the old one's place, `session policy --approval each`
+  is refused and names the file.
+- **SQLite itself says whether the tables of a browser's database are ordinary ones**, before `import-passwords` and
+  `import-session` read them. A database with others is refused.
+- **A capture never replaces a key that the vault made** (`secrets mint`), or its id, with `--rotate` or without. It's
+  refused before anything is asked, and the message names the key. To capture under that name, end that key first
+  (`metacomputer secrets mint revoke NS/NAME`). A capture and a mint of the same name no longer overlap.
+- **2FA codes stay with their login's account.** When a captured key, or the rollback of one, takes the name of another
+  account's login, that login's codes belong to no login from then on, as after `set --replace`. It's said and recorded.
+- **When the vault can't finish looking at which program listens on a computer's port, it sends nothing there.** What an
+  unfinished look had found by then used to count.
 
 ## [0.11.0] - 2026-12-28
 

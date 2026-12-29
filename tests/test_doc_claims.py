@@ -2148,6 +2148,34 @@ def every_session_save_asks():
             and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
 
 
+def sealed_with_its_record():
+    """A session's new archive waits under a name of its own until the vault is saved with its record: then it takes the old one's place, and
+    when the vault wasn't saved it goes. Nothing else writes one, and whatever reads one looks where it may still wait."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(glob.glob(os.path.join(LAB, "vault/*.swift"))))
+    f = st[st.index("func updateVault("):st.index("// MARK: - sealed sessions' files")]
+    return (f.index("try change(&p)") < f.index("try savePayload(paths, key, p, ") < f.index("try? loadPayload(paths, key) { settleSealed(paths, now) }")
+            < f.rindex("        settleSealed(paths, p)\n") and 'writeFileAtomic(sealedPath(paths, name) + ".' in st
+            and every.count(").sealed\"") == 1 and every.count("sealedPath(") == 6 and every.count("try p.seal(paths, name, ") == 2
+            and every.count("readFileBytes(sealedFile(paths, p, name))") == 2
+            and f.index("let waiting = waitingSealed(paths, p).filter(") < f.index("try change(&p)") < f.index("for n in waiting where ")
+            < f.index("try savePayload(paths, key, p, ") and "sessions[name]?.sha256 = sha256Hex(archive)" in st
+            and "if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }" in raw("vault/Server.swift"))
+
+
+def saved_with_later_fields():
+    """Whatever writes the vault reads it for that, and stores what this version doesn't know again with its change; only a new vault has
+    none. The secrets, sessions and rules that a later version adds to are told by what never changes in them."""
+    st, every = raw("vault/Store.swift"), "".join(raw(os.path.relpath(f, LAB)) for f in sorted(
+        glob.glob(os.path.join(LAB, "vault/*.swift")) + glob.glob(os.path.join(LAB, "payments/*/vault/*.swift"))))
+    f = st[st.index("func savePayload("):st.index("func updateVault(")]
+    return ("_ payload: Payload, keeping later: LaterFields?) throws {" in f and "try later?.added(to: payload) ?? encodePayload(payload)" in f
+            and re.findall(r"try savePayload\(paths, key, \w+, keeping: (\w+)\)", every).count("later") == every.count("try savePayload(") - 1 == 4
+            and every.count("try savePayload(paths, key, fresh, keeping: nil)") == every.count("writeFileAtomic(paths.vault") == 1
+            and len(re.findall(r"var \(\w+, later\) = try loadToSave\(", every)) == 3
+            and 'for f in ["id", "created", "saved_at", "bound", "set"] { if let was = k[f] as? String, n[f] as? String != was { return new } }' in st
+            and 'if k["id"] == nil, n["id"] is String {\n                guard let was = secret(k), let now = secret(n), sameAccount(was, now) else' in st)
+
+
 def shown_whole_or_not_asked(limit):
     """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
     before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
@@ -2203,14 +2231,14 @@ def asking_ends_what_was_allowed():
 
 
 def rules_left_go_once():
-    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
-    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which the versions before it don't write
+    back (they read the vault into a struct and write what that holds), and names each one it removes; a new vault has it."""
     a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
     u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
     return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
             and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
             and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
-            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "\n    var rules_checked: Bool? = nil\n" in s
             and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
@@ -2910,6 +2938,9 @@ CLAIMS = [
      lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
     ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
      lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`logins` must be an ordinary table \(a view or a virtual table, which would run a query of the file's choosing, is refused\)",
+     lambda m: raw(IMPORT).count("sqlite3_prepare") == 1 and "sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil)" in raw(IMPORT)
+     and [raw(IMPORT).count(f"try requireTables(db, [{t}])") for t in ('"logins"', '"meta", "cookies"')] == [1, 1]),
     ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
      lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
      and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
@@ -5676,6 +5707,10 @@ CLAIMS = [
      lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
      and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
      and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"A look that doesn't finish within 45 seconds, or is\s+cut short, counts for nothing: the request fails, and you can try again",
+     lambda m: 'let r = runProcess(lsof, ["-nP", "-iTCP:\\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,' in raw("vault/Guest.swift")
+     and "    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {\n        return (r.refused ?? "
+     in raw("vault/Guest.swift")),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
                     r"the\s+request expires\)",
      lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
@@ -5684,7 +5719,7 @@ CLAIMS = [
      and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
      and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
      and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
-     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 45,\n                       deadline: deadline)" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
@@ -7161,6 +7196,11 @@ CLAIMS = [
                     r"prefix and answer time; a card's sites,\s+label, pay policy, caps, single use, merchant lock and payment forms\. It lists what it\s+kept "
                     r"and what changed, and names apart whatever allows more than before\.",
      lambda m: replace_keeps_settings()),
+    ("docs/guide.md", r"Type again what the secret is: its `--kind`, and all its\s+sites \(`--origin`\) or an API key's `--api-host`; a card needs only its "
+                      r"`--kind`\. Everything else stays",
+     lambda m: 'let kind = a.last("kind") ?? ""\n    guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw' in raw("vault/Commands.swift")
+     and 'guard let h = a.last("api-host")?.lowercased(), matches(h, ' in raw("vault/Commands.swift")
+     and "guard isPay || !origins.isEmpty else { throw usageError(" in raw("vault/Commands.swift") and replace_keeps_settings()),
     ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
                     r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
      lambda m: same_account_keeps_id()),
@@ -7172,6 +7212,16 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
+                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and a\s+"
+                    r"change of its record that would lose it is refused \(`session policy --approval each`\)\. A load sends only what the record's hash is of",
+     lambda m: sealed_with_its_record()),
+    ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
+                    r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",
+     lambda m: saved_with_later_fields()),
+    ("docs/install.md", r"It leaves an unlocked vault alone, which goes on as the version it was unlocked with",
+     lambda m: not any(re.search(r"secrets\W+lock", raw(f)) for f in ("install.sh", "scripts/build-vault.sh", "lib/update.py"))
+     and 'mv -f "$INSTALLED.new" "$INSTALLED"' in raw("scripts/build-vault.sh")),
     ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",
@@ -7208,8 +7258,11 @@ CLAIMS = [
      lambda m: asking_ends_what_was_allowed() and "let keepIdp = idp || p.sessions[name]?.identity_provider == true" in raw("vault/Import.swift")),
     ("SECURITY.md", r"When the secret of that name is of another kind, or for other sites or another API host\s+than the destination says, the "
                     r"value is stored as a new secret with a new id, as `set --replace` does: the unattended\s+rules that name it are removed, "
-                    r"which is said and recorded",
-     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()),
+                    r"which is said and recorded, and a 2FA code that belonged to it belongs to no login \(a\s+capture and its rollback say and "
+                    r"record that too\)",
+     lambda m: asking_ends_what_was_allowed() and same_account_keeps_id()
+     and "let codes = secrets.filter { $0.value.totp_for == id }.keys.sorted()\n            for c in codes { secrets[c]?.totp_for = nil }\n"
+     in raw("vault/Capture.swift") and raw("vault/Capture.swift").count('rec["totp_unlinked"] = codes') == 2),
     ("SECURITY.md", r"`each` also ends\s+the approvals and API tokens given before it\. It leaves rules alone, and names each one\s+that still "
                     r"covers the secret with how to remove it\. `session policy` does the same",
      lambda m: asking_ends_what_was_allowed()),
@@ -10352,6 +10405,12 @@ def capture_claims():
          and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
          and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
          and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
+        ("SECURITY.md", r"The name of a\s+key the vault made \(`secrets mint`\), or of its id, is never a capture's while the vendor may still have such a key, "
+                        r"with\s+`--rotate` or without: it's refused before anything is asked\. A capture and a mint of one name never overlap\.",
+         lambda m: "p.minted?.first { ($0.key == name || $0.value.id_name == name) && mintEntryLive($0.value) }?.key" in cap
+         and cap.index("        let lock = MintLock.take(paths, name, wait: 0)\n        defer { _ = lock }\n        var p: Payload\n")
+         < cap.index("        guard lock != nil else {\n            return refuse(") < cap.index("        if let of = mintedHolder(p, name) {\n            return refuse(")
+         < cap.index("        let (rule, miss) = coveringCaptureRule(p, site: site, name: name, asked: asked)\n") < cap.index('approve("capture", ')),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
