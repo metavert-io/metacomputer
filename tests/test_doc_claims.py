@@ -10219,6 +10219,10 @@ def capture_claims():
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
         ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
+        ("SECURITY.md", r"A destination that a rotation didn't reach stays listed as one that may still\s+have an earlier value \(`earlier_in`\), and a rollback "
+                        r"sends to it too",
+         lambda m: "entry.earlier = replacing ? old?.holders : old?.earlier" in cap and "entry.earlier?.removeAll { $0 == t }" in cap and 'd["earlier_in"] = before' in cap
+         and "[given, rolled, earlier].reduce(into: dests)" in cap and "holders = e.holders.filter { !removed.contains($0) }" in cap),
         ("SECURITY.md", r"One whose program was given the value\s+and then failed, was stopped \(its 60 seconds, the vault locking, too much output\) or was killed may have it all the\s+same: "
                         r"the answer, the audit log and `secrets capture --rules` name it \(`may_hold` with `--json`\)\. The vault then keeps\s+the new value, with the one a "
                         r"rotation replaced, so a rollback can put that one back; only a new name whose first\s+destination said it failed keeps no record",

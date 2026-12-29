@@ -8342,6 +8342,48 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               and e.get("previous_kept") is True and "may_hold" not in e, (ans, e))
     safe("a destination that was sent a value and never said it has it", _given)
 
+    def _earlier():
+        # A rotation that not every destination got: the ones that still have the earlier value stay known.
+        def held(name):
+            e = entry(name)
+            return {k: e.get(k, []) for k in ("dests", "may_hold", "earlier_in")}
+        cap("turn/STILL", one)
+        told("drop", "5")
+        ans, why, d = cap("turn/STILL", two)
+        was, row = held("turn/STILL"), line("turn/STILL")
+        rc, out = rollback("turn/STILL", "--to", "keys")
+        half = entry("turn/STILL")
+        rc2, out2 = rollback("turn/STILL")
+        check("a rotation that failed at its first destination: the one that still has the earlier value is listed as having it, and a rollback "
+              "takes its name", ans.get("ok") is False and was == {"dests": [], "may_hold": ["told"], "earlier_in": ["keys"]}
+              and "may still have an earlier value: keys" in row and rc == 0 and half.get("rollback_reached") == ["keys"] and rc2 == 0
+              and [in_(x, "turn/STILL") for x in ("told", "keys")] == ["value 1"] * 2
+              and held("turn/STILL") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}, (ans, was, row, out[-300:], half, out2[-300:], held("turn/STILL")))
+        cap("turn/ON", one)
+        told("drop", "5")
+        cap("turn/ON", two)
+        ans, why, d = cap("turn/ON", two)
+        check("...and once it's captured again, nothing has the earlier one", ans.get("ok") is True
+              and held("turn/ON") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}, (ans, held("turn/ON")))
+        cap("turn/SOME", one)
+        ans, why, d = cap("turn/SOME", two, "told")
+        was = held("turn/SOME")
+        rc, out = rollback("turn/SOME")
+        check("...a rotation sent to one of two: the other still has the earlier value, and a rollback leaves both with it", ans.get("ok") is True
+              and was == {"dests": ["told"], "may_hold": [], "earlier_in": ["keys"]} and rc == 0
+              and held("turn/SOME") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": []}
+              and [in_(x, "turn/SOME") for x in ("told", "keys")] == ["value 1"] * 2, (ans, was, out[-300:], held("turn/SOME")))
+        cap("turn/REMOVED", one)
+        f = os.path.join(TD, "told-record.json")
+        json.dump({"value": two, "previous": one, "fingerprint": "0" * 16, "kind": "a secret", "site": TOLD_SITE, "dests": ["told", "keys"],
+                   "earlier": ["removed"], "created": "2026-12-01T00:00:00Z"}, open(f, "w"))
+        rc0 = v.tty(["test-mint-record", "turn/REMOVED", "--captured", f], [("Vault passphrase", PASS + "\n")])[0]
+        os.remove(f)
+        rc, out = rollback("turn/REMOVED")
+        check("...and one that you've removed since stops no rollback, and stays listed", rc0 == 0 and rc == 0
+              and held("turn/REMOVED") == {"dests": ["told", "keys"], "may_hold": [], "earlier_in": ["removed"]}, (out[-400:], held("turn/REMOVED")))
+    safe("a destination that still has the earlier value", _earlier)
+
     def _two_parts():
         # A rollback in two parts, the first to a destination that only may have the value.
         cap("back/PARTS", one)

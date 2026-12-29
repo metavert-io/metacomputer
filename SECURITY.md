@@ -4618,7 +4618,8 @@ capture, its rollback and a mint say and record that too).
   and then failed, was stopped (its 60 seconds, the vault locking, too much output) or was killed may have it all the
   same: the answer, the audit log and `secrets capture --rules` name it (`may_hold` with `--json`). The vault then keeps
   the new value, with the one a rotation replaced, so a rollback can put that one back; only a new name whose first
-  destination said it failed keeps no record.
+  destination said it failed keeps no record. A destination that a rotation didn't reach stays listed as one that may still
+  have an earlier value (`earlier_in`), and a rollback sends to it too.
 - **The agent only names one.** `--to DEST` must be a destination you defined and one the rule names. Nothing an
   agent sends can define, change or pass a program or an argument: the capture request carries a destination's name,
   and the vault looks up the rest in itself.

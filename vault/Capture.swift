@@ -57,14 +57,15 @@ struct CapturedEntry: Codable, Equatable {
     var pending: Bool? = nil        // reserved before its destinations got it: their answer isn't recorded (yet)
     var rolled: [String]? = nil     // a rollback that reached only these so far: the rest get the previous value next
     var given: [String]? = nil      // those a value was sent to that never said whether they have it: written before it's sent
+    var earlier: [String]? = nil    // those a rotation hasn't reached: they had this name's value from before it, or might
 }
 
 extension CapturedEntry {
-    /// The destinations known to have the value, and every one it's known of: that has it or may, or got the previous one back
-    /// from a rollback that isn't finished.
+    /// The destinations known to have the value, and every one it's known of: that has it or may, got the previous one back from a
+    /// rollback that isn't finished, or wasn't reached by the last rotation.
     var sure: [String] { dests.filter { !(given ?? []).contains($0) } }
     var holders: [String] {
-        [given, rolled].reduce(into: dests) { all, more in all += (more ?? []).filter { !all.contains($0) } }
+        [given, rolled, earlier].reduce(into: dests) { all, more in all += (more ?? []).filter { !all.contains($0) } }
     }
     /// What a rotation keeps when it replaces this one: its value, or the one before it when no destination ever said it has this.
     var lastKnown: String { dests.isEmpty && !(given ?? []).isEmpty ? previous ?? value : value }
@@ -449,6 +450,8 @@ extension UnlockServer {
             if let r = e.rotated { d["rotated"] = r }
             if e.pending == true { d["pending"] = true }
             if let g = e.given, !g.isEmpty { d["may_hold"] = g }
+            let before = (e.earlier ?? []).filter { e.given?.contains($0) != true }
+            if !before.isEmpty { d["earlier_in"] = before }
             if let r = e.rolled, !r.isEmpty { d["rollback_reached"] = r }
             return d
         }
@@ -622,6 +625,7 @@ extension UnlockServer {
                                   created: old?.created ?? now,
                                   rotated: replacing ? now : old?.rotated, rule: rule?.id ?? old?.rule, pending: true)
         entry.given = sent + targets.filter { !sent.contains($0) }      // (from here on it may be sent to any of them)
+        entry.earlier = replacing ? old?.holders : old?.earlier         // (until this value is stored there)
         // While a rotation is under way its record is still the earlier value's, which may be put back: when that was captured stays. One that
         // was cut off began when it was reserved.
         let captured = old.map { replacing ? now : ($0.pending == true ? $0.rotated ?? $0.created : $0.created) } ?? now
@@ -677,7 +681,11 @@ extension UnlockServer {
             if may { one["may_hold"] = true }
             results.append(one)
             unsure = unsure || got.unsure
-            if ok { stored.append(t); if !entry.dests.contains(t) { entry.dests.append(t) } }
+            if ok {
+                stored.append(t)
+                if !entry.dests.contains(t) { entry.dests.append(t) }
+                entry.earlier?.removeAll { $0 == t }
+            }
             if !may { entry.given?.removeAll { $0 == t } }
             if !ok && i == 0 && reached.isEmpty { break }
             // (A write that fails leaves the record before it, which names this one and those still to come.)
@@ -691,6 +699,7 @@ extension UnlockServer {
         let kept = !stored.isEmpty || !reached.isEmpty || unsure || (old != nil && !may.isEmpty)
         entry.dests.sort { (targets.firstIndex(of: $0) ?? 99, $0) < (targets.firstIndex(of: $1) ?? 99, $1) }
         if entry.given?.isEmpty == true { entry.given = nil }
+        if entry.earlier?.isEmpty == true { entry.earlier = nil }
         // (An earlier version's record that was cut off doesn't say where the value went: only every destination having it settles that.)
         entry.pending = again && old?.pending == true && old?.given == nil && stored.count < targets.count ? true : nil
         // A record that can't be written leaves the one from before this, which names every destination that was sent the value; the name
@@ -946,6 +955,7 @@ func cmdCaptureInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let may = c["may_hold"] as? [String] ?? [], sure = c["dests"] as? [String] ?? []
         oprint(clean("  \(c["name"] ?? "")  \(c["fingerprint"] ?? "")  \(c["kind"] ?? ""), from \(c["site"] ?? "")" + (sure.isEmpty ? "" : ", in \(sure.joined(separator: ", "))")
                      + (may.isEmpty ? "" : "; may be in \(may.joined(separator: ", ")): nothing says whether it's stored there (capture it again, the same value)")
+                     + ((c["earlier_in"] as? [String]).map { "; may still have an earlier value: \($0.joined(separator: ", "))" } ?? "")
                      + ((c["previous_kept"] as? Bool) == true ? "; the previous value is kept (capture rollback)" : "")
                      + ((c["pending"] as? Bool) == true && may.isEmpty ? "; reserved: where it went isn't recorded (a capture whose record couldn't be written)" : "")
                      + ((c["rollback_reached"] as? [String]).map { "; a rollback reached only \($0.joined(separator: ", ")) so far" } ?? ""), max: 600))
@@ -974,7 +984,9 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let p = try loadPayload(paths, key)
     guard var e = p.captured?[name] else { throw VaultError("nothing was captured as \(name)") }
     guard let prev = e.previous else { throw VaultError("\(name) has no previous value: only a rotation (a rule with --rotate) keeps one") }
-    let done = e.rolled ?? [], holders = e.holders, sent = e.given ?? []
+    // (One that a rotation didn't reach and you've removed since can't be sent anything: it stays listed.)
+    let removed = (e.earlier ?? []).filter { p.capture_dests?[$0] == nil && !(e.dests + (e.given ?? []) + (e.rolled ?? [])).contains($0) }
+    let done = e.rolled ?? [], holders = e.holders.filter { !removed.contains($0) }, sent = e.given ?? []
     let untold = e.pending == true && e.given == nil        // (an earlier version's, cut off: others may have the newer value)
     guard !holders.isEmpty else { throw VaultError("where \(name) went isn't recorded (a capture of it was cut off), so nothing was sent: capture it again first") }
     let named = only.isEmpty ? holders : holders.filter { only.contains($0) }
@@ -1025,7 +1037,7 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         e.value = prev
         e.fingerprint = fp
         e.rotated = isoTime()
-        (e.dests, e.rolled, e.given, e.pending) = (holders, nil, nil, untold ? true : nil)
+        (e.dests, e.rolled, e.given, e.earlier, e.pending) = (holders, nil, nil, removed.isEmpty ? nil : removed, untold ? true : nil)
     }
     let recorded = saveCaptured(paths, key, name, e)
     var rec: [String: Any] = ["op": "capture_rollback", "result": whole && recorded ? "ok" : (has.isEmpty ? "error" : "partial"),
