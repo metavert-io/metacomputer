@@ -1051,8 +1051,8 @@ def run(td, procs):
         if x.get("op") == "audit_sink_add":
             starts[x["name"]] = x["seq"] - 1
     r = client("audit-sink", "list")
-    check("audit-sink list while locked: no settings shown", r.returncode == 0 and "unlock to see" in r.stdout
-          and "127.0.0.1" not in r.stdout, r.stdout)
+    check("audit-sink list while locked: each sink and how far it got, no settings shown", r.returncode == 0 and "unlock it to see" in r.stdout
+          and all(f"  {n_}  delivered through #" in r.stdout for n_ in ("hook", "otel")) and "127.0.0.1" not in r.stdout, r.stdout)
 
     # The proxy's limits made small, so the tests needn't wait long: 6 connections per VM (one more waits 1.5 s,
     # then gets 503), the head within 3 s, the answer within 3 s.

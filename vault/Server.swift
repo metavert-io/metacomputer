@@ -1086,9 +1086,10 @@ final class UnlockServer {
     }
 
     /// Tell the vault which sinks' states are saved with a hash from now on. Only from the serving thread, which is the one that wipes
-    /// the key: a vault is never written with a key that's going.
+    /// the key: a vault is never written with a key that's going. It doesn't wait for a delivery that's under way (a slow sink's would
+    /// hold up every request, a `revoke` too): the next round notes them.
     func noteSinks() {
-        sinkLock.lock()
+        guard sinkLock.try() else { return }
         let due = sinksToNote
         sinksToNote = [:]           // (one that fails is due again when that sink has its next event)
         sinkLock.unlock()
