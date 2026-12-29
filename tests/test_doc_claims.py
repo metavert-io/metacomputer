@@ -5175,7 +5175,7 @@ CLAIMS = [
                                 '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
      and raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 1
      and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
-     and "return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason))" in raw(CODES)
+     and 'return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")' in raw(CODES)
      and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
      lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)

@@ -1112,11 +1112,11 @@ def run(td, procs):
     client("deny", rid)
     # Behind its provider's tunnel, a computer's provider is asked before every connection, the one that carries the value too,
     # and may take a while to answer. (This stand-in is asked before the check, for the check and for the value: it waits with the
-    # answer whose number far-hold holds, while it does, and gives what far-says holds as its third, if that's there.)
+    # answer whose number far-hold holds, while it does, and gives what far-says-N holds as its answer number N, if that's there.)
     asked, hold, says, far = (os.path.join(td, x) for x in ("far-asked", "far-hold", "far-says", "far-standin"))
     open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\nn=$(($(wc -l < {asked})))\n"
                          f"while [ \"$(cat {hold} 2>/dev/null)\" = $n ]; do sleep 0.1; done\n"
-                         f"if [ $n = 3 ] && [ -e {says} ]; then cat {says}; exit; fi\n"
+                         f"if [ -e {says}-$n ]; then cat {says}-$n; exit; fi\n"
                          "echo '{\"id\": \"far-0001\"}'\n")
     os.chmod(far, 0o755)
     open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
@@ -1214,23 +1214,23 @@ def run(td, procs):
     clear_flags()
     # A request is used once its value was sent, not when it never got that far.
     tried = {}
-    for said, why in (('{"id": "far-9999"}', "isn't the one bound"), ("", "couldn't be asked")):
+    for ask, said, why in [(k, *x) for k in (1, 2, 3) for x in (('{"id": "far-9999"}', "isn't the one bound"), ("", "couldn't be asked"))]:
         if os.path.exists(asked):
             os.remove(asked)
-        open(says, "w").write(said)
+        open(f"{says}-{ask}", "w").write(said)
         n = len(calls())
         p = send("--site", SITE, "--into", SITE + "/#otp")
         o, e = p.communicate(timeout=90)
         outputs.append(o + e)
-        os.remove(says)
+        os.remove(f"{says}-{ask}")
         j, went = js(o), len(value_calls(n, CODE))
         told = [(x["result"], x.get("step")) for x in audit_recs() if x.get("op") == "code_fill" and x.get("request_id") == j.get("request_id")]
         r = client("fill", "--request", j.get("request_id", "00000000"), "--vm", "farvm")
-        tried[why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went, told), (r.returncode, js(r.stdout).get("state"),
-                                                                                             len(value_calls(n, CODE)))
-    check("a code whose provider names another computer, or can't be asked, right before the value would go: nothing is sent, and `fill "
-          "--request` can still fill it (recorded as a refusal and as an error)",
-          tried == {why: ((2, "given", True, 0, [(result, "value")]), (0, "filled", 1))
+        tried[ask, why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went, told), (r.returncode, js(r.stdout).get("state"),
+                                                                                                  len(value_calls(n, CODE)))
+    check("a code whose provider names another computer, or can't be asked, before the check, for it or right before the value would go: "
+          "nothing is sent, it's recorded (as a refusal, or an error), and `fill --request` can still fill it",
+          tried == {(k, why): ((2, "given", True, 0, [(result, "value" if k == 3 else "check")]), (0, "filled", 1)) for k in (1, 2, 3)
                     for why, result in (("isn't the one bound", "denied"), ("couldn't be asked", "error"))}, tried)
     # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
     def held_at(ask, *argv, given=""):

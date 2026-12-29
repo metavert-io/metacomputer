@@ -804,7 +804,9 @@ extension UnlockServer {
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
             return over() ?? denied(why)
         }
-        if let problem = runner.listenerProblem(t, deadline: cr.expires) { return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason)) }
+        if let problem = runner.listenerProblem(t, deadline: cr.expires) {
+            return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")
+        }
         if cr.kind == "link" && target.human {
             return denied("a sign-in link opens only in page-mode Chrome for now (human-mode browsers take codes)")
         }
@@ -834,8 +836,8 @@ extension UnlockServer {
                                     : try runner.fill(t, request: request, value: value, timeout: 60, deadline: cr.expires, release: rel)
             } catch let e as VaultError { return stepFailed(e) } catch { return failed("the step in the VM failed") }
         }
-        /// A step that failed with nothing of the value sent (the check, or the value's own before any of it went). The request
-        /// isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
+        /// What failed with nothing of the value sent (the look at its computer above, the check, or the value's own step before any of
+        /// it went). The request isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
         func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {
             if let out = over() { return out }
             cr.reason = reason
