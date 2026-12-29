@@ -610,6 +610,21 @@ def offline_rows(td, cardmask, M):
     shown += [{"e": [{"value": "4000", "text": "4000"}, {"value": "0566"}, {"value": "5566", "text": "5566"}, {"value": "5556"}]}]
     left = [got for v in shown for got in [json.dumps(mask(v, act)[0])] if re.search(r"4000|0566|5566|5556|5555|4444", got)]
     check("...and parts that each show twice or three times, every copy of them, also where two parts are the same", not left, left[:4])
+    # JSON text that can't be looked into: with a purchase open it isn't passed on, with none it's a text like any other.
+    deep, old, got = "[" * 200_000 + NUMBER + "]" * 200_000, cardmask.MAX_NODES, []
+    many = '{"card": %s, "inner": "[%s1]"}' % (NUMBER, "1, " * 200)
+    try:
+        cardmask.MAX_NODES = 10 ** 7
+        for text, a, nodes in ((deep, (), 10 ** 7), (deep, act, 10 ** 7), (many, (), 100), (many, act, 100)):
+            cardmask.MAX_NODES = nodes
+            try:
+                got.append(NUMBER not in mask(text, a)[0])
+            except Exception as e:                                      # noqa: BLE001
+                got.append(type(e).__name__)
+    finally:
+        cardmask.MAX_NODES = old
+    check("JSON text nested too deeply, or with JSON text of too many values in it, is masked as text with no purchase open, and not passed on with one",
+          got == [True, "Unfinished", True, "Unfinished"], got)
     check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 

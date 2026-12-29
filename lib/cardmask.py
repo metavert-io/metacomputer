@@ -633,7 +633,8 @@ def _whole_number(digits):
 
 def _parsed(s, **hooks):
     """The object or list that a text is as JSON; None for any other text. hooks: json.loads's. One with more values than a
-    message can have is neither read nor taken for plain text, where its fields' names wouldn't count: Unfinished."""
+    message can have, or nested deeper than Python reads, is neither read nor taken for plain text, where its fields' names
+    wouldn't count: Unfinished."""
     if s.lstrip()[:1] not in ("{", "["):
         return None
     if wirelimits._nodes(s, MAX_NODES) > MAX_NODES:
@@ -642,6 +643,8 @@ def _parsed(s, **hooks):
         return json.loads(s, parse_int=_whole_number, **hooks)
     except ValueError:
         return None
+    except RecursionError:
+        raise Unfinished("nested too deeply to check") from None
 
 
 def _set_aside(text):
@@ -680,6 +683,19 @@ def _card_in_number(n):
 
 
 def _json_text(s, active, kinds):
+    """_as_json. With no purchase open, text it can't finish is masked as any other text (None)."""
+    try:
+        return _as_json(s, active, kinds)
+    except RecursionError:                      # (written again)
+        if active:
+            raise Unfinished("nested too deeply to check") from None
+    except Unfinished:
+        if active:
+            raise
+    return None
+
+
+def _as_json(s, active, kinds):
     """Text that is a JSON object or list, masked as JSON (while a purchase is open its fields' names count, and kinds, the
     card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
     its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON. With no
@@ -704,12 +720,7 @@ def _json_text(s, active, kinds):
             hidden.append(True)
             return CARD_MASK                 # (whole: what a mask left of it would be no JSON)
         return value
-    try:
-        obj = _parsed(s, object_pairs_hook=fields, parse_float=number)
-    except Unfinished:
-        if active:
-            raise
-        obj = None
+    obj = _parsed(s, object_pairs_hook=fields, parse_float=number)
     if obj is None:
         return None
     obj, n = mask_value(obj, active, kinds)
