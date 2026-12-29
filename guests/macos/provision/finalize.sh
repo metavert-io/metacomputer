@@ -30,8 +30,10 @@ for u in "$GUSER" "$ADMIN"; do
   printf '%s\n' "$t" | grep -ix 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
     || { echo "finalize: sshd doesn't read $u's keys from /etc/ssh/metacomputer-keys"; exit 1; }
   printf '%s\n' "$t" | grep -ix 'passwordauthentication no' >/dev/null || { echo "finalize: sshd takes passwords"; exit 1; }
+  # As that account, never as root: ~/.ssh may be a link by now. (Its input isn't this script's, which is on ours.)
   home="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-  [ -z "$home" ] || rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2" 2>/dev/null || true
+  [ -z "$home" ] || sudo -u "$u" rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2" </dev/null \
+    || echo "finalize: couldn't take a key list out of $u's home (sshd doesn't read it)"
 done
 rm -f /etc/sudoers.d/89-metacomputer-setup
 cat > /etc/sudoers.d/90-metacomputer <<EOF

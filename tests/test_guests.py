@@ -693,6 +693,87 @@ VM_NAME=mctest-x; GUEST_USER=cua; ADMIN_USER=lume; MACOS_SETUP_HELP=type
 """
 
 
+# A piece of the macOS setup's own scripts, read from standard input as root reads finalize.sh's, with stand-ins that note
+# who does what in the homes under D: root itself, or an account through sudo, which can't write outside its home and reads
+# whatever standard input it's given.
+MACOS_HOMES = r"""
+set -Eeuo pipefail
+D="$1"; PAYLOAD="$2"; PY="$3"; GUSER=cua; ADMIN=lume
+note() { echo "$*" >> "$D/log"; }
+stat() { echo "0 644"; }
+sshd() { printf '%s\n' 'AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u' 'PasswordAuthentication no'; }
+dscl() { echo "NFSHomeDirectory: $D/Users/${3##*/}"; }
+sudo() {
+  local who="$2" a; shift 2; [ "$1" != -H ] || shift
+  note "$who: $1"
+  [ "$1" != rm ] || cat > /dev/null
+  for a in "$@"; do
+    case "$a" in "$D"/*/*) case "$(cd "$(dirname "$a")" 2>/dev/null && pwd -P)/" in ""/|"$D/Users/"|"$D/Users/$who/"*) ;; *) echo "$1: $a: Permission denied" >&2; return 1 ;; esac ;; esac
+  done
+  command "$@"
+}
+rm() { note "root: rm $*"; command rm "$@"; }
+chown() { note "root: chown $*"; }
+python() { note "root: python"; "$PY" "$@"; }
+"""
+
+
+def macos_home_checks():
+    """The macOS setup works in the desktop user's home as that user, as the Ubuntu one does (home_checks)."""
+    print("\nmacOS's setup: what it does in a home, that account does")
+    here = os.path.join(LAB, "guests", "macos", "provision")
+    texts = {n: open(os.path.join(here, n)).read() for n in ("provision.sh", "finalize.sh")}
+    lines = texts["provision.sh"].splitlines()
+    i = j = next(i for i, ln in enumerate(lines) if "driver-settings.py" in ln and not ln.startswith("#"))
+    while lines[j].endswith("\\"):
+        j += 1
+    settings = "\n".join(lines[i:j + 1])
+    loop = texts["finalize.sh"]
+    loop = loop[loop.index('for u in "$GUSER" "$ADMIN"; do\n'):]
+    loop = loop[:loop.index("\ndone\n") + 6]
+    td = os.path.realpath(tempfile.mkdtemp())
+
+    def run(name, piece):
+        d = os.path.join(td, name)
+        for u in ("cua", "lume"):
+            os.makedirs(os.path.join(d, "Users", u, ".ssh"))
+            os.makedirs(os.path.join(d, "keys"), exist_ok=True)
+            open(os.path.join(d, "keys", u), "w").write("restrict,pty ssh-ed25519 AAAA\n")
+            for n in ("authorized_keys", "authorized_keys2"):
+                open(os.path.join(d, "Users", u, ".ssh", n), "w").write("ssh-ed25519 AAAA old\n")
+        os.makedirs(os.path.join(d, "Users", "cua", ".cua-driver"))
+        with open(os.path.join(d, "Users", "cua", ".cua-driver", "config.json"), "w") as f:
+            f.write('{"telemetry_enabled": false}\n')
+        if name == "linked":                 # ~/.ssh leads to a folder of root's
+            os.rename(os.path.join(d, "Users", "cua", ".ssh"), os.path.join(d, "roots"))
+            os.symlink(os.path.join(d, "roots"), os.path.join(d, "Users", "cua", ".ssh"))
+        text = piece.replace('"/etc/ssh/metacomputer-keys/$u"', '"$D/keys/$u"').replace('"/Users/$GUSER"', '"$D/Users/$GUSER"')
+        text = MACOS_HOMES + re.sub(r'(?m)^"\$PY" ', "python ", text) + "\necho the end\n"
+        r = subprocess.run(["/bin/bash", "-s", d, here, sys.executable], input=text, capture_output=True, text=True, timeout=60,
+                           env=dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=os.path.join(d, "Users", "cua")))
+        log = open(os.path.join(d, "log")).read().splitlines() if os.path.exists(os.path.join(d, "log")) else []
+        return d, r, log
+    try:
+        d, r, log = run("plain", loop)
+        left = [f"{u}/{n}" for u in ("cua", "lume") for n in os.listdir(os.path.join(d, "Users", u, ".ssh"))]
+        check("the end of the setup takes a key list out of each home as that account, and reads on after it",
+              r.returncode == 0 and not left and log == ["cua: rm", "lume: rm"] and r.stdout.endswith("the end\n"),
+              (r.returncode, left, log, r.stdout[-200:], r.stderr[-300:]))
+        d, r, log = run("linked", loop)
+        check("...so a ~/.ssh that leads elsewhere takes nothing of root's with it; it says that it couldn't, and goes on",
+              r.returncode == 0 and sorted(os.listdir(os.path.join(d, "roots"))) == ["authorized_keys", "authorized_keys2"]
+              and "couldn't take" in r.stdout and "out of cua's home" in r.stdout and r.stdout.endswith("the end\n"),
+              (r.returncode, os.listdir(os.path.join(d, "roots")), log, r.stdout[-300:], r.stderr[-300:]))
+        d, r, log = run("settings", settings)
+        f = os.path.join(d, "Users", "cua", ".cua-driver", "config.json")
+        check("Cua Driver's settings are written by the desktop user too, beside what the file already says",
+              r.returncode == 0 and json.load(open(f)) == {"telemetry_enabled": False, "update_check_enabled": False}
+              and stat.S_IMODE(os.stat(f).st_mode) == 0o600 and len(log) == 1 and log[0].startswith("cua: ")
+              and r.stdout.endswith("the end\n"), (r.returncode, open(f).read(), log, r.stdout[-300:], r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def macos_approve_run(scene, **env):
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, "log")
@@ -3221,6 +3302,7 @@ def main():
     macos_checks()
     os_record_checks()
     macos_root_checks()
+    macos_home_checks()
     macos_hold_checks()
     macos_baseline_checks()
     macos_type_checks()

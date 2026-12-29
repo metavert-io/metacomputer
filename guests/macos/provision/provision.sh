@@ -182,7 +182,9 @@ for who in "$GUSER" root; do
   sudo -u "$who" -H env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=0 \
     /usr/local/bin/cua-driver telemetry disable 2>&1 | tail -1 || true
 done
-"$PY" -I "$PAYLOAD/driver-settings.py" "/Users/$GUSER" && chown -R "$GUSER:staff" "/Users/$GUSER/.cua-driver"
+# (As the user, whose home it is. The payload is root's alone, so the program comes on standard input.)
+sudo -u "$GUSER" -H "$PY" -I - "/Users/$GUSER" < "$PAYLOAD/driver-settings.py" \
+  || echo "couldn't write Cua Driver's settings for $GUSER (its update check is off in the session's environment only)"
 for f in "$PAYLOAD"/rootfs/Library/LaunchAgents/*.plist; do install -o root -g wheel -m 644 "$f" /Library/LaunchAgents/; done
 
 step "the VIRTUAL COMPUTER marking (menu bar and desktop picture), in $GUSER's session"
