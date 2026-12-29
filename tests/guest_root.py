@@ -47,7 +47,7 @@ TOOLS = ("awk basename bash cat cmp comm cut diff dirname env expr false grep eg
 CHANGERS = "chmod ln mkdir mkfifo mktemp mv rmdir tar tee touch truncate".split()
 LOGGED = ("adduser addgroup apt apt-cache apt-get apt-mark dconf deluser dpkg dpkg-query fallocate gpasswd groupadd "
           "groupdel hostnamectl ldd locale-gen loginctl lxd modinfo modprobe mount umount netplan nft passwd pkill pgrep "
-          "killall kill pro ps reboot shutdown poweroff snap ss sudo swapon swapoff sync mkswap sysctl systemctl "
+          "killall kill pro ps reboot shutdown poweroff snap ss sudo swapon swapoff sync mkswap sysctl systemctl systemd-run "
           "systemd-tmpfiles tailscale timedatectl udevadm ufw unattended-upgrade update-alternatives update-ca-certificates "
           "update-initramfs update-locale userdel usermod visudo logger journalctl ip df firefox "
           "google-chrome-stable certutil xauth crontab debconf-set-selections fc-cache sprite-env unshare").split()

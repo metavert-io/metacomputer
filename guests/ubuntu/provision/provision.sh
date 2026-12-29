@@ -253,9 +253,10 @@ remote_ssh_and_firewall() {
   fi
   awk -v at="$new/" 'tolower($1) ~ /^include(=|$)/ { gsub("(/etc/ssh/)?sshd_config[.]d/", at "sshd_config.d/") } { print }' \
     /etc/ssh/sshd_config > "$new/sshd_config"
-  no_way_in() {
-    echo "the new SSH settings would lock $who out: putting the server's own back"
-    /opt/metacomputer/bin/remote-uninstall rollback || true
+  no_way_in() { # (a provider's computer is metacomputer's: its firewall stays)
+    echo "the new SSH settings would lock $who out: they come out again"
+    if [ -n "$OWNER" ]; then /opt/metacomputer/bin/remote-uninstall rollback || true
+    else rm -f /etc/ssh/sshd_config.d/1[0-9]-metacomputer*.conf; fi
     return 1
   }
   lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in

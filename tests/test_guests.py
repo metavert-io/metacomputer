@@ -2313,7 +2313,8 @@ class WholeSetup:
 
     def provision(self, private=False):
         """private: from a checkout made with umask 077."""
-        d = self.g.payload(self.target, self.provider, **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+        d = self.g.payload(self.target, self.provider, MCOMP_EGRESS=self.egress,
+                           **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
         for dp, dns, fns in os.walk(self.g.p(d)) if private else ():
             for f in [os.path.join(dp, n) for n in dns + fns]:
                 os.chmod(f, os.stat(f).st_mode & 0o700)
@@ -2744,6 +2745,27 @@ FIREWALL = ("/etc/systemd/system/metacomputer-firewall.service", "/opt/metacompu
 WAITS = "10-metacomputer-firewall.conf"
 
 
+def firewall_on(s, *more):
+    """Whether the setup's firewall is loaded on a computer elsewhere, and whether a timer of the setup's is going to load it
+    again; more: commands that run there first."""
+    for text in more:
+        s._run(text)
+    timer, unit = False, "metacomputer-setup-egress-end"
+    for c in s.did:
+        timer = True if c.startswith("root: systemd-run ") and f" --unit={unit} " in c else \
+            False if c.startswith(f"root: systemctl stop {unit}.timer") else timer
+    return s.g.run("nft list table inet metacomputer\n")[0] == 0, timer
+
+
+def mac_closes(kind):
+    """What the build on the Mac runs on a computer to end a setup's downloads, when it fails (scripts/remote-build.sh)."""
+    fn = open(os.path.join(LAB, "scripts", "remote-build.sh")).read().split("\nclose_guest_setup_egress() {", 1)[1].split("\n}\n", 1)[0]
+    r = subprocess.run(["/bin/bash", "-c", "gssh() { printf '%s\\n' \"$2\" >&3; }; ok() { :; }; wanted_egress() { :; }\n"
+                        "close_guest_setup_egress() {" + fn + "\n}\nclose_guest_setup_egress 3>&1"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPEN": "1", "ROLLED_BACK": "0", "GUEST_FIREWALL": "yes", "KIND": kind})
+    return re.sub(r"\bsudo ", "", r.stdout)
+
+
 def interrupted_checks(td):
     """The setup of a computer elsewhere can end at any moment (a full disk, a connection that drops, the power), and
     what's there then is what sshd and the network start with next. Whatever it is, the server's owner can still sign in
@@ -2818,16 +2840,19 @@ def interrupted_checks(td):
             got.append((rc, s.g.read(ten), s.keys_from("jon"), f"root: rm -f {ten}" in calls[:calls.index("root: systemctl reload ssh")]))
         return got, s.provision()
 
-    def refused(answer):
-        """sshd says that the owner couldn't get in, of the new settings put together or once they're in place."""
-        s = WholeSetup(td, "own")
+    def refused(answer, kind="own"):
+        """sshd says that the owner (the maintenance account) couldn't get in, of the new settings put together or once
+        they're in place."""
+        s = WholeSetup(td, kind)
+        s.egress = "off"
         s.bootstrap()
         s.g.answers[answer] = f"port 22\nallowusers cuaadmin\nauthorizedkeysfile {homes}\n"
         s.g.keep_states()
         rc, said, _root = s.provision()
         went_in = [f for x in s.g.states() for f in x["files"] if re.search(r"/1\d-metacomputer[^/]*\.conf$", f)]
         left = [f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if re.match("1\\d-metacomputer", f)]
-        return dict(rc=rc, said=said, went_in=went_in, left=left, calls=s.g.calls())
+        calls = s.g.calls()
+        return dict(rc=rc, said=said, went_in=went_in, left=left, calls=calls, on=firewall_on(s), after=firewall_on(s, mac_closes(kind)))
 
     mine = "Port 2222\nAuthorizedKeysFile /etc/ssh/keys/%u\n"
     first, again = "a first setup", "one that's set up again"
@@ -2837,9 +2862,10 @@ def interrupted_checks(td):
     with ThreadPoolExecutor(6) as pool:
         jobs = [pool.submit(run, "own", first, again), pool.submit(run, "made", made),
                 pool.submit(run, "own", own, files={"/etc/ssh/sshd_config.d/50-mine.conf": mine})]
-        half, no = pool.submit(cut_off), [pool.submit(refused, x) for x in ("sshd -T -f", "sshd -T -C user=jon")]
+        half, no = pool.submit(cut_off), [pool.submit(refused, *x) for x in (
+            ("sshd -T -f",), ("sshd -T -C user=jon",), ("sshd -T -f", "made"))]
         done = {k: v for j in jobs for k, v in j.result().items()}
-        (half, after_half), (before, late) = half.result(), [x.result() for x in no]
+        (half, after_half), (before, late, theirs) = half.result(), [x.result() for x in no]
     for what, (s, got, states, _list) in done.items():
         who, keys = who_with[what]
         bad = [(x["after"][:90], x["next"][:90], why) for x in states for why in [shut_out(s.g, x, who, keys)] if why]
@@ -2864,6 +2890,13 @@ def interrupted_checks(td):
     check("...and when it says so only once they're in place, they come out again before sshd is told to read its settings",
           late["rc"] != 0 and late["went_in"] and not late["left"] and "would lock jon out" in late["said"]
           and out in calls[:calls.index("root: systemctl reload ssh")], (late["rc"], late["left"], calls[-30:]))
+    check("...either way the setup's firewall is off, and stays off: neither the setup's own end nor the build's on the Mac "
+          "loads it again, nor the timer that ends the setup's downloads",
+          [x[k] for x in (before, late) for k in ("on", "after")] == [(False, False)] * 4, [(x["on"], x["after"]) for x in (before, late)])
+    check("...on a provider's computer, which is metacomputer's, only the SSH settings stay out: its firewall is loaded, and "
+          "closed to the setup's downloads", theirs["rc"] != 0 and not theirs["went_in"] and theirs["on"][0] and theirs["after"][0]
+          and "would lock cuaadmin out" in theirs["said"] and "root: systemctl disable --now metacomputer-firewall.service" not in theirs["calls"],
+          (theirs["rc"], theirs["went_in"], theirs["on"], theirs["after"], theirs["said"][-300:]))
 
 
 def private_umask_checks(td):

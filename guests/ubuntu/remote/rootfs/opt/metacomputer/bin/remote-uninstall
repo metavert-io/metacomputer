@@ -38,6 +38,9 @@ ssh_back() {
   echo "remote-uninstall: SSH settings back to the server's own"
 }
 firewall_off() {
+  # What would load it again: the timer that ends a setup's downloads (guest-firewall), and the end of a setup that failed.
+  systemctl stop metacomputer-setup-egress-end.timer 2>/dev/null || true
+  rm -f /etc/metacomputer/setup-egress
   # The network's dependency on the firewall goes first: stopping a unit the network still requires stops the
   # network with it (systemd's Requires=). Whichever network manager runs now runs afterwards too.
   running=""

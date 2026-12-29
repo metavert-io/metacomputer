@@ -89,8 +89,11 @@ close_guest_setup_egress() {
   [ "$SETUP_OPEN" = 1 ] && [ "$ROLLED_BACK" != 1 ] && [ "$GUEST_FIREWALL" = yes ] || return 0
   # sync: on the disk before anything stops it (a stop through the provider is a power-off; found live: the marker
   # came back after one)
-  if gssh admin 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync' >/dev/null 2>&1; then
-    ok "its own firewall: the setup's downloads ended (EGRESS=$(wanted_egress))"
+  local said how='rm -f /etc/metacomputer/setup-egress && /opt/metacomputer/bin/guest-firewall apply && sync'
+  # On your own server a setup that would have locked you out has turned the firewall off again: it stays off.
+  [ "$KIND" != own ] || how="if nft list table inet metacomputer >/dev/null 2>&1; then $how; else echo off; fi"
+  if said="$(gssh admin "sudo sh -c '$how'" 2>/dev/null)"; then
+    [ "$said" = off ] || ok "its own firewall: the setup's downloads ended (EGRESS=$(wanted_egress))"
   else
     warn "couldn't reach $VM_NAME to end the setup's downloads in its own firewall: they end by themselves within 3 hours of the setup's start"
   fi
