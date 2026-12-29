@@ -215,7 +215,7 @@ metacomputer sh --json -c 'pdftotext -layout ~/Inbox/invoice.pdf - | head -40'
 metacomputer sh --read-only -c 'ls ~/Documents'                # a check that changes nothing
 ```
 
-- `--timeout SECONDS` (default 120, at most 3600) stops the script and everything in its process group. `--max-output BYTES` (default 64 KB per stream, at most 1 MB) keeps the first and last part; the full size and SHA-256 are reported.
+- `--timeout SECONDS` (default 120, at most 3600) stops the script and everything in its process group. `--max-output BYTES` (default 64 KB per stream, at most 1 MB) keeps the first and last part and reports the full size.
 - Exit status is the script's own; 124 means it timed out, 125 that it was refused (`VM_SHELL`, bounded mode, another session), 255 that it couldn't run (VM off, SSH, a malformed answer from the VM).
 - `~` and `$HOME` are the desktop user's home in the VM; nothing is expanded on the Mac.
 - To start an app on the desktop from a script, detach it: `setsid -f mousepad FILE </dev/null >/tmp/mousepad.log 2>&1`.

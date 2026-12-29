@@ -965,7 +965,8 @@ def finish(o, res, exit_code):
             out[k] = shown[k].decode("utf-8", "replace") if st else ""
             if st:
                 out[k + "_bytes"], out[k + "_truncated"] = st["bytes"], st["truncated"]
-                if not st["hidden"]:            # (with something hidden in it, it would tell a right guess at that)
+                # (It would tell a right guess at what was hidden, or at a secret in the part that was left out.)
+                if not st["hidden"] and not st["truncated"]:
                     out[k + "_sha256"] = st["sha256"]
         if hid:
             out["secrets_hidden"] = hid

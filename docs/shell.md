@@ -51,7 +51,8 @@ A script can also exit with 124, 125 or 255 itself; `--json` tells them apart
 `--json` gives `status`, `exit_code`, `exit` (this command's status),
 `stdout`, `stderr`, `stdout_bytes`, `stdout_sha256`, `stdout_truncated` (and
 the same for stderr; the SHA-256 is left out when a secret was hidden in that
-stream, or when it couldn't be checked for one), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
+stream, or when it couldn't be checked for one, as in a truncated one, whose
+middle is never looked at), `duration_s`, `cwd`, `read_only`, `desktop` (whether the
 desktop's environment was loaded), `held_open` (a program the script left
 running still had its output), `max_output`, `logged` (the action-log file,
 if any), `message`, and when they apply `kind` (`timeout`, `protocol`,

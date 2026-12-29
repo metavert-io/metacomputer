@@ -457,6 +457,13 @@ def run_checks(td):
     j = js(r)
     check("--max-output caps a stream and says so", j.get("stdout_truncated") and j.get("stdout_bytes") == 5000
           and "left out here" in j.get("stdout", "") and j.get("exit") == 0, {k: j.get(k) for k in ("stdout_bytes", "exit")})
+    fill = "head -c 3000 /dev/zero | tr '\\0' '\\n'"
+    for where, script in (("its left-out middle", f"{fill}; echo {key}; {fill}"),
+                          ("the piece at the cut", f"head -c 1000 /dev/zero | tr '\\0' '\\n'; echo {key}; {fill}")):
+        r = sh(td, "--json", "--max-output", "1024", "-c", script)
+        j = js(r)
+        check(f"--json: a truncated stream has no SHA-256 (a secret in {where} isn't told of)", j.get("stdout_truncated")
+              and j.get("exit") == 0 and key not in r.stdout and "stdout_sha256" not in j and "stderr_sha256" in j, j)
     r = sh(td, "-c", "head -c 5000 /dev/zero | tr '\\0' a", "--max-output", "1024")
     check("plain output notes the cap on stderr", "stdout was 5,000 bytes" in r.stderr, r.stderr)
 
@@ -495,8 +502,8 @@ def run_checks(td):
     t = time.monotonic()
     r = sh(td, "--json", "-c", "head -c 30000000 /dev/zero; echo done >&2")
     j, el = js(r), time.monotonic() - t
-    check("30 MB of output: counted and hashed in full, only 64 KB kept, nothing written to disk",
-          j.get("stdout_bytes") == 30000000 and j.get("stdout_sha256") == hashlib.sha256(b"\0" * 30000000).hexdigest()
+    check("30 MB of output: counted in full, only 64 KB kept, nothing written to disk",
+          j.get("stdout_bytes") == 30000000
           and j.get("stdout_truncated") and len(j.get("stdout", "")) < 70000 and j.get("stderr") == "done\n", el)
     r = sh(td, "-c", 'd=$(dirname "$0"); rm -f "$d/stdout" "$d/stderr"; ln -s /dev/zero "$d/stdout"; '
                      'mkfifo "$d/stderr"; echo swapped', timeout=30)

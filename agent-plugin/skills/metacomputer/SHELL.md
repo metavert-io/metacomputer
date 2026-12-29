@@ -44,9 +44,9 @@ EOF
 - **For anything longer than a line,** write the script to a file with the Write tool (in your scratchpad) and pass `--file`. It avoids quoting and permission prompts. The file runs as bash: for Python, put the code in a heredoc inside it (`python3 - <<'EOF'` … `EOF`).
 - **Nothing is expanded on the Mac:** `~` and `$HOME` are the desktop user's home in the VM. The default folder is that home; `--cwd DIR` picks another.
 - **The script's own stdin is empty.** Data goes in a file (`metacomputer put`, or a heredoc inside the script).
-- **Output comes back when the script ends.** Each stream keeps its first and last 32 KB (`--max-output BYTES`, up to 1 MB); the full size and SHA-256 are reported. For big outputs, write a file in the VM and `metacomputer get` it.
+- **Output comes back when the script ends.** Each stream keeps its first and last 32 KB (`--max-output BYTES`, up to 1 MB); the full size is reported. For big outputs, write a file in the VM and `metacomputer get` it.
 - **`--timeout SECONDS`** (default 120, at most 3600) ends the script and everything it started in its process group.
-- **`--json`** returns `status`, `exit_code`, `exit`, `stdout`, `stderr`, their `_bytes`, `_sha256` and `_truncated`, `duration_s`, `cwd`, `desktop`, `held_open` and `logged`; on errors also `kind` and `message`.
+- **`--json`** returns `status`, `exit_code`, `exit`, `stdout`, `stderr`, their `_bytes`, `_truncated` and `_sha256` (of a stream shown whole, with no secret hidden in it), `duration_s`, `cwd`, `desktop`, `held_open` and `logged`; on errors also `kind` and `message`.
 - **Exit status:** the script's own; 124 timed out; 125 refused; 255 couldn't run or finish (VM off, SSH, no such folder, a malformed answer from the VM); 130 interrupted; 2 usage.
 - **The script runs from a fixed path,** so `$0` isn't the file's name on the Mac.
 - **`--read-only` on an Ubuntu computer is confined:** it reads anything and reaches web ports (80, 443), but writes only in `$TMPDIR` (a scratch folder removed after the run), can't reach the desktop or another TCP port or listen on one, and `chmod`, `touch`, `cp -p` and `tar x` fail even there (`: > FILE` makes a file; `tar xmf` unpacks). Nothing it starts outlives the run (if its end can't make sure of that, the answer says so). For anything else, run it without `--read-only`.
