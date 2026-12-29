@@ -3032,6 +3032,84 @@ def interrupted_checks(td):
           (theirs["rc"], theirs["went_in"], theirs["on"], theirs["after"], theirs["said"][-300:]))
 
 
+def busy_apt_checks(td):
+    """Another program uses apt while a computer is set up (a server's automatic updates, say). apt says at once that it
+    can't get its lock; the setup tries again until it can, a quarter of an hour at most."""
+    print("\na whole setup: another program is using apt")
+    held = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4711 (apt-get)"
+
+    def busy(kind, times):
+        """A computer of this kind that has no nft yet, where apt is busy for this many tries. It doesn't really sleep."""
+        s = WholeSetup(td, kind)
+        g = s.g
+        with open(g.p("/usr/bin/apt-get")) as f:
+            real = f.read().split("\n", 1)[1].replace('"${0##*/}"', "apt-get")
+        kept, places = g.p("/standin/nft"), [g.p(d + "/nft") for d in ("/usr/bin", "/usr/sbin")]
+        for f in places:
+            os.replace(f, kept)
+        left, log = g.write("/standin/apt-busy", f"{times}\n"), g.write("/standin/waits", "")
+        wrap = f"""#!/bin/sh
+read -r n < {left}
+case " $* " in *" -s "*) n=0 ;; esac
+if [ "$n" -gt 0 ]; then
+  echo "$((n - 1))" > {left}; echo tried >> {log}
+  [ "${{LC_ALL:-}}" = C ] && echo "{held}" >&2 || echo "E: apt ist belegt" >&2
+  exit 100
+fi
+case " $* " in *" install nftables "*) /bin/cp {kept} {places[0]} ;; esac
+{real}"""
+        for d in ("/usr/bin", "/usr/sbin"):
+            g.write(d + "/apt-get", wrap, 0o755)
+        os.unlink(g.p("/usr/bin/sleep"))
+        g.write("/usr/bin/sleep", f'#!/bin/sh\necho "slept $*" >> {log}\n', 0o755)
+        return s, lambda n: g.write("/standin/apt-busy", f"{n}\n"), lambda: (g.read("/standin/waits"), g.write("/standin/waits", ""))[0].split("\n")[:-1]
+
+    def waits_a_while(kind):
+        s, for_calls, waits = busy(kind, 2)
+        got = [(s.bootstrap(), waits())]
+        for_calls(3)
+        got.append((s.provision(), waits()))
+        for_calls(1)
+        got.append((s.finalize(), waits()))
+        return [(rc, said.count("nother program is using apt"), w, said[-300:]) for (rc, said, _root), w in got], os.path.exists(s.g.p("/var/lib/metacomputer/apt-said"))
+
+    def never_free():
+        s, for_calls, waits = busy("own", 0)
+        s.bootstrap()
+        for_calls(9999)
+        waits()
+        rc, said, _root = s.provision()
+        return rc, waits(), said, s.g.read("/var/lib/metacomputer/failed")
+
+    def fails_otherwise():
+        s, _for_calls, waits = busy("own", 0)
+        s.bootstrap()
+        waits()
+        before = len(apt_calls(s))
+        s.g.answers["apt-get"] = [100, "E: Failed to fetch http://ports.ubuntu.com/dists/noble/InRelease"]
+        rc, said, _root = s.provision()
+        return rc, [c[-1] for c in apt_calls(s)[before:]], waits(), said[-400:]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        made, own, never, other = [pool.submit(f, *a) for f, *a in ((waits_a_while, "made"), (waits_a_while, "own"), (never_free,), (fails_otherwise,))]
+        made, own, never, other = made.result(), own.result(), never.result(), other.result()
+    for kind, (got, left) in (("a computer that metacomputer made", made), ("your own server", own)):
+        (b, p, f) = got
+        wait = ["tried", "slept 10"]
+        check(f"{kind}: its first step waits for apt, saying so once, and goes on",
+              b[:3] == (0, 1, 2 * wait), b)
+        check(f"{kind}: the setup waits for it too, saying so once, and goes on", p[:3] == (0, 1, 3 * wait) and not left, (p, left))
+        check(f"{kind}: ...and its end, which only clears apt's downloads (not on your own server), doesn't fail for that",
+              f[0] == 0 and f[2] == ([] if kind.startswith("your") else ["tried"]), f)
+    rc, waits, said, failed = never
+    check("one that never gets its turn fails after a quarter of an hour of tries, saying who uses apt",
+          rc != 0 and waits.count("slept 10") == 90 and waits.count("tried") == 91 and held in said.split("=== ")[-1]
+          and bool(failed), (rc, len(waits), said[-500:]))
+    rc, calls, waits, said = other
+    check("...and what fails for another reason isn't tried again", rc != 0 and calls == ["update"] and not waits and "Failed to fetch" in said,
+          (rc, calls, waits, said))
+
+
 def private_umask_checks(td):
     """The payload has the modes of the checkout on the Mac: made with a private umask (077), its files and folders are
     their owner's alone. cp gives a folder's mode to the one that's there already, / and /etc among them, where every
@@ -3123,6 +3201,7 @@ def root_checks():
         way_back_checks(td)
         taken_off_checks(td)
         interrupted_checks(td)
+        busy_apt_checks(td)
         private_umask_checks(td)
         early_reader_checks(td)
         home_checks(td)

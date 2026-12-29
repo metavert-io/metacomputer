@@ -4709,6 +4709,8 @@ CLAIMS = [
     ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
                         r"cleared so they open again", lambda m: stop_cleared()),
     # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"While something else there is using\s+`apt` \(automatic updates, say\), it waits, (\d+) minutes at most",
+     lambda m: apt_waits(int(m.group(1)))),
     ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
     ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
                        r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
@@ -8953,6 +8955,16 @@ def owner_keeps():
     at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
     return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
             and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def apt_waits(minutes):
+    """provision.sh runs apt-get only through apt_get, which tries again while apt says that another program holds its lock
+    (tests/test_guests.py busy_apt_checks sets up computers where one does)."""
+    f = "guests/ubuntu/provision/provision.sh"
+    fn, code = fn_src(f, "apt_get"), "\n".join(ln for ln in raw(f).splitlines() if not ln.lstrip().startswith("#"))
+    return (len(re.findall(r"\bapt-get\b", code)) == len(re.findall(r"\bapt-get\b", fn)) > 0 and "\nAPT=(apt_get -y " in code
+            and f"\nAPT_TRIES={minutes * 6}\n" in code and "APT_TRIES=$((APT_TRIES - 1)); sleep 10\n" in fn
+            and 'grep "Could not get lock" "$said"' in fn)
 
 
 def owner_cut_off():

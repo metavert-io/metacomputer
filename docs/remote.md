@@ -35,7 +35,8 @@ Give metacomputer a server of its own for this, one that does nothing else: its 
   root, no passwords, and no forwarding.
 - **Accounts:** it makes `cua` (the desktop), `cuaadmin` (maintenance), `mcfill` and `mcproxy` (the vault's).
 - **Packages:** it upgrades the server's, which can restart services, and adds the desktop, the browsers, LibreOffice
-  and what they need, with Mozilla's package source (and Google's, for Chrome).
+  and what they need, with Mozilla's package source (and Google's, for Chrome). While something else there is using
+  `apt` (automatic updates, say), it waits, 15 minutes at most.
 - **How it starts:** it restarts once, and from then on starts into metacomputer's desktop. That's drawn in memory: a
   screen plugged into the server doesn't show it.
 - **Language, cloud-init, swap:** its language becomes English (`en_US.UTF-8`), cloud-init is switched off, and a server

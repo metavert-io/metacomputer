@@ -176,8 +176,14 @@ printf '%s\n' $ports "$PORT" | sort -un | put 0644 /etc/metacomputer/ssh-ports
 put 0755 /opt/metacomputer/bin/guest-firewall < "$DIR/guest-firewall"
 /opt/metacomputer/bin/guest-firewall mark-setup   # being set up: EGRESS=off lets apt's downloads out (this boot, 3 h)
 if ! command -v nft >/dev/null; then
-  DEBIAN_FRONTEND=noninteractive apt-get -y -q update >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -y -q install nftables >/dev/null \
-    || fail "couldn't install nftables for the guest firewall"
+  n=60           # another program can be using apt (automatic updates, say), and it fails at once then: it's tried again
+  until said="$(trap - ERR; export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+                { apt-get -y -q update && apt-get -y -q install nftables; } 2>&1 >/dev/null)"; do
+    case "$said" in *"Could not get lock"*) [ "$n" -gt 0 ] ;; *) false ;; esac \
+      || { printf '%s\n' "$said" >&2; fail "couldn't install nftables for the guest firewall"; }
+    [ "$n" != 60 ] || echo "bootstrap: another program is using apt (automatic updates, say): waiting for it, 10 minutes at most" >&2
+    n=$((n - 1)); sleep 10
+  done
 fi
 /opt/metacomputer/bin/guest-firewall apply
 

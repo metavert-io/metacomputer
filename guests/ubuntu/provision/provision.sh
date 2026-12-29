@@ -77,7 +77,22 @@ export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_U
 for kv in CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=0; do
   grep -q "^${kv%%=*}=" /etc/environment || echo "$kv" >> /etc/environment
 done
-APT=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+# Another program can be using apt, a server's automatic updates say, and apt fails at once then: the setup tries again
+# for a quarter of an hour in all. (What apt says is read for that, so it says it in English.)
+APT_TRIES=90
+apt_get() {
+  local r said="$STATE/apt-said" waited=""
+  while :; do
+    r=0; LC_ALL=C apt-get "$@" 2> "$said" || r=$?
+    [ "$r" != 0 ] && [ "$APT_TRIES" -gt 0 ] && grep "Could not get lock" "$said" >/dev/null || break
+    [ -n "$waited" ] || { waited=yes; cat "$said" >&2; step "another program is using apt (automatic updates, say): waiting for it, 15 minutes at most"; }
+    APT_TRIES=$((APT_TRIES - 1)); sleep 10
+  done
+  cat "$said" >&2; rm -f "$said"
+  [ "$r" = 0 ] || echo "apt-get failed (exit $r) at line ${BASH_LINENO[0]}" >&2
+  return "$r"
+}
+APT=(apt_get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
      -o Acquire::Retries=5)
 # On your own server apt refuses whatever would take a package off, adds nothing that's only recommended, and keeps none
 # of the setup's downloads (what's in its cache is yours).
