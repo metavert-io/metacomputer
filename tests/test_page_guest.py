@@ -653,6 +653,32 @@ except KeyboardInterrupt:
     out = "stopped"
 check("Ctrl-C while a command runs ends that command too", seen.is_set() and out == "stopped" and ended(), out)
 
+# --- --task NAME: a folder in results/ -------------------------------------------------------------------------
+def with_task(cmd, name):
+    """The --task a `metacomputer web` command starts with, or what it says when it refuses it before it does anything."""
+    ran, said, real = [], io.StringIO(), {n: getattr(bt, "cmd_" + n) for n in ("read", "compare")}
+    for n in real:
+        setattr(bt, "cmd_" + n, lambda a: ran.append(a.task) or {"folder": TD})
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            bt.main([cmd, "https://example.com", "--json", "--task", name])
+    except SystemExit as e:
+        return f"exit {e.code}: {said.getvalue()}" if not ran else ran
+    finally:
+        for n, f in real.items():
+            setattr(bt, "cmd_" + n, f)
+    return ran
+
+
+got = {(cmd, name): with_task(cmd, name) for cmd in ("read", "compare")
+       for name in ("../elsewhere", "/Users/u/elsewhere", "a/../../elsewhere", "..", ".", "a/..", "a\0b")}
+check("a --task that would write outside results/, or into results/ itself, is refused before anything runs",
+      all(isinstance(v, str) and v.startswith("exit 2") and "a folder in results/" in v for v in got.values()), got)
+names = ("mcomp-20270102-030405-shop", "my check 2", "shop/first", "v1..2", "..notes", "")
+got = {(cmd, name): with_task(cmd, name) for cmd in ("read", "compare") for name in names}
+check("...and any other name is taken as it is", all(v == [n] for (_c, n), v in got.items()), got)
+
+
 # --- metacomputer each ------------------------------------------------------------------------------------------
 import each  # noqa: E402
 estub = os.path.join(TD, "each-cli")

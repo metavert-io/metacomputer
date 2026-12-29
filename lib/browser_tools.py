@@ -859,13 +859,20 @@ def page_text(out):
         (f" ({out['uploaded']})" if out.get("uploaded") else "")
 
 
+def task_name(name):
+    """--task NAME: a folder in results/, never results/ itself or one anywhere else on the Mac."""
+    if name and (os.path.isabs(name) or os.pardir in name.split("/") or os.path.normpath(name) == os.curdir or "\0" in name):
+        raise argparse.ArgumentTypeError("NAME is a folder in results/, like my-check: no leading / and no ..")
+    return name
+
+
 def main(argv):
     ap = strictargs.Parser(prog="metacomputer web", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("compare", "responsive", "a11y", "open-untrusted"):
         p = sub.add_parser(name)
         p.add_argument("url")
-        p.add_argument("--task", help="write into results/TASK/ (default: a new web-* task folder)")
+        p.add_argument("--task", type=task_name, help="write into results/TASK/ (default: a new web-* task folder)")
         p.add_argument("--record", action="store_true", help="record the screen while it runs")
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
         p.add_argument("--json", action="store_true", help="print the report as JSON")
@@ -887,7 +894,7 @@ def main(argv):
         p.add_argument("--browser", choices=browsers.web_choices(name) + (("both",) if name == "gpu" else ()),
                        default=browsers.web_default(name))
         p.add_argument("--wait", type=float, default=5.0 if name == "gpu" else 3.0, help="seconds after load")
-        p.add_argument("--task", help="write into results/TASK/")
+        p.add_argument("--task", type=task_name, help="write into results/TASK/")
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
         p.add_argument("--json", action="store_true", help="print the report as JSON")
         if name == "debug":
