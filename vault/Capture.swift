@@ -573,11 +573,25 @@ extension UnlockServer {
         rec["approval"] = how
         if let r = rule { rec["rule_id"] = r.id }
         let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
+        #if MCOMP_VAULT_TESTING
+        // A stand-in for what else can happen before the lock is had: a capture waits here while a file is there.
+        if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_CAPTURE_HOLD"], access(f, F_OK) == 0 {
+            _ = FileManager.default.createFile(atPath: f + "-waits", contents: nil)
+            while access(f, F_OK) == 0 { usleep(20_000) }
+        }
+        #endif
         // One capture or rollback of a name at a time, from here until its record says what each destination came to.
         guard let lock = MintLock.take(paths, name, wait: 0) else {
             return refuse("\(name) is being changed right now (another capture of it, or the owner's rollback), so nothing was sent: try again once that's done")
         }
         defer { _ = lock }
+        // What was read before that may be from before a rollback or another capture of it: from here on it's the vault as it is under the
+        // lock, with the destinations still the ones checked above.
+        let checked = p.capture_dests
+        do { p = try load() } catch { return refuse("the vault couldn't be read again, so nothing was sent") }
+        guard targets.allSatisfy({ p.capture_dests?[$0] == checked?[$0] }) else {
+            return refuse("a destination was changed while this was being checked, so nothing was sent: capture it again")
+        }
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]

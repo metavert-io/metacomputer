@@ -8191,7 +8191,7 @@ def delivery_checks(v, store, deploy):
     """What a capture and its rollback write down of each destination, and what they say: a destination that was sent a value and
     never said it has it, a stop between two of them, a record that can't be written, and both of one name at once."""
     one, two, three = TURNS
-    do, hold, full, leave = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail", "told-leave"))
+    do, hold, full, leave, late = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail", "told-leave", "capture-late"))
 
     def told(*what):
         """What the destination `told` does with the next value it gets: stores it (not with `drop`), then `full` (no record can be
@@ -8236,7 +8236,8 @@ def delivery_checks(v, store, deploy):
         return th, box
 
     def unlock():
-        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], dict(v.env, MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL=full))
+        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], dict(v.env, MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL=full,
+                                                                                         MCOMP_VAULT_TEST_CAPTURE_HOLD=late))
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
         p.expect("unlocked until")
@@ -8641,8 +8642,33 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               "rollback put back", up and ans.get("status") == "denied" and "being changed right now" in why and not d and rc == 0
               and ans2.get("ok") is True and rc2 == 0 and [in_(x, "turn/TURN") for x in ("told", "keys")] == ["value 1"] * 2,
               (ans, ans2, out[-300:]))
+
+        # A rollback from start to end after a capture was checked and before it's its turn.
+        def meanwhile(name, value, act):
+            open(late, "w").close()
+            th, box = background(cap, name, value)
+            up = until(lambda: os.path.exists(late + "-waits"))
+            rc, out = act()
+            os.remove(late)
+            th.join(60)
+            os.remove(late + "-waits")
+            return up and rc == 0, box.get("r", ({}, "", {}))[0], out
+        cap("turn/LATE", one)
+        cap("turn/LATE", two)
+        up, ans, out = meanwhile("turn/LATE", two, lambda: rollback("turn/LATE"))
+        check("a capture whose name was rolled back just before its turn: it goes by what the rollback left, so the value it took back is stored again "
+              "(never 'had it already')", up and ans.get("ok") is True and not [x for x in ans.get("dests", []) if x.get("reason")]
+              and [in_(x, "turn/LATE") for x in ("told", "keys")] == ["value 2"] * 2, (ans, out[-300:]))
+        cap("turn/GONE", one)
+        n = v.tty(["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--stdin", "value", "--replace"],
+                  [("Vault passphrase", PASS + "\n")])[0]
+        full_args = ["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value",
+                     "--replace"]
+        up, ans, out = meanwhile("turn/GONE", two, lambda: v.tty(full_args, [("Vault passphrase", PASS + "\n")]))
+        check("...and one whose destination you changed meanwhile: refused, nothing sent", n == 0 and up and ans.get("status") == "denied"
+              and "was changed while this was being checked" in ans.get("reason", "") and in_("told", "turn/GONE") == "value 1", (ans, out[-300:]))
     safe("a rollback and a capture of one name at once", _together)
-    for f in (do, hold, full):
+    for f in (do, hold, full, late, late + "-waits"):
         if os.path.exists(f):
             os.remove(f)
     end()
