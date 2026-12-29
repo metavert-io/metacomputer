@@ -449,7 +449,8 @@ class AWSAPI(API):
         return bool(self._shown(iid))
 
     def ended(self, iid):
-        """Whether EC2 shows that this instance ended (one can, right after its launch): instance() says None of it too."""
+        """Whether EC2 shows that this instance ended (one can, right after its launch): instance() says None of it too.
+        Its tags aren't asked for: EC2 can take them off an instance that ended while it still shows it."""
         return any(self._instance(i)["state"] == "TERMINATED" for i in self._shown(iid))
 
     def public_ip(self, iid):

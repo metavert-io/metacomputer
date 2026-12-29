@@ -2121,18 +2121,31 @@ def not_shown_yet(td):
                 h.ins[d["instancesSet"][0]["instanceId"]]["state"] = "terminated"
                 return d
             h.a_RunInstances = ended_at_once
-            looks = R.wait_shown
+            looks, times = R.wait_shown, []
             if cut:         # the build is cut off before it has looked
                 R.wait_shown = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())
             try:
                 why = raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
             finally:
                 R.wait_shown = looks
-            rc, err = abort(s, OP2)
+            real_time = R.time
+
+            class Clock:
+                def __getattr__(self, k):
+                    return getattr(real_time, k)
+
+                def sleep(self, secs):
+                    times.append(secs)
+            R.time = Clock()
+            try:
+                rc, err = abort(s, OP2)
+            finally:
+                R.time = real_time
             check("an instance that EC2 ended right after its launch" + (", the build cut off before it looked" if cut else
                   ": the build says so") + ": its clean-up finishes, never saying that one may still come up",
                   why and (cut or "terminated at Amazon EC2" in why) and rc == 0 and not h.subnets
                   and "launching" not in R.read_state(s["RUN_DIR"]), (why, rc, err))
+            check("...and it doesn't wait for another look, EC2 having said so at the first", not times, times)
     finally:
         R.API_FACTORY = None
         for k, v in saved.items():

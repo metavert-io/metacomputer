@@ -791,13 +791,14 @@ def reconcile(s, st, a, op):
     # (one this Mac saw end was made by a launch without an answer: note_ended)
     lost = (st.get("launching") == op and st.get("launch_state") == "sent"
             and not any(i in (st.get("ended") or []) for i in recorded))
-    for _ in range(LOST_LAUNCH_LOOKS if lost else 0):
-        if found:
+    for looks in range(LOST_LAUNCH_LOOKS + 1 if lost else 0):
+        if looks:
+            time.sleep(LOST_LAUNCH_GAP_S)
+            look()
+        lost = not found and not any(shown_ended(a, i) for i in recorded)
+        if not lost:
             break
-        time.sleep(LOST_LAUNCH_GAP_S)
-        look()
     missing = [i for i in recorded if i not in found]
-    lost = lost and not found and not any(shown_ended(a, i) for i in missing)
     if missing and not found and not lost and not gone_here(s, st, a, missing[0]):
         raise cant_tell(s, a, missing[0])
     return found, lost
