@@ -248,6 +248,11 @@ def ran(calls, *prefix):
     return [c for c in calls if c[:len(prefix)] == list(prefix)]
 
 
+def cloned(calls):
+    """The clones git was asked for (get.sh's git has options of its own before the word)."""
+    return [c for c in calls if c[0] == "git" and "clone" in c]
+
+
 GENV = {"PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
 
 
@@ -407,7 +412,7 @@ def test_get_refusals():
             p2, calls2 = b.get("--repo", b.repo(), **env)
             check(f"get.sh refuses {name}: exit 1, says why, changes nothing (dry run or not)",
                   p.returncode == 1 and words in p.stderr and p2.returncode == 1 and words in p2.stderr
-                  and not ran(calls2, "git", "clone") and not ran(calls2, "xcode-select", "--install") and not b.listing(),
+                  and not cloned(calls2) and not ran(calls2, "xcode-select", "--install") and not b.listing(),
                   (p.returncode, p.stderr, p2.stderr))
         finally:
             b.close()
@@ -516,7 +521,7 @@ def test_get_dry_run():
         check("dry run: changes nothing in HOME", b.listing() == before, b.listing())
         check("dry run: no clone, install, xcode-select --install or Homebrew installer ran",
               not os.path.exists(os.path.join(b.home, "metacomputer")) and "INSTALL-RAN" not in out
-              and not ran(calls, "git", "clone") and not ran(calls, "xcode-select", "--install")
+              and not cloned(calls) and not ran(calls, "xcode-select", "--install")
               and "HOMEBREW-INSTALLER-RAN" not in out, calls)
         p, _ = b.get("--dry-run", "--repo", repo, "--no-chrome", "--no-build", "--replace-vm")
         check("dry run --no-chrome --no-build --replace-vm: passes them on, and skips the VM checks",
@@ -555,7 +560,7 @@ def test_get_full_offline():
         tag_commit = git("-C", repo, "rev-parse", "v0.11.0^{commit}")
         check("full run: exit 0; clones, checks out the newest release and verifies its commit, then runs install.sh --yes",
               p.returncode == 0 and f"at v0.11.0, commit {tag_commit[:12]}" in p.stdout and "INSTALL-RAN --yes" in p.stdout
-              and git("-C", dest, "rev-parse", "HEAD") == tag_commit, p.stdout[-800:] + p.stderr[-400:])
+              and git("-C", dest, "rev-parse", "HEAD") == tag_commit and len(cloned(calls)) == 1, p.stdout[-800:] + p.stderr[-400:])
         p, _ = b.get("--repo", repo, "--dir", dest)
         check("full run again: the checkout is found and checked again, exit 0", p.returncode == 0 and "already here" in p.stdout
               and f"at v0.11.0, commit {tag_commit[:12]}" in p.stdout, p.stdout[-600:] + p.stderr[-300:])
@@ -810,7 +815,7 @@ def test_get_homebrew_and_confirm():
         p, calls = b.get("--yes", "--repo", r)
         check("no Homebrew, no terminal (even with --yes): stops, says to install it in Terminal, changes nothing",
               p.returncode == 1 and "brew.sh" in p.stderr and "HOMEBREW-INSTALLER-RAN" not in p.stdout
-              and not ran(calls, "git", "clone") and not b.listing(), (p.stdout[-300:], p.stderr))
+              and not cloned(calls) and not b.listing(), (p.stdout[-300:], p.stderr))
         # On a terminal: the installer is downloaded to a file first and run only when the download finished.
         env = b.environ({})
         rc, out = run_pty(["/bin/bash", GET, "--repo", r], dict(env, STUB_BREW_CURL_RC="18"),
