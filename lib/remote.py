@@ -1687,11 +1687,12 @@ def cmd_cloud(args):
                           f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "
                           f"its {getattr(a, 'thing', 'instance')} may still be there, and bill", file=sys.stderr)
                 if shown or ended or forget == e["op"]:
-                    plan.append((e, ea, shown))
+                    plan.append((e, ea, shown, ended))
             settled = []
-            for e, ea, shown in plan:
-                if shown:       # first: a teardown cut off from here on is finished by the next, though these show nowhere
-                    update_unresolved(lambda entries: [dict(x, ended=[*shown]) if x.get("op") == e["op"] else x
+            for e, ea, shown, ended in plan:
+                if shown or ended and not e.get("ended"):       # first: a teardown cut off from here on is finished by the
+                    ids = [*shown] or [e["instance"]]           # next, though these show nowhere
+                    update_unresolved(lambda entries: [dict(x, ended=ids) if x.get("op") == e["op"] else x
                                                        for x in entries])
                 for iid, x in shown.items():
                     if x.get("state") not in ("TERMINATING", "TERMINATED"):     # (a provider can refuse that for one that ended)

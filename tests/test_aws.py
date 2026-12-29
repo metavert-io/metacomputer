@@ -2174,6 +2174,25 @@ def not_shown_yet(td):
             R.write_state = write
         check("...and that can't be recorded: the build doesn't say that it may be running", why and "No space left" in why
               and "may be running" not in why and "nothing is left billing" in why, why)
+        # Its id couldn't be journaled either (once): the clean-up still knows that the launch was seen to end.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "ended-box-no-id"))
+        os.makedirs(s["RUN_DIR"])
+        run, h.a_RunInstances = h.a_RunInstances, ended_launch
+
+        def no_id(d, st):
+            if st.get("made_instance") or st.get("instance"):
+                raise OSError(28, "No space left on device")
+            write(d, st)
+        R.write_state = no_id
+        try:
+            raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+        finally:
+            R.write_state = write
+        rc, err = abort(s, OP2)
+        check("...nor its id: the clean-up finishes, never saying that one may still come up", rc == 0 and not h.subnets
+              and "launching" not in R.read_state(s["RUN_DIR"]), (rc, err, R.read_state(s["RUN_DIR"])))
         # A launch that was let go while EC2 didn't show its instance, which has ended by itself since.
         for forget in (None, OP3):
             h = StandIn()
@@ -2196,6 +2215,29 @@ def not_shown_yet(td):
                   and not R.unresolved_launches() and not h.subnets and not [g for g in h.sgs.values() if g["groupName"] != "default"]
                   and "is found" not in err.getvalue(), (listed, why, err.getvalue(), R.unresolved_launches(), h.sgs))
             R.update_unresolved(lambda entries: [])
+        # That teardown is cut off, and EC2 no longer shows the instance when it's run again.
+        h = StandIn()
+        api, _c = api_on(h)
+        s = settings("box", os.path.join(td, "let-go-cut-off"))
+        os.makedirs(s["RUN_DIR"])
+        hidden = hide(h)
+        raises(R.cmd_create, s, A(op=OP3))
+        down, parts = A(provider="aws", action="teardown", json=True, forget=None), R.forget_parts
+        with contextlib.redirect_stderr(io.StringIO()):
+            R.cmd_delete(s, A(network_too=False, checked_provider=True))
+            hidden[0] = False
+            for i in h.ins.values():
+                i.update(state="terminated", tags={})
+            R.forget_parts = lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt())
+            try:
+                cut = raises(R.cmd_cloud, down, kind=BaseException)
+            finally:
+                R.forget_parts = parts
+            hidden[0] = True
+            why = raises(R.cmd_cloud, down)
+        check("...cut off, and run again once EC2 doesn't show the instance any more: settled all the same", cut and not why
+              and not R.unresolved_launches() and not h.subnets, (cut, why, R.unresolved_launches()))
+        R.update_unresolved(lambda entries: [])
     finally:
         R.API_FACTORY = None
         for k, v in saved.items():

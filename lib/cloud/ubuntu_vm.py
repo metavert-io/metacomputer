@@ -142,6 +142,8 @@ class RemoteVM(Adapter):
                 if cur is not None:
                     break
                 if hasattr(self.api, "ended") and self.api.ended(iid):
+                    with contextlib.suppress(Exception):
+                        made("launch_state", "made")
                     return ""
             if cur is None:
                 return f"{label} doesn't show it"
