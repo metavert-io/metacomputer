@@ -1018,7 +1018,9 @@ MUST_REFUSE = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace"
                "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "listen", "shmget", "shmat", "msgget",
                "msgsnd", "semget", "mq_open", "add_key", "keyctl", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown",
                "fchown", "lchown", "fchownat", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr",
-               "fremovexattr", "setxattrat", "removexattrat", "utime", "utimes", "futimesat", "utimensat")
+               "fremovexattr", "setxattrat", "removexattrat", "file_setattr", "utime", "utimes", "futimesat", "utimensat")
+# The newer calls that change a file its owner can only read, by number: the same in both tables (Linux 6.6, 6.13, 6.17).
+FILE_CALLS = {"fchmodat2": 452, "setxattrat": 463, "removexattrat": 466, "file_setattr": 469}
 X86_64_ONLY_CALLS = {"chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
 FILE_IOCTLS = (0x40086602, 0x40046602, 0x40087602, 0x40047602, 0x401C5820, 0x800C6613, 0x40806685)
 
@@ -1197,6 +1199,9 @@ def bpf_checks(name, m):
             for call, nr in PLAIN_CALLS[machine].items():
                 if bpf_run(ins, seccomp_data(nr, arch, 1, 2, 3)) != RET_ALLOW:
                     bad.append((abi, call, "not allowed"))
+            for call, nr in FILE_CALLS.items():
+                if bpf_run(ins, seccomp_data(nr, arch, 3, 0, 0, 24, 0x1000)) != RET_EPERM:
+                    bad.append((abi, call, nr, "not refused"))
             for other in list(OTHER_AUDIT.values()) + [a for k, a in AUDIT.items() if k != machine]:
                 for nr in (0, 1, 41, 59, 62, 198, 221, 425):
                     if bpf_run(ins, seccomp_data(nr, other)) != RET_KILL:

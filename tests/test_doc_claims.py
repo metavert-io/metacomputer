@@ -3511,8 +3511,8 @@ CLAIMS = [
                     r"and no other device",
      lambda m: ro_files()),
     ("SECURITY.md", r"Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp filter "
-                    r"refuses those calls everywhere \(the scratch folder included\), and the `ioctl`s that set a file's "
-                    r"flags\.",
+                    r"refuses those calls everywhere \(the scratch folder included\), and what sets a file's flags "
+                    r"\(the `ioctl`s, and Linux 6\.17's `file_setattr`\)\.",
      lambda m: ro_metadata()),
     ("SECURITY.md", r"No Unix socket but a stream socket pair between its own processes \(so no display, session bus or "
                     r"accessibility bus, by path or abstract name\); the desktop's variables \(`DISPLAY`, "
@@ -8193,7 +8193,7 @@ def ro_metadata():
     m = ro_confiner()
     calls = ("chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "setxattr",
              "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime", "utimes", "futimesat",
-             "utimensat")
+             "utimensat", "file_setattr")
     return (all(c in m.ALWAYS_DENIED for c in calls)
             and all(ro_bpf("x86_64", 4, c) == "eperm" for c in calls)
             and all(ro_bpf("aarch64", 4, c) == "eperm" for c in calls if c in m.SYSCALLS["aarch64"])

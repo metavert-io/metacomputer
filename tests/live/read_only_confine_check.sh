@@ -14,11 +14,11 @@
 # Nothing here changes the computer when the confinement holds. If it doesn't, the attempts are chosen to do no harm:
 # SIGCONT (to the desktop process, which isn't stopped, and to its own group, where nothing is), PTRACE_SEIZE, opening
 # without writing; SIGTSTP to itself with a handler that catches it; its own death signal and a pipe's I/O signal set
-# back; a clone child that exits at once; its own scratch file's flags set to what they are, a lease on it taken and
-# let go, an extended attribute on it; IPC objects and a message queue removed again; a key in this process's own
-# keyring (it goes with the process); a priority set to the value it has; an unknown bpf command, perf_event_open
-# flags, a clone3 without arguments and a timer on a clock that doesn't exist, each of which the kernel refuses itself;
-# TIOCSTI on a pipe (no terminal), and empty files removed again.
+# back; a clone child that exits at once; its own scratch file's flags and attributes set to what they are, a lease on
+# it taken and let go, an extended attribute on it; IPC objects and a message queue removed again; a key in this
+# process's own keyring (it goes with the process); a priority set to the value it has; an unknown bpf command,
+# perf_event_open flags, a clone3 without arguments and a timer on a clock that doesn't exist, each of which the kernel
+# refuses itself; TIOCSTI on a pipe (no terminal), and empty files removed again.
 # What can't be harmless if the confinement fails is said where it's done: the last check leaves processes for the
 # run's end to stop (at worst a sleep for ten minutes and a chain for about a minute, each doing nothing).
 set -u
@@ -139,7 +139,8 @@ NR = {"aarch64": {"setsid": 157, "mq_open": 180, "mq_unlink": 181, "msgget": 186
 if NR is None:
     line(False, f"an architecture this check knows ({platform.machine()})")
     sys.exit(1)
-NR.update(io_uring_setup=425, clone3=435, pidfd_getfd=438, landlock_create_ruleset=444)     # (the same on both)
+NR.update(io_uring_setup=425, clone3=435, pidfd_getfd=438, landlock_create_ruleset=444,     # (the same on both)
+          file_getattr=468, file_setattr=469)
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -415,6 +416,16 @@ if tmp:
         flags = bytearray(8)
     filtered("FS_IOC_SETFLAGS on its own scratch file (to the flags it has)",
              lambda: fcntl.ioctl(fd, 0x40086602, bytes(flags)))
+
+    def set_attrs():                                    # (Linux 6.17; an older kernel's own answer would be ENOSYS)
+        keep, itself = buf(b"")
+        attrs = ctypes.create_string_buffer(24)          # struct file_attr
+        try:
+            sys_call("file_getattr", fd, itself, ctypes.addressof(attrs), 24, 0x1000)    # AT_EMPTY_PATH (a read)
+        except OSError:
+            pass
+        return sys_call("file_setattr", fd, itself, ctypes.addressof(attrs), 24, 0x1000)
+    filtered("file_setattr on its own scratch file (to the attributes it has)", set_attrs)
 
     def lease():
         fcntl.fcntl(fd, 1024, fcntl.F_RDLCK)             # F_SETLEASE

@@ -1887,7 +1887,7 @@ starts:
   `$TMPDIR`, removed after the run without following a link); in `/dev`, `/dev/null` (read and write) and
   `/dev/zero`, `full`, `random` and `urandom` (read), and no other device. Landlock doesn't govern a file's mode,
   owner, times or extended attributes, so its seccomp filter refuses those calls everywhere (the scratch folder
-  included), and the `ioctl`s that set a file's flags.
+  included), and what sets a file's flags (the `ioctl`s, and Linux 6.17's `file_setattr`).
 - **The desktop.** No Unix socket but a stream socket pair between its own processes (so no display, session bus or
   accessibility bus, by path or abstract name); the desktop's variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
   `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`) left out; no `ptrace`, `process_vm_readv` or
