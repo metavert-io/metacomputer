@@ -318,8 +318,10 @@ def runinfo(vm=None):
 
 def mc(vm, *args, timeout=600, expect=None):
     """This checkout's command for one VM (main: none named), with no VM inherited from the caller; `expect` (the
-    VM's name and settings file hash as inspected) makes stop and start refuse another VM (expect_guard). A timeout
-    is a result (124), never the end of the whole run, and stops the command's whole process group."""
+    VM's name and settings file hash as inspected) says which VM it's for, so that what acts on the main one isn't
+    refused in an agent session that's on another computer (session_guard), and makes stop and start refuse another VM
+    (expect_guard). A timeout is a result (124), never the end of the whole run, and stops the command's whole
+    process group."""
     env = clean_env()
     if expect:
         env.update(MCOMP_EXPECT_VM=expect.get("vm") or "")
@@ -340,6 +342,19 @@ def mc(vm, *args, timeout=600, expect=None):
                 pass
         return 124, f"didn't finish in {timeout} s"
     return p.returncode, (out or "").strip()
+
+
+WHY_MAX = 300
+
+
+def why(out):
+    """Why a command failed, for one line of the report: the last line it printed in its own name ("metacomputer: ...":
+    what it did so far comes before that one, a refusal's list of ways to go on after it), else its first line. Whole,
+    or cut at its end."""
+    lines = [x.strip() for x in out.splitlines() if x.strip()] or ["it didn't say why"]
+    named = [m[1] for m in (re.match(r"metacomputer(?: [a-z-]+)?: (.+)", x) for x in lines) if m]
+    line = (named[-1] if named else lines[0]).rstrip(".")
+    return line if len(line) <= WHY_MAX else line[:WHY_MAX].rsplit(" ", 1)[0] + " …"
 
 
 # --- the step every install ends with ---------------------------------------------------------------------------
@@ -430,19 +445,19 @@ def after_install(restart="ask", quiet=False):
             # Only an idle hub is stopped: one with clients is left (it exits by itself after HUB_IDLE with none, and
             # the next call starts it on the new code). A VM restart below stops it after its own owners check.
             # The check and the stop are one command (`hub stop --if-idle`, the hub's own status report): exit 3 = in use.
-            rc, out = mc(vm, "hub", "stop", "--if-idle", timeout=60)
+            rc, out = mc(vm, "hub", "stop", "--if-idle", timeout=60, expect=pin)
             if rc == 0:
                 done.append(f"{label}: hub stopped (it starts again, on the new code, at the next call)")
             elif rc == 3:
                 todo.append(f"{label}: the hub runs older code and is in use ({out.strip().rsplit(': ', 1)[-1][:120]}): "
                             f"it restarts on the new code once it's idle, or run `{cmd} hub stop` then")
             else:
-                todo.append(f"{label}: hub not stopped: {out[-160:]}")
+                todo.append(f"{label}: hub not stopped: {why(out)}; later: {cmd} hub stop")
         if watcher and (watcher.get("started") or 0) + 2 < mtime:
-            rc1, _ = mc(vm, "events", "watcher", "stop", timeout=60)
-            rc2, out = mc(vm, "events", "watcher", "start", timeout=60)
-            (done if rc1 == 0 and rc2 == 0 else todo).append(
-                f"{label}: event watcher " + ("restarted" if rc1 == 0 and rc2 == 0 else f"not restarted: {out[-160:]}"))
+            rc1, out1 = mc(vm, "events", "watcher", "stop", timeout=60)
+            rc2, out2 = mc(vm, "events", "watcher", "start", timeout=60)
+            (done if rc1 == 0 and rc2 == 0 else todo).append(f"{label}: event watcher " + (
+                "restarted" if rc1 == 0 and rc2 == 0 else f"not restarted: {why(out1 if rc1 else out2)}"))
         if old_gw:
             if gateway_changed is None:
                 gateway_changed = True                     # no record of the last install: the running one is older
@@ -454,7 +469,7 @@ def after_install(restart="ask", quiet=False):
                 if rc1 == 0 and rc2 == 0:
                     done.append(f"{label}: VM restarted on the new gateway")
                 else:
-                    todo.append(f"{label}: VM not restarted ({(out1 if rc1 else out2)[-200:]}); later: {cmd} stop && {cmd} start")
+                    todo.append(f"{label}: VM not restarted ({why(out1 if rc1 else out2)}); later: {cmd} stop && {cmd} start")
             else:
                 todo.append(f"{label}: restart the VM to run the new gateway: {cmd} stop && {cmd} start")
         rec = info.get("build") if isinstance(info.get("build"), dict) else None
@@ -470,7 +485,7 @@ def after_install(restart="ask", quiet=False):
                                     "(it asks you to approve)?"):
             t.close()
             r = subprocess.run([own("bin/metacomputer")] + (["--vm", vm] if vm else []) + ["secrets", "bind"],
-                               env=clean_env())
+                               env=clean_env(MCOMP_EXPECT_VM=label))     # (the VM it's for, as mc's expect names it)
             t = tty()
             if r.returncode == 0:
                 done.append(f"{label}: secrets bind done")

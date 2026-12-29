@@ -962,7 +962,8 @@ copy's VMs (off) and are stopped at the end.
 - End to end ("MCP on A, CLI defaulting to B"): the session's bridge started through a wrapper that names `demo`; a login
   shell (`zsh -lc`, with a profile that puts `~/.local/bin` first, as `path_helper` and many profiles do) finds the main
   install ahead of the wrapper, and its `metacomputer stop` (`mainvm`) is refused before it acts, naming both and each
-  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm` and `each main` go on; `who` gets a note, `list`
+  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm`, a command whose caller pinned `mainvm`
+  (`MCOMP_EXPECT_VM`) and `each main` go on; `who` gets a note, `list`
   none. `tools/list` carries `list_computers`, `select_computer` and `start_computer`; `list_computers` gives every computer, the default
   and the session's; `select_computer mainvm` moves the session (its record says selected; the login shell's command now
   goes on; a driver call reaches `mainvm`'s own hub, not `demo`'s); `select_computer demo` gives `--vm demo` for the
@@ -2062,6 +2063,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check,
   which asks the project's repository the same from any folder (tests/git_folders.py: folders whose git settings name a
   command, another repository or a header, which plain git does as told; test_install asks setup's questions from them).
+  Run from an agent session on another computer, it still stops the main VM's idle hub and has its vault bound (a
+  stand-in refuses a command that names none, in `lib/sessionvm.py`'s words). A step that fails says why in one line,
+  the command's own, cut at its end when it's too long.
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree
