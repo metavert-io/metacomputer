@@ -982,8 +982,8 @@ def mint_checks(v, store, deploy, flaky_flag, paths):
     held = v.run("list", "--json").stdout
     v.tty(["dest", "add", "badhost", *api, "api.example.com:443", "--replace"], answer)
     r2, j2 = v.mint("cloudflare-token", "--for", "dns", "--as", "old/CF")
-    check("...one saved earlier with such a host gets no key, and says how to add it again; once it is, it works", r.returncode == 4
-          and "badhost: its API host (api.example.com:65979) isn't one" in j.get("reason", "") and "secrets dest add NAME --vault --kind api --api-host HOST --replace"
+    check("...with one saved earlier with such a host no key is made, and says how to add it again; once it is, it works", r.returncode == 2
+          and not j.get("key_id") and "badhost: its API host (api.example.com:65979) isn't one" in j.get("reason", "") and "secrets dest add NAME --vault --kind api --api-host HOST --replace"
           in j.get("reason", "") and "old.CF" not in held and r2.returncode == 0, (r.returncode, j, r2.returncode, j2))
 
     print("# rotation: the new key everywhere first, then the old one deleted at the vendor")

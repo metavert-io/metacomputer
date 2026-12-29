@@ -26,11 +26,14 @@ for u in "$GUSER" "$ADMIN"; do
   [ -s "$f" ] && [ "$(stat -f '%u %Lp' "$f")" = "0 644" ] || { echo "finalize: $f isn't a root-owned key list"; exit 1; }
   # (macOS's sshd -T says its keywords in their own case: AuthorizedKeysFile.)
   t="$(sshd -T -C "user=$u,host=localhost,addr=127.0.0.1")"
-  printf '%s\n' "$t" | grep -qix 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' \
+  # Each look reads all of it (no grep -q): under pipefail, a program that's cut short counts as a no.
+  printf '%s\n' "$t" | grep -ix 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
     || { echo "finalize: sshd doesn't read $u's keys from /etc/ssh/metacomputer-keys"; exit 1; }
-  printf '%s\n' "$t" | grep -qix 'passwordauthentication no' || { echo "finalize: sshd takes passwords"; exit 1; }
+  printf '%s\n' "$t" | grep -ix 'passwordauthentication no' >/dev/null || { echo "finalize: sshd takes passwords"; exit 1; }
+  # As that account, never as root: ~/.ssh may be a link by now. (Its input isn't this script's, which is on ours.)
   home="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
-  [ -z "$home" ] || rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2" 2>/dev/null || true
+  [ -z "$home" ] || sudo -u "$u" rm -f "$home/.ssh/authorized_keys" "$home/.ssh/authorized_keys2" </dev/null \
+    || echo "finalize: couldn't take a key list out of $u's home (sshd doesn't read it)"
 done
 rm -f /etc/sudoers.d/89-metacomputer-setup
 cat > /etc/sudoers.d/90-metacomputer <<EOF
@@ -40,7 +43,7 @@ EOF
 chown root:wheel /etc/sudoers.d/90-metacomputer; chmod 0440 /etc/sudoers.d/90-metacomputer
 visudo -cf /etc/sudoers.d/90-metacomputer
 visudo -c >/dev/null
-if sudo -l -U "$GUSER" 2>/dev/null | grep -Eq '\(.*\)'; then echo "finalize: $GUSER can use sudo"; exit 1; fi
+if sudo -l -U "$GUSER" 2>/dev/null | grep -E '\(.*\)' >/dev/null; then echo "finalize: $GUSER can use sudo"; exit 1; fi
 dseditgroup -o checkmember -m "$GUSER" admin >/dev/null 2>&1 && { echo "finalize: $GUSER is an admin"; exit 1; }
 rm -rf /opt/metacomputer-payload
 mkdir -p /var/lib/metacomputer

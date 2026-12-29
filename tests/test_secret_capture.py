@@ -2388,7 +2388,7 @@ def mask_portions_checks():
               [i["shown"] for i in items] == [f"{inbox}/f{i}.txt" for i in range(64)] + [f"{inbox}/f64 (1).txt"]
               and asked == [f"{inbox}/f64 (1).txt"], ([i["shown"] for i in items][-2:], len(asked)))
 
-        read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})          # (the hub holds the console's key now)
+        h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})          # (the hub holds the console's key now; it has no rules)
         info = {}
         got, n = capture_gate.mask_text(["a word"] * 199 + [f"out {SECRET}"], env=renv, info=info)
         check("what the hub holds is masked in the last of 200 texts too, and it says that it holds something", n >= 1 and len(got) == 200
@@ -2401,6 +2401,7 @@ def mask_portions_checks():
         h.close()
         r.stop()
         base_world()
+        shutil.rmtree(box, ignore_errors=True)          # (the stand-in recordings' descriptions hold the key)
 
 
 def fix2_checks():
@@ -7008,7 +7009,7 @@ def capture_checks(v, store, deploy):
         rot = next((c for c in ij.get("captured", []) if c["name"] == "proj/ROT_KEY"), {})
         check("capture-info (read-only): rules, destinations, captured names with fingerprints and whether a previous value "
               "is kept; never a value", rot.get("previous_kept") is True and not any(x in info.stdout for x in VALUES)
-              and len(ij.get("rules", [])) == 5 and len(ij.get("dests", [])) == 4, info.stdout[-500:])
+              and len(ij.get("rules", [])) == 7 and len(ij.get("dests", [])) == 4, info.stdout[-500:])
         r0 = v.run("capture-rollback", "proj/ROT_KEY")
         check("capture rollback needs the owner's terminal", r0.returncode != 0 and "own terminal" in r0.stderr, r0.stderr)
         rc, out = v.tty(["capture-rollback", "proj/ROT_KEY"], [("Vault passphrase", PASS + "\n")])

@@ -60,6 +60,10 @@ class Refused(Exception):
     """A request this agent won't or can't do, in words for the controller and the log."""
 
 
+class Disowned(Refused):
+    """The VM by this name isn't the one made for the controller any more: it was taken off its list (verified)."""
+
+
 # --- the log ----------------------------------------------------------------------------------------------------------
 def log(entry):
     """One JSON line in logs/host-agent.log (0600; its folder made 0700 when it's missing), never through a link. A log
@@ -291,7 +295,8 @@ def verified(controller, name, e):
     it: its settings carry the line vm create wrote with its id, and (once made) its pinned host key is the one its
     build pinned, recorded at create. Anything else (the VM deleted here and another made under the name, its
     settings replaced, it rebuilt) isn't the controller's any more: its entry is dropped, nothing is done to the VM,
-    and Refused."""
+    and Disowned. Settings or a key that can't be read say nothing about whose the VM is: Refused, its entry kept (a
+    controller that's told there's no such VM forgets it, and nothing would delete it here)."""
     hname = e["vm"]
     why = None
     try:
@@ -310,8 +315,8 @@ def verified(controller, name, e):
     if why is None and e.get("state") == "ready" and e.get("host_key"):
         try:
             hk = host_key(hname)
-        except Refused:
-            hk = None
+        except Refused as x:
+            raise Refused(f"{x}: nothing was done") from None
         if hk != e["host_key"]:
             why = "its host key isn't the one its build pinned (rebuilt, or replaced, on this host)"
     if why is None:
@@ -319,8 +324,8 @@ def verified(controller, name, e):
     change_registry(controller, lambda vms: vms.pop(name, None) if vms.get(name, {}).get("id") == e["id"] else None)
     log({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "controller": controller, "from": peer(),
          "op": "forget", "words": {"vm": name}, "rc": 0, "why": why})
-    raise Refused(f"there's no VM {name} of this controller's on this host any more: the VM named {hname} here isn't "
-                  f"the one made for it ({why}), so it was taken off this controller's list; nothing was done to it")
+    raise Disowned(f"there's no VM {name} of this controller's on this host any more: the VM named {hname} here isn't "
+                   f"the one made for it ({why}), so it was taken off this controller's list; nothing was done to it")
 
 
 # --- this Mac's own metacomputer ---------------------------------------------------------------------------------------
@@ -572,7 +577,8 @@ def row(name, e, vms):
 
 
 def host_key(hname):
-    """The VM's host key as this Mac pinned it at its build (its known_hosts line), "ssh-ed25519 AAAA..."."""
+    """The VM's host key as this Mac pinned it at its build (its known_hosts line), "ssh-ed25519 AAAA...". Refused when
+    the file can't be read or has none in it."""
     p = os.path.join(home(), ".ssh", f"metacomputer-{hname}", "known_hosts")
     try:
         with open(p) as f:
@@ -582,7 +588,7 @@ def host_key(hname):
                     return f"{parts[1]} {parts[2]}"
     except OSError:
         pass
-    raise Refused(f"{hname}'s host key isn't pinned on this host")
+    raise Refused(f"couldn't read {hname}'s pinned host key on this host (~/.ssh/metacomputer-{hname}/known_hosts)")
 
 
 def keys_digest(keys):
@@ -632,8 +638,11 @@ def op_list(controller, w):
     for n, e in sorted(read_registry(controller).items()):
         try:
             verified(controller, n, e)
-        except Refused:
-            continue                    # not the controller's any more: dropped from its list
+        except Disowned:
+            continue
+        except Refused:                 # couldn't be told: still the controller's
+            out.append(dict(row(n, e, vms), state="unknown"))
+            continue
         out.append(row(n, e, vms))
     return {"vms": out, "limits": limits(vms)}
 
@@ -969,9 +978,9 @@ def relay(where, hname):
     once, what it holds for either side dropped (never delivered), and Refused.
 
     Nothing in it blocks: every descriptor is non-blocking and one select (at most HOLD_CHECK_S long) drives both
-    directions, so the owner's hold (owner_hold) is looked at every HOLD_CHECK_S, whatever either side does (one that
-    stops reading, one that floods). What a side isn't taking is held up to RELAY_BUFFER bytes; past that, the relay
-    stops reading from the other side until it's taken."""
+    directions, so the owner's hold (owner_hold) is looked at before the first byte and every HOLD_CHECK_S, whatever
+    either side does (one that stops reading, one that floods). What a side isn't taking is held up to RELAY_BUFFER
+    bytes; past that, the relay stops reading from the other side until it's taken."""
     port, pid = where
     c = socket.create_connection(("127.0.0.1", port), timeout=10)
     if not accepted_by(pid, port, c.getsockname()[1]):
@@ -985,7 +994,7 @@ def relay(where, hname):
     to_vm, to_ctl = bytearray(), bytearray()       # read from one side, not yet taken by the other
     up = down = 0
     in_open, vm_open, shut_wr = True, True, False
-    looked = time.monotonic()
+    looked = float("-inf")       # so it looks before the first byte: the checks so far may have taken a while
     try:
         while True:
             now = time.monotonic()

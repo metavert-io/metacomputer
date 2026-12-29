@@ -591,7 +591,7 @@ func mintDestPreProblem(_ p: Payload, _ t: String, names: [String]) -> String? {
         if let bad = names.first(where: { captureVaultName($0) == nil }) {
             return "\(t): the vault stores \(bad) as NS.NAME, and a namespace with a '.' in it can't be one there"
         }
-        return nil
+        return apiHostProblem(d).map { "\(t): \($0)" }
     }
     if let why = destProgramProblem(d) { return "\(t): \(why)" }
     if (d.stdin_form ?? "line") == "env", let bad = names.first(where: { n in

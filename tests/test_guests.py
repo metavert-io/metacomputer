@@ -18,6 +18,7 @@
   python3 tests/test_guests.py
 """
 import errno
+import glob
 import json
 import os
 import re
@@ -34,6 +35,7 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, os.path.join(LAB, "tests"))
 import guest_root  # noqa: E402
+import macos_accounts  # noqa: E402
 from guestkit import manifests, registry  # noqa: E402
 FAILS = []
 
@@ -532,11 +534,11 @@ def os_record_checks():
 
 
 
-# guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
-# answers as the VM would (SUDO_FAIL: sudo refuses; ID_PRESENT: the account is there; NO_PW: no Keychain item).
+# guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and runs it
+# in the stand-in guest GUEST (tests/macos_accounts.py). NO_SSH: the VM doesn't answer; NO_PW: no Keychain item.
 MACOS_HARNESS = r"""
 set -u
-LOG="$1"; FN="$2"
+LOG="$1"; FN="$2"; GUEST="$3"
 . guests/macos/cli.sh
 mc_gs_load() { :; }
 gs_macos_password() { echo apple-banana-cherry-delta-42; }
@@ -544,30 +546,28 @@ gs_macos_admin_password() { [ "${NO_PW:-0}" = 1 ] && return 1; echo ADMIN-SECRET
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { echo "SAY: $*"; }; ok() { echo "OK: $*"; }; warn() { echo "WARN: $*"; }
 esc_lines() { cat; }
-VM_NAME=mctest-x
+VM_NAME=mctest-x; MC_SETTINGS_LABEL=config/vms/mctest-x.env
 gssh() {
   local input; input="$(cat)"
   printf 'ARGV %s\n' "$*" >> "$LOG"
   printf 'STDIN %s\n' "$(printf '%s' "$input" | tr '\n' '|')" >> "$LOG"
-  case "$*" in
-    *"sudo -S"*) if [ "${SUDO_FAIL:-0}" = 1 ]; then echo "Sorry, try again."; return 1; fi; return 0 ;;
-    "admin id "*) [ "${ID_PRESENT:-1}" = 1 ]; return ;;
-    *checkmember*) return 1 ;;
-    *) return 0 ;;
-  esac
+  [ "${NO_SSH:-0}" = 0 ] || return 255
+  shift; printf '%s\n' "$input" | /usr/bin/env PATH="$GUEST" /bin/zsh -f -c "$*"
 }
 "$FN" < /dev/null
 """
 
 
-def macos_root_run(fn, **env):
+def macos_root_run(guest, fn, **env):
+    """FN of guests/macos/cli.sh about the stand-in GUEST: its result, and what it asked of the guest, [(words, stdin)].
+    (In a session of its own: no terminal to ask anything of whoever runs the tests.)"""
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
-        e = {k: v for k, v in os.environ.items() if k not in ("SUDO_FAIL", "ID_PRESENT", "NO_PW")}
+        e = {k: v for k, v in os.environ.items() if k not in ("NO_SSH", "NO_PW")}
         e.update({k: str(v) for k, v in env.items()})
-        r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn], cwd=LAB, env=e,
-                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn, guest.bin], cwd=LAB, env=e,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
         lines = open(log).read().splitlines()
     calls = [(a[5:], b[6:]) for a, b in zip(lines[0::2], lines[1::2])]
     return r, calls
@@ -577,41 +577,88 @@ def macos_root_checks():
     print("\nmacOS: root after the build goes through the setup admin's sudo, with its password on stdin")
     src = macos_src()
     check("no `sudo -n` left in guests/macos/cli.sh (finalize.sh's narrowed sudo refuses it)", "sudo -n" not in src)
-    r, calls = macos_root_run("gs_macos_approver_make")
-    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
-    check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
-          "first line on stdin and the account's the second",
-          r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c 'read -r p; ")
-          and "sysadminctl -addUser mcapprove" in sudo[0][0]
-          and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
-    check("...neither password is ever in a command's words",
-          not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
-    r, calls = macos_root_run("gs_macos_approver_make", SUDO_FAIL=1)
-    check("...a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
-          r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,
-          (r.returncode, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_make", NO_PW=1)
-    check("...without the Keychain item it stops before any SSH call, saying so",
-          r.returncode == 3 and "isn't in your login Keychain" in r.stderr and not calls, (r.returncode, calls, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1)
-    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
-    check("removing it: the delete, then (macOS refusing it over SSH) the disable, each through `sudo -S -p ''` with the "
-          "admin's password alone on stdin",
-          r.returncode == 0 and len(sudo) == 2 and "sysadminctl -deleteUser mcapprove" in sudo[0][0]
-          and "dseditgroup -o edit -d mcapprove -t user admin" in sudo[1][0] and all(i == "ADMIN-SECRET-PW" for _a, i in sudo)
-          and "is disabled" in r.stdout, (r.returncode, calls, r.stdout[-300:], r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1, SUDO_FAIL=1)
-    check("...and a disable that fails stops before the baseline, saying the VM's words",
-          r.returncode == 3 and "couldn't disable mcapprove" in r.stderr and "Sorry, try again." in r.stderr
-          and "the baseline wasn't taken" in r.stderr, (r.returncode, r.stderr[-300:]))
-    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=0)
-    check("...and when the delete worked, nothing more is run", r.returncode == 0 and "is gone" in r.stdout
-          and len([c for c in calls if "sudo" in c[0]]) == 1, (r.returncode, calls))
+    td = tempfile.mkdtemp()
+    g = macos_accounts.Guest(os.path.join(td, "guest"), "ADMIN-SECRET-PW")
+    as_root = lambda calls: [c for c in calls if "sudo -S -p ''" in c[0]]  # noqa: E731
+    try:
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        sudo, made, given = as_root(calls), g.account(), g.words()
+        check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
+              "first line on stdin and the account's the second",
+              r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c '")
+              and "sysadminctl -addUser mcapprove" in sudo[0][0]
+              and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
+        check("...neither password is ever in a command's words",
+              not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
+        check("...in the guest it's a hidden administrator with a login shell and that password", made and made["on"]
+              and made["hidden"] and made["password"] == "apple-banana-cherry-delta-42", (made, r.stderr[-300:]))
+        check("...and no program there is given either password as an argument, which ps shows to every account",
+              any(w[:2] == ["sysadminctl", "-addUser"] for w in given) and not any(
+                  pw in x for w in given for x in w for pw in ("ADMIN-SECRET-PW", "apple-banana")), given)
+
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        sudo, left = as_root(calls), g.account()
+        check("removing it: the delete, then (macOS refusing it over SSH) the disable, each through `sudo -S -p ''` with the "
+              "admin's password alone on stdin",
+              r.returncode == 0 and len(sudo) == 2 and "sysadminctl -deleteUser mcapprove" in sudo[0][0]
+              and "dseditgroup -o edit -d mcapprove -t user admin" in sudo[1][0] and all(i == "ADMIN-SECRET-PW" for _a, i in sudo)
+              and not left["admin"] and left["shell"] == "/usr/bin/false" and left["auth"] == [";DisabledUser;"]
+              and "is disabled" in r.stdout, (r.returncode, calls, left, r.stdout[-300:], r.stderr[-300:]))
+
+        n = len(g.words())
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        again, given = g.account(), g.words()[n:]
+        check("one that an earlier approval left disabled is an administrator again, with the new password (set while it's no "
+              "administrator yet, tried, and no argument either)", r.returncode == 0 and again["on"]
+              and again["password"] == "apple-banana-cherry-delta-42" and [w[1] for w in given if w[0] == "sysadminctl"]
+              == ["-resetPasswordFor"] and given[-2][:4] == ["dseditgroup", "-o", "edit", "-a"]
+              and not any("apple-banana" in x for w in given for x in w), (r.returncode, again, given, r.stderr[-300:]))
+        g.change(users={"mcapprove": {"password": "an-old-one", "admin": False, "shell": "/usr/bin/false", "hidden": True,
+                                      "auth": [";DisabledUser;"]}}, keeps_passwords=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        left = g.account()
+        check("...and when macOS doesn't take the new password (sysadminctl says so with exit 0): no administrator, and it says "
+              "how to go on", r.returncode == 3 and not left["admin"] and "a new password: ### Error" in r.stderr
+              and "Set MACOS_SETUP_HELP=type in config/vms/mctest-x.env" in r.stderr, (r.returncode, left, r.stderr[-500:]))
+
+        g.reset()
+        g.change(sudo_refuses=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_make")
+        check("a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
+              r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,
+              (r.returncode, r.stderr[-300:]))
+        r, calls = macos_root_run(g, "gs_macos_approver_make", NO_PW=1)
+        check("...without the Keychain item it stops before any SSH call, saying so",
+              r.returncode == 3 and "isn't in your login Keychain" in r.stderr and not calls, (r.returncode, calls, r.stderr[-300:]))
+        r, calls = macos_root_run(g, "gs_macos_approver_make", NO_SSH=1)
+        r2, calls2 = macos_root_run(g, "gs_macos_approver_remove", NO_SSH=1)
+        check("a VM that doesn't say whether the account is there: nothing is made, and no baseline follows",
+              r.returncode == 3 and "didn't say whether" in r.stderr and not as_root(calls) and r2.returncode == 3
+              and "didn't say whether" in r2.stderr and "the baseline wasn't taken" in r2.stderr and "gone" not in r2.stdout,
+              (r.returncode, calls, r.stderr[-300:], r2.returncode, r2.stdout, r2.stderr[-300:]))
+
+        g.reset()
+        macos_root_run(g, "gs_macos_approver_make")
+        g.change(sudo_refuses=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("a disable that fails stops before the baseline, saying the VM's words",
+              r.returncode == 3 and "couldn't disable mcapprove" in r.stderr and "Sorry, try again." in r.stderr
+              and "the baseline wasn't taken" in r.stderr, (r.returncode, r.stderr[-300:]))
+        g.change(sudo_refuses=False, deletes=True)
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("...and when the delete worked, nothing more is run", r.returncode == 0 and "is gone" in r.stdout
+              and g.account() is None and len(as_root(calls)) == 1, (r.returncode, calls))
+        r, calls = macos_root_run(g, "gs_macos_approver_remove")
+        check("...nor anything at all, or a word, when there's no such account", r.returncode == 0 and not r.stdout
+              and not as_root(calls), (r.returncode, calls, r.stdout))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 # `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting
 # holds the computer then (lib/owners.py's own reader, as the hub and bin/metacomputer use it). SCENE: ok (approved,
-# then Return), q (q at the terminal), eof (approved, then an end of input instead of Return), die (the baseline fails).
+# then Return), q (q at the terminal), eof (approved, then an end of input instead of Return), die (the baseline fails),
+# unsure (Cua Driver can't say which switches are on until there's a one-time administrator).
 MACOS_APPROVE_HARNESS = r"""
 set -u
 LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; REAL_PY="$5"
@@ -630,10 +677,16 @@ hub_stop() { echo "hub_stop $(held)" >> "$LOG"; }
 gs_macos_consents_now() {     # (run in $(...): its count is kept in a file)
   local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; echo "consents $(held)" >> "$LOG"
   [ "$n" -lt 50 ] || { echo "LOOPING" >> "$LOG"; exit 9; }
-  if [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
+  if [ "$SCENE" = unsure ]; then [ ! -e "$LOG.made" ] && echo "? ? no" || echo "yes yes yes"
+  elif [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
 }
 gs_macos_type_password() { :; }; gs_macos_notice_done() { echo "notice $(held)" >> "$LOG"; }
-gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; [ "$SCENE$1" != eof ]; }
+gs_macos_tty_read() {
+  if [ "$SCENE" = unsure ] && [ -n "$1" ]; then SECONDS=$(( SECONDS + $1 )); return 1; fi       # (nothing typed in $1 s)
+  if [ "$SCENE" = q ]; then line=q; else line=""; fi; [ "$SCENE$1" != eof ]
+}
+gs_macos_approver_make() { : > "$LOG.made"; echo "account $SECONDS $(held)" >> "$LOG"; GS_MACOS_APPROVER_PW=x; }
+gs_macos_approver_show() { :; }; gs_macos_approver_remove() { :; }
 gs_macos_after_setup() { echo "after_setup $(held)" >> "$LOG"; [ "$SCENE" != die ] || die "the baseline wasn't taken"; }
 # (a VM on a Mac host: its live view, its host)
 view_open() { :; }; vm_running() { return 0; }; remote_where() { echo hosta; }; hosted_name() { echo x; }; wait_ssh() { :; }
@@ -645,6 +698,88 @@ PY=py; py() {
 VM_NAME=mctest-x; GUEST_USER=cua; ADMIN_USER=lume; MACOS_SETUP_HELP=type
 "${APPROVE:-gs_macos_cli_approve}" < /dev/null
 """
+
+
+# A piece of the macOS setup's own scripts, read from standard input as root reads finalize.sh's, with stand-ins that note
+# who does what in the homes under D: root itself, or an account through sudo, which can't write outside its home and reads
+# whatever standard input it's given.
+MACOS_HOMES = r"""
+set -Eeuo pipefail
+D="$1"; PAYLOAD="$2"; PY="$3"; GUSER=cua; ADMIN=lume
+note() { echo "$*" >> "$D/log"; }
+stat() { echo "0 644"; }
+sshd() { printf '%s\n' 'AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u' 'PasswordAuthentication no'; }
+dscl() { echo "NFSHomeDirectory: $D/Users/${3##*/}"; }
+sudo() {
+  local who="$2" a; shift 2; [ "$1" != -H ] || shift
+  note "$who: $1"
+  [ "$1" != rm ] || cat > /dev/null
+  for a in "$@"; do
+    case "$a" in "$D"/*/*) case "$(cd "$(dirname "$a")" 2>/dev/null && pwd -P)/" in ""/|"$D/Users/"|"$D/Users/$who/"*) ;; *) echo "$1: $a: Permission denied" >&2; return 1 ;; esac ;; esac
+  done
+  command "$@"
+}
+rm() { note "root: rm $*"; command rm "$@"; }
+chown() { note "root: chown $*"; }
+python() { note "root: python"; "$PY" "$@"; }
+"""
+
+
+def macos_home_checks():
+    """Once something has run as the desktop user, the macOS setup works in that home as that user, as the Ubuntu one does
+    (home_checks): Cua Driver's settings and the old key lists."""
+    print("\nmacOS's setup: Cua Driver's settings and the old key lists, by the account whose home it is")
+    here = os.path.join(LAB, "guests", "macos", "provision")
+    texts = {n: open(os.path.join(here, n)).read() for n in ("provision.sh", "finalize.sh")}
+    lines = texts["provision.sh"].splitlines()
+    i = j = next(i for i, ln in enumerate(lines) if "driver-settings.py" in ln and not ln.startswith("#"))
+    while lines[j].endswith("\\"):
+        j += 1
+    settings = "\n".join(lines[i:j + 1])
+    loop = texts["finalize.sh"]
+    loop = loop[loop.index('for u in "$GUSER" "$ADMIN"; do\n'):]
+    loop = loop[:loop.index("\ndone\n") + 6]
+    td = os.path.realpath(tempfile.mkdtemp())
+
+    def run(name, piece):
+        d = os.path.join(td, name)
+        for u in ("cua", "lume"):
+            os.makedirs(os.path.join(d, "Users", u, ".ssh"))
+            os.makedirs(os.path.join(d, "keys"), exist_ok=True)
+            open(os.path.join(d, "keys", u), "w").write("restrict,pty ssh-ed25519 AAAA\n")
+            for n in ("authorized_keys", "authorized_keys2"):
+                open(os.path.join(d, "Users", u, ".ssh", n), "w").write("ssh-ed25519 AAAA old\n")
+        os.makedirs(os.path.join(d, "Users", "cua", ".cua-driver"))
+        with open(os.path.join(d, "Users", "cua", ".cua-driver", "config.json"), "w") as f:
+            f.write('{"telemetry_enabled": false}\n')
+        if name == "linked":                 # ~/.ssh leads to a folder of root's
+            os.rename(os.path.join(d, "Users", "cua", ".ssh"), os.path.join(d, "roots"))
+            os.symlink(os.path.join(d, "roots"), os.path.join(d, "Users", "cua", ".ssh"))
+        text = piece.replace('"/etc/ssh/metacomputer-keys/$u"', '"$D/keys/$u"').replace('"/Users/$GUSER"', '"$D/Users/$GUSER"')
+        text = MACOS_HOMES + re.sub(r'(?m)^"\$PY" ', "python ", text) + "\necho the end\n"
+        r = subprocess.run(["/bin/bash", "-s", d, here, sys.executable], input=text, capture_output=True, text=True, timeout=60,
+                           env=dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=os.path.join(d, "Users", "cua")))
+        log = open(os.path.join(d, "log")).read().splitlines() if os.path.exists(os.path.join(d, "log")) else []
+        return d, r, log
+    try:
+        d, r, log = run("plain", loop)
+        left = [f"{u}/{n}" for u in ("cua", "lume") for n in os.listdir(os.path.join(d, "Users", u, ".ssh"))]
+        check("the end of the setup takes a key list out of each home as that account, and reads on after it",
+              r.returncode == 0 and not left and log == ["cua: rm", "lume: rm"] and r.stdout.endswith("the end\n"),
+              (r.returncode, left, log, r.stdout[-200:], r.stderr[-300:]))
+        d, r, log = run("linked", loop)
+        check("...so a ~/.ssh that leads elsewhere takes nothing of root's with it; it says that it couldn't, and goes on",
+              r.returncode == 0 and sorted(os.listdir(os.path.join(d, "roots"))) == ["authorized_keys", "authorized_keys2"]
+              and "couldn't take" in r.stdout and "out of cua's home" in r.stdout and r.stdout.endswith("the end\n"),
+              (r.returncode, os.listdir(os.path.join(d, "roots")), log, r.stdout[-300:], r.stderr[-300:]))
+        d, r, log = run("settings", settings)
+        f = os.path.join(d, "Users", "cua", ".cua-driver", "config.json")
+        check("Cua Driver's settings are written by the desktop user too, beside what the file already says",
+              r.returncode == 0 and json.load(open(f)) == {"telemetry_enabled": False, "update_check_enabled": False}
+              and stat.S_IMODE(os.stat(f).st_mode) == 0o600 and len(log) == 1 and log[0].startswith("cua: ")
+              and r.stdout.endswith("the end\n"), (r.returncode, open(f).read(), log, r.stdout[-300:], r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def macos_approve_run(scene, **env):
@@ -711,7 +846,7 @@ def macos_opening_run(sig):
 
 # `macos baseline`, its computer and terminal stood in for: each step logged, in order. TTY: 1 at the user's own
 # terminal; OWNED: another session holds the computer (owners_check: exit 3); HANDOFF: the user has it (exit 4);
-# APPROVER: the one-time approval account is still in the VM; HOSTED: a VM on a Mac host.
+# APPROVER: the one-time approval account is still in the VM (255: SSH gave no answer); HOSTED: a VM on a Mac host.
 MACOS_BASELINE_HARNESS = r"""
 set -u
 LOG="$1"; RUN_DIR="$2"; LAB_ROOT="$3"
@@ -725,7 +860,10 @@ handoff_hold() { log "hold"; [ "${HANDOFF:-0}" = 0 ] || exit 4; }
 owners_check() { log "owners_check"; [ "${OWNED:-0}" = 0 ] || exit 3; }
 need_running() { log "need_running"; }
 gs_macos_consents_now() { echo "yes yes yes"; }
-gssh() { cat >/dev/null; case "$*" in "admin id "*) [ "${APPROVER:-0}" = 1 ]; return ;; esac; return 0; }
+gssh() {
+  cat >/dev/null
+  case "$*" in "admin id "*) case "${APPROVER:-0}" in 1) return 0 ;; 0) return 1 ;; *) return "$APPROVER" ;; esac ;; esac
+}
 gs_macos_approver_remove() { log "approver_remove"; }
 hub_stop() { log "hub_stop"; }
 do_baseline() { log "do_baseline OVERRIDE=${OVERRIDE:-0} $*"; }
@@ -781,6 +919,14 @@ def macos_baseline_checks():
     check("...from elsewhere: refused, naming it and where to run this, before anything changed", r.returncode == 3
           and "one-time approval account mcapprove is still in mctest-x" in r.stderr and kept
           and not any(x.startswith(("do_baseline", "hub_stop", "approver_remove")) for x in steps), (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=0, APPROVER=255)
+    check("...and a VM that doesn't say whether it's there is no no: refused the same way, never saying that it is there",
+          r.returncode == 3 and "didn't say whether the one-time approval account mcapprove is still in it" in r.stderr
+          and "in Terminal on this Mac's screen" in r.stderr and kept
+          and not any(x.startswith(("do_baseline", "hub_stop", "approver_remove")) for x in steps), (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=1, APPROVER=255)
+    check("...at the user's terminal: the removal looks again, before the baseline", r.returncode == 0 and "approver_remove" in steps
+          and steps.index("approver_remove") < steps.index("do_baseline OVERRIDE=1 --yes --override"), (r.returncode, steps))
     r, steps, kept = macos_baseline_run(TTY=0, OWNED=1, HOSTED=1)
     check("a VM on a Mac host, while another session here holds it: refused (exit 3) before the host is asked (its "
           "own check can't see this Mac's sessions)", r.returncode == 3 and not any(x.startswith("py ") for x in steps),
@@ -846,6 +992,11 @@ def macos_hold_checks():
           r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
     r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
     check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
+    r, steps, left = macos_approve_run("unsure", HELP="none")
+    made = [int(x.split()[1]) for x in steps if x.startswith("account ")]
+    check("no setup help, and Cua Driver never says which switches are on: the one-time administrator is made all the same, "
+          "once, after about a minute", r.returncode == 0 and len(made) == 1 and 55 <= made[0] <= 75 and not left
+          and r.stdout.count("Waiting for Cua Driver") == 1, (r.returncode, made, steps[-6:], r.stdout[-300:], r.stderr[-300:]))
     for sig, rc in (("INT", 130), ("HUP", 129), ("TERM", 143)):
         r, steps, run_left, left = macos_opening_run(sig)
         check(f"SIG{sig} right as the setup run is started, before its process is noted: it's ended too, while the computer "
@@ -973,7 +1124,9 @@ MUST_REFUSE = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace"
                "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "listen", "shmget", "shmat", "msgget",
                "msgsnd", "semget", "mq_open", "add_key", "keyctl", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown",
                "fchown", "lchown", "fchownat", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr",
-               "fremovexattr", "setxattrat", "removexattrat", "utime", "utimes", "futimesat", "utimensat")
+               "fremovexattr", "setxattrat", "removexattrat", "file_setattr", "utime", "utimes", "futimesat", "utimensat")
+# The newer calls that change a file its owner can only read, by number: the same in both tables (Linux 6.6, 6.13, 6.17).
+FILE_CALLS = {"fchmodat2": 452, "setxattrat": 463, "removexattrat": 466, "file_setattr": 469}
 X86_64_ONLY_CALLS = {"chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
 FILE_IOCTLS = (0x40086602, 0x40046602, 0x40087602, 0x40047602, 0x401C5820, 0x800C6613, 0x40806685)
 
@@ -1152,6 +1305,9 @@ def bpf_checks(name, m):
             for call, nr in PLAIN_CALLS[machine].items():
                 if bpf_run(ins, seccomp_data(nr, arch, 1, 2, 3)) != RET_ALLOW:
                     bad.append((abi, call, "not allowed"))
+            for call, nr in FILE_CALLS.items():
+                if bpf_run(ins, seccomp_data(nr, arch, 3, 0, 0, 24, 0x1000)) != RET_EPERM:
+                    bad.append((abi, call, nr, "not refused"))
             for other in list(OTHER_AUDIT.values()) + [a for k, a in AUDIT.items() if k != machine]:
                 for nr in (0, 1, 41, 59, 62, 198, 221, 425):
                     if bpf_run(ins, seccomp_data(nr, other)) != RET_KILL:
@@ -2477,22 +2633,34 @@ class WholeSetup:
         self.did += self.g.calls()
         return rc, said, self.g.by_root()
 
-    def bootstrap(self):
+    def _private(self, d):
+        """d as it comes from a checkout made with umask 077."""
+        for dp, dns, fns in os.walk(self.g.p(d)):
+            for f in [os.path.join(dp, n) for n in dns + fns]:
+                os.chmod(f, os.stat(f).st_mode & 0o700)
+
+    def bootstrap(self, private=False):
         if self.kind == "lume":
             return 0, "", []
         if self.provider:
-            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", self.g.provider(self.provider))
+            d = self.g.provider(self.provider)
+            if private:
+                self._private(d)
+            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", d)
         d = "/run/metacomputer-bootstrap"
         self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "bootstrap.sh"), d + "/bootstrap.sh")
-        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall"),
-                    d + "/guest-firewall")
+        for n in ("guest-firewall", *(["remote-uninstall"] if self.kind == "own" else [])):
+            self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", n), f"{d}/{n}")
         for n in ("keys-guest", "keys-admin"):
             self.g.write(f"{d}/{n}", f"restrict,pty ssh-ed25519 AAAA {n}\n")
         self.g.write(d + "/egress", self.egress + "\n")
         return self._run("guests/ubuntu/remote/bootstrap.sh", d, *(["jon", "22"] if self.kind == "own" else []))
 
-    def provision(self):
-        d = self.g.payload(self.target, self.provider, **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+    def provision(self, private=False):
+        d = self.g.payload(self.target, self.provider, MCOMP_EGRESS=self.egress,
+                           **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+        if private:
+            self._private(d)
         return self._run(f"exec bash {d}/provision.sh {d}\n")
 
     def finalize(self):
@@ -2613,7 +2781,7 @@ def home_checks(td):
         check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
               "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
         rc, said = g.run(uninstall + "all\n")
-        got = [rc, ours(), s.keys_from("cuaadmin")]
+        got, ended = [rc, ours(), s.keys_from("cuaadmin")], {c for c in g.calls() if c.startswith("root: usermod -L -e 1 ")}
         check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
         # Set up once more, after its owner changed a settings file.
         def kept_in():
@@ -2630,6 +2798,10 @@ def home_checks(td):
               and g.read("/var/lib/metacomputer/replaced/etc/default/locale") == mine != g.read("/etc/default/locale")
               and {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} == OWNERS,
               (got, kept_in(), g.read("/var/lib/metacomputer/replaced/etc/default/locale"), g.read("/etc/default/locale")))
+        ends = {u: [c for c in s.did if re.fullmatch(rf"root: usermod (?:-L )?-e \S* {u}", c)][-1:]
+                for u in ("cua", "cuaadmin", "mcfill", "mcproxy")}
+        check("own: ...and its four accounts, which the removal had ended (sshd lets in none that has expired), have no end any more",
+              len(ended) == 4 and ends == {u: [f"root: usermod -e  {u}"] for u in ends}, (ended, ends))
 
     g_uid = {"cua": 1001, "cuaadmin": 1002}
     from concurrent.futures import ThreadPoolExecutor
@@ -2762,7 +2934,7 @@ def first_look_checks(td):
             was.pop(n, None)
         now = {f: v for f, v in tree(s.g).items() if not f.startswith("run/metacomputer-bootstrap") and f not in ("etc", "opt", "run")}
         left = sorted(set(os.listdir(s.g.p("/run/metacomputer-bootstrap"))) - {
-            "bootstrap.sh", "guest-firewall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
+            "bootstrap.sh", "guest-firewall", "remote-uninstall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
         return {"s": s, "rc": rc, "said": said, "same": now == was, "left": left, "seen": (rc, said[-900:], sorted(
             f for f in set(was) | set(now) if was.get(f) != now.get(f))[:8])}
 
@@ -2912,6 +3084,501 @@ def owner_again_checks(td):
           and not os.path.exists(s2.g.p("/etc/cloud")), p2[1][-400:])
 
 
+# What sshd and the network start with on a computer elsewhere: sshd's settings, the firewall the network waits for (its
+# service, its program, the ports it leaves open) and what makes it wait.
+SSHD_READS = re.compile(r"/etc/ssh/sshd_config\.d/[^/]*\.conf")
+FIREWALL = ("/etc/systemd/system/metacomputer-firewall.service", "/opt/metacomputer/bin/guest-firewall",
+            "/etc/metacomputer/ssh-ports")
+WAITS = "10-metacomputer-firewall.conf"
+
+
+def firewall_on(s, *more):
+    """Whether the setup's firewall is loaded on a computer elsewhere, and whether a timer of the setup's is going to load it
+    again; more: commands that run there first."""
+    for text in more:
+        s._run(text)
+    timer, unit = False, "metacomputer-setup-egress-end"
+    for c in s.did:
+        timer = True if c.startswith("root: systemd-run ") and f" --unit={unit} " in c else \
+            False if c.startswith(f"root: systemctl stop {unit}.timer") else timer
+    return s.g.run("nft list table inet metacomputer\n")[0] == 0, timer
+
+
+def mac_closes(kind):
+    """What the build on the Mac runs on a computer to end a setup's downloads, when it fails (scripts/remote-build.sh)."""
+    fn = open(os.path.join(LAB, "scripts", "remote-build.sh")).read().split("\nclose_guest_setup_egress() {", 1)[1].split("\n}\n", 1)[0]
+    r = subprocess.run(["/bin/bash", "-c", "gssh_after() { printf '%s\\n' \"$1\" >&3; }; ok() { :; }; wanted_egress() { :; }\n"
+                        "close_guest_setup_egress() {" + fn + "\n}\nclose_guest_setup_egress 3>&1"], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "SETUP_OPEN": "1", "ROLLED_BACK": "0", "GUEST_FIREWALL": "yes", "KIND": kind})
+    return re.sub(r"\bsudo ", "", r.stdout)
+
+
+def way_back_checks(td):
+    """The build signs in to your own server as you right after the setup's first step, which has loaded a firewall and
+    changed sshd's settings: if you can't, it takes that back, and so could you from the server's console."""
+    print("\nyour own server: the way back is there from the setup's first step on")
+    s = WholeSetup(td, "own")
+    rc = s.bootstrap()[0]
+    on, was = firewall_on(s)[0], s.g.run("exec sh /opt/metacomputer/bin/remote-uninstall rollback\n")
+    ours = sorted(f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if "metacomputer" in f)
+    check("after its first step alone, remote-uninstall rollback is there and turns the firewall off again; the maintenance "
+          "account still signs in (the Mac reads what went wrong as it)",
+          rc == 0 and on and was[0] == 0 and firewall_on(s) == (False, False) and ours == ["09-metacomputer-bootstrap.conf"]
+          and s.keys_from("jon") == ".ssh/authorized_keys .ssh/authorized_keys2", (rc, on, was, firewall_on(s), ours))
+
+
+def taken_off_checks(td):
+    """The setup taken off a server again: only what it brought goes. Its owner's SSH settings are as they have them by then,
+    not as they were when the setup came; and the program that does it can come from the Mac, over the connection."""
+    print("\nyour own server: the setup taken off again")
+    conf = "/etc/ssh/sshd_config.d/"
+    with open(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")) as f:
+        program = f.read()
+
+    def one(how):
+        """A server that was set up; then its owner changed one of their own SSH settings files, took away one that let
+        passwords in and added a third; then the setup is taken off."""
+        s = WholeSetup(td, "own")
+        g = s.g
+        g.write(conf + "50-mine.conf", "MaxAuthTries 4\n")
+        g.write(conf + "60-old.conf", "PasswordAuthentication yes\n")
+        rcs = [step()[0] for step in (s.bootstrap, s.provision, s.finalize)]
+        copies = "/var/lib/metacomputer/rollback/sshd_config.d/"      # an earlier version's setup kept some
+        for n in ("50-mine.conf", "60-old.conf"):
+            g.write(copies + n, g.read(conf + n))
+        g.write(conf + "50-mine.conf", "MaxAuthTries 3\n")
+        os.unlink(g.p(conf + "60-old.conf"))
+        g.write(conf + "70-later.conf", "LogLevel VERBOSE\n")
+        g.write(conf + ".16-metacomputer-proxy.conf.new", "Match Us")  # (one that a setup was cut off in)
+        g.note()
+        if how == "sent":
+            os.symlink("/bin/dash" if os.path.exists("/bin/dash") else "/bin/sh", g.p("/usr/bin/dash"))      # Ubuntu's sh
+            text = g.moved(program)
+            cuts = [*range(200, len(text), len(text) // 9), text.rstrip().rindex("\n") + 1]
+            early = []
+            for n in cuts:
+                g.run("exec dash -s all\n", stdin=text[:n])
+                early += [(n, c) for c in g.calls() if c != "root: id -u"]
+            rc, said = g.run("exec dash -s all\n", stdin=text)
+        else:
+            early, (rc, said) = [], g.run(f"exec sh /opt/metacomputer/bin/remote-uninstall {how}\n")
+        now = {f: g.read(conf + f) for f in sorted(os.listdir(g.p("/etc/ssh/sshd_config.d")))}
+        return rcs, rc, now, early, firewall_on(s), said[-400:]
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        got = dict(zip(("rollback", "all", "sent"), pool.map(one, ("rollback", "all", "sent"))))
+    theirs = {"50-mine.conf": "MaxAuthTries 3\n", "70-later.conf": "LogLevel VERBOSE\n"}
+    for how, what in (("rollback", "remote-uninstall rollback"), ("all", "remote-uninstall all")):
+        rcs, rc, now, _early, on, said = got[how]
+        check(f"{what}: the server's own SSH settings files stay as their owner has them now (one that was taken away since the "
+              "setup doesn't come back), and none of the setup's stays", rcs == [0, 0, 0] and rc == 0 and now == theirs
+              and on == (False, False), (rcs, rc, now, on, said))
+    rcs, rc, now, early, on, said = got["sent"]
+    check("the program sent over the connection and run from there does the same", rcs == [0, 0, 0] and rc == 0 and now == theirs
+          and on == (False, False), (rcs, rc, now, on, said))
+    check("...and one that comes only in part, wherever it's cut off, does nothing", not early, early[:6])
+
+    # What still runs in the desktop (whatever a page or a program left there) would have the server's whole network once
+    # the firewall is off.
+    lock, end = "root: usermod -L -e 1 ", "root: pkill -KILL -u "
+
+    def set_up():
+        s = WholeSetup(td, "own")
+        for step in (s.bootstrap, s.provision, s.finalize):
+            step()
+        return s
+
+    def off(s, how="all"):
+        """The setup taken off by the server's own program: how it went, what it said, its calls and where each is first."""
+        s.g.note()
+        rc, said = s.g.run(f"exec sh /opt/metacomputer/bin/remote-uninstall {how}\n")
+        calls = s.g.calls()
+        return rc, said, calls, {c: i for i, c in reversed(list(enumerate(calls)))}
+    s, table = set_up(), "root: nft delete table inet metacomputer"
+    s.g.answers.update({"pkill -KILL -u cua": [0, ""], "pgrep -u cua": "4711\n",      # a program that's there again each time
+                        "pkill -KILL -u cuaadmin": [1, ""], "pgrep -u cuaadmin": [1, ""]})
+    os.rmdir(s.g.p("/run/sshd"))                       # (nobody has connected since the server's start: sshd made none)
+    rc, said, calls, at = off(s)
+    users = ("cua", "mcfill", "mcproxy", "cuaadmin")
+    check("the setup's accounts are locked, and what still runs in the desktop is ended, before the firewall goes",
+          rc == 0 and table in at and all(at.get(lock + u, 9999) < at[table] for u in users)
+          and at[lock + "cua"] < at.get(end + "cua", 9999) < at[table], (rc, calls[:14], said[-300:]))
+    check("...what runs as the others is ended after all else, the maintenance account's last: this may run over its connection",
+          [c for c in calls if c.startswith(end)][-3:] == [end + u for u in users[1:]]
+          and at.get("root: visudo -c", 9999) < at.get(end + "mcfill", -1) and calls[-2:] == [end + "cuaadmin", "root: pgrep -u cuaadmin"], calls[-8:])
+    check("...a program that's there again is ended again, and when one stays it says so and goes on",
+          3 < calls.count(end + "cua") < 40 and "still run as cua:" in said and said.count("still run as") == 1, said[-300:])
+    check("...from the server's console, before anyone has connected since its start, it gets to the end too (sshd checks its "
+          "settings only where its folder is)", at.get("root: install -d -m 0755 /run/sshd", 9999) < at.get("root: sshd -t", -1), calls[:14])
+
+    # An account that can't be locked keeps the firewall on: what runs as it, or starts as it, isn't the owner's.
+    def locks_after(s, fails, account="cua"):
+        """usermod can't lock this account for so many tries (another program changes the accounts). Nothing really sleeps."""
+        with open(s.g.p("/usr/sbin/usermod")) as f:
+            real = f.read().split("\n", 1)[1].replace('"${0##*/}"', "usermod")
+        left = s.g.write("/standin/usermod-busy", f"{fails}\n")
+        for d in ("/usr/bin", "/usr/sbin"):
+            s.g.write(d + "/usermod", f"""#!/bin/sh
+read -r n < {left}
+if [ "$*" = "-L -e 1 {account}" ] && [ "$n" -gt 0 ]; then
+  echo "$((n - 1))" > {left}
+  echo "usermod: cannot lock /etc/passwd; try again later." >&2; exit 1
+fi
+{real}""", 0o755)
+        if os.path.islink(s.g.p("/usr/bin/sleep")):
+            os.unlink(s.g.p("/usr/bin/sleep"))
+        s.g.write("/usr/bin/sleep", "#!/bin/sh\n", 0o755)
+
+    def settings(s):
+        return sorted(f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if "-metacomputer" in f)
+
+    s = set_up()
+    locks_after(s, 2)
+    rc, said, calls, at = off(s)
+    check("an account that can't be locked just then is tried again, and the setup is taken off", rc == 0 and lock + "cua" in at
+          and at[lock + "cua"] < at.get(table, -1) and "accounts are locked" in said and "couldn't lock" not in said, (rc, said[-500:]))
+    # (An earlier version's setup took over an account that was there: only its key list says that it's metacomputer's.)
+    s = set_up()
+    s.g.write("/etc/passwd", s.g.moved(re.sub(r"(?m)^(cua:x:\d+:\d+):[^:]*:", r"\1:Someone:", s.g.read("/etc/passwd"))))
+    was = settings(s)
+    locks_after(s, 9999)
+    rc, said, calls, at = off(s)
+    check("one that still can't be locked: it says which, and stops there, with the firewall and the SSH settings in force",
+          rc == 1 and "couldn't lock the account cua" in said and "try again later" in said and "Run this again" in said
+          and "accounts are locked" not in said and table not in at and firewall_on(s)[0] and was and settings(s) == was
+          and s.g.read("/etc/ssh/metacomputer-keys/cua"), (rc, said[-500:], calls[-6:], firewall_on(s), was, settings(s)))
+    rc, said, calls, at = off(s, "rollback")
+    check("...a rollback gives the server's owner their access back all the same, leaves the firewall on, says so and fails",
+          rc == 1 and "couldn't lock the account cua" in said and "SSH settings back" in said and "firewall is still on" in said
+          and "run this again" in said and table not in at and firewall_on(s)[0] and not [f for f in settings(s) if f[0] == "1"],
+          (rc, said[-500:], firewall_on(s), settings(s)))
+    locks_after(s, 0)
+    rc, said, calls, at = off(s)
+    check("...and run again once it can be, it's still known as metacomputer's, though its comment is someone else's: it's "
+          "locked, its programs end and the firewall goes", rc == 0 and "isn't metacomputer's" not in said and "accounts are locked" in said
+          and at.get(lock + "cua", 9999) < at.get(end + "cua", -1) < at.get(table, -1) and firewall_on(s) == (False, False),
+          (rc, said[-500:], calls[:8]))
+
+    # An account of the server's own under one of those names: a setup stops at it before it changes anything, and the
+    # program that's sent there leaves it alone. So does a server's own program with its owner's account.
+    s = WholeSetup(td, "own")
+    s.g.account("cua", 1010)
+    stopped = s.bootstrap()
+    s.g.note()
+    rc, said = s.g.run("exec sh -s all\n", stdin=s.g.moved(program))
+    calls = s.g.calls()
+    check("an account named cua that isn't metacomputer's is left as it is, and that's said",
+          stopped[0] == 1 and "accounts named cua that aren't metacomputer's" in stopped[1] and rc == 0
+          and "root: visudo -c" in calls and not [c for c in calls if c.endswith(" cua") and "getent" not in c]
+          and "the account cua isn't metacomputer's" in said, (stopped[0], rc, calls, said[-400:]))
+    s = set_up()
+    s.g.write("/etc/metacomputer/owner", "cuaadmin\n")          # (versions before 0.7.1 didn't refuse that name)
+    rc, said, calls, at = off(s)
+    check("...and so is the owner's account, whatever it's called", rc == 0 and lock + "cua" in at
+          and not [c for c in calls if c.endswith(" cuaadmin") and "getent" not in c], (rc, calls[:14], said[-300:]))
+
+
+def interrupted_checks(td):
+    """The setup of a computer elsewhere can end at any moment (a full disk, a connection that drops, the power), and
+    what's there then is what sshd and the network start with next. Whatever it is, the server's owner can still sign in
+    (on a provider's computer, the maintenance account): sshd takes its settings, with that account on its list and its
+    keys read from where they were, and a network that waits for the firewall finds it whole."""
+    print("\nyour own server: the setup ends at any moment, and its owner still gets in")
+    homes, lists = ".ssh/authorized_keys .ssh/authorized_keys2", "/etc/ssh/metacomputer-keys/%u"
+
+    def shut_out(g, state, who, keys):
+        """Why an account couldn't sign in once the computer starts with a state (None when it could)."""
+        conf = os.path.join(state["at"], "sshd_config")
+        with open(g.p("/etc/ssh/sshd_config")) as f, open(conf, "w") as out:
+            out.write(f.read().replace(g.p("/etc/ssh/sshd_config.d/"), state["at"] + "/etc/ssh/sshd_config.d/"))
+        r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", conf, "-C", f"user={who},host=localhost,addr=127.0.0.1"],
+                           capture_output=True, text=True)
+        said = r.stdout.replace(g.d, "").splitlines()
+        users = [ln for ln in said if ln.startswith("allowusers ")]
+        if r.returncode:
+            return "sshd doesn't take its settings"
+        if users and f"allowusers {who}" not in users:
+            return f"{who} isn't on sshd's list"
+        if f"authorizedkeysfile {keys}" not in said:
+            return f"sshd doesn't read {who}'s keys"
+        if any(f.endswith("/" + WAITS) for f in state["files"]):
+            for f in FIREWALL:
+                if f not in state["files"] or open(state["at"] + f).read() != open(g.p(f)).read():
+                    return f"the network waits for a firewall whose {os.path.basename(f)} isn't there, or not whole"
+        return None
+
+    def in_place(states, calls):
+        """The files among those that were written under their own name, or given it before they were on the disk: cut
+        short, half of one is what the next start finds."""
+        out = []
+        for was, now in zip(states, states[1:]):
+            for f in now["files"]:
+                if now["files"][f] == was["files"].get(f) or not (SSHD_READS.fullmatch(f) or f in FIREWALL or f.endswith("/" + WAITS)):
+                    continue
+                m = re.fullmatch(rf"mv -f (\S+) {re.escape(f)}", now["after"])
+                if not m or f"root: sync {m.group(1)}" not in calls:
+                    out.append((f, now["after"][:80]))
+        return out
+
+    ten = "/etc/ssh/sshd_config.d/10-metacomputer.conf"
+
+    def run(kind, *names, files=None):
+        """A computer set up once for each name: {name: (the server, how each step ended, the states of that time, the
+        setup's list of who signs in as the first step left it)}."""
+        s, out = WholeSetup(td, kind), {}
+        for f, text in (files or {}).items():
+            s.g.write(f, text)
+        for name in names:
+            was = len(s.g.states()) if out else 0
+            if kind == "own":
+                s.g.keep_states()
+            got = [s.bootstrap()]
+            s.g.keep_states()       # (a provider's computer has its maintenance account once its first step is over)
+            list_then = s.g.read(ten)
+            got += [s.provision(), s.finalize()]
+            out[name] = (s, got, s.g.states()[was:], list_then)
+        return out
+
+    def cut_off():
+        """A server on which an earlier version's setup ended between its list of who signs in and the owner's access."""
+        s, got = WholeSetup(td, "own"), []
+        s.bootstrap()
+        with open(os.path.join(guest_root.UBUNTU, "provision", "rootfs", ten[1:])) as f:
+            text = s.g.moved(f.read())
+        for left in (text, text.replace(" mcproxy", " mcproxy jon")):
+            s.g.write(ten, left)
+            rc = s.bootstrap()[0]
+            calls = s.g.calls()
+            got.append((rc, s.g.read(ten), s.keys_from("jon"), f"root: rm -f {ten}" in calls[:calls.index("root: systemctl reload ssh")]))
+        return got, s.provision()
+
+    def refused(answer, kind="own"):
+        """sshd says that the owner (the maintenance account) couldn't get in, of the new settings put together or once
+        they're in place."""
+        s = WholeSetup(td, kind)
+        s.egress = "off"
+        s.bootstrap()
+        s.g.answers[answer] = f"port 22\nallowusers cuaadmin\nauthorizedkeysfile {homes}\n"
+        s.g.keep_states()
+        rc, said, _root = s.provision()
+        went_in = [f for x in s.g.states() for f in x["files"] if re.search(r"/1\d-metacomputer[^/]*\.conf$", f)]
+        left = [f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if re.match("1\\d-metacomputer", f)]
+        calls = s.g.calls()
+        return dict(rc=rc, said=said, went_in=went_in, left=left, calls=calls, on=firewall_on(s), after=firewall_on(s, mac_closes(kind)))
+
+    mine = "Port 2222\nAuthorizedKeysFile /etc/ssh/keys/%u\n"
+    first, again = "a first setup", "one that's set up again"
+    own, made = "a server with a port of its own and its keys in a folder of root's", "a provider's computer"
+    who_with = {first: ("jon", homes), again: ("jon", homes), own: ("jon", "/etc/ssh/keys/%u"), made: ("cuaadmin", lists)}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as pool:
+        jobs = [pool.submit(run, "own", first, again), pool.submit(run, "made", made),
+                pool.submit(run, "own", own, files={"/etc/ssh/sshd_config.d/50-mine.conf": mine})]
+        half, no = pool.submit(cut_off), [pool.submit(refused, *x) for x in (
+            ("sshd -T -f",), ("sshd -T -C user=jon",), ("sshd -T -f", "made"))]
+        done = {k: v for j in jobs for k, v in j.result().items()}
+        (half, after_half), (before, late, theirs) = half.result(), [x.result() for x in no]
+    for what, (s, got, states, _list) in done.items():
+        who, keys = who_with[what]
+        bad = [(x["after"][:90], x["next"][:90], why) for x in states for why in [shut_out(s.g, x, who, keys)] if why]
+        check(f"{what}: wherever it's cut off, {who} can sign in at the next start",
+              [x[0] for x in got] == [0, 0, 0] and len(states) > 8 and not bad,
+              ([x[0] for x in got], len(states), len(bad), bad[:4], next((x[1][-400:] for x in got if x[0]), "")))
+        wrote = in_place(states, s.did)
+        check(f"{what}: what sshd and the network start with is written beside its place, and is on the disk before it takes "
+              "its name", not wrote, wrote[:6])
+        if s.kind == "own":
+            check(f"{what}: {who}'s keys are read from where they were after it too", s.keys_from(who) == keys, s.keys_from(who))
+    check(f"{again}: the setup's SSH settings stay in force until the new ones take their place",
+          "PasswordAuthentication no" in (done[again][3] or ""), done[again][3])
+    check("one that an earlier version's setup was cut off on, without its owner on the list of who signs in, or without "
+          "their keys: that list goes before sshd reads its settings again, and the setup goes through",
+          half == [(0, None, homes, True)] * 2 and after_half[0] == 0, (half, after_half[0], after_half[1][-400:]))
+    check("sshd says of the new settings that the owner couldn't sign in: none of them goes in, and the setup stops and says so",
+          before["rc"] != 0 and not before["went_in"] and "would lock jon out" in before["said"]
+          and before["said"].count("PROVISION FAILED") == 1, (before["rc"], before["went_in"], before["said"][-500:]))
+    calls = late["calls"]
+    out = f"root: rm -f -- {ten}"
+    check("...and when it says so only once they're in place, they come out again before sshd is told to read its settings",
+          late["rc"] != 0 and late["went_in"] and not late["left"] and "would lock jon out" in late["said"]
+          and out in calls[:calls.index("root: systemctl reload ssh")], (late["rc"], late["left"], calls[-30:]))
+    check("...either way the setup's firewall is off, and stays off: neither the setup's own end nor the build's on the Mac "
+          "loads it again, nor the timer that ends the setup's downloads",
+          [x[k] for x in (before, late) for k in ("on", "after")] == [(False, False)] * 4, [(x["on"], x["after"]) for x in (before, late)])
+    check("...on a provider's computer, which is metacomputer's, only the SSH settings stay out: its firewall is loaded, and "
+          "closed to the setup's downloads", theirs["rc"] != 0 and not theirs["went_in"] and theirs["on"][0] and theirs["after"][0]
+          and "would lock cuaadmin out" in theirs["said"] and "root: systemctl disable --now metacomputer-firewall.service" not in theirs["calls"],
+          (theirs["rc"], theirs["went_in"], theirs["on"], theirs["after"], theirs["said"][-300:]))
+
+
+def busy_apt_checks(td):
+    """Another program uses apt while a computer is set up (a server's automatic updates, say). apt says at once that it
+    can't get its lock; the setup tries again until it can, a quarter of an hour at most."""
+    print("\na whole setup: another program is using apt")
+    held = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 4711 (apt-get)"
+
+    def busy(kind, times):
+        """A computer of this kind that has no nft yet, where apt is busy for this many tries. It doesn't really sleep."""
+        s = WholeSetup(td, kind)
+        g = s.g
+        with open(g.p("/usr/bin/apt-get")) as f:
+            real = f.read().split("\n", 1)[1].replace('"${0##*/}"', "apt-get")
+        kept, places = g.p("/standin/nft"), [g.p(d + "/nft") for d in ("/usr/bin", "/usr/sbin")]
+        for f in places:
+            os.replace(f, kept)
+        left, log = g.write("/standin/apt-busy", f"{times}\n"), g.write("/standin/waits", "")
+        wrap = f"""#!/bin/sh
+read -r n < {left}
+case " $* " in *" -s "*) n=0 ;; esac
+if [ "$n" -gt 0 ]; then
+  echo "$((n - 1))" > {left}; echo tried >> {log}
+  [ "${{LC_ALL:-}}" = C ] && echo "{held}" >&2 || echo "E: apt ist belegt" >&2
+  exit 100
+fi
+case " $* " in *" install nftables "*) /bin/cp {kept} {places[0]} ;; esac
+{real}"""
+        for d in ("/usr/bin", "/usr/sbin"):
+            g.write(d + "/apt-get", wrap, 0o755)
+        os.unlink(g.p("/usr/bin/sleep"))
+        g.write("/usr/bin/sleep", f'#!/bin/sh\necho "slept $*" >> {log}\n', 0o755)
+        return s, lambda n: g.write("/standin/apt-busy", f"{n}\n"), lambda: (g.read("/standin/waits"), g.write("/standin/waits", ""))[0].split("\n")[:-1]
+
+    def waits_a_while(kind):
+        s, for_calls, waits = busy(kind, 2)
+        got = [(s.bootstrap(), waits())]
+        for_calls(3)
+        got.append((s.provision(), waits()))
+        for_calls(1)
+        got.append((s.finalize(), waits()))
+        return [(rc, said.count("nother program is using apt"), w, said[-300:]) for (rc, said, _root), w in got], os.path.exists(s.g.p("/var/lib/metacomputer/apt-said"))
+
+    def never_free():
+        s, for_calls, waits = busy("own", 0)
+        s.bootstrap()
+        for_calls(9999)
+        waits()
+        rc, said, _root = s.provision()
+        return rc, waits(), said, s.g.read("/var/lib/metacomputer/failed")
+
+    def fails_otherwise():
+        s, _for_calls, waits = busy("own", 0)
+        s.bootstrap()
+        waits()
+        before = len(apt_calls(s))
+        s.g.answers["apt-get"] = [100, "E: Failed to fetch http://ports.ubuntu.com/dists/noble/InRelease"]
+        rc, said, _root = s.provision()
+        return rc, [c[-1] for c in apt_calls(s)[before:]], waits(), said[-400:]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(4) as pool:
+        made, own, never, other = [pool.submit(f, *a) for f, *a in ((waits_a_while, "made"), (waits_a_while, "own"), (never_free,), (fails_otherwise,))]
+        made, own, never, other = made.result(), own.result(), never.result(), other.result()
+    for kind, (got, left) in (("a computer that metacomputer made", made), ("your own server", own)):
+        (b, p, f) = got
+        wait = ["tried", "slept 10"]
+        check(f"{kind}: its first step waits for apt, saying so once, and goes on",
+              b[:3] == (0, 1, 2 * wait), b)
+        check(f"{kind}: the setup waits for it too, saying so once, and goes on", p[:3] == (0, 1, 3 * wait) and not left, (p, left))
+        check(f"{kind}: ...and its end, which only clears apt's downloads (not on your own server), doesn't fail for that",
+              f[0] == 0 and f[2] == ([] if kind.startswith("your") else ["tried"]), f)
+    rc, waits, said, failed = never
+    check("one that never gets its turn fails after a quarter of an hour of tries, saying who uses apt",
+          rc != 0 and waits.count("slept 10") == 90 and waits.count("tried") == 91 and held in said.split("=== ")[-1]
+          and bool(failed), (rc, len(waits), said[-500:]))
+    rc, calls, waits, said = other
+    check("...and what fails for another reason isn't tried again", rc != 0 and calls == ["update"] and not waits and "Failed to fetch" in said,
+          (rc, calls, waits, said))
+
+
+def private_umask_checks(td):
+    """The payload has the modes of the checkout on the Mac: made with a private umask (077), its files and folders are
+    their owner's alone. cp gives a folder's mode to the one that's there already, / and /etc among them, where every
+    account but root would be shut out, sshd's look at its owner's keys with them."""
+    print("\na checkout on the Mac made with a private umask")
+    for kind in ("own", "lume", "sprites", "vercel", "cloudflare"):
+        s = WholeSetup(td, kind)
+        g = s.g
+        os.chmod(g.d, 0o755)            # the computer's /
+
+        def modes():
+            out = {}
+            for dp, dns, fns in os.walk(g.d):
+                dns[:] = [n for n in dns if (dp + "/" + n).replace(g.d, "") not in ("/standin", "/opt/metacomputer-payload", "/home", "/run")]
+                for f in [dp] + [os.path.join(dp, n) for n in fns if dp != g.d]:
+                    if not os.path.islink(f):
+                        out[f.replace(g.d, "") or "/"] = stat.S_IMODE(os.stat(f).st_mode)
+            return out
+
+        def changed(was, now):
+            return {f: (oct(m), oct(now.get(f, 0))) for f, m in was.items() if os.path.isdir(g.p(f)) and now.get(f) != m}
+        was = modes()
+        rc, said, _root = s.bootstrap(private=True)
+        if s.provider:
+            now, conf = modes(), f"/etc/ssh/sshd_config.d/05-metacomputer-{s.target}.conf"
+            check(f"{kind}: its bootstrap leaves every folder that was there its mode, and what it brings can be read",
+                  rc == 0 and not changed(was, now) and now.get(conf) == 0o644 and now.get(f"/opt/metacomputer/{s.target}") == 0o755,
+                  (rc, changed(was, now), oct(now.get(conf, 0)), said[-300:] if rc else ""))
+        was, rc = modes(), s.provision(private=True)[0]
+        now = modes()
+        folders = changed(was, now)
+        shut = sorted(f for f, m in now.items() if f not in was and not m & 0o004
+                      and re.match(r"/(etc/(apt|dconf|firefox|lightdm|opt|systemd|udev|X11)|opt|usr)/", f))
+        check(f"{kind}: every folder that was there keeps its mode, and what the setup's tree brings can be read by every account",
+              rc == 0 and len(was) > 40 and not folders and len(now) > len(was) + 40 and not shut, (rc, len(was), len(now), folders, shut[:8]))
+
+
+# The image step of Ubuntu's build hooks (guests/ubuntu/build.sh), run by itself with stand-ins for what it downloads: the
+# image is in the cache already, and gpg and gpgv say more after what's looked for than fits in a pipe.
+IMAGE_STEP = """set -Eeuo pipefail
+trap 'echo "stopped: $BASH_COMMAND"' ERR
+say() { :; }; ok() { echo "ok: $1"; }; die() { echo "DIE: $1"; exit 1; }
+more() { local i; for ((i = 0; i < 4000; i++)); do echo "$1 0123456789012345678901234567890123456789"; done; }
+curl() { :; }
+gpg() { echo "pub:-:4096"; echo "fpr:::::::::$FPR:"; more "uid:-"; }
+gpgv() { echo "[GNUPG:] VALIDSIG $FPR 2026-12-28"; more "[GNUPG:] TRUST_UNDEFINED"; }
+U="$1"; FPR=D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81; UBUNTU_SIGNING_KEY_FPR="$FPR"; UBUNTU_RELEASE=noble
+UBUNTU_BASE_URL=https://images.example.com; UBUNTU_IMAGE=image.img
+UBUNTU_IMAGE_SHA256="$(shasum -a 256 "$U/image.img" | cut -d' ' -f1)"
+printf '%s *image.img\n' "$UBUNTU_IMAGE_SHA256" > "$U/SHA256SUMS"
+. "$2"
+gs_ubuntu_fetch_image
+"""
+
+
+def early_reader_checks(td):
+    """A program that still writes when its reader has seen enough is ended by that (SIGPIPE), and under pipefail its end
+    counts as a no: so what a guest's setup and build look for, they look for in all of what a program says."""
+    print("\na look at what a program says reads all of it")
+    # A server whose sshd has more to say about its settings than fits in a pipe, after the list of who signs in.
+    s = WholeSetup(td, "own")
+    s.g.write("/etc/ssh/sshd_config.d/60-mine.conf", "".join(f"AcceptEnv MINE_{i:04d}\n" for i in range(6000)))
+    b = s.bootstrap()
+    s.g.answers["nft list table inet metacomputer"] = "table inet metacomputer {\n" + "\t\ttcp dport 22 accept\n" * 6000 + "}\n"
+    p = s.provision()
+    check("own: a server with a long list of settings of its own is set up; its owner's access isn't taken for lost",
+          [b[0], p[0]] == [0, 0] and "lock jon out" not in p[1], (b[0], p[0], p[1][-500:]))
+    check("...and the firewall's rules in the setup's log, their first 40 lines, don't end the setup",
+          p[1].count("\t\ttcp dport 22 accept\n") == 39, p[1][-500:])
+    more = "".join(f"    (root) /usr/local/bin/tool-{i:04d}\n" for i in range(6000))
+    s.g.answers["sudo -l -U cua"] = "User cua may run the following commands on guest:\n    (ALL : ALL) ALL\n" + more
+    f = s.finalize()
+    check("own: a desktop user who can still use sudo stops the end of the setup, however much sudo says about it",
+          f[0] != 0 and "cua can still use sudo" in f[1], (f[0], f[1][-300:]))
+    u = os.path.join(td, "image")
+    os.makedirs(u)
+    for n in ("image.img", "ubuntu-signing-key.gpg"):
+        with open(os.path.join(u, n), "w") as fh:
+            fh.write(n)
+    r = subprocess.run(["/bin/bash", "-c", IMAGE_STEP, "_", u, os.path.join(LAB, "guests", "ubuntu", "build.sh")],
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    check("Ubuntu's image: the pinned key and its signature are found, however much gpg says after them",
+          r.returncode == 0 and "sha256 verified" in r.stdout, (r.returncode, r.stdout[-400:], r.stderr[-200:]))
+    early = [f"{os.path.relpath(f, LAB)}:{i}" for f in sorted(glob.glob(os.path.join(LAB, "guests", "**", "*.sh"), recursive=True))
+             for i, ln in enumerate(open(f), 1)
+             if not ln.lstrip().startswith("#") and re.search(r"\|\s*[ef]?grep\s+(?:-\S+\s+)*-[A-Za-z]*q", ln)]
+    check("no script of a guest's that runs with pipefail looks with a grep that stops at the first match (-q)", not early, early)
+
+
 def root_checks():
     td = tempfile.mkdtemp(prefix="mcroot-")
     try:
@@ -2920,6 +3587,12 @@ def root_checks():
         stale_lock_checks(td)
         first_look_checks(td)
         owner_again_checks(td)
+        way_back_checks(td)
+        taken_off_checks(td)
+        interrupted_checks(td)
+        busy_apt_checks(td)
+        private_umask_checks(td)
+        early_reader_checks(td)
         home_checks(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
@@ -2937,6 +3610,7 @@ def main():
     macos_checks()
     os_record_checks()
     macos_root_checks()
+    macos_home_checks()
     macos_hold_checks()
     macos_baseline_checks()
     macos_type_checks()

@@ -77,7 +77,22 @@ export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_U
 for kv in CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=0; do
   grep -q "^${kv%%=*}=" /etc/environment || echo "$kv" >> /etc/environment
 done
-APT=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+# Another program can be using apt, a server's automatic updates say, and apt fails at once then: the setup tries again
+# for a quarter of an hour in all. (What apt says is read for that, so it says it in English.)
+APT_TRIES=90
+apt_get() {
+  local r said="$STATE/apt-said" waited=""
+  while :; do
+    r=0; LC_ALL=C apt-get "$@" 2> "$said" || r=$?
+    [ "$r" != 0 ] && [ "$APT_TRIES" -gt 0 ] && grep "Could not get lock" "$said" >/dev/null || break
+    [ -n "$waited" ] || { waited=yes; cat "$said" >&2; step "another program is using apt (automatic updates, say): waiting for it, 15 minutes at most"; }
+    APT_TRIES=$((APT_TRIES - 1)); sleep 10
+  done
+  cat "$said" >&2; rm -f "$said"
+  [ "$r" = 0 ] || echo "apt-get failed (exit $r) at line ${BASH_LINENO[0]}" >&2
+  return "$r"
+}
+APT=(apt_get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
      -o Acquire::Retries=5)
 # On your own server apt refuses whatever would take a package off, adds nothing that's only recommended, and keeps none
 # of the setup's downloads (what's in its cache is yours).
@@ -182,24 +197,41 @@ done
 # the desktop user's home stays in the payload: that user makes it, below.
 HOME_FILES="$PAYLOAD/home"
 if [ -d "$PAYLOAD/rootfs/home" ]; then rm -rf "$HOME_FILES"; mv "$PAYLOAD/rootfs/home" "$HOME_FILES"; fi
+# The payload has the modes of the checkout on the Mac: made with a private umask, all of it is root's alone here. And cp
+# gives a folder's mode to the one that's here already, / and /etc among them, which would shut every other account out.
+for f in "$PAYLOAD/rootfs" "$PAYLOAD/remote/rootfs"; do [ ! -d "$f" ] || chmod -R u=rwX,go=rX "$f"; done
+# The secrets proxy's port, as the Mac has it set, before sshd can read the file.
+PROXY_PORT="${SECRETS_PROXY_PORT:-18765}"
+case "$PROXY_PORT" in ''|*[!0-9]*) echo "SECRETS_PROXY_PORT must be a number"; false ;; esac
+sed -i "s/^\([[:space:]]*PermitListen 127\.0\.0\.1:\)[0-9][0-9]*[[:space:]]*$/\1$PROXY_PORT/" \
+  "$PAYLOAD/rootfs/etc/ssh/sshd_config.d/16-metacomputer-proxy.conf"
 # A VM reached over the internet: its firewall, idle stop, the live view's SSH tunnel and a display in memory. Its SSH
 # settings and firewall go in here, before any package is upgraded (an openssh-server upgrade restarts sshd with the
-# settings it finds): the server's own SSH settings are saved first (remote-uninstall rollback puts them back), your
-# own account's access is written and checked before the restrictive settings can take effect, and the firewall lets
-# SSH in on every port sshd listens on.
+# settings it finds) and before the rest of the guest tree. The setup can end at any moment (a full disk, a lost
+# connection, the power), and a server of your own has to let you in whatever is there then. So what sshd and the network
+# start with goes in one file after the other, each whole and on the disk before the next, in an order that lets you in at
+# every step; and what sshd would make of all of it is asked before the first.
+put() { # FROM TO: a file of the payload's (it goes from there), or standard input's text, in its place (a program stays one)
+  local new mode=0644
+  new="$(dirname "$2")/.$(basename "$2").new"           # (a name that neither sshd nor systemd reads)
+  [ ! -x "$1" ] || mode=0755
+  install -D -o root -g root -m "$mode" "$1" "$new" && sync "$new" && mv -f "$new" "$2" && sync "$(dirname "$2")" \
+    || { rm -f "$new"; return 1; }
+  [ "$1" = /dev/stdin ] || rm -f "$1"
+}
+lets_in() { # ACCOUNT KEYS [-f SETTINGS]: sshd takes the settings, with the account on its list and its keys read from KEYS
+  local who="$1" keys="$2" said
+  shift 2
+  sshd -t "$@" || return 1
+  said="$(trap - ERR; sshd -T "$@" -C "user=$who,host=localhost,addr=127.0.0.1")" || return 1
+  said=$'\n'"$said"$'\n'
+  [[ "$said" == *$'\n'"allowusers $who"$'\n'* && "$said" == *$'\n'"authorizedkeysfile $keys"$'\n'* ]]
+}
 remote_ssh_and_firewall() {
+  local tree="$PAYLOAD/remote/rootfs" live=/etc/ssh/sshd_config.d new="$PAYLOAD/ssh" who="$AUSER" keys=/etc/ssh/metacomputer-keys/%u f ports
   step "SSH settings and the guest firewall (before anything is upgraded)"
-  install -d -m 0700 /var/lib/metacomputer/rollback
-  if [ ! -d /var/lib/metacomputer/rollback/sshd_config.d ]; then
-    install -d -m 0755 /var/lib/metacomputer/rollback/sshd_config.d
-    for f in /etc/ssh/sshd_config.d/*; do
-      [ -f "$f" ] || continue
-      case "$(basename "$f")" in 09-metacomputer*|1[0-9]-metacomputer*|20-metacomputer*) ;; *) cp -p "$f" /var/lib/metacomputer/rollback/sshd_config.d/ ;; esac
-    done
-  fi
-  cp -r --preserve=mode,timestamps "$PAYLOAD/remote/rootfs/." /
   # The network must require the firewall (fail closed): systemd-networkd and NetworkManager have the drop-in; a
-  # server whose network something else manages is refused, with the server's own settings put back.
+  # server whose network something else manages is refused, with the setup's first step taken back.
   if ! systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null && ! systemctl is-enabled --quiet NetworkManager.service 2>/dev/null; then
     echo "this server's network isn't managed by systemd-networkd or NetworkManager: the firewall couldn't keep it down when it fails to load; metacomputer sets up only those"
     /opt/metacomputer/bin/remote-uninstall rollback || true
@@ -209,36 +241,60 @@ remote_ssh_and_firewall() {
   # privilege separation folder, which a socket-activated ssh may not have made yet.)
   install -d -m 0755 /run/sshd
   ports="$(sshd -T 2>/dev/null | awk '$1 == "port" {print $2}' | tr '\n' ' ') ${MCOMP_SSH_PORT:-22}"
-  printf '%s\n' $ports | sort -un > /etc/metacomputer/ssh-ports
+  printf '%s\n' $ports | sort -un | put /dev/stdin /etc/metacomputer/ssh-ports
+  # The new SSH settings, put together with the server's own in a folder that sshd doesn't read.
+  install -d -m 0700 "$new" "$new/sshd_config.d"
+  for f in "$live"/*.conf "$PAYLOAD"/rootfs/etc/ssh/sshd_config.d/*.conf "$tree"/etc/ssh/sshd_config.d/*.conf; do
+    [ ! -f "$f" ] || cp "$f" "$new/sshd_config.d/"
+  done
+  rm -rf "$PAYLOAD/rootfs/etc/ssh" "$tree/etc/ssh"        # (they go in from there, never with the rest of the tree)
   if [ -n "$OWNER" ]; then
     [[ "$OWNER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && getent passwd "$OWNER" >/dev/null || { echo "/etc/metacomputer/owner: no account $OWNER"; false; }
-    sed -i "s/^AllowUsers .*/AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" /etc/ssh/sshd_config.d/10-metacomputer.conf
-    printf '%s\n' "# metacomputer: $OWNER set this server up and keeps signing in with the keys in its home." \
-      "Match User $OWNER" "	AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2" "Match all" \
-      > /etc/ssh/sshd_config.d/11-metacomputer-owner.conf
+    # Your keys are read from where they are now (a list of the setup's own there is a cut-off setup's, never yours).
+    who="$OWNER"
+    keys="$(sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | sed -n 's/^authorizedkeysfile //p')"
+    case "$keys" in */metacomputer-keys/*) keys=".ssh/authorized_keys .ssh/authorized_keys2" ;; esac
+    sed -i "s/^AllowUsers .*/AllowUsers $GUSER $AUSER mcfill mcproxy $OWNER/" "$new/sshd_config.d/10-metacomputer.conf"
+    printf '%s\n' "# metacomputer: $OWNER set this server up and keeps signing in with the keys it had." \
+      "Match User $OWNER" "	AuthorizedKeysFile $keys" "Match all" > "$new/sshd_config.d/11-metacomputer-owner.conf"
   fi
-  if ! sshd -t || { [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" \
-       | grep -x 'authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2' >/dev/null; } \
-     || { [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | grep -iq "^allowusers .*\b$OWNER\b"; }; then
-    echo "the new SSH settings would lock $OWNER out: putting the server's own back"
-    /opt/metacomputer/bin/remote-uninstall rollback || true
-    false
-  fi
+  awk -v at="$new/" 'tolower($1) ~ /^include(=|$)/ { gsub("(/etc/ssh/)?sshd_config[.]d/", at "sshd_config.d/") } { print }' \
+    /etc/ssh/sshd_config > "$new/sshd_config"
+  no_way_in() { # (a provider's computer is metacomputer's: its firewall stays)
+    echo "the new SSH settings would lock $who out: they come out again"
+    if [ -n "$OWNER" ]; then /opt/metacomputer/bin/remote-uninstall rollback || true
+    else rm -f /etc/ssh/sshd_config.d/1[0-9]-metacomputer*.conf; fi
+    return 1
+  }
+  lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in
+  # Your account's own access first, and the list of who signs in, which turns the rest away, last.
+  for f in "$new"/sshd_config.d/1[1-9]-metacomputer*.conf "$new/sshd_config.d/10-metacomputer.conf"; do put "$f" "$live/${f##*/}"; done
+  rm -rf "$new"
+  lets_in "$who" "$keys" || no_way_in
   systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
-  printf '%s\n' "${MCOMP_EGRESS:-internet}" > /etc/metacomputer/egress
+  # The firewall, with all it needs, before what makes the network wait for it (without it there would be no network).
+  put "$tree/opt/metacomputer/bin/guest-firewall" /opt/metacomputer/bin/guest-firewall
+  put "$tree/etc/systemd/system/metacomputer-firewall.service" /etc/systemd/system/metacomputer-firewall.service
+  printf '%s\n' "${MCOMP_EGRESS:-internet}" | put /dev/stdin /etc/metacomputer/egress
   /opt/metacomputer/bin/guest-firewall mark-setup  # EGRESS=off: apt's downloads, this boot, until finalize.sh (3 h at most)
   printf '127.0.0.1\n' > /etc/metacomputer/vnc-listen
   date -Is > /etc/metacomputer/remote
-  chmod 0644 /etc/metacomputer/egress /etc/metacomputer/vnc-listen /etc/metacomputer/remote /etc/metacomputer/ssh-ports
+  chmod 0644 /etc/metacomputer/vnc-listen /etc/metacomputer/remote
   command -v nft >/dev/null || { "${APT[@]}" update; "${APT[@]}" install --no-install-recommends nftables; }
   /opt/metacomputer/bin/guest-firewall apply
   systemctl daemon-reload
   systemctl enable metacomputer-firewall.service
+  put "$tree/etc/systemd/system/systemd-networkd.service.d/10-metacomputer-firewall.conf" \
+    /etc/systemd/system/systemd-networkd.service.d/10-metacomputer-firewall.conf
+  put "$tree/etc/systemd/system/NetworkManager.service.d/10-metacomputer-firewall.conf" \
+    /etc/systemd/system/NetworkManager.service.d/10-metacomputer-firewall.conf
+  # What's left of the tree: the idle stop and the display in memory.
+  cp -r --preserve=mode,timestamps "$tree/." /
+  systemctl daemon-reload
 }
-if [ "$TARGET" = remote ]; then
-  # The guest tree's sshd settings come next: the owner's access and the firewall first (their rollback is saved).
+if [ "$TARGET" = remote ]; then       # the way back, before anything it takes back
   install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin
-  install -m 0755 "$PAYLOAD/remote/rootfs/opt/metacomputer/bin/remote-uninstall" /opt/metacomputer/bin/remote-uninstall
+  put "$PAYLOAD/remote/rootfs/opt/metacomputer/bin/remote-uninstall" /opt/metacomputer/bin/remote-uninstall
 fi
 # Your own server: each settings file of its own that the setup writes over (or takes away) is kept first, once, under its
 # path in $STATE/replaced (until the setup is taken off: remote-uninstall all sets that folder aside, so the next setup
@@ -267,8 +323,8 @@ if [ -n "$OWNER" ]; then
   printf '%s\n' "// metacomputer: Firefox (from Mozilla) is updated with the rest, when this server updates itself." \
     'Unattended-Upgrade::Origins-Pattern { "site=packages.mozilla.org"; };' > "$PAYLOAD/rootfs/etc/apt/apt.conf.d/52metacomputer-unattended"
 fi
-cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /
 if [ "$TARGET" = remote ]; then remote_ssh_and_firewall; fi
+cp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /
 # A Fly Sprite: the setup's own SSH settings replace the bootstrap's (the live view's forward from the remote tree),
 # checked, then sshd (the Sprites service, its master process) reloads them. No firewall in the guest: Fly's network
 # policy, outside the VM, is the boundary.
@@ -642,6 +698,7 @@ FILL_HOME=/var/lib/metacomputer/fill-home
 getent passwd mcfill >/dev/null || useradd --system --user-group --no-create-home \
   --home-dir "$FILL_HOME" --shell /bin/sh --comment "metacomputer secrets fill" mcfill
 passwd -l mcfill >/dev/null
+usermod -e '' mcfill          # (remote-uninstall ended it, on a server that an earlier setup was taken off)
 install -d -o root -g root -m 0755 "$FILL_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-fill
 [ -s "$PAYLOAD/fill.pub" ] || { echo "the payload has no fill.pub (scripts/build-vm.sh makes it)"; false; }
@@ -661,12 +718,11 @@ step "secrets proxy account (mcproxy; SECURITY.md, Secrets and logins)"
 # Locked like mcfill. Its key may only open one reverse forward, 127.0.0.1:$PROXY_PORT
 # inside the VM, to the vault's API proxy on the Mac (16-metacomputer-proxy.conf); a
 # session gets nologin.
-PROXY_PORT="${SECRETS_PROXY_PORT:-18765}"
-case "$PROXY_PORT" in ''|*[!0-9]*) echo "SECRETS_PROXY_PORT must be a number"; false ;; esac
 PROXY_HOME=/var/lib/metacomputer/proxy-home
 getent passwd mcproxy >/dev/null || useradd --system --user-group --no-create-home \
   --home-dir "$PROXY_HOME" --shell /bin/sh --comment "metacomputer secrets proxy" mcproxy
 passwd -l mcproxy >/dev/null
+usermod -e '' mcproxy
 install -d -o root -g root -m 0755 "$PROXY_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-proxy
 [ -s "$PAYLOAD/proxy.pub" ] || { echo "the payload has no proxy.pub (scripts/build-vm.sh makes it)"; false; }
@@ -676,7 +732,6 @@ while IFS= read -r k; do
   printf 'restrict,port-forwarding,permitlisten="127.0.0.1:%s" %s\n' "$PROXY_PORT" "$k"
 done < "$PAYLOAD/proxy.pub" > /etc/ssh/metacomputer-proxy/authorized_keys
 chmod 0644 /etc/ssh/metacomputer-proxy/authorized_keys
-sed -i "s/^\([[:space:]]*PermitListen 127\.0\.0\.1:\)[0-9][0-9]*[[:space:]]*$/\1$PROXY_PORT/" /etc/ssh/sshd_config.d/16-metacomputer-proxy.conf
 grep -q "PermitListen 127\.0\.0\.1:$PROXY_PORT\$" /etc/ssh/sshd_config.d/16-metacomputer-proxy.conf \
   || { echo "16-metacomputer-proxy.conf: couldn't set the proxy port"; false; }
 printf 'proxy_port=%s\n' "$PROXY_PORT" >> /etc/metacomputer/fill.conf
@@ -759,7 +814,7 @@ elif [ "$TARGET" = cloudflare ]; then
 elif [ "$TARGET" = remote ]; then
   step "the guest firewall, as the setup leaves it (it was put in place before anything was upgraded)"
   /opt/metacomputer/bin/guest-firewall apply
-  /opt/metacomputer/bin/guest-firewall status | head -40
+  /opt/metacomputer/bin/guest-firewall status | sed -n 1,40p   # (no head, which stops reading: pipefail)
   step "idle stop (IDLE_STOP=${MCOMP_IDLE_STOP:-off})"
   printf '%s\n' "${MCOMP_IDLE_STOP:-off}" > /etc/metacomputer/idle-stop
   chmod 0644 /etc/metacomputer/idle-stop

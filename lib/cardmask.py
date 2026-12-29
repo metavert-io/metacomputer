@@ -810,19 +810,22 @@ def _as_json(s, active, kinds):
     obj, n = mask_value(obj, active, kinds, every=True)
     n += len(cards)
     if n:
-        edits = []                              # (what either finds in the text as it came: a mask of some of a number's parts would hide the rest)
+        edits, kept, at = [], [], 0             # (what either finds in the text as it came: a mask of some of a number's parts would hide the rest)
         for m, old, new in itertools.zip_longest(_JSON_LEAF.finditer(text), _leaves(_parsed(text, object_pairs_hook=_every_field)), _leaves(obj)):
             if m is None or old is None and m[0] != "null":
                 raise Unfinished("its values can't be told apart")
             if isinstance(new, str) and str(new) != str(old):
                 s_, e_ = m.span()
-                i = bisect.bisect_left(cards, (s_,))
-                inside = i < len(cards) and cards[i][0] < e_
-                while i < len(cards) and cards[i][0] < e_:
-                    del cards[i]
+                while at < len(cards) and cards[at][0] < s_:
+                    kept.append(cards[at])
+                    at += 1
+                inside = at < len(cards) and cards[at][0] < e_
+                while at < len(cards) and cards[at][0] < e_:
+                    at += 1
                     n -= 1                      # (counted already)
-                edits.append((s_, e_, json.dumps(CARD_MASK if inside else new, ensure_ascii=m[0].isascii())))
-        text = _edited(text, sorted(edits + cards))
+                new = json.dumps(CARD_MASK if inside else new, ensure_ascii=m[0].isascii())
+                edits.append((s_, e_, _ASIDE_CHARS.sub(lambda c: json.dumps(c[0])[1:-1], new)))
+        text = _edited(text, sorted(edits + kept + cards[at:]))
     out, more = mask(_set_aside(text), active, as_json=True)
     n += more
     return (out.translate(_BACK), n) if n else (s, 0)

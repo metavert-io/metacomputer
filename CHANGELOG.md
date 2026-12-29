@@ -20,6 +20,11 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`get --task` and `shot --task` take only the name of a folder in `results/`**: no `..` and no leading `/`.
 - **`get` stops once nothing has arrived from the virtual computer for two minutes**, as the other copies do.
 - While the vault is locked, `metacomputer secrets audit-sink list` also shows a sink that hasn't received anything yet.
+- **A weaker promise: the firewall on your own server doesn't cover your containers and virtual machines there**
+  (docs/remote.md, SECURITY.md). The pages said that only SSH comes in and nothing goes out to private addresses. That's
+  so for the server itself, and never was for what it only passes on: a port that a container of yours publishes can be
+  reached from outside, and nothing limits where the container connects to. What your agent runs there can't use this
+  (its account has no `sudo` and isn't in Docker's group). Give containers and virtual machines a server of their own.
 
 ### Fixed
 
@@ -299,6 +304,44 @@ All notable changes to metacomputer are recorded here. The format follows
 - **After a rotation that didn't reach every store, `capture --rules` lists the ones that may still have an earlier value**
   (`earlier_in` with `--json`), and `capture rollback` sends to them too.
 - The vault's longer answers come whole, with the command to run at their end.
+- **A VM on a Mac host stays yours when the host can't read its files for a moment.** When the host couldn't read the
+  VM's pinned host key just then (permissions, a disk error, a build writing it), it took the VM off your list for
+  good, and `vm delete` here then forgot a VM that was still on the host's disk. Now it refuses that request and
+  changes nothing; `host status` lists the VM as `unknown` until its files can be read. Update metacomputer on the
+  host. A VM lost this way before is still there: the host's owner sees it in `metacomputer vm list` and deletes it
+  with `metacomputer vm delete`.
+- **`vm create --from`, macOS: a copy that isn't finished is turned off.** When a step failed, or you stopped the
+  command, the half-made copy went on running with the original's SSH keys, and `vm delete` refused it. Now it's
+  turned off, and `metacomputer vm delete NAME` removes it. The setup admin's password doesn't stay behind in a file
+  either. After a power cut or a `kill -9` it can still run. If you have one from an earlier version, `metacomputer vm
+  list` shows it: stop it (`metacomputer --vm NAME stop --force`) and delete it.
+- **Your own server: a setup that's right isn't taken back by mistake.** Depending on timing, the setup could stop with
+  "the new SSH settings would lock … out" though your account was let in, and put the server's own settings back. If
+  that happened to you, build again (`metacomputer --vm NAME build`).
+- **Your own server: a setup that's cut off leaves you your access.** The setup's files for sshd and the network went in
+  one after the other, for a moment without your account on the list of who signs in: had the power gone just then, or
+  the disk filled up, the server's next start could have kept you out. Each file goes in whole now, in an order that
+  lets your account in at every step, and sshd is asked about all of them before the first one goes in. Your keys are
+  also read from where sshd reads them now: a server that keeps them outside the homes (`AuthorizedKeysFile
+  /etc/ssh/keys/%u`, say) can be set up too.
+- **Your own server: taking the setup off leaves your SSH settings as you have them.** It copied the files in
+  `/etc/ssh/sshd_config.d` back from the day of the first setup, over what you had changed or taken away since. Now it
+  takes out metacomputer's own files and nothing else. A server that an earlier version set up still has that version's
+  program: use `metacomputer vm delete NAME --remove-from-server`, which brings this one's, or look at that folder
+  after you ran the server's own.
+- **A server that you took the setup off can be set up again.** metacomputer's accounts there had expired for good, so
+  the build stopped after its first step.
+- **Your own server: the way back is there from the first step.** When your account couldn't sign in after the setup's
+  first step, the program that takes the setup back wasn't on the server yet. It's the first thing that goes there now,
+  and the build's last words say whether taking the setup back worked.
+- **Your own server: metacomputer's firewall stays off once it's been taken off.** After a setup that failed and took
+  itself back, or one taken off within three hours of a setup with `--egress off`, it could load itself again.
+- **A setup waits when something else is using `apt`.** A server that was updating itself just then stopped the setup
+  with "Could not get lock". Now it waits for its turn, 15 minutes at most.
+- **A metacomputer installed under a private umask sets up computers that work.** With `umask 077`, say, the modes of
+  its own files went to the computer's folders (`/`, `/etc`, `/usr`, `/opt`), and no account but root could use the
+  computer any more; the build of a Fly Sprite, a Vercel sandbox or a Cloudflare container stopped. If that happened
+  to a server of yours, run `chmod 755 / /etc /usr /usr/lib /usr/local /opt` as root in its console, then build again.
 
 ### Security
 
@@ -568,6 +611,32 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Making or removing a capture rule, and unlocking, say when the hub couldn't be told your rules' sites**, on a full
   disk for example. Until it's told, a new rule's site doesn't get its stronger masking.
 - **An id, a name or a new key with a line break after it isn't taken** when keys are made or captured.
+- **A Mac host's check reads every `Match` line as that Mac's sshd does.** `host doctor`, and `host add` and
+  `host status` with it, missed a `Match` block on a host whose sshd is older than 10.0, one whose line is very long,
+  and a criterion after some quoted names. They now read them all, and refuse a host with a `Match` or `Include` line
+  they can't read whole. A group's name with a space, in single quotes, is no longer a reason to refuse one. Update
+  metacomputer on the host, then run `metacomputer host status NAME` here: if it's refused now, `metacomputer host
+  doctor` there says which line it is.
+- **A Mac host's check looks at every launchd job.** `host doctor` passed over a job whose label has a space in it, so
+  a host with an SSH server of its own under such a label could pass on Remote Login's settings.
+- **A Mac host's relay looks whether the host's owner has the VM before its first byte.** An approval or a handoff
+  that began there while a connection was being set up had the controller's traffic beside it for up to two seconds.
+- **macOS: the one-time approval account doesn't outlast an approval you leave.** With `--setup-help none`, stopping
+  `macos approve` (`q`, Ctrl-C, closing the terminal) left its account in the VM as an administrator, and the next
+  `macos approve` showed a password that didn't work. Now leaving in any of these ways switches the account off, and the
+  next approval gives it a new password. If you ever stopped one with an earlier version, run
+  `metacomputer --vm NAME macos approve` (or `macos baseline`) once more: it switches off what's left. The account's
+  password is also no longer an argument of a program in the VM while the account is made. The account is only made for
+  a switch that's off (`macos approve` waits up to a minute for Cua Driver to say), and a VM that doesn't answer when
+  it's asked about the account isn't taken for one without it.
+- **`sh --read-only` leaves a file's flags alone on newer kernels too.** On a computer with Linux 6.17 or later, a
+  read-only script could still change the flags of the files its account owns, through a system call that the
+  confinement didn't know. It's refused now, on every computer from the next run (no rebuild).
+- **Your own server: taking the setup off ends what still runs in the desktop.** `metacomputer vm delete NAME
+  --remove-from-server` turned metacomputer's firewall off and left the desktop's programs running, with the server's
+  whole network open to them, until the next restart. Now it locks metacomputer's accounts and ends the desktop first.
+  If an account can't be locked, it stops there with the firewall still on, and says so: run it again.
+  If you took the setup off a server with an earlier version, restart that server once.
 
 ## [0.11.0] - 2026-12-28
 

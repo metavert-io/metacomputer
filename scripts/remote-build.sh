@@ -143,9 +143,13 @@ close_guest_setup_egress() {
   [ "$SETUP_OPEN" = 1 ] && [ "$ROLLED_BACK" != 1 ] && [ "$GUEST_FIREWALL" = yes ] || return 0
   # sync: on the disk before anything stops it (a stop through the provider is a power-off; found live: the marker
   # came back after one).
-  if gssh_after 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync'; then
+  local rc=0 how='rm -f /etc/metacomputer/setup-egress && /opt/metacomputer/bin/guest-firewall apply && sync'
+  # On your own server a setup that would have locked you out has turned the firewall off again: it stays off (77).
+  [ "$KIND" != own ] || how="nft list table inet metacomputer >/dev/null 2>&1 || exit 77; $how"
+  gssh_after "sudo sh -c '$how'" || rc=$?
+  if [ "$rc" = 0 ]; then
     ok "its own firewall: the setup's downloads ended (EGRESS=$(wanted_egress))"
-  else
+  elif [ "$rc" != 77 ]; then
     warn "couldn't reach $VM_NAME to end the setup's downloads in its own firewall: they end by themselves within 3 hours of the setup's start"
   fi
 }
@@ -419,20 +423,24 @@ else
   owner_check() { # WHEN
     "${OWN[@]}" true </dev/null 2>/dev/null && { ok "your own account still signs in ($1)"; return 0; }
     warn "your account $SETUP_USER can't sign in to $SSH_HOST any more ($1): taking the setup's SSH settings and firewall back off"
-    ROLLED_BACK=1
-    gssh admin 'sudo /opt/metacomputer/bin/remote-uninstall rollback' || warn "the rollback failed: sign in another way (your provider's console) and run sudo /opt/metacomputer/bin/remote-uninstall rollback"
+    local now="its SSH settings and firewall are off again; the rest of it is still there (metacomputer vm delete $VM_NAME --remove-from-server takes that off)"
+    if gssh admin 'sudo /opt/metacomputer/bin/remote-uninstall rollback'; then ROLLED_BACK=1
+    else
+      now="its SSH settings or its firewall may still be in force there: run sudo /opt/metacomputer/bin/remote-uninstall rollback on the server"
+      warn "taking them back off didn't finish (above, if the server answered)"
+    fi
     "${OWN[@]}" true </dev/null 2>/dev/null && ok "your account signs in again" || warn "your account still can't sign in: use your provider's console"
     BUILD_QUIET_EXIT=0
-    die "the setup was rolled back because your own account couldn't sign in afterwards ($1); nothing of it is in force"
+    die "the setup was stopped because your own account couldn't sign in afterwards ($1): $now"
   }
   ARCH_SEEN="$("${OWN[@]}" "$(mc_guest arch_command)" </dev/null)"
   BS="$(mktemp -d "$SOCK_DIR/bootstrap.XXXXXX")"
   cp "$LAB_ROOT/$(mc_guest bootstrap)" "$BS/"
   remote_py key-lists --vm "$VM_NAME" --dir "$BS" || die "couldn't write the key lists"
   rdir="metacomputer-bootstrap-$TS"
-  cp "$LAB_ROOT/$(mc_guest firewall)" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest firewall)" "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall" "$BS/"
   printf '%s\n' "$(plan egress)" > "$BS/egress"
-  ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress ) \
+  ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress remote-uninstall ) \
     | "${OWN[@]}" "umask 077; mkdir -p ~/$rdir && tar -xf - -C ~/$rdir" || die "couldn't copy the bootstrap to $SSH_HOST"
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"
   say "bootstrap on $SSH_HOST as $SETUP_USER (with sudo)"

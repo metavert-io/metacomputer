@@ -1039,6 +1039,15 @@ def offline_masks(td, cardmask, M):
         return time.process_time() - began, n
     one, forty = (min(took(active) for _ in range(3)) for active in (seen_[:1], seen_))
     check("a message takes no longer once forty purchases have been open than after one", one[1] == forty[1] == 0 and forty[0] < 4 * one[0] + 0.1, (one, forty))
+    # The time for JSON text goes with its length, however many card numbers are in it.
+    def took_json(n):
+        text, began = "[" + ",".join(['"4242"'] * n) + "]", time.process_time()
+        cardmask.mask_value(text, act)
+        return time.process_time() - began
+    few, many_ = min(took_json(20_000) for _ in range(3)), took_json(160_000)
+    check("JSON text with eight times as many card numbers takes about eight times as long", many_ < 14 * few + 0.2, (few, many_))
+    got = [cardmask.mask_value('{"text": "Checkout \u2014 %s CVC: 123"}' % c, [{"cvc_len": 3}])[0] for c in ("\\ue003", "\ue003")]
+    check("a character of the private range beside something hidden stays what it was", all(json.loads(g)["text"].startswith("Checkout \u2014 \ue003 CVC: [") for g in got), got)
     luhn, asked = cardmask.luhn, []
     cardmask.luhn = lambda digits: asked.append(1) or luhn(digits)
     try:

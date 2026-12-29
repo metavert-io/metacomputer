@@ -117,6 +117,8 @@ defaults write /Library/Preferences/com.apple.loginwindow DisableScreenLock -boo
 step "$GUSER's first login: Setup Assistant's panes skipped, no widgets, no lock, no sleep"
 # The skip settings device-management tools use (configuration, not a way around a protection): the per-user "seen"
 # keys at this release, and the managed Setup Assistant settings (the same keys as a profile's), for every user.
+# (As root in that home, which is given over at the end of the step: the account is new and nothing has run as it yet,
+# so nothing of its own can be in the way. From its first program on, below, what goes into its home it writes itself.)
 P="/Users/$GUSER/Library/Preferences"; mkdir -p "$P/ByHost"
 SA="$P/com.apple.SetupAssistant.plist"
 for k in DidSeeCloudSetup DidSeePrivacy DidSeeSiriSetup DidSeeTouchIDSetup DidSeeTrueToneSetup DidSeeScreenTime \
@@ -172,7 +174,7 @@ ditto "$APP" /Applications/CuaDriver.app
 rm -rf "$X"
 chown -R root:wheel /Applications/CuaDriver.app; chmod -R go-w /Applications/CuaDriver.app
 codesign --verify --deep --strict /Applications/CuaDriver.app && echo "codesign: valid"
-spctl -a -vv -t exec /Applications/CuaDriver.app 2>&1 | head -2
+spctl -a -vv -t exec /Applications/CuaDriver.app 2>&1
 codesign -dv /Applications/CuaDriver.app 2>&1 | grep -E '^(Identifier|TeamIdentifier)=' || true
 ln -sfn /Applications/CuaDriver.app/Contents/MacOS/cua-driver /usr/local/bin/cua-driver
 /usr/local/bin/cua-driver --version
@@ -182,7 +184,9 @@ for who in "$GUSER" root; do
   sudo -u "$who" -H env CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=0 \
     /usr/local/bin/cua-driver telemetry disable 2>&1 | tail -1 || true
 done
-"$PY" -I "$PAYLOAD/driver-settings.py" "/Users/$GUSER" && chown -R "$GUSER:staff" "/Users/$GUSER/.cua-driver"
+# (As the user, whose home it is. The payload is root's alone, so the program comes on standard input.)
+sudo -u "$GUSER" -H "$PY" -I - "/Users/$GUSER" < "$PAYLOAD/driver-settings.py" \
+  || echo "couldn't write Cua Driver's settings for $GUSER (its update check is off in the session's environment only)"
 for f in "$PAYLOAD"/rootfs/Library/LaunchAgents/*.plist; do install -o root -g wheel -m 644 "$f" /Library/LaunchAgents/; done
 
 step "the VIRTUAL COMPUTER marking (menu bar and desktop picture), in $GUSER's session"

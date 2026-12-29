@@ -7,13 +7,13 @@
 #   cua        the desktop user, no sudo (its keys: the shell, the driver, the live view's tunnel)
 #   cuaadmin   maintenance: full sudo only until the setup ends (finalize.sh then narrows it to metacomputer-admin)
 # Its folder ($1) holds keys-guest and keys-admin (authorized_keys lines, options included), guest-firewall and egress
-# (internet or off); the account it was run for, if any ($2, your own server), keeps signing in as before; $3 is the
-# SSH port metacomputer comes in on. On your own server it looks first, before any change, for what the setup would end
-# there (look_first), and stops when there's any. The guest firewall is loaded next, before the accounts exist (SSH in on
-# every port sshd listens on; out, no metadata, link-local or private ranges), so nothing runs unfiltered; provision.sh
-# makes it permanent. It prints the host's ed25519 public key last, which the Mac pins (read over a connection you
-# already trust), or UNCHANGED when it stopped before the first change. Running it again changes nothing that's already
-# right.
+# (internet or off), and remote-uninstall for your own server; the account it was run for, if any ($2, your own server),
+# keeps signing in as before; $3 is the SSH port metacomputer comes in on. On your own server it looks first, before any
+# change, for what the setup would end there (look_first), and stops when there's any. The guest firewall is loaded next,
+# before the accounts exist (SSH in on every port sshd listens on; out, no metadata, link-local or private ranges), so
+# nothing runs unfiltered; provision.sh makes it permanent. It prints the host's ed25519 public key last, which the Mac
+# pins (read over a connection you already trust), or UNCHANGED when it stopped before the first change. Running it again
+# changes nothing that's already right.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -163,13 +163,27 @@ look_first() {
 # The guest firewall, before anything else (provision.sh installs its service, which loads it at every boot).
 CHANGED=yes
 install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin /var/lib/metacomputer
-printf '%s\n' "$EGRESS" > /etc/metacomputer/egress
-printf '%s\n' $ports "$PORT" | sort -un > /etc/metacomputer/ssh-ports
-install -o root -g root -m 0755 "$DIR/guest-firewall" /opt/metacomputer/bin/guest-firewall
+# What sshd and, on a server that's set up again, the network start with is written beside its place, and is on the disk
+# before it takes its name: whatever ends this script, and whenever, they find it whole.
+put() { # MODE TO, its text on standard input
+  local new; new="$(dirname "$2")/.$(basename "$2").new"
+  install -o root -g root -m "$1" /dev/stdin "$new" && sync "$new" && mv -f "$new" "$2" || { rm -f "$new"; return 1; }
+}
+# Your own server: what takes the setup back comes first (the build runs it when your account can't sign in after this).
+[ ! -s "$DIR/remote-uninstall" ] || put 0755 /opt/metacomputer/bin/remote-uninstall < "$DIR/remote-uninstall"
+printf '%s\n' "$EGRESS" | put 0644 /etc/metacomputer/egress
+printf '%s\n' $ports "$PORT" | sort -un | put 0644 /etc/metacomputer/ssh-ports
+put 0755 /opt/metacomputer/bin/guest-firewall < "$DIR/guest-firewall"
 /opt/metacomputer/bin/guest-firewall mark-setup   # being set up: EGRESS=off lets apt's downloads out (this boot, 3 h)
 if ! command -v nft >/dev/null; then
-  DEBIAN_FRONTEND=noninteractive apt-get -y -q update >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -y -q install nftables >/dev/null \
-    || fail "couldn't install nftables for the guest firewall"
+  n=60           # another program can be using apt (automatic updates, say), and it fails at once then: it's tried again
+  until said="$(trap - ERR; export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+                { apt-get -y -q update && apt-get -y -q install nftables; } 2>&1 >/dev/null)"; do
+    case "$said" in *"Could not get lock"*) [ "$n" -gt 0 ] ;; *) false ;; esac \
+      || { printf '%s\n' "$said" >&2; fail "couldn't install nftables for the guest firewall"; }
+    [ "$n" != 60 ] || echo "bootstrap: another program is using apt (automatic updates, say): waiting for it, 10 minutes at most" >&2
+    n=$((n - 1)); sleep 10
+  done
 fi
 /opt/metacomputer/bin/guest-firewall apply
 
@@ -178,6 +192,7 @@ for u in "$GUSER" "$AUSER"; do
     useradd --create-home --shell /bin/bash --comment "metacomputer" "$u"
   fi
   passwd -l "$u" >/dev/null
+  usermod -e '' "$u"          # (remote-uninstall ended it, on a server that an earlier setup was taken off)
 done
 # Nothing but metacomputer's own sudo rule: the desktop user is in no admin group.
 for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done
@@ -197,7 +212,7 @@ install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$G
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
 CONF=/etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf
 printf '%s\n' "# metacomputer bootstrap: $AUSER's keys, until the setup ends (finalize.sh removes this file)." \
-  "Match User $AUSER" "	AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "Match all" > "$CONF"
+  "Match User $AUSER" "	AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "Match all" | put 0644 "$CONF"
 sshd -T -C "user=$AUSER,host=localhost,addr=127.0.0.1" | grep -x 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
   || { rm -f "$CONF"; fail "sshd doesn't take $AUSER's keys from $CONF: /etc/ssh/sshd_config needs its line 'Include /etc/ssh/sshd_config.d/*.conf' at the top, as Ubuntu's has it"; }
 
@@ -208,6 +223,14 @@ printf '%s\n' "# metacomputer setup (bootstrap.sh): removed by finalize.sh when 
 chmod 0440 /etc/sudoers.d/89-metacomputer-setup
 visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -z "$OWNER" ] || printf '%s\n' "$OWNER" > /etc/metacomputer/owner
+# A setup that was cut off can have left its list of who signs in without your account, or without your keys: sshd would
+# go by it from here on. It goes, and comes back whole with the setup.
+if [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | awk -v me="$OWNER" '
+     $1 == "allowusers" { list = 1; if ($2 == me) on = 1 }
+     $1 == "authorizedkeysfile" && /metacomputer-keys/ { theirs = 1 }
+     END { exit theirs || list && !on }'; then
+  rm -f /etc/ssh/sshd_config.d/10-metacomputer.conf
+fi
 # sshd reads the maintenance account's list from here on.
 sshd -t
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true

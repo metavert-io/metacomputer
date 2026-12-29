@@ -54,12 +54,12 @@ if [ -e /etc/metacomputer/remote ] && [ -z "$OWNER" ]; then
   done
 fi
 visudo -c
-if sudo -l -U "$GUSER" 2>/dev/null | grep -q '(.*) .*ALL'; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
+if sudo -l -U "$GUSER" 2>/dev/null | grep '(.*) .*ALL' >/dev/null; then echo "finalize: $GUSER can still use sudo"; exit 1; fi
 [ ! -d /etc/cloud ] || touch /etc/cloud/cloud-init.disabled     # a Fly Sprite has no cloud-init
 [ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt /var/lib/cloud/instance/user-data.txt.i \
       /var/lib/cloud/instances/*/user-data.txt /var/lib/cloud/instances/*/user-data.txt.i
 rm -rf /opt/metacomputer-payload
-[ -n "$OWNER" ] || apt-get -y clean
+[ -n "$OWNER" ] || apt-get -y clean || echo "finalize: apt couldn't clear its downloads (another program may be using it): they stay in its cache"
 # The setup's apt downloads end with it: EGRESS=off is off from now on (guest-firewall).
 if [ -e /etc/metacomputer/remote ]; then
   rm -f /etc/metacomputer/setup-egress

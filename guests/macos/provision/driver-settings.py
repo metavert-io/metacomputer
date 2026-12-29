@@ -1,7 +1,7 @@
 """driver-settings.py HOME: Cua Driver's own settings for the desktop user (HOME/.cua-driver/config.json): its update
 check off, kept with whatever the file already holds (its telemetry setting, from `cua-driver telemetry disable`).
-Run by provision.sh as root with metacomputer's Python (-I); the file is then given to the user. The app is started
-by LaunchServices, so an SSH command's environment never reaches it: its settings file does."""
+Run by provision.sh as that user with metacomputer's Python (-I), its text on standard input. The app is started by
+LaunchServices, so an SSH command's environment never reaches it: its settings file does."""
 import json
 import os
 import sys

@@ -44,7 +44,7 @@ AT_SPI_BUS_ADDRESS and SSH_AUTH_SOCK out of its environment and TMPDIR the scrat
   Unix stream and seqpacket ones; for io_uring, ptrace, process_vm_readv/writev, pidfd_getfd, bpf, perf_event_open,
   setsid, SysV IPC, POSIX message queues and keyrings; setpgid but to make a new group (its pgid 0, or its pid: never
   joining another group, the parent's among them); for what Landlock leaves open on a file the script can only
-  read: chmod, chown, extended attributes, times (the utime calls), the FS_IOCTLS (flags, version, fsxattr,
+  read: chmod, chown, extended attributes, times (utime calls), file_setattr, the FS_IOCTLS (flags, version, fsxattr,
   encryption, verity) and a lease (F_SETLEASE); signals: kill and pidfd_send_signal only as a check (signal 0) or, for
   kill, to the sender's own process group (kill(0, SIG): setpgid is allowed, so `timeout` ends what it started); a
   thread's signal (tkill, tgkill) and a queued one (rt_sigqueueinfo, rt_tgsigqueueinfo) with any signal from ABI 6,
@@ -223,6 +223,7 @@ SYSCALLS = {
         "prlimit64": 302, "sendmmsg": 307, "process_vm_readv": 310, "process_vm_writev": 311, "sched_setattr": 314,
         "bpf": 321, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427,
         "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463, "removexattrat": 466,
+        "file_setattr": 469,
     },
     "aarch64": {
         "setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
@@ -236,7 +237,7 @@ SYSCALLS = {
         "perf_event_open": 241, "prlimit64": 261, "sendmmsg": 269, "process_vm_readv": 270, "process_vm_writev": 271,
         "sched_setattr": 274, "bpf": 280, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426,
         "io_uring_register": 427, "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463,
-        "removexattrat": 466,
+        "removexattrat": 466, "file_setattr": 469,
     },
 }
 # The calls only x86_64 has (the generic table, aarch64's, has only their *at forms).
@@ -247,14 +248,15 @@ ARCHES = {"x86_64": AUDIT_ARCH_X86_64, "aarch64": AUDIT_ARCH_AARCH64}
 # a new session (setsid: the run's end finds every process it started by its session), listening (listen on a socket
 # with no address binds a port Landlock's bind rule never sees), what outlives a run outside the filesystem (SysV IPC,
 # POSIX message queues, keyrings), and what Landlock doesn't govern on a file the script can only read: its mode,
-# owner, times and extended attributes (the scratch folder's too: a call can't be told apart by where its file is).
+# owner, times, flags and extended attributes (the scratch folder's too: a call can't be told apart by where its file
+# is). file_setattr (Linux 6.17) sets what the FS_IOC_FSSETXATTR ioctl does; an older kernel hasn't got it.
 ALWAYS_DENIED = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace", "process_vm_readv",
                  "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "listen",
                  "shmget", "shmat", "shmctl", "shmdt", "msgget", "msgsnd", "msgrcv", "msgctl", "semget", "semop",
                  "semtimedop", "semctl", "mq_open", "mq_unlink", "add_key", "request_key", "keyctl",
                  "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
                  "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "setxattrat",
-                 "removexattrat", "utime", "utimes", "futimesat", "utimensat")
+                 "removexattrat", "file_setattr", "utime", "utimes", "futimesat", "utimensat")
 # Refused with ENOSYS, so callers take their fallback: the two calls that name a signal where the filter can't read it
 # (clone3's exit signal and timer_create's, in a struct in memory). Either could otherwise have SIGCONT sent to a
 # stopped process of the run (its parent when a child ends; itself when a timer fires).

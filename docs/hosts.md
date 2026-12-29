@@ -154,7 +154,8 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
 - A VM is acted on only while it's still the one the agent made for this controller: its settings carry the line
   the host's `vm create` wrote with the agent's id for it, and its pinned host key is the one its build pinned
   (recorded at create). One that isn't (deleted on the host and another made under its name, its settings replaced,
-  it rebuilt) is taken off this controller's list, with nothing done to it, and the request is refused. A request
+  it rebuilt) is taken off this controller's list, with nothing done to it, and the request is refused. When its
+  settings or its pinned key can't be read, the request is refused and the list stays as it is. A request
   that changes the VM (create, start, stop, delete, a checkpoint) makes that check, and runs every step, under the
   host's own lock on it (the one its build, start, `vm delete` and checkpoints take; a copy's source's too), passed on
   to each step: none of the host's own commands can delete, rebuild or replace the VM between the check and a step.
@@ -224,7 +225,10 @@ account can't list (root's sshd may see files there it can't), an `Include` with
 in `/etc/ssh/sites/*/*.conf`: folders the account can't list may hold files root's sshd reads, and sshd says nothing
 when some others matched), or any `Match` block with a criterion other than
 `User` and `Group`, whether it holds for this connection or not (one evaluation speaks only for this connection: a
-block that holds can hide what another connection gets). Then **check** (another key source) and
+block that holds can hide what another connection gets), or a `Match` or `Include` line it can't read whole in what
+sshd says of it (one of about 1,000 characters or more, which sshd cuts there; on an sshd before 10.0, as older
+versions of macOS have, a `Match` line with a single quote, a backslash or an `=`: write its names as they are, or
+whole in double quotes). Then **check** (another key source) and
 **note** (which sshd, what the login shell reads). The agent's `hello` carries the same findings, and `host add` and
 `host status` refuse a host with any stop, or with no findings at all: REMOVE THE LINE NOW when the check found
 something, "not working yet" when it only couldn't tell ([above](#what-comes-back-and-what-it-means)). Run at a terminal

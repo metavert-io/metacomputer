@@ -31,11 +31,15 @@ Give metacomputer a server of its own for this, one that does nothing else: its 
 - **What comes in:** SSH only. Every other port closes, for your home network and your tailnet too.
 - **What goes out:** nothing to private addresses any more (your home network, a cloud's private network, your
   tailnet), and nothing to the internet either with `--egress off`. (Only the server's own DNS, DHCP and clock still do.)
+- **Not your containers and virtual machines:** both rules are about the server itself. A port that a container of yours
+  publishes there can be reached from outside, and nothing limits where the container connects to. Give those a server
+  of their own.
 - **Who signs in over SSH:** the account you set it up with and metacomputer's own, with a key. No other account, no
   root, no passwords, and no forwarding.
 - **Accounts:** it makes `cua` (the desktop), `cuaadmin` (maintenance), `mcfill` and `mcproxy` (the vault's).
 - **Packages:** it upgrades the server's, which can restart services, and adds the desktop, the browsers, LibreOffice
-  and what they need, with Mozilla's package source (and Google's, for Chrome).
+  and what they need, with Mozilla's package source (and Google's, for Chrome). While something else there is using
+  `apt` (automatic updates, say), it waits, 15 minutes at most.
 - **How it starts:** it restarts once, and from then on starts into metacomputer's desktop. That's drawn in memory: a
   screen plugged into the server doesn't show it.
 - **Language, cloud-init, swap:** its language becomes English (`en_US.UTF-8`), cloud-init is switched off, and a server
@@ -73,28 +77,38 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
      Mac for this computer, and reports the server's host key, which is pinned on your Mac as `mcomp-work`;
   3. signs in again with a fresh connection of your own, to check your access survived, then uses only the new keys:
      uploads the payload and runs the same setup as every VM (below).
-- **Your access is kept and checked.** Before any of its SSH settings can apply, the setup saves your server's own
-  `sshd_config.d` (to `/var/lib/metacomputer/rollback`), writes your account's access (`AllowUsers` lists it; a
-  `Match` block keeps its own `authorized_keys`) and checks it with `sshd -t` and `sshd -T`; if the new settings would
-  lock your account out, it puts the server's own back and stops. After the setup and again after its reboot, a fresh
-  connection of yours is checked; if it can't sign in, the setup's SSH settings and firewall are taken back off
-  (`/opt/metacomputer/bin/remote-uninstall rollback`) and the build stops, saying so. A fresh connection is a new ssh
-  process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over your own ssh config), so
-  a check can't pass through a connection made before the setup changed anything. None of these connections forwards
-  anything of your Mac's to the server, whatever your ssh config says (`ForwardAgent=no`, `ForwardX11=no`,
-  `ClearAllForwardings=yes`, `PermitLocalCommand=no`, no tunnel, remote command or delegated credentials;
-  `scripts/lib.sh mc_owner_ssh_opts`): your agent signs them in from your Mac. Your account keeps its own
+- **Your access is kept and checked.** The setup leaves your server's own SSH settings files as they are: its own go
+  beside them, in `/etc/ssh/sshd_config.d`, with `metacomputer` in their names. Before any of those can apply, it puts them
+  together with yours in a folder that sshd doesn't read, your account's access among them (`AllowUsers` lists it; a
+  `Match` block keeps its keys where sshd reads them now, usually `~/.ssh/authorized_keys`), and checks them there with
+  `sshd -t` and `sshd -T`; if the new settings would lock your account out, it takes its own out again and stops. Then
+  they go in, each file whole and on the disk before the next, your account's access before the list that turns other
+  accounts away, and the firewall before what makes the network wait for it: a setup that's cut off (a full disk, the
+  power) leaves you your access, and can be run again. After the setup and again after its reboot, a fresh
+  connection of yours is checked; if it can't sign in, the desktop's programs are ended and the setup's firewall and SSH
+  settings taken back off (`/opt/metacomputer/bin/remote-uninstall rollback`), and the build stops, saying so. (When the
+  desktop's account can't be locked, only the SSH settings come off: the firewall stays on until you run that again.) A fresh
+  connection is a new ssh process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over
+  your own ssh config), so a check can't pass through a connection made before the setup changed anything. None of these
+  connections forwards anything of your Mac's to the server, whatever your ssh config says (`ForwardAgent=no`,
+  `ForwardX11=no`, `ClearAllForwardings=yes`, `PermitLocalCommand=no`, no tunnel, remote command or delegated
+  credentials; `scripts/lib.sh mc_owner_ssh_opts`): your agent signs them in from your Mac. Your account keeps its own
   `sudo`.
 - metacomputer never powers your server on or off; `metacomputer --vm work stop` only closes this Mac's connection.
 - `metacomputer vm delete work` removes it here (settings, runtime folder, its identity) and leaves the server as it
   is, saying how to take the setup off. `vm delete work --remove-from-server` does that first, over your own SSH with
-  your `sudo`: `/opt/metacomputer/bin/remote-uninstall all` puts your SSH settings back, turns metacomputer's
-  firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table
-  and its service; other rules are untouched), turns the idle stop off, removes
-  its sudo rules, and locks its four accounts and removes their key lists; then a fresh connection of yours is checked
-  before anything is removed here.
+  your `sudo`: your Mac's `remote-uninstall all` (the server has one too, in `/opt/metacomputer/bin`, to run by hand)
+  locks metacomputer's four accounts and ends every program that still runs in the desktop; then it turns metacomputer's
+  firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table and
+  its service; other rules are untouched), takes its SSH settings out, leaving yours as you have them by then, turns the
+  idle stop off, removes its sudo rules and the accounts' key lists, and ends what still runs as the other three. An
+  account of the server's own under one of those names (a setup stops at it) is left as it is. When one of the four can't
+  be locked (an upgrade on the server can hold the accounts for a moment), it tries for about half a minute and then stops
+  there, the firewall still on: run it again. Then a fresh connection
+  of yours is checked before anything is removed here.
 - **What that doesn't put back:** the four accounts stay, locked, with their home folders, and so do the packages it
-  installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers.
+  installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers,
+  and metacomputer's own programs (`/opt/metacomputer`, `/opt/cua-driver`), which nothing starts any more.
   The desktop's sign-in still starts with the server (`sudo systemctl set-default multi-user.target` and `sudo systemctl
   disable lightdm` end that), cloud-init stays off (`sudo rm /etc/cloud/cloud-init.disabled` lets it run again), and the
   language and the swap file stay as the setup made them. Your own files from before are beside

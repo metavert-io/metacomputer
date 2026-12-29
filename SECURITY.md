@@ -332,13 +332,14 @@ Mac (a computer elsewhere keeps static keys, whatever this Mac's setting says):
   action log names the client behind each call.
 - The VM decides what each role may do, whatever a certificate says.
   `/etc/ssh/metacomputer-principals/cua` forces the driver command for
-  `mcp` and allows only a plain shell for `ops`.
+  `mcp` and allows only a plain shell for `ops`. The secrets accounts take no
+  certificate at all (their blocks set `TrustedUserCAKeys none`).
 - The static `ops` and `mcp` keys stop working. The maintenance account keeps
   its key, so `metacomputer security apply` can always switch back.
 
 The tests check that each of these is refused: the static key, an expired
-certificate, one for another role, one from another CA, and one used from
-another address.
+certificate, one for another role, one from another CA, one used from
+another address, and one that names a secrets account.
 
 **Where it ends:**
 - A certificate can be used more than once while it is valid. Certificates
@@ -1941,7 +1942,7 @@ starts:
   `$TMPDIR`, removed after the run without following a link); in `/dev`, `/dev/null` (read and write) and
   `/dev/zero`, `full`, `random` and `urandom` (read), and no other device. Landlock doesn't govern a file's mode,
   owner, times or extended attributes, so its seccomp filter refuses those calls everywhere (the scratch folder
-  included), and the `ioctl`s that set a file's flags.
+  included), and what sets a file's flags (the `ioctl`s, and Linux 6.17's `file_setattr`).
 - **The desktop.** No Unix socket but a stream socket pair between its own processes (so no display, session bus or
   accessibility bus, by path or abstract name); the desktop's variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
   `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`) left out; no `ptrace`, `process_vm_readv` or
@@ -2698,7 +2699,7 @@ What doesn't hold:
   signed update keeps them.
 - **Root over SSH can't reach everything:** macOS's privacy protections keep other apps' data, and deleting accounts,
   from SSH sessions, so `inspect` and `get` don't see them and the one-time approval account of `--setup-help none` is
-  deleted in the VM's own Users & Groups (disabled when it isn't).
+  deleted in the VM's own Users & Groups (disabled when it isn't, and when `macos approve` is left early).
 - **The live view is the VM's window on this Mac's screen, and its loopback live view:** whoever is at that screen (or
   your remote desktop to it) can type into the VM, as at any window of yours, and so can any program running as you
   with the live-view password (`127.0.0.1:VNC_PORT`, [above](#a-macos-computers-live-view)).
@@ -2743,7 +2744,8 @@ boundaries:
   Login's own (when no listener or readable `sshd -i` command line among the parents says which), a launchd domain it
   can't list (only launchctl's own "no such domain" counts as one with no jobs), an `Include` whose folder the
   account can't list or with a wildcard in a folder's name, any `Match` block by something other than `User` or `Group` (matched for this connection or
-  not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
+  not: the answer would depend on the connection), a `Match` or `Include` line it can't read whole in what sshd says of
+  it, `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
   the probe got through or not; what it only couldn't tell leaves this Mac's key for the host.
@@ -2770,7 +2772,8 @@ boundaries:
   and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). Before
   every request, the VM by its name must still be the one made for that controller (the line its vm create wrote
   with the agent's id for it, and the host key its build pinned): otherwise its entry is dropped and nothing is done
-  to it. A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
+  to it. When its settings or that key can't be read, the request is refused and the entry stays.
+  A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
   (the one its build, start, `vm delete`, restore and checkpoints take; a copy's source's too), passed on to each step
   (lib.sh takes an inherited lock as held): the host's own commands can't delete or replace the VM between the check
   and a step. Nothing the agent does while it holds that lock waits on the controller: a step's output is passed on
@@ -2880,7 +2883,10 @@ provider's rules outside it where the provider enforces them, and no more than t
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
-  has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
+  has no allowlist of names (`net allow` is refused). It filters what the computer itself takes in and sends, not what it
+  passes on: on your own server, a container or virtual machine that you run has its own way in (a port it publishes) and
+  out, past this firewall. The agent can't start one like that (`cua` has no `sudo` and isn't in Docker's group).
+  A tightened rule applies to connections already open (only replies to connections made to the computer
   pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
   so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
@@ -2888,15 +2894,19 @@ provider's rules outside it where the provider enforces them, and no more than t
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
   doesn't load either, the network stays down. On a provider's first boot, `bootstrap.sh` loads the firewall before it
   makes any account.
-- **Your own server keeps your access.** Setup keeps every port sshd listens on open, saves the server's own SSH
-  settings first, checks your account's access before its settings apply and with a fresh connection of yours after
-  the bootstrap, the setup and the reboot, and takes its SSH settings and firewall back off if your account can't sign
-  in. A fresh connection is never one shared with a connection you have open (`ControlMaster=no`, `ControlPath=none`):
+- **Your own server keeps your access.** Setup keeps every port sshd listens on open, leaves the server's own SSH
+  settings files as they are (its own go beside them, and only those come out again), checks your account's access before
+  its settings apply and with a fresh connection of yours after the bootstrap, the setup and the reboot, and takes its
+  SSH settings and firewall back off if your account can't sign in. What sshd and the network start with goes in one file
+  after the other, each whole and on the disk before the next, in an order that lets your account in at every step, so a
+  setup that's cut off (a full disk, the power) leaves you your access. A fresh connection is never one shared with a
+  connection you have open (`ControlMaster=no`, `ControlPath=none`):
   it authenticates on its own. And no connection as your account forwards anything of your Mac's to the server, even
   if your ssh config would (no agent, X11, port forwardings, tunnel, local or remote command, delegated credentials):
-  your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
-  all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
-  the same fresh check after.
+  your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (your Mac's
+  `remote-uninstall all`, which first locks metacomputer's accounts and ends every program that still runs in the desktop,
+  since nothing keeps those from your network once the firewall is off, and removes the network's dependency on the
+  firewall before stopping it, so the network keeps running), with the same fresh check after.
 - **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
   snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
   how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none

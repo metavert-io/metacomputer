@@ -311,7 +311,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (255 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (272 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -649,8 +649,8 @@ the CLI checks run in a copy of the checkout with its own HOME and a fake runner
   listens on; out, metadata, link-local and private ranges refused for every account, the system services'
   exceptions by account and port, `EGRESS=off`, only replies let out as part of an open connection), the SSH-only
   fallback, `apply` with a stand-in `nft` (the full rules, the fallback, or exit 1), the network's dependency on
-  it, the order of `bootstrap.sh` and `provision.sh` (firewall and SSH settings before accounts and upgrades, the
-  server's own SSH settings saved first) and `remote-uninstall`.
+  it, the order of `bootstrap.sh` and `provision.sh` (firewall and SSH settings before accounts and upgrades, sshd asked
+  about the new ones before any goes in) and `remote-uninstall`.
 - The OCI driver: sizes, each availability domain tried once when one is full, then a refusal (a launch never
   retried by the SDK); a stop waited for through OCI's shutdown window; the console capture read to its end; one network whatever runs at once (the lock across processes, `vm delete` leaving a network
   another computer is being made in, the oldest of two used); each computer's
@@ -858,7 +858,11 @@ or Keychain is read or touched.
   first, with the computer still held for an agent, then it's let go, and the command says that it's off and how to go
   on or start it. A setup run that can't be ended keeps it held, the command saying what to do (`stop --force` there
   ends both). So does one left open by a command killed outright: the next `macos approve` goes on in it, and closes it
-  when it's left early too. With no setup help there's nothing to close, and the computer goes on running.
+  when it's left early too. With no setup help there's nothing to close, and the computer goes on running; the one-time
+  approval account that stood in for the help is no administrator any more, disabled and without a shell however the
+  approval was left (one killed outright: when the next one ends), works again with a new password in the next, isn't
+  made when no switch needs an administrator, and is never in a baseline (`tests/macos_accounts.py` stands in for the
+  VM's accounts, answering as macOS does over SSH; what macOS itself accepts at its prompt stays a check by hand).
   (test_guests.py: a signal right as the setup run is started ends that run too.)
 - `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
   `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
@@ -872,7 +876,11 @@ or Keychain is read or touched.
 - The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
   the consents asked again while the driver can't tell yet (its daemon starting), each ask bounded (15 s), then its
   baseline and its mark; a check that never says all three (a minute by the clock) gives no baseline and no mark, nor
-  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`.
+  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`. A copy
+  that isn't finished (a step that fails, each in turn; Ctrl-C, the terminal closed, a kill) is powered off, so it
+  doesn't go on answering to the source's keys, and the private half of its host key is gone from this Mac; one that
+  only lacks the consents is shut down the usual way; one that can't be powered off is said to run. A source whose
+  setup admin's password can't be had is refused before anything is copied.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
   and `gs_macos_clone_from` checks it before any key is made.
 - `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,
@@ -1656,7 +1664,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (225 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (242 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1891,8 +1899,8 @@ maintenance account, then puts them back to the defaults.
 - **A** (6 checks): a real session is logged in order, typed text is redacted,
   the file is private, and `actions verify` passes.
 - **B** (12 checks): certificates work. These are refused: the static key, an
-  expired certificate, one for another role, one from another CA, and one from
-  another address. The VM forces the driver command for `mcp` even when the
+  expired certificate, one for another role, one from another CA, one from
+  another address, and one that names a secrets account. The VM forces the driver command for `mcp` even when the
   certificate doesn't, key IDs reach the VM's auth log, and the static keys
   work again afterwards.
 - **C** (21 checks):
@@ -1917,7 +1925,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (149 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (153 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -2002,7 +2010,7 @@ with an accessibility tree the driver can read. It changes no VM settings: the
 
 ## Claude inside the VM: `tests/test_vm_claude.py`, `tests/test_vm_claude_vm.py`
 
-`python3 tests/test_vm_claude.py` needs no VM (172 checks). `bash -c` stands in
+`python3 tests/test_vm_claude.py` needs no VM (196 checks). `bash -c` stands in
 for SSH, so the shell channel's VM half and `lib/vm_claude_guest.sh` run locally,
 with a temp folder as the VM's home. A fake `metacomputer` answers `secrets
 list|token|token renew|tokens|revoke` with a dummy token (or a refused
@@ -2252,8 +2260,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   run stays a check by hand): `bootstrap.sh`, `provision.sh` and `finalize.sh` for each kind of computer, nothing done as
   root in the home; the same again with links planted there, and on a server that an earlier version set up; your own
   server's snaps, services, updates and settings after a setup, a package that would be pushed out, and what its bootstrap
-  looks for before the first change, one thing at a time; a finished computer refused by each provider's bootstrap; and
-  each sandbox's start after a stop, with every browser profile's lock and the X server's left behind.
+  looks for before the first change, one thing at a time; a setup of it that ends at any one of its calls, after which its
+  owner still signs in (a real `sshd -T` is asked about the settings that are there by then), and a setup where an earlier
+  version's ended that way; the setup taken off, and the server set up once more; a setup while another program uses apt,
+  and one from a checkout that only its owner may read; a finished computer refused by each provider's bootstrap; and each
+  sandbox's start after a stop, with every browser profile's lock and the X server's left behind. Of the macOS setup,
+  the old key lists taken out of each home and Cua Driver's settings written there, by the account whose home it is.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile
@@ -2261,7 +2273,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `--profile=DIR`, another spelling of the path or a relative path from its own working folder, and Chrome with
   `--user-data-dir`, block the delete; bad names
   are refused; a delete removes the profile without following a link inside it.
-- `python3 tests/test_guest_import.py` (109 checks; needs ffmpeg): files copied from the
+- `python3 tests/test_guest_import.py` (136 checks; needs ffmpeg): files copied from the
   VM (`lib/guest_import.py`). A fake `ssh` and Lume stand in for a hostile VM whose tar
   stream holds a link named `x-contact.png` pointing at a Mac file, a FIFO, a hard link,
   a device, a folder link with a file behind it, absolute and `..` names and names with
@@ -2291,7 +2303,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   tail, and the limits taken from the settings; a command that exits nonzero or a
   copy cut short is reported (exit code, escaped stderr) and the evidence marked
   incomplete, keeping what arrived whole.
-- `python3 tests/test_termsafe.py` (25 checks): text from the VM and from pages reaches
+- `python3 tests/test_termsafe.py` (38 checks): text from the VM and from pages reaches
   the terminal escaped in `inspect`, `browser`'s profile list, `web` (its report, its
   messages and errors) and `record moments`; `web --json` stays exact. With a fake
   `ssh` writing escape sequences on stdout and stderr: `record start`, `record status`,
@@ -2328,7 +2340,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (441 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (442 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -2680,7 +2692,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
   clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
   loads no such library). The Mac's own clocks are never touched.
-- `python3 tests/test_bench_workdir.py` (122 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (136 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
@@ -2719,7 +2731,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (191 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (209 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -3437,7 +3449,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (480 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (481 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -3885,7 +3897,7 @@ after `sshd -T` shows the lists in use.
 
 Both need no VM, and every value in them is a dummy.
 
-`python3 tests/test_secrets.py` (159 checks, about 50 s) builds two copies of
+`python3 tests/test_secrets.py` (165 checks, about 50 s) builds two copies of
 `mcomp-vault`:
 - a release build, which must not contain the test switches;
 - a test build that runs a stub instead of `ssh` (`scripts/build-vault.sh --test`).
@@ -3947,7 +3959,7 @@ person would. It checks that:
 `MCOMP_VAULT_SKIP_RELEASE=1` skips the release build. When the test itself runs inside
 tmux or screen, its ordinary unlocks pass `--allow-multiplexer`.
 
-`python3 tests/test_vault_ops.py` (about 350 checks, about 3 minutes) reuses that stub and
+`python3 tests/test_vault_ops.py` (about 390 checks, about 3 minutes) reuses that stub and
 pseudo-terminal for the rest of the vault:
 - **declarations:** every form of every command, as the test build lists them (`_argspecs`), given an unknown
   option, another form's option, a word too many, a request for usage as an option's value (`--site --help`,
@@ -4071,7 +4083,7 @@ pseudo-terminal for the rest of the vault:
   event from the event stream's hook (in a test events folder) and no spool file of
   the wrapper's own.
 
-`python3 tests/test_vault_tokens.py` (87 checks, about two and a half minutes) reuses that stub, the
+`python3 tests/test_vault_tokens.py` (88 checks, about two and a half minutes) reuses that stub, the
 stand-in Claude Code and a local plain-HTTP API for renewable tokens and the answer time
 limit, in a throwaway vault. "You at a terminal" is the client in a pseudo-terminal of its
 own, started by an orphaned helper so no Claude Code process is among its parents, whoever
@@ -4111,7 +4123,7 @@ runs the test:
 - renewal records hold only the vault's own fields; no key, passphrase or token in any
   output, the audit log or the unlock terminal.
 
-`python3 tests/test_vault_approvals.py` (152 checks, about 5 minutes) reuses the same stub
+`python3 tests/test_vault_approvals.py` (154 checks, about 5 minutes) reuses the same stub
 and pseudo-terminal for approvals beyond the unlock terminal. A test build never shows
 macOS's Touch ID dialog: `MCOMP_VAULT_TEST_LOCAL_AUTH=allow|deny|wait` stands in for the
 person at it, and without it there is none. It covers:
@@ -4190,7 +4202,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 130 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 150 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -4312,7 +4324,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (889 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (953 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -4412,7 +4424,7 @@ in the test, so no file holds one whole.
   a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
   a hub that holds or shows a key alone.
 
-`python3 tests/test_secret_mint.py` (about 260 checks, about 2 minutes; no VM, no real key or account, no network but
+`python3 tests/test_secret_mint.py` (about 310 checks, about 2 minutes; no VM, no real key or account, no network but
 this Mac's loopback) covers keys made on the Mac (`secrets mint`; SECURITY.md "Keys made on the Mac (mint)"): a TEST
 build of the vault in a folder of its own, every passphrase and credential typed into a pseudo-terminal, a stand-in of
 IAM's Query API (each request's Signature Version 4 checked with `providers/aws/ec2.py`), Cloudflare's token API and
@@ -4464,7 +4476,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (239 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (251 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -4782,7 +4794,7 @@ the hub's mask instead of the number.
 
 The generic card fill is the vault's own (vault/Payments.swift, vault/PaymentServer.swift); each payment rail is a
 folder, `payments/<rail>/` (`shop`, `ap2`, `web-bot-auth`, `merchant-rules`; payments/README.md), with the framework in
-`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (143 checks, about three minutes
+`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (144 checks, about three minutes
 with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
 - the folders: every registered rail is a folder with its manifest, its page and its own checks (`tests/checks.py`),
   every folder that holds something git keeps is registered (one left with only ignored files, `__pycache__/` after a

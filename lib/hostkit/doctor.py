@@ -24,7 +24,8 @@ stop. An Include whose folder this account can't list matches nothing for it but
 -ddd account of what it included). Its Match blocks are evaluated by it, for this connection (-C: this account, the
 controller's address and the address and port it reached, from SSH_CONNECTION; 127.0.0.1 and 22 where they aren't
 known). One evaluation speaks only for this connection, so any Match block with a criterion other than User and
-Group (which are fixed for this account) is a stop, whether it held for this one or not.
+Group (which are fixed for this account) is a stop, whether it held for this one or not; so is a Match line that can't
+be read whole from what sshd says of it (_lines_read).
 
 Each finding is {"level", "what"}:
     stop   in the way, unsafe, or not known: as above, and a login shell other than /bin/zsh, /bin/bash or /bin/sh;
@@ -153,10 +154,14 @@ def sshd_jobs():
         m = re.search(r"^\tservices = \{\n((?:[^\n]*\n)*?)\t\}", text, re.M)
         if not m:
             raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain})")
-        for ln in m.group(1).splitlines():
-            label = ln.split()[-1] if ln.split() else ""
-            if not label:
+        for ln in m.group(1).split("\n"):
+            if not ln.strip():
                 continue
+            # A job's pid, its last exit status or why it's kept, then its label: all the rest, spaces included.
+            listed = re.fullmatch(r"\s*\d+ +\S+(?: *\t| +)(.+)", ln)
+            if listed is None:
+                raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain}: {ln.strip()[:60]!r})")
+            label = listed[1]
             rc, job, err = launchctl("print", f"{domain}/{label}")
             if rc != 0:
                 if rc == 113 and re.search(r'^Could not find service "' + re.escape(label) + '" in domain for ', err, re.M):
@@ -244,25 +249,65 @@ def _connection(conn):
     return addr, laddr, lport
 
 
+# sshd says which Match and Include lines it read only in its debug lines (-ddd), whose words change with its version.
+# So it's asked about two lines of this check's own as well (dump): a version that says those otherwise can't be read,
+# where it would seem to have none.
+OWN = "Include {pattern}\nMatch User mcomp-check\n"
+CUT = 1020                   # sshd cuts a debug line at this many characters, or one more (its log.c)
+# A Match line that every version splits alike: plain words, or whole ones in double quotes, and a comment perhaps.
+# Before 9.9 sshd split it by rules of its own (misc.c strdelim); one before 10.0 gives no line's number with it.
+ALIKE = re.compile(r"""(?:(?:[^\s"'\\=#][^\s"'\\=]*|"[^"\\]*")(?:[ \t]+|$))*(?:#.*)?""")
+
+
+def _lines_read(said):
+    """The Match and Include lines sshd read, from its debug lines (SAID): ([(line, or None where it gives none,
+    criteria) of every Match block], [Include patterns it matched nothing for], [every Include pattern, as sshd
+    resolved it]). Unknown when one can't be read to its end, or as this sshd reads it."""
+    blocks, missed, included, checked = [], [], [], 0
+    for ln in said.split("\n"):
+        include = re.match(r"debug2: .* line \d+: (new include|no match for) (.+)", ln)
+        match = ln.startswith("debug3: checking syntax for 'Match ")
+        if (include or match) and len(ln) >= CUT:
+            raise Unknown("sshd's settings have a Match or Include line longer than what sshd -T says of it")
+        if include:
+            (included if include[1] == "new include" else missed).append(include[2])
+        if match:
+            m = re.fullmatch(r"debug3: checking syntax for 'Match (.*)'(?: on line (\d+))?", ln)
+            if m is None or not (m[2] or ALIKE.fullmatch(_plain(m[1]))):
+                raise Unknown(f"a Match line of sshd's settings ({ln[29:109]}) is written in a way that can't be read for "
+                              "this version of sshd (names go in it as they are, or whole in double quotes)")
+            blocks.append((m[2], m[1]))
+        checked += ln.startswith("debug3: checking match for '")
+    if checked != len(blocks):
+        raise Unknown("sshd -T didn't say how each Match block applies")
+    return blocks, missed, included
+
+
 def dump(program, args, user, conn=None):
     """sshd's own effective settings for a connection to USER (sshd -T -ddd, with ARGS, a throwaway host key and -C):
     ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of every Match block], [every
     Include pattern, as sshd resolved it]). Unknown when it can't run or its answer can't be read."""
     addr, laddr, lport = _connection(conn)
     td = tempfile.mkdtemp(prefix="mcomp-sshd-T-")
+
+    def ask(args):
+        try:
+            return subprocess.run([program, "-T", "-ddd", *args, "-h", os.path.join(td, "hk"), "-C",
+                                   f"user={user},host={addr},addr={addr},laddr={laddr},lport={lport}"],
+                                  capture_output=True, text=True, timeout=30, env=ENV, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Unknown(f"sshd -T couldn't run as this account ({type(e).__name__})") from None
     try:
         r = subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(td, "hk")], capture_output=True,
                            timeout=30, env=ENV, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             raise Unknown("couldn't make the throwaway host key sshd -T needs (ssh-keygen)")
-        try:
-            r = subprocess.run([program, "-T", "-ddd", *args, "-h", os.path.join(td, "hk"), "-C",
-                                f"user={user},host={addr},addr={addr},laddr={laddr},lport={lport}"],
-                               capture_output=True, text=True, timeout=30, env=ENV, stdin=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise Unknown(f"sshd -T couldn't run as this account ({type(e).__name__})") from None
+        nothing = os.path.join(td, "none*")
+        with open(os.path.join(td, "own"), "w") as f:
+            f.write(OWN.format(pattern=nothing))
+        own, r = ask(["-f", os.path.join(td, "own")]), ask(args)
     finally:
-        for f in ("hk", "hk.pub"):              # what ssh-keygen made there, then the folder (nothing else is in it)
+        for f in ("hk", "hk.pub", "own"):       # what was made there, then the folder (nothing else is in it)
             try:
                 os.remove(os.path.join(td, f))
             except OSError:
@@ -281,55 +326,66 @@ def dump(program, args, user, conn=None):
         if not re.fullmatch(r"[a-z0-9]+", kw):
             raise Unknown("sshd -T's answer can't be read")
         settings.setdefault(kw, []).append(val.strip())
+    blocks, missed, included = _lines_read(own.stderr)
     if not {"port", "permituserenvironment", "forcecommand", "chrootdirectory"} <= set(settings) \
-            or "load_server_config: filename" not in r.stderr:
+            or "load_server_config: filename" not in r.stderr or [crit for _, crit in blocks] != ["User mcomp-check"] \
+            or (missed, included) != ([nothing], [nothing]):
         raise Unknown("sshd -T's answer isn't the one this check reads")
-    missed = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): no match for (.+)$", r.stderr, re.M)]
-    included = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): new include (.+)$", r.stderr, re.M)]
-    syntax = re.findall(r"^debug3: checking syntax for 'Match (.*)' on line (\d+)$", r.stderr, re.M)
-    checked = re.findall(r"^debug3: checking match for '(.*)' user .* on line (\d+)$", r.stderr, re.M)
-    if len(checked) != len(syntax):
-        raise Unknown("sshd -T didn't say how each Match block applies")
-    return settings, missed, [(line, crit) for crit, line in syntax], included
+    blocks, missed, included = _lines_read(r.stderr)
+    return settings, missed, blocks, included
+
+
+def _plain(text):
+    """TEXT from sshd's debug lines as its settings file has it: sshd writes a backslash twice there, and a byte that
+    isn't printable ASCII as a backslash and three octal digits (its vis.c). For reading only: what's shown is sshd's."""
+    return os.fsdecode(re.sub(rb"\\(\\|[0-7]{3})", lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 8) & 255]),
+                              os.fsencode(text)))
 
 
 def _words(text):
-    """TEXT's words as sshd splits a settings line (misc.c argv_split, which it parses Match lines with): spaces apart,
-    double quotes kept together and taken off, a backslash keeping the next character, and nothing from an unquoted
-    word that starts with # on (a comment)."""
-    words, cur, quoted, have, i = [], [], False, False, 0
+    """TEXT's words as sshd splits a settings line (misc.c argv_split, which it parses Match lines with): blanks apart,
+    what's in single or double quotes kept together and the quotes taken off, a backslash dropped only before a quote,
+    another backslash or, outside quotes, a space, and nothing from an unquoted word that starts with # on (a comment).
+    Unknown when a quote isn't closed (sshd refuses such a line)."""
+    words, cur, quote, i = [], None, "", 0
     while i < len(text):
-        ch = text[i]
-        if ch == "\\" and i + 1 < len(text):
-            cur.append(text[i + 1])
-            have, i = True, i + 2
-            continue
-        if ch == '"':
-            quoted, have = not quoted, True
-        elif ch in " \t" and not quoted:
-            if have:
-                words.append("".join(cur))
-            cur, have = [], False
-        elif ch == "#" and not quoted and not have:
-            break                                    # a comment, to the end of the line
+        ch, nxt = text[i], text[i + 1:i + 2]
+        if cur is None:
+            if ch in " \t":
+                i += 1
+                continue
+            if ch == "#":
+                break                                # a comment, to the end of the line
+            cur = []
+        if ch == "\\" and nxt and (nxt in "'\"\\" or (nxt == " " and not quote)):
+            cur.append(nxt)
+            i += 1
+        elif not quote and ch in " \t":
+            words.append("".join(cur))
+            cur = None
+        elif not quote and ch in "'\"":
+            quote = ch
+        elif ch == quote:
+            quote = ""
         else:
             cur.append(ch)
-            have = True
         i += 1
-    if have:
+    if quote:
+        raise Unknown("a Match line of sshd's settings has a quote that isn't closed")
+    if cur is not None:
         words.append("".join(cur))
     return words
 
 
 def _keywords(criteria):
-    """The criteria's names in a Match line (as sshd printed it: names, then values), read as sshd reads them
-    (_words: an inline comment isn't criteria)."""
-    words = _words(criteria)
+    """The criteria's names in a Match line (as sshd printed it: names, then values, or NAME=VALUE), read as sshd reads
+    them (_words: an inline comment isn't criteria)."""
+    words = _words(_plain(criteria))
     names, i = [], 0
     while i < len(words):
-        k = words[i].lower()
+        k, given, _ = words[i].lower().partition("=")
         names.append(k)
-        i += 1 if k == "all" else 2
+        i += 1 if given or k == "all" else 2
     return names
 
 
@@ -348,6 +404,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
         else:
             which = f"{program} {' '.join(args or [])}"[:200]
         settings, missed, blocks, included = dump(program, args or [], user, conn)
+        blocks = [(line, crit, set(_keywords(crit))) for line, crit in blocks]
     except Unknown as e:
         return [{"level": "stop", "what": f"{e}: the host isn't taken", "unsure": True}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
@@ -379,15 +436,16 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
             stop(f"Include {pattern[:120]} has a wildcard in a folder's name: folders this account can't list may hold "
                  "files root's sshd reads, which can't be checked")
     for pattern in missed:
-        if not _listable(pattern):
+        if not _listable(_plain(pattern)):
             stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "
                  "what it says can't be checked")
-    for line, crit in blocks:
+    for line, crit, names in blocks:
         # One -C evaluation speaks only for this connection: a block by address, host, port or anything else but User
         # and Group (fixed for this account, so sshd evaluated them exactly) makes the answer depend on the connection,
         # whether it held for this one (it may hide what another gets) or not (another may get what it sets).
-        if set(_keywords(crit)) - {"user", "group", "all"}:
-            stop(f"a Match block (line {line}: Match {crit[:80]}) depends on the connection (criteria other than User "
+        if names - {"user", "group", "all"}:
+            at = f"line {line}: " if line else ""
+            stop(f"a Match block ({at}Match {crit[:80]}) depends on the connection (criteria other than User "
                  "and Group): what another connection to this account gets can't be told from this one, so a host "
                  "with one isn't taken (docs/hosts.md)")
     if settings.get("authorizedkeyscommand", ["none"]) != ["none"]:

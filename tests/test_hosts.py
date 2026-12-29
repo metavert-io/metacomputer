@@ -696,6 +696,7 @@ def _agent_requests(h):
         gw.kill()
         gw.wait()
     backpressure(h, env, port, rd, listening, sit, lstart)
+    late_hold(h, env, port, rd, listening, sit, lstart)
     eg = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(port), "-config", os.path.join(rd, "gw.json")],
                           start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     write(os.path.join(rd, "netgw.pid"), str(eg.pid))
@@ -837,6 +838,33 @@ def _agent_requests(h):
         check(f"...and then it's no VM of the controller's ({tag}: delete finds none)", rc == 1 and f"there's no VM {tag}"
               in err and len(h.calls()) == n, (rc, err))
     check("...each one logged as forgotten", sum(1 for e in h.log() if e.get("op") == "forget") == 3)
+    # A look that can't be taken says nothing about whose the VM is: refused, nothing run, its entry kept (and listed,
+    # its state unknown), and no word of "no such VM", which the controller's own vm delete takes for deleted.
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create id4 ubuntu", keys_doc("klmno"))
+    vid = (ans or {}).get("id")
+    pinned = os.path.join(h.home, ".ssh", "metacomputer-ctrla1-id4", "known_hosts")
+    sets = os.path.join(h.co, "config", "vms", "ctrla1-id4.env")
+    for what, path, spoil in (("pinned host key can't be read", pinned, lambda p: os.chmod(p, 0)),
+                              ("pinned host key is missing", pinned, os.remove),
+                              ("pinned host key's file is empty (a build is writing it, say)", pinned, lambda p: write(p, "")),
+                              ("settings can't be read", sets, lambda p: os.chmod(p, 0))):
+        was = open(path).read()
+        spoil(path)
+        n = len(h.calls())
+        got = [h.ask("ctrla1", f"mchost/1 {op} id4") for op in ("status", "start", "delete")]
+        rc, ans, err = h.ask("ctrla1", "mchost/1 list")
+        listed = [v.get("state") for v in (ans or {}).get("vms") or [] if v.get("name") == "id4"]
+        if os.path.exists(path):
+            os.chmod(path, 0o600)
+        write(path, was)
+        check(f"a VM whose {what}: refused, saying so, nothing run, and still its controller's (listed, its state "
+              "unknown)", all(r == 1 and "couldn't read ctrla1-id4's" in e and "there's no VM" not in e
+                                    for r, _, e in got) and len(h.calls()) == n
+              and (reg_of().get("id4") or {}).get("id") == vid and listed == ["unknown"], (got, listed, h.calls()[n:]))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start id4")
+    rc2, ans2, err2 = h.ask("ctrla1", "mchost/1 delete id4")
+    check("...and once they can be read again, it starts and is deleted as before", vid and rc == 0 and rc2 == 0
+          and "id4" not in reg_of(), (rc, err, rc2, err2))
     for tag in ("id1", "id2", "id3"):
         for p in (os.path.join(h.co, "config", "vms", f"ctrla1-{tag}.env"),):
             if os.path.exists(p):
@@ -963,6 +991,52 @@ def backpressure(h, env, port, rd, listening, sit, lstart):
         finally:
             g.kill()
             g.wait()
+
+
+LATE = r'''import os, select, socket, sys
+# A gateway stand-in the host's owner takes the VM behind just when a relay has connected to it (its sitting's record is
+# put in place then): only after that it accepts, says its banner, and keeps what it's sent.
+port, sitting, got = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", port)); s.listen(4)
+select.select([s], [], [])
+os.rename(sitting + ".next", sitting)
+c, _ = s.accept(); c.sendall(b"SSH-2.0-late\r\n")
+try:
+    sent = c.recv(64)
+except ConnectionResetError:                # (closed with the banner still unread)
+    sent = b""
+with open(got + ".new", "wb") as f:
+    f.write(sent)
+os.rename(got + ".new", got)
+'''
+
+
+def late_hold(h, env, port, rd, listening, sit, lstart):
+    """The host's owner taking the VM once a relay has passed the checks before its connection: nothing is relayed."""
+    late, got = os.path.join(h.root, "late.py"), os.path.join(h.root, "late.got")
+    write(late, LATE)
+    write(sit + ".next", json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+    g = subprocess.Popen([PY, late, str(port), sit, got, "-config", os.path.join(rd, "gw.json")], start_new_session=True)
+    try:
+        for _ in range(50):
+            if listening(g.pid):
+                break
+            time.sleep(0.1)
+        write(os.path.join(rd, "netgw.pid"), str(g.pid))
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        for _ in range(50):
+            if os.path.exists(got):
+                break
+            time.sleep(0.1)
+        sent = open(got, "rb").read() if os.path.exists(got) else None
+        check("a relay whose VM the host's owner takes while it's connecting: refused, and not a byte of either side is "
+              "relayed", r.returncode == 1 and b"approving" in r.stderr and r.stdout == b"" and sent == b"", (r, sent))
+    finally:
+        g.kill()
+        g.wait()
+        for f in (sit, sit + ".next"):
+            if os.path.exists(f):
+                os.remove(f)
 
 
 def macos_live_view(td):
@@ -2382,11 +2456,12 @@ def doctor_checks(td):
     write(os.path.join(closed, "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
     write(os.path.join(d, "sites", "open", "a.conf"), "PermitTTY yes\n")
     write(os.path.join(d, "sites", "shut", "b.conf"), "AcceptEnv BASH_ENV SHLVL\n")
+    write(os.path.join(d, "ferm\u00e9", "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
 
-    def levels(text=None, args=None):
+    def levels(text=None, args=None, program="/usr/sbin/sshd"):
         if text is not None:
             write(os.path.join(d, "c.conf"), text)
-        found = doctor.sshd_findings("/usr/sbin/sshd", args if args is not None else ["-f", os.path.join(d, "c.conf")],
+        found = doctor.sshd_findings(program, args if args is not None else ["-f", os.path.join(d, "c.conf")],
                                      user=me, conn="192.0.2.7 50000 127.0.0.1 22")
         return [f["level"] for f in found if f["level"] != "note"], found
     cases = (
@@ -2424,6 +2499,16 @@ def doctor_checks(td):
         ('Match User "a#b",* #x\n  PermitTTY yes\n', None, [], "a # inside quotes isn't a comment"),
         ("Match User * Address 10.0.0.0/8 # by address\n  PermitTTY yes\n", None, ["stop"],
          "an Address criterion before a comment: refused"),
+        ("AcceptEnv BASH_ENV SHLVL\nMatch User '*, #x' Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n", None, ["stop"],
+         "a # inside single quotes isn't a comment: the Address after it is a criterion"),
+        ('AcceptEnv BASH_ENV SHLVL\nMatch User *,\\" Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n', None, ["stop"],
+         "a quote after a backslash opens nothing: the Address after it is a criterion"),
+        ("Match Group 'Domain Users'\n  PermitTTY yes\n", None, [], "a group's name with a space, in single quotes"),
+        ('Match Group "CORP\\Domain Users"\n  PermitTTY yes\n', None, [], "a backslash in a name (a directory's group)"),
+        (f"Match User={me} Group=staff\n  PermitTTY yes\n", None, [], "criteria written with = (User=NAME)"),
+        ("Match User=* Address=10.0.0.0/8\n  PermitTTY yes\n", None, ["stop"], "an Address criterion written with ="),
+        (f"Include {d}/ferm\u00e9/*.conf\n", None, ["stop"],
+         "an Include of a folder this account can't list, with a letter in its name that sshd writes in numbers"),
         ("UseDNS yes\n", None, ["stop"], "UseDNS yes (sshd may match the controller by its resolved name)"),
         ("UseDNS yes\nAcceptEnv BASH_ENV SHLVL\nMatch Host 192.0.2.*\n  AcceptEnv LANG LC_*\n", None, ["stop", "stop"],
          "re-check 4's: UseDNS yes with a Match Host block (both refused)"),
@@ -2433,15 +2518,50 @@ def doctor_checks(td):
         ("AuthorizedKeysCommand /usr/bin/true\nAuthorizedKeysCommandUser nobody\n", None, ["check"], "AuthorizedKeysCommand"),
         ("AuthorizedKeysFile /etc/keys/%u\n", None, ["check"], "AuthorizedKeysFile elsewhere"),
         (None, ["-f", os.path.join(d, "missing.conf")], ["stop"], "a settings file that isn't there (sshd -T fails)"))
-    os.chmod(closed, 0)
-    os.chmod(os.path.join(d, "sites", "shut"), 0)
+    shut = (closed, os.path.join(d, "sites", "shut"), os.path.join(d, "ferm\u00e9"))
+    for folder in shut:
+        os.chmod(folder, 0)
     try:
         for text, args, want, why in cases:
             got, found = levels(text, args)
             check(f"host doctor, by sshd -T: {why} -> {want or 'nothing'}", got == want, found)
     finally:
-        os.chmod(closed, 0o700)
-        os.chmod(os.path.join(d, "sites", "shut"), 0o700)
+        for folder in shut:
+            os.chmod(folder, 0o700)
+    # Every Match line sshd read is read here too, or it's a stop. sshd says them in its debug lines: a long one is cut
+    # there, before 10.0 they came with no line's number, and before 9.9 sshd split them by other rules. The older one
+    # here is the installed sshd with its words changed to theirs; the newer one says them as no version does yet.
+    hides = "AcceptEnv BASH_ENV SHLVL\nMatch User %s Address 192.0.2.0/24\n  AcceptEnv LANG LC_*\n"
+    got, found = levels(hides % ("*," + ",".join(f"u{i:03d}" for i in range(300))))
+    check("host doctor: a Match line too long for sshd's debug lines (they're cut) -> ['stop']", got == ["stop"], found)
+    say = "#!/bin/sh\n/usr/sbin/sshd \"$@\" 2>\"$0.err\"\nr=$?\n/usr/bin/sed -E '%s' \"$0.err\" >&2\nexit $r\n"
+    older, newer = os.path.join(d, "older-sshd"), os.path.join(d, "newer-sshd")
+    write(older, say % "/^debug3: checking (syntax|match) for /s/ on line [0-9]+(.?)$/\\1/", 0o755)
+    write(newer, say % "s/^debug3: checking (syntax|match) for /debug3: reading \\1 of /", 0o755)
+    for text, want, why in ((hides % "*", ["stop"], "a Match block by address that hides what other connections get"),
+                            ("Match User * # login accounts\n  PermitTTY yes\n", [], "a Match block by user"),
+                            ('Match Group "Domain Users" # all\n  PermitTTY yes\n', [], "a name in double quotes"),
+                            ('Match Group "Domain Users",staff\n  PermitTTY yes\n', ["stop"], "more text right after one"),
+                            ("Match Group 'Domain Users'\n  PermitTTY yes\n", ["stop"], "a name in single quotes")):
+        got, found = levels(text, program=older)
+        check(f"host doctor, an sshd that gives a Match line no number: {why} -> {want or 'nothing'}", got == want, found)
+    got, found = levels("Match User *\n  PermitTTY yes\n", program=newer)
+    check("host doctor, an sshd that says its Match lines in words this check doesn't know -> ['stop'] (it can't say "
+          "there are none)", got == ["stop"] and found[0].get("unsure"), found)
+    # A Match line's words: sshd says which name it held a User criterion against, and that's the word this check reads.
+    names = ("*", "'*'", "'a b',*", '"a b",*', "a\\ b,*", "a\\\\,*", 'a\\",*', "a\\',*", '"a\\"b",*', "'a\\'b',*", '"a\\ b",*',
+             "a\\b,*", "CORP\\x,*", "'a\"b',*", '"a\'b",*', "a'b c'd,*", "'b #a',*", 'a#b,*', "\u00e9,*", "'',*")
+    write(os.path.join(d, "words.conf"), "".join(f"Match User {n} # {i}\n  PermitTTY yes\n" for i, n in enumerate(names)))
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "hk")], check=True)
+    r = subprocess.run(["/usr/sbin/sshd", "-T", "-ddd", "-f", os.path.join(d, "words.conf"), "-h", os.path.join(d, "hk"), "-C",
+                        f"user={me},host=192.0.2.7,addr=192.0.2.7"], capture_output=True, text=True)
+    held = re.findall(rf"^debug1: user {me} matched 'User (.*)' at line \d+$", r.stderr, re.M)
+    # (sshd's debug lines write a backslash twice, and a byte that isn't printable ASCII in octal)
+    held = [os.fsdecode(re.sub(rb"\\(\\|[0-7]{3})", lambda m: b"\\" if m[1] == b"\\" else bytes([int(m[1], 8)]), h.encode()))
+            for h in held]
+    read = [doctor._words(f"User {n} # {i}") for i, n in enumerate(names)]
+    check(f"a Match line's words, read as this Mac's sshd reads them: {len(names)} ways to write a name",
+          read == [["User", h] for h in held] and len(held) == len(names), [(a, b) for a, b in zip(read, held) if a[1:] != [b]] or r.stderr[-300:])
     got = [f["level"] for f in doctor.sshd_findings("/nonexistent/sshd", [], user=me)]
     check("...and an sshd -T that can't run is a stop (never a guess)", got == ["stop"], got)
     for title, ok in (("/usr/sbin/sshd -D -e -f /a -f /b -oAcceptEnv=X -p 2222", ("/usr/sbin/sshd", ["-f", "/a", "-f", "/b", "-o", "AcceptEnv=X"])),
@@ -2466,15 +2586,18 @@ def doctor_checks(td):
     def fake_launchd(jobs, broken=(), gui=(112, "", "Bad request.\nCould not find domain for user gui: 501\n"),
                      user=(0, "user = {\n\tservices = {\n\t}\n}\n", ""), gone=None):
         def run(*args):
-            if args == ("print", "system"):
-                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n", ""
+            if args == ("print", "system"):              # (its pid, its last exit status or why it's kept, its label)
+                cols = ("       0      -", "   80866   (pe)", "     188    -15")
+                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t{cols[i % 3]} \t{k}\n" for i, k in enumerate(jobs)) \
+                    + "\t}\n}\n", ""
             if args == ("print", f"gui/{uid}"):
                 return gui
             if args == ("print", f"user/{uid}"):
                 return user
             label = args[1].split("/", 1)[1]
-            if label in (gone or {}):          # (listed, then gone when printed: launchctl's own answer, exit 113)
-                return 113, "", "Bad request.\nCould not find service \"" + gone[label] + "\" in domain for system\n"
+            if label in (gone or {}) or label not in jobs:
+                # launchctl's own answer, exit 113: no such job, or one listed, then gone when printed
+                return 113, "", f'Bad request.\nCould not find service "{(gone or {}).get(label, label)}" in domain for system\n'
             return (1, "", "") if label in broken else (0, jobs[label], "")
         return run
     real_launchctl, real_parent = doctor.launchctl, doctor._parent
@@ -2483,6 +2606,13 @@ def doctor_checks(td):
                                       ({"com.openssh.sshd": std, "com.example.sshd": custom}, (), False,
                                        "Remote Login's and a custom sshd -i -f job (which served this connection?)"),
                                       ({"com.example.sshd": custom}, (), False, "a custom sshd job only"),
+                                      ({"com.openssh.sshd": std, "com.apple.x": other, "Custom sshd": custom}, (), False,
+                                       "a custom sshd job whose label has a space in it"),
+                                      ({"com.openssh.sshd": std, " other": custom}, (), False, "one whose label starts with one"),
+                                      ({"com.openssh.sshd": std, "my\nserver": custom}, (), False,
+                                       "one whose label takes two lines of launchctl's list"),
+                                      ({"com.openssh.sshd": std, "My Helper": other}, (), True,
+                                       "Remote Login's own, beside another program's job with a space in its label"),
                                       ({"com.openssh.sshd": std, "com.apple.y": other}, ("com.apple.y",), False,
                                        "a job launchctl can't print")):
             doctor.launchctl = fake_launchd(jobs, broken)

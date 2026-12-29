@@ -34,6 +34,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -496,21 +497,22 @@ def fail_closed():
     check("bootstrap.sh loads the firewall before it makes any account (review item 6)",
           in_order(boot, "/opt/metacomputer/bin/guest-firewall apply", "useradd"))
     prov = readf("guests", "ubuntu", "provision", "provision.sh")
-    check("provision.sh: SSH settings and the firewall go in before the guest tree's sshd settings can take effect "
-          "and before anything is upgraded (review item 5)",
-          in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", 'step "apt: update + full upgrade"')
-          and in_order(prov, "11-metacomputer-owner.conf", 'step "apt: update + full upgrade"'))
+    check("provision.sh: SSH settings and the firewall go in before the rest of the guest tree and before anything is "
+          "upgraded (review item 5)",
+          in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", '\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /',
+                   'step "apt: update + full upgrade"'))
     fn = prov.split("remote_ssh_and_firewall() {", 1)[1].split("\n}\n", 1)[0] if "remote_ssh_and_firewall() {" in prov else ""
-    check("...the server's own SSH settings saved first, and put back when the new ones would lock the owner out",
-          in_order(fn, "/var/lib/metacomputer/rollback/sshd_config.d", 'cp -r --preserve=mode,timestamps "$PAYLOAD/remote/rootfs/." /',
-                   "if ! sshd -t") and in_order(fn[fn.find("if ! sshd -t"):], "if ! sshd -t", "remote-uninstall rollback",
-                                                "systemctl reload ssh"))
+    check("...sshd is asked about the new SSH settings before any goes in and again before it's told to read them, and either no "
+          "takes them out again (tests/test_guests.py interrupted_checks runs it)",
+          in_order(fn[fn.find("no_way_in() {"):], "remote-uninstall rollback",
+                       'lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in', '"$new/sshd_config.d/10-metacomputer.conf"; do put ',
+                       'lets_in "$who" "$keys" || no_way_in', "systemctl reload ssh"))
     un = readf("guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")
     check("remote-uninstall (review item 13): the service disabled, the network's dependency removed, only its own "
-          "table deleted, the server's SSH settings put back, sshd checked before reload",
+          "table deleted, sshd checked before reload (which SSH settings go: tests/test_guests.py taken_off_checks)",
           "systemctl disable --now metacomputer-firewall.service" in un and "10-metacomputer-firewall.conf" in un
           and "nft delete table inet metacomputer" in un and "flush ruleset" not in un
-          and in_order(un, "sshd -t", "systemctl reload ssh") and 'cp -pR "$BACKUP/sshd_config.d/."' in un)
+          and in_order(un, "sshd -t", "systemctl reload ssh"))
     r = subprocess.run(["/bin/sh", "-n", os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin",
                                                        "remote-uninstall")], capture_output=True)
     check("remote-uninstall parses", bool(un) and r.returncode == 0, r.stderr)
@@ -3714,6 +3716,7 @@ def uninstall_order():
         src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")).read()
         src = src.replace('[ "$(id -u)" = 0 ]', "true").replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
         src = src.replace("/etc/", etc + "/").replace("/var/lib/metacomputer", td + "/var").replace("/run/metacomputer", td + "/run")
+        src = src.replace("/run/sshd", td + "/run-sshd")
         script = os.path.join(td, "remote-uninstall")
         open(script, "w").write(src)
         r = subprocess.run(["/bin/sh", script, "rollback"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
@@ -4988,7 +4991,7 @@ def owner_master(td):
     os.chmod(ak, 0o600)
     hostkey = " ".join(open(os.path.join(d, "hostkey.pub")).read().split()[:2])
     # What the server does with each command it's sent (ForceCommand): the bootstrap reports a host key and, like a
-    # setup that locks its owner out, stops taking the owner's key; remote-uninstall all does the same.
+    # setup that locks its owner out, stops taking the owner's key; the removal (remote-uninstall all, sent) does the same.
     force = os.path.join(d, "force.sh")
     with open(force, "w") as f:
         f.write("#!/bin/sh\n"
@@ -4998,7 +5001,7 @@ def owner_master(td):
                 '  *"tar -xf -"*) cat > /dev/null ;;\n'
                 '  "sudo -n true") exit 0 ;;\n'
                 f'  *bootstrap.sh*) : > {ak}; echo "HOSTKEY {hostkey}" ;;\n'
-                f'  *"remote-uninstall all"*) : > {ak} ;;\n'
+                f'  "sudo -n sh -s all") grep "^# remote-uninstall" > /dev/null && : > {ak} ;;\n'
                 '  *) exit 0 ;;\nesac\n')
     os.chmod(force, 0o755)
     s = socket.socket()
@@ -5403,18 +5406,37 @@ def review_remove_from_server(c):
     fakessh = os.path.join(td, "fakessh")
     os.makedirs(fakessh)
     sshlog = os.path.join(td, "ssh.log")
+    program = os.path.join(td, "program")
     with open(os.path.join(fakessh, "ssh"), "w") as f:
-        f.write(f'#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> {sshlog}\nexit 0\n')
+        f.write(f'#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> {sshlog}\n'
+                f'case "$last" in *"sh -s"*) cat > {program}; [ ! -e {td}/stops ] || exit 1 ;; esac\nexit 0\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
-    r = subprocess.run([b.mc, "vm", "delete", "own1", "--confirm", "own1", "--remove-from-server"],
-                       env=b.env(PATH=f"{fakessh}:{real}"), capture_output=True, text=True, timeout=120,
-                       stdin=subprocess.DEVNULL)
+    def delete():
+        return subprocess.run([b.mc, "vm", "delete", "own1", "--confirm", "own1", "--remove-from-server"],
+                              env=b.env(PATH=f"{fakessh}:{real}"), capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+    stops = os.path.join(td, "stops")
+    open(stops, "w").close()
+    r = delete()
+    check("vm delete --remove-from-server, when the server's side stops early (an account that couldn't be locked): nothing "
+          "here is deleted, and it says to run it again", r.returncode != 0 and "or not all of it" in r.stderr
+          and "Nothing here was deleted: run this again" in r.stderr and os.path.exists(idf)
+          and os.path.exists(os.path.join(b.co, "config", "vms", "own1.env")), (r.returncode, r.stderr[-400:]))
+    os.unlink(stops)
+    os.unlink(sshlog)
+    r = delete()
     sent = open(sshlog).read().splitlines() if os.path.exists(sshlog) else []
     check("vm delete --remove-from-server: remote-uninstall all through your own SSH with sudo, then a fresh "
           "connection of yours checked, then the settings and identity removed",
-          r.returncode == 0 and sent[:2] == ["sudo -n /opt/metacomputer/bin/remote-uninstall all", "true"]
+          r.returncode == 0 and sent[:2] == ["sudo -n sh -s all", "true"]
           and not os.path.exists(os.path.join(b.co, "config", "vms", "own1.env")) and not os.path.exists(idf),
           (sent, r.stdout[-300:], r.stderr[-300:]))
+    check("...having said first what that takes away and ends there",
+          "its accounts' access, ending what runs in the desktop (their homes and the packages stay)" in r.stdout, r.stdout[:900])
+    with open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")) as f:
+        ours = f.read()
+    check("...with this version's remote-uninstall, sent there: a server that an earlier version set up has that one's",
+          os.path.exists(program) and open(program).read() == ours)
 
 
 def review_build_cleanup(c):
@@ -6211,12 +6233,19 @@ def build_again(td):
 STANDIN_OWN_SSH = r"""#!/bin/sh
 D="$FAKE_COMPUTER"
 for a in "$@"; do last="$a"; done
-case " $* " in *" jon@192.0.2.9 "*) ;; *) echo "$last" >> "$D/signs"; exit 255 ;; esac
+case " $* " in
+  *" jon@192.0.2.9 "*) ;;
+  *) echo "$last" >> "$D/signs"
+     case "$last" in *"remote-uninstall rollback") [ -e "$D/takes-back" ] && rm "$D/shut-out" && exit 0
+       [ ! -e "$D/half-back" ] || { rm "$D/shut-out"; exit 1; } ;; esac
+     exit 255 ;;
+esac
 case "$last" in
-  true) exit 0 ;;
+  true) [ ! -e "$D/shut-out" ]; exit $? ;;
   "sudo -n true") [ ! -e "$D/asks" ]; exit $? ;;
   *"tar -xf -"*) exec cat > "$D/sent" ;;
   *"/bootstrap.sh "*)
+    [ ! -e "$D/shuts-out" ] || : > "$D/shut-out"
     case " $* " in
       *" -tt "*) cat "$D/says.err" "$D/says" | sed "s/\$/$(printf '\r')/" ;;
       *) cat "$D/says.err" >&2; cat "$D/says" ;;
@@ -6247,7 +6276,7 @@ def own_server_look(td):
         with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
             f.write(STANDIN_REMOTE)
 
-        def build(says, err, status, asks=False):
+        def build(says, err, status, asks=False, there=()):
             d = tempfile.mkdtemp(prefix="own-", dir=td)
             for name, text in (("says", says), ("says.err", err), ("status", str(status)), ("computer.json", json.dumps(
                     {"state": "awake", "fails": [], "plan": "\n".join(
@@ -6255,8 +6284,8 @@ def own_server_look(td):
                          "billing_stopped=none", "soft_stop=guest", "provider=ubuntu-vm", "resolvers=no"])}))):
                 with open(os.path.join(d, name), "w") as f:
                     f.write(text)
-            if asks:
-                open(os.path.join(d, "asks"), "w").close()
+            for name in (*there, *(["asks"] if asks else [])):
+                open(os.path.join(d, name), "w").close()
             m, s = pty.openpty()          # sudo that asks for a password needs a terminal
             try:
                 r = subprocess.run([b.mc, "--vm", "own3", "build"], env=b.env(PATH=path, FAKE_COMPUTER=d,
@@ -6267,8 +6296,12 @@ def own_server_look(td):
                 os.close(s)
             signs = os.path.join(d, "signs")
             out = r.stdout + r.stderr
+            sent = {}
+            if os.path.exists(os.path.join(d, "sent")):
+                with tarfile.open(os.path.join(d, "sent")) as t:
+                    sent = {m.name: t.extractfile(m).read().decode() for m in t.getmembers()}
             return {"rc": r.returncode, "out": out, "signs": open(signs).read() if os.path.exists(signs) else "",
-                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:])}
+                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:]), "sent": sent}
 
         why = "bootstrap: the setup would end what's listed here, or can't work with it:\n  - nginx (80)\n"
         for asks in (False, True):
@@ -6285,6 +6318,32 @@ def own_server_look(td):
                   "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
                   and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
                   and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+        key = "HOSTKEY ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 43 + "\n"
+        def ends(g): return " ".join(ln for ln in g["out"].splitlines() if "couldn't sign in afterwards" in ln)
+        g = build(key, "", 0, there=("shuts-out", "takes-back"))
+        last = ends(g)
+        check("a setup after which your own account can't sign in, taken back: the build ends saying what's off again, that "
+              "the rest is still there, and what takes that off", g["rc"] != 0 and "your account signs in again" in g["out"]
+              and "couldn't sign in afterwards (after the bootstrap)" in last and "firewall are off again" in last
+              and "vm delete own3 --remove-from-server" in last, g["seen"])
+        g = build(key, "", 0, there=("shuts-out",))
+        last = ends(g)
+        check("...and one that couldn't be taken back: its last words don't say that it was", g["rc"] != 0
+              and "couldn't sign in afterwards (after the bootstrap)" in last and "may still be in force" in last
+              and "rolled back" not in g["out"] and "off again" not in g["out"], g["seen"])
+        check("...it names what to run on the server, and closes the setup's downloads in a firewall that may still be on",
+              "remote-uninstall rollback on the server" in last and "rm -f /etc/metacomputer/setup-egress" in g["signs"], (last, g["signs"]))
+        g = build(key, "", 0, there=("shuts-out", "half-back"))
+        last = ends(g)
+        check("...and one that gave you your access back but left the firewall on (an account that couldn't be locked): it says "
+              "that you're in again, never that all of it is off", g["rc"] != 0 and "your account signs in again" in g["out"]
+              and "may still be in force" in last and "off again" not in g["out"], g["seen"])
+        there = os.path.join(LAB, "guests", "ubuntu", "remote")
+        ours = {n: open(os.path.join(there, *([] if n.endswith(".sh") else ["rootfs", "opt", "metacomputer", "bin"]), n)).read()
+                for n in ("bootstrap.sh", "guest-firewall", "remote-uninstall")}
+        check("what the first step gets: its script, the key lists, the firewall, EGRESS, and what takes it all back",
+              {n: g["sent"].get(n) for n in ours} == ours and set(g["sent"]) == {*ours, "keys-guest", "keys-admin", "egress"},
+              sorted(g["sent"]))
     finally:
         b.close()
 

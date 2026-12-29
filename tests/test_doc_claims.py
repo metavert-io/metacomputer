@@ -3360,6 +3360,10 @@ CLAIMS = [
     ("SECURITY.md", r"It still reaches a VM whose home folder was wiped\.", lambda m: keys_outside_home()),
     ("SECURITY.md", r"With `SSH_AUTH=cert` the desktop user has no static keys at all",
      lambda m: "Match User cua\n\tAuthorizedKeysFile none" in raw("guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin")),
+    ("SECURITY.md", r"The secrets accounts take no certificate at all \(their blocks set `TrustedUserCAKeys none`\)",
+     lambda m: all(re.search(rf"^Match User {who}\n(?:\t.*\n)*?\tTrustedUserCAKeys none\n",
+                             raw(f"guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/{conf}"), re.M)
+                   for who, conf in (("mcfill", "15-metacomputer-fill.conf"), ("mcproxy", "16-metacomputer-proxy.conf")))),
     ("docs/guide.md", r"The VM reads every account's keys from root-owned files in `/etc/ssh/metacomputer-keys/`",
      lambda m: keys_outside_home()),
     ("README.md", r"the VM reads the keys from root-owned files the desktop user can't change",
@@ -4065,8 +4069,8 @@ CLAIMS = [
                     r"and no other device",
      lambda m: ro_files()),
     ("SECURITY.md", r"Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp filter "
-                    r"refuses those calls everywhere \(the scratch folder included\), and the `ioctl`s that set a file's "
-                    r"flags\.",
+                    r"refuses those calls everywhere \(the scratch folder included\), and what sets a file's flags "
+                    r"\(the `ioctl`s, and Linux 6\.17's `file_setattr`\)\.",
      lambda m: ro_metadata()),
     ("SECURITY.md", r"No Unix socket but a stream socket pair between its own processes \(so no display, session bus or "
                     r"accessibility bus, by path or abstract name\); the desktop's variables \(`DISPLAY`, "
@@ -4632,20 +4636,31 @@ CLAIMS = [
                    for x in ("if proof:", 'if ans.get("env_from_client"):', "if stops:", "if not checks:"))
      and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
      and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken", "unsure": True}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if names - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(_plain(pattern)):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
      and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
     ("SECURITY.md", r"any `Match` block by something other than `User` or `Group` \(matched for this connection or\s+not",
-     lambda m: "for line, crit in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "words = _words(criteria)" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
-     and 'elif ch == "#" and not quoted and not have:' in py_top_fn("lib/hostkit/doctor.py", "_words")
-     and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
+     lambda m: "blocks = [(line, crit, set(_keywords(crit))) for line, crit in blocks]" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "for line, crit, names in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "words = _words(_plain(criteria))" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
+     and "a Match line's words, read as this Mac's sshd reads them" in raw("tests/test_hosts.py")
+     and "return settings, missed, blocks, included" in py_top_fn("lib/hostkit/doctor.py", "dump")),
+    ("SECURITY.md", r"a `Match` or `Include` line it can't read whole in what sshd says of\s+it",
+     lambda m: "if (include or match) and len(ln) >= CUT:\n            raise Unknown(" in py_top_fn("lib/hostkit/doctor.py", "_lines_read")
+     and "if m is None or not (m[2] or ALIKE.fullmatch(_plain(m[1]))):\n                raise Unknown("
+     in py_top_fn("lib/hostkit/doctor.py", "_lines_read")
+     and "or (missed, included) != ([nothing], [nothing]):" in py_top_fn("lib/hostkit/doctor.py", "dump")
+     and '[crit for _, crit in blocks] != ["User mcomp-check"]' in py_top_fn("lib/hostkit/doctor.py", "dump")),
+    ("docs/hosts.md", r"a `Match` or `Include` line it can't read whole in what\s+sshd says of it \(one of about 1,000 characters or more",
+     lambda m: re.search(r"^CUT = 1020\b", raw("lib/hostkit/doctor.py"), re.M)
+     and "a Match line too long for sshd's debug lines" in raw("tests/test_hosts.py")
+     and "an sshd that gives a Match line no number" in raw("tests/test_hosts.py")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",
      lambda m: 'if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+     and "if not _listable(_plain(pattern)):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(such an sshd is taken for\s+"
                     r"Remote Login's\): use stock Remote Login, or a listener whose command line shows its `-f`",
      lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
@@ -4705,6 +4720,13 @@ CLAIMS = [
      and 'vms[name].update(state="ready", host_key=hk)' in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "' in raw("lib/hostkit/agent.py")
      and '"# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."' in raw("scripts/vm-commands.sh")),
+    ("SECURITY.md", r"When its settings or that key can't be read, the request is refused and the entry stays",
+     lambda m: 'raise Refused(f"couldn\'t read {hname}\'s settings on this host: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'raise Refused(f"{x}: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and py_top_fn("lib/hostkit/agent.py", "verified").count("change_registry(") == 1
+     and "except Disowned:" in py_top_fn("lib/hostkit/agent.py", "op_list")),
+    ("docs/hosts.md", r"When its settings or its pinned key can't be read, the request is refused and the list stays as it is",
+     lambda m: 'raise Refused(f"{x}: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")),
     ("SECURITY.md", r"A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM",
      lambda m: all(f'with held(controller, w, "{o}"):' in py_top_fn("lib/hostkit/agent.py", f"op_{o}") for o in ("start", "stop", "delete"))
      and 'with held(controller, w, f"checkpoint {w[\'action\']}"):' in py_top_fn("lib/hostkit/agent.py", "op_checkpoint")
@@ -4778,6 +4800,7 @@ CLAIMS = [
      and 'want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"' in py_top_fn("lib/hostkit/agent.py", "accepted_by")),
     ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
      lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
+     and 'looked = float("-inf")' in py_top_fn("lib/hostkit/agent.py", "relay")
      and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
      and "r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))" in py_top_fn("lib/hostkit/agent.py", "relay")
      and "sendall" not in py_top_fn("lib/hostkit/agent.py", "relay") and "c.setblocking(False)" in py_top_fn("lib/hostkit/agent.py", "relay")),
@@ -5047,11 +5070,39 @@ CLAIMS = [
     ("SECURITY.md", r"A tightened rule applies to connections already open",
      lambda m: "ct direction reply accept" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "ct state established" not in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall").split("chain output")[1]),
-    ("SECURITY.md", r"checks your account's access before its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
+    ("SECURITY.md", r"leaves the server's own SSH\s+settings files as they are \(its own go beside them, and only those come out again\)",
+     lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"The setup leaves your server's own SSH settings files as they are: its own go\s+beside them, in "
+                       r"`/etc/ssh/sshd_config\.d`, with `metacomputer` in their names", lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"your Mac's `remote-uninstall all` \(the server has one too, in `/opt/metacomputer/bin`, to run by hand\)",
+     lambda m: """'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall\""""
+     in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
+    ("docs/remote.md", r"takes its SSH settings out, leaving\s+yours as you have them by then", lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"locks metacomputer's four accounts and ends every program that still runs in the desktop; then it turns metacomputer's\s+"
+                       r"firewall off", lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"An\s+account of the server's own under one of those names \(a setup stops at it\) is left as it is",
+     lambda m: 'case "$(getent passwd "$u" | cut -d: -f5)" in metacomputer*) mine=yes ;; *) mine="" ;; esac' in fn_src(REMOTE_UNINSTALL, "ours")
+     and 'mcfill|mcproxy) case "$w" in metacomputer*) ;; *) taken=' in raw("guests/ubuntu/remote/bootstrap.sh")),
+    ("docs/remote.md", r"the desktop's programs are ended and the setup's firewall and SSH\s+settings taken back off", lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"When the\s+desktop's account can't be locked, only the SSH settings come off: the firewall stays on until you run that again",
+     lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"it tries for about half a minute and then stops\s+there, the firewall still on: run it again",
+     lambda m: accounts_ended_first() and '[ "$n" -ge 10 ]' in fn_src(REMOTE_UNINSTALL, "lock")
+     and "n=$((n + 1)); sleep 3\n" in fn_src(REMOTE_UNINSTALL, "lock")),
+    ("SECURITY.md", r"which first locks metacomputer's accounts and ends every program that still runs in the desktop,\s+since nothing keeps "
+                    r"those from your network once the firewall is off", lambda m: accounts_ended_first()),
+    ("SECURITY.md", r"checks your account's access before\s+its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
      lambda m: 'owner_check "after the setup"' in raw("scripts/remote-build.sh")
      and 'owner_check "after the reboot' in raw("scripts/remote-build.sh")
      and "remote-uninstall rollback" in raw("scripts/remote-build.sh").split("  owner_check() {", 1)[1].split("\n  }\n", 1)[0]
      and "sshd -T -C" in raw("guests/ubuntu/provision/provision.sh")),
+    ("SECURITY.md", r"What sshd and the network start with goes in one file after the other, each whole and on the disk before the next,\s+"
+                    r"in an order that lets your account in at every step, so a setup that's cut off", lambda m: owner_cut_off()),
+    ("docs/remote.md", r"Before any of those can apply, it puts them\s+together with yours in a folder that sshd doesn't read, your account's "
+                       r"access among them \(`AllowUsers` lists it; a\s+`Match` block keeps its keys where sshd reads them now",
+     lambda m: owner_cut_off()),
+    ("docs/remote.md", r"each file whole and on the disk\s+before the next, your account's access before the list that turns other accounts "
+                       r"away, and the firewall before what\s+makes the network wait for it", lambda m: owner_cut_off()),
     ("SECURITY.md", r"VNC server listens on the computer's own `127.0.0.1:5900` only",
      lambda m: '[ "$(head -n 1 /etc/metacomputer/vnc-listen 2>/dev/null)" = 127.0.0.1 ] && LISTEN=127.0.0.1'
      in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
@@ -5292,6 +5343,13 @@ CLAIMS = [
     ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
                         r"cleared so they open again", lambda m: stop_cleared()),
     # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"both rules are about the server itself\. A port that a container of yours\s+publishes there can be reached from "
+                       r"outside, and nothing limits where the container connects to", lambda m: passes_on()),
+    ("SECURITY.md", r"It filters what the computer itself takes in and sends, not what it\s+passes on: on your own server, a container or "
+                    r"virtual machine that you run has its own way in \(a port it publishes\) and\s+out, past this firewall\. The agent can't "
+                    r"start one like that \(`cua` has no `sudo` and isn't in Docker's group\)", lambda m: passes_on()),
+    ("docs/remote.md", r"While something else there is using\s+`apt` \(automatic updates, say\), it waits, (\d+) minutes at most",
+     lambda m: apt_waits(int(m.group(1)))),
     ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
     ("docs/remote.md", r"What these changes would end, or the setup can't work with, it names, and stops\s+with nothing changed: programs "
                        r"that other computers can reach \(a website, a database, a VPN\), programs that talk to\s+private addresses, "
@@ -5884,7 +5942,10 @@ CLAIMS = [
      and "return owners.at_user_terminal((0, 2))" in raw("lib/netpolicy.py")),
     ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
                          r"still covers",
-     lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
+     lambda m: re.search(r'left\(st\["allow"\], named, cli_words\(\)\)\n        if why:\n(?: {12}.*\n)+?            raise Refused\(why\)\n        new = ',
+                         raw("lib/netpolicy.py")) is not None),
+    ("docs/commands.md", r"When the running gateway hasn't taken the list as it was saved, it says that too \(exit 4\)",
+     lambda m: "            if gateway_running():\n                ok, not_yet = confirm(p, render(p, st))\n                if ok is False:\n" in raw("lib/netpolicy.py")),
     ("docs/storage.md", r"what was there is deleted only once the new one is in\s+its place, so a copy that fails leaves it as it was",
      lambda m: "shutil.rmtree(target)" not in raw("lib/guest_put.py") and "os.unlink(target)" not in raw("lib/guest_put.py")
      and raw("lib/guest_put.py").index("os.rename(src, target)\n    except OSError as e:\n        try:\n            "
@@ -9378,7 +9439,7 @@ def ro_metadata():
     m = ro_confiner()
     calls = ("chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "setxattr",
              "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime", "utimes", "futimesat",
-             "utimensat")
+             "utimensat", "file_setattr")
     return (all(c in m.ALWAYS_DENIED for c in calls)
             and all(ro_bpf("x86_64", 4, c) == "eperm" for c in calls)
             and all(ro_bpf("aarch64", 4, c) == "eperm" for c in calls if c in m.SYSCALLS["aarch64"])
@@ -10116,6 +10177,75 @@ def owner_keeps():
     at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
     return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
             and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def apt_waits(minutes):
+    """provision.sh runs apt-get only through apt_get, which tries again while apt says that another program holds its lock
+    (tests/test_guests.py busy_apt_checks sets up computers where one does)."""
+    f = "guests/ubuntu/provision/provision.sh"
+    fn, code = fn_src(f, "apt_get"), "\n".join(ln for ln in raw(f).splitlines() if not ln.lstrip().startswith("#"))
+    return (len(re.findall(r"\bapt-get\b", code)) == len(re.findall(r"\bapt-get\b", fn)) > 0 and "\nAPT=(apt_get -y " in code
+            and f"\nAPT_TRIES={minutes * 6}\n" in code and "APT_TRIES=$((APT_TRIES - 1)); sleep 10\n" in fn
+            and 'grep "Could not get lock" "$said"' in fn)
+
+
+def passes_on():
+    """guest-firewall's rules are for what the computer takes in and sends, none for what it passes on (a container's packets);
+    the desktop's account is in no group that could start such a thing."""
+    return (re.findall(r"type filter hook (\w+) ", raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")) == ["input", "output", "output"]
+            and 'for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done' in raw("guests/ubuntu/remote/bootstrap.sh"))
+
+
+def owner_cut_off():
+    """Wherever the setup of your own server ends, you can still sign in: provision.sh asks sshd about its new settings and
+    yours together, in a folder of the payload's, before one goes in; what sshd and the network start with goes in by put
+    alone (written beside its place, on the disk, then under its name), your account's access before the list of who signs
+    in, the firewall before what makes the network wait for it, and none of it with the rest of the guest tree
+    (tests/test_guests.py interrupted_checks ends a setup everywhere and asks a real sshd)."""
+    f = "guests/ubuntu/provision/provision.sh"
+    fn = fn_src(f, "remote_ssh_and_firewall")
+    at = [fn.find(x) for x in (
+        "| put /dev/stdin /etc/metacomputer/ssh-ports\n", 'cp "$f" "$new/sshd_config.d/"\n', 'rm -rf "$PAYLOAD/rootfs/etc/ssh" "$tree/etc/ssh" ',
+        '    keys="$(sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | sed -n ', '"Match User $OWNER" "\tAuthorizedKeysFile $keys"',
+        'lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in\n',
+        'in "$new"/sshd_config.d/1[1-9]-metacomputer*.conf "$new/sshd_config.d/10-metacomputer.conf"; do put "$f" "$live/${f##*/}"; done\n',
+        'lets_in "$who" "$keys" || no_way_in\n', "systemctl reload ssh ", 'put "$tree/opt/metacomputer/bin/guest-firewall" ',
+        'put "$tree/etc/systemd/system/metacomputer-firewall.service" ', "/opt/metacomputer/bin/guest-firewall apply\n",
+        'put "$tree/etc/systemd/system/systemd-networkd.service.d/', 'put "$tree/etc/systemd/system/NetworkManager.service.d/',
+        'cp -r --preserve=mode,timestamps "$tree/." /\n')]
+    whole = raw(f)
+    return (-1 not in at and at == sorted(at) and 'new="$PAYLOAD/ssh"' in fn
+            and ' "$new" && sync "$new" && mv -f "$new" "$2" && sync "$(dirname "$2")" ' in fn_src(f, "put")
+            and 0 < whole.find("then remote_ssh_and_firewall; fi\n") < whole.find('\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /\n'))
+
+
+def owner_ssh_left():
+    """The setup of your own server, and what takes it off, change no SSH settings file but metacomputer's own: every line of
+    theirs that writes or deletes in /etc/ssh/sshd_config.d names one of those (tests/test_guests.py taken_off_checks
+    changes a server's own after its setup, then takes that off)."""
+    lines = [ln.strip() for f in ("remote/bootstrap.sh", "provision/provision.sh", "provision/finalize.sh",
+                                  "remote/rootfs/opt/metacomputer/bin/remote-uninstall")
+             for ln in raw("guests/ubuntu/" + f).splitlines()
+             if re.search(r"/etc/ssh/sshd_config\.d|\$live\b", ln) and re.search(r"\b(?:rm|mv|cp|put|install|sed -i)\b|>|\bfor f in /", ln)
+             and not ln.lstrip().startswith(("#", "found ", "||"))]
+    reads = 'for c in /etc/ssh/sshd_config.d/*.conf; do if [ -f "$c" ]; then cp "$c" "$w/sshd_config.d/"; fi; done'
+    return len(lines) > 6 and reads in lines and all("metacomputer" in ln for ln in lines if ln != reads)
+
+
+REMOTE_UNINSTALL = "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall"
+
+
+def accounts_ended_first():
+    """What takes the setup off a server locks metacomputer's accounts and ends what runs in the desktop ahead of the
+    firewall that keeps it from the owner's network (tests/test_guests.py taken_off_checks runs it)."""
+    back, rest = raw(REMOTE_UNINSTALL).rsplit('\ncase "${1:-}" in\n', 1)[1].split("\n  all)\n")
+    steps = ['accounts="$(ours cua mcfill mcproxy cuaadmin)"\n', 'for u in $accounts; do\n      lock "$u" || { echo ', "; exit 1; }\n    done\n",
+             'for u in $accounts; do [ "$u" != cua ] || ended "$u"; done\n', "\n    firewall_off; ssh_back\n"]
+    at = [rest.find(x) for x in steps]
+    return (-1 not in at and at == sorted(at) and 'usermod -L -e 1 "$1"' in fn_src(REMOTE_UNINSTALL, "lock")
+            and 'while pkill -KILL -u "$1"' in fn_src(REMOTE_UNINSTALL, "ended")
+            and 0 < back.find('for u in $(ours cua); do\n') < back.find('if ! lock "$u"; then\n        ssh_back\n')
+            < back.find('        exit 1\n      fi\n      ended "$u"\n') < back.find("firewall_off; ssh_back ;;"))
 
 
 def owner_looked_first():

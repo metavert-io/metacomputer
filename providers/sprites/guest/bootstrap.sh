@@ -45,6 +45,9 @@ if ! command -v sshd >/dev/null || ! command -v nsenter >/dev/null || [ ! -x /us
 fi
 
 install -d -o root -g root -m 0755 /etc/metacomputer /opt/metacomputer /opt/metacomputer/sprite /var/lib/metacomputer
+# (the tree has the modes of the checkout on the Mac, and cp gives a folder's to the one that's here already, / and /etc
+# among them: made with a private umask, they'd shut every account but root out)
+chmod -R u=rwX,go=rX "$DIR/rootfs"
 cp -r --preserve=mode,timestamps "$DIR/rootfs/." /
 chown -R root:root /opt/metacomputer/sprite /etc/ssh/sshd_config.d/05-metacomputer-sprite.conf
 chmod 0755 /opt/metacomputer/sprite/*

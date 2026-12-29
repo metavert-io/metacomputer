@@ -123,7 +123,9 @@ the approvals, and end with them:
 - **none** (`--setup-help none`): neither. A one-time approval account (an administrator with a real login shell and a
   short password shown only at your terminal) stands in for the setup admin, and is removed before the baseline: macOS
   refuses to delete accounts over SSH, so `macos approve` takes you to Users & Groups to delete it (if you don't, it's
-  disabled, out of the admin group and without a shell).
+  disabled, out of the admin group and without a shell). Leaving `macos approve` early disables it right away; the next
+  one uses it again, with a new password, if a switch still needs an administrator. A `macos approve` that was killed
+  outright leaves it on until the next one ends, or `macos baseline`.
 
 At a terminal `vm create --os macos` asks once; agents and scripts pass `--setup-help type,paste|type|paste|none` and
 `--after-setup off|keep` (the defaults: `type,paste` and `off`), and are never asked.
@@ -187,7 +189,9 @@ in place by the source's admin, its marking renamed, then restarted and its thre
 check (asked again for up to a minute while the driver starts in the copy, each ask at most 15 s; a no for all three is
 its answer) before its own baseline is taken. Its setup admin's password is the source's (in its own Keychain item
 too). The source must have been approved here (`macos approve` leaves a mark). macOS's limit of two running counts the
-copy.
+copy. When a step fails or you stop the command (Ctrl-C, closing the terminal), it turns the copy off, which answers to
+the source's keys until its own are in place; `metacomputer vm delete` removes it. When something else cut it short (this
+Mac's power, `kill -9`), stop the copy yourself if it runs: `metacomputer --vm mymac2 stop --force`.
 
 A Cua Driver update is a new app with the same signature (Developer ID team YCK386LBJ7, `com.trycua.driver`): macOS
 keys the consents to that signature, so a signed update keeps them; an unsigned or differently signed build would need
