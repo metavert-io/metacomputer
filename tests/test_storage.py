@@ -1242,7 +1242,7 @@ def test_put_names():
 def test_put_overwrite():
     """--overwrite: what was there goes only once the new one is in its place, whatever step fails."""
     base = os.path.realpath(tempfile.mkdtemp(prefix="putover-", dir=TMP))
-    count = iter(range(1000))
+    count, left = iter(range(1000)), []
 
     def tree(root):
         return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read()
@@ -1255,7 +1255,7 @@ def test_put_overwrite():
 
     def move(new, old, no=lambda what, a, b: False):
         """The VM's half, for an item `x` that's a folder ("dir") or a file: what it answers, and what's in the folder
-        after it. no: which of its renames fail."""
+        after it. no: which of its renames and deletes fail. (left: what it couldn't delete.)"""
         box = os.path.join(base, str(next(count)))
         tmp = os.path.join(box, ".mcomp-put.aaaaaa")
         for top, kind, text in ((box, old, "old"), (tmp, new, "new")):
@@ -1275,8 +1275,15 @@ def test_put_overwrite():
         ns["os"].replace = step("rename", real_os.replace)
         if "rename_with" in ns:
             ns["rename_with"] = step("swap", ns["rename_with"])
+
+        def unlink(a):
+            if no("delete", os.path.relpath(a, box), ""):
+                raise OSError(5, "stopped here")
+            real_os.unlink(a)
+        ns["os"].unlink = unlink
+        left.clear()
         try:
-            said = [i["dest"] for i in ns["put"](tmp, box, True, ["x"])]
+            said = [i["dest"] for i in ns["put"](tmp, box, True, ["x"], None, left)]
         except OSError as e:
             said = str(e)
         return said, {k: v for k, v in tree(box).items() if not k.startswith(".mcomp-put.")}
@@ -1297,6 +1304,11 @@ def test_put_overwrite():
     kept = [k for k in there if there[k] == "old"]
     check("...and when it can't be put back either, the answer says where it is", len(kept) == 1
           and kept[0].split("/")[0] in said, (said, there))
+
+    said, there = move("dir", "file", no=lambda what, a, b: what in ("swap", "delete"))
+    kept = [k for k in there if there[k] == "old"]
+    check("...and a file that can't be deleted then is named as left, with the new folder in its place", isinstance(said, list)
+          and there.get("x/sub/f") == "new" and len(kept) == 1 and [os.path.basename(p) for p in left] == kept, (said, there, left))
 
     # A whole put, the VM a shell on this Mac.
     vm, new = os.path.join(base, "vm", "Inbox"), os.path.join(base, "mac", "x")

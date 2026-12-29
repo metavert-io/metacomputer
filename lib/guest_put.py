@@ -110,7 +110,10 @@ def replace(src, target, dest, left):
     if folder(held):
         shutil.rmtree(held, ignore_errors=True)
     else:
-        os.unlink(held)
+        try:
+            os.unlink(held)
+        except OSError:
+            pass                        # (the new one is in place: what's left is named)
     if os.path.lexists(held):
         left.append(held)
 
