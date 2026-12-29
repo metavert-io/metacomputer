@@ -4942,7 +4942,8 @@ CLAIMS = [
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
     ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place \(its token, anything "
-                    r"credential-shaped\) before it's cut to length and printed",
+                    r"credential-shaped\) before it's printed \(at Hetzner\s+Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle "
+                    r"Cloud also before it's cut to length\)",
      lambda m: 'CONTROL.sub(" ", str(message or ""))\n' in raw("lib/cloud/vps.py")       # (whole until it's scrubbed)
      and "{clean(e.message)}" in py_top_fn("providers/oci/adapter.py", "refusal")
      and "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
