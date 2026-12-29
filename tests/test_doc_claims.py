@@ -10182,6 +10182,10 @@ def capture_claims():
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
          and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"One capture or rollback of a name runs at a time: a rollback waits for a capture of it\s+in progress and goes by what that one left, and a "
+                        r"capture is refused while either runs",
+         lambda m: cap.index("guard let lock = MintLock.take(paths, name, wait: 0) else {") < cap.index("        let old = p.captured?[name]\n")
+         and cap.index('let lock = try ownerMintLock(paths, name, "capture")') < cap.index("    let p = try loadPayload(paths, key)\n    guard let e = p.captured?[name]")),
         ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
          lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
          < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")

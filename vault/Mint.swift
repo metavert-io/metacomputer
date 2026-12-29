@@ -609,8 +609,9 @@ func mintedListing(_ name: String, _ e: MintedEntry) -> [String: Any] {
 
 // MARK: - one name at a time
 
-/// A lock on one minted name, held for a whole mint, retry, revoke or resolve (vendor calls and deliveries included), by
-/// the unlock process and the owner's terminal alike: a flock on its own file in the vault's folder (mint-locks/).
+/// A lock on one minted or captured name, held for a whole mint, retry, revoke or resolve (vendor calls and deliveries
+/// included), and a whole capture or its rollback, by the unlock process and the owner's terminal alike: a flock on its own
+/// file in the vault's folder (mint-locks/).
 final class MintLock {
     private let fd: Int32
     private init(_ fd: Int32) { self.fd = fd }
@@ -1416,10 +1417,10 @@ func ownerMintCtx(_ paths: Paths, _ key: VaultKey) -> MintCtx {
                    sinkProblem: { _ in nil })
 }
 
-/// Waits for NAME's lock at the owner's terminal (a mint of it in the unlock process can take minutes), saying so.
-func ownerMintLock(_ paths: Paths, _ name: String) throws -> MintLock {
+/// Waits for NAME's lock at the owner's terminal (a mint or a capture of it in the unlock process can take minutes), saying so.
+func ownerMintLock(_ paths: Paths, _ name: String, _ what: String = "mint") throws -> MintLock {
     if let l = MintLock.take(paths, name, wait: 0) { return l }
-    oprint("Waiting for the mint of \(name) in progress to finish (at most \(Int(mintLockWaitOwner / 60)) minutes)...")
+    oprint("Waiting for the \(what) of \(name) in progress to finish (at most \(Int(mintLockWaitOwner / 60)) minutes)...")
     guard let l = MintLock.take(paths, name, wait: mintLockWaitOwner) else { throw VaultError("\(name) stayed busy: nothing was changed (try again)") }
     return l
 }

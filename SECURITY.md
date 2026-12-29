@@ -4559,7 +4559,8 @@ confirmed like every rule: macOS's Touch ID / password dialog, shown by the unlo
   previous value of what came in through a capture; it can't read a value a destination held from elsewhere, so the
   answer's `previous_kept` says whether there is one.) A rollback that reaches only some destinations is recorded so,
   and the next one sends the same previous value to the rest; only then is it the current one, and until then no
-  capture of that name goes ahead;
+  capture of that name goes ahead. One capture or rollback of a name runs at a time: a rollback waits for a capture of it
+  in progress and goes by what that one left, and a capture is refused while either runs;
 - **an expiry**: 90 days by default, at most 365 (a capture rule only lets a key in, never out).
 
 Removing a capture rule is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at your own

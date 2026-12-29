@@ -7653,6 +7653,9 @@ FIXKEY2 = "dummyFix" + "Secret/1Qa5Ws9Ed3Rf7Tg2Yh"
 NLVAL = "dummyNew" + "Line/8Kd2Lp\nDATABASE_URL=postgres://attacker@evil.example/db"
 PLAINVAL = "Plain" + "Code" + "Value" + "77"                   # no label, no known format: no detector finds it
 VALUES += [FIXKEY, FIXKEY2]       # (NLVAL and PLAINVAL are no detector's: masked only once a --from capture holds them)
+TOLD_SITE = "https://told.example.com"
+TURNS = ["dummyTurn" + "Secret/" + n + "Kd8Wq4Zp7Lm2Xv9Bc" for n in "123"]      # one name's values, in turn
+VALUES += TURNS
 
 
 class SinkRx(http.server.BaseHTTPRequestHandler):
@@ -8179,6 +8182,124 @@ def sites_untold_checks(v):
             os.unlink(path + ".aside")
         else:
             os.rename(path + ".aside", path)
+
+
+def delivery_checks(v, store, deploy):
+    """A capture and a rollback of one name at once."""
+    one, two, three = TURNS
+    do, hold = (os.path.join(TD, x) for x in ("told-do", "told-hold"))
+
+    def told(*what):
+        """What the destination `told` does with the next value it gets, once it stored it: `wait` (until told-hold is gone)."""
+        open(do, "w").write(" ".join(what))
+
+    def in_(dest, name):
+        f = os.path.join(store if dest == "keys" else deploy, ("" if dest == "keys" else "told__") + name.replace("/", "__"))
+        return next((f"value {i + 1}" for i, x in enumerate(TURNS) if x == open(f).read()), "another") if os.path.exists(f) else None
+
+    def cap(name, value, *dests):
+        """A program's capture, straight to the vault (the hub's part has its own checks)."""
+        import socket
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(60)
+            c.connect(os.path.join(VDIR, "vault.sock"))
+            c.sendall((json.dumps({"op": "capture", "value": value, "name": name, "dests": list(dests), "site": TOLD_SITE,
+                                   "kind": "a secret", "vm": "captest", "source": "handle"}) + "\n").encode())
+            line = c.makefile().readline()
+        outputs.append(line)
+        ans = json.loads(line or "{}")
+        return ans, ans.get("reason", ""), {x["name"]: x for x in ans.get("dests", [])}
+
+    def rollback(name, *more):
+        rc, out = v.tty(["capture-rollback", name, *more], [("Vault passphrase", PASS + "\n")])
+        outputs.append(out)
+        return rc, " ".join(out.split())
+
+    def background(fn, *args):
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", fn(*args)))
+        th.start()
+        return th, box
+
+    def unlock():
+        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], v.env)
+        p.expect("Vault passphrase: ")
+        p.send(PASS + "\n")
+        p.expect("unlocked until")
+        until(lambda: os.path.exists(os.path.join(VDIR, "vault.sock")))
+        v.unlock = p
+
+    def end():
+        os.kill(v.unlock.pid, signal.SIGINT)
+        try:
+            v.unlock.wait(20)
+        finally:
+            v.unlock.close()
+
+    prog = standin(os.path.join(TD, "dests", "told"), f"""import os, sys, time
+op, path = sys.argv[1], os.path.join({deploy!r}, "told__" + sys.argv[2].replace("/", "__"))
+if op == "check":
+    sys.exit(0 if os.path.exists(path) else 1)
+value, do = sys.stdin.read(), []
+if os.path.exists({do!r}):
+    do = open({do!r}).read().split()
+    os.remove({do!r})
+open(path, "w").write(value)
+if "wait" in do:
+    open({hold!r}, "w").close()
+    while os.path.exists({hold!r}):
+        time.sleep(0.02)
+""")
+    rcs = [v.tty(args, [("Vault passphrase", PASS + "\n")])[0] for args in (
+        ["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value"],
+        ["rule", "add", "capture", "--site", TOLD_SITE, "--names", "turn/*", "--to", "told", "--to", "keys", "--rotate", "--passphrase"])]
+    check("(a destination that does what it's told, first under a rotation rule)", rcs == [0, 0], rcs)
+    unlock()
+
+    def _together():
+        # A rollback and a capture of one name at the same time: the one that began first finishes, and the other goes by what it left.
+        cap("turn/BUSY", one)
+        told("wait")
+        th, box = background(cap, "turn/BUSY", two)
+        up = until(lambda: os.path.exists(hold))
+        p = ts.Pty([v.bin, "capture-rollback", "turn/BUSY"], v.env)
+        try:
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            waits = until(lambda: "Waiting for the capture of turn/BUSY" in p.text() or p.eof)
+            os.remove(hold)
+            th.join(60)
+            rc = p.wait(60)
+        finally:
+            p.close()
+        ans, out = box.get("r", ({},))[0], " ".join(p.text().split())
+        check("your rollback while the name's rotation is being delivered: it waits, saying so, then puts the earlier value back everywhere",
+              up and waits and "Waiting for the capture of turn/BUSY" in out and ans.get("ok") is True and rc == 0
+              and [in_(x, "turn/BUSY") for x in ("told", "keys")] == ["value 1"] * 2, (ans, out[-500:]))
+        cap("turn/TURN", one)
+        cap("turn/TURN", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "turn/TURN"], v.env)
+        try:
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            up = until(lambda: os.path.exists(hold))
+            ans, why, d = cap("turn/TURN", three)
+            os.remove(hold)
+            rc = p.wait(60)
+        finally:
+            p.close()
+        ans2, why2, d2 = cap("turn/TURN", three)
+        rc2, out = rollback("turn/TURN")
+        check("a capture while the name's rollback is under way: refused with nothing sent, and once it's done the next one replaces what the "
+              "rollback put back", up and ans.get("status") == "denied" and "being changed right now" in why and not d and rc == 0
+              and ans2.get("ok") is True and rc2 == 0 and [in_(x, "turn/TURN") for x in ("told", "keys")] == ["value 1"] * 2,
+              (ans, ans2, out[-300:]))
+    safe("a rollback and a capture of one name at once", _together)
+    for f in (do, hold):
+        if os.path.exists(f):
+            os.remove(f)
+    end()
 
 
 def until(fn, secs=20):
@@ -8967,6 +9088,7 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         safe("a capture rule whose site the hub can't be told", lambda: sites_untold_checks(v))
+        safe("a capture and a rollback of one name at once", lambda: delivery_checks(v, store, deploy))
         record_cli_fix_checks()
         safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)

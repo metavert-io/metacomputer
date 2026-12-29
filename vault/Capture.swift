@@ -527,6 +527,11 @@ extension UnlockServer {
         rec["approval"] = how
         if let r = rule { rec["rule_id"] = r.id }
         let deadline = Moment().addingTimeInterval(captureDeliveryBudget)
+        // One capture or rollback of a name at a time, from here until its record says what each destination came to.
+        guard let lock = MintLock.take(paths, name, wait: 0) else {
+            return refuse("\(name) is being changed right now (another capture of it, or the owner's rollback), so nothing was sent: try again once that's done")
+        }
+        defer { _ = lock }
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]
@@ -890,8 +895,13 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     guard only.allSatisfy(validDestName) else { throw usageError("--to DEST: a destination's name") }
     try requireTTY("capture rollback")
     installPromptSignalHandlers()
-    let (key, p) = try unlockKey(paths)
+    let (key, before) = try unlockKey(paths)
     defer { key.wipeKey() }
+    guard before.captured?[name] != nil else { throw VaultError("nothing was captured as \(name)") }
+    // A capture of the name in progress finishes first, and none starts until this is done: it goes by what that one left.
+    let lock = try ownerMintLock(paths, name, "capture")
+    defer { _ = lock }
+    let p = try loadPayload(paths, key)
     guard let e = p.captured?[name] else { throw VaultError("nothing was captured as \(name)") }
     guard let prev = e.previous else { throw VaultError("\(name) has no previous value: only a rotation (a rule with --rotate) keeps one") }
     let done = e.rolled ?? []
