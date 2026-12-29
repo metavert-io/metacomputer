@@ -27,6 +27,8 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
   commit holds it, and the SHA is the bundle's built from that commit's files; --tag builds it again from the merge
   commit's files (git archive) and refuses, tagging nothing, when they make another bundle than the one pinned (a
   file it's made from changed after the PR), and with --draft-release attaches it to the draft.
+- scripts/check-public.sh itself, on small repositories: whatever a tracked file's name and however it's written, what it says
+  is looked at, and one that can't be read is a finding.
 """
 import json
 import os
@@ -465,6 +467,56 @@ def bash32_arrays():
     check("release.sh expands no array without the empty-array guard", not bare, bare)
 
 
+def publish_check(w):
+    """scripts/check-public.sh itself, on small repositories, with a gitleaks that finds nothing: what it can't read is never
+    counted as nothing found."""
+    print("the publish check")
+    mail, lists = "anna" + "@" + "mail-host.net", os.path.join(w.td, "lists")
+    write(os.path.join(w.td, "bin", "gitleaks"), "#!/bin/sh\nexit 0\n", 0o755)
+    os.makedirs(lists)
+
+    def commit(d, said):
+        w.git("-C", d, "add", "-A")
+        w.git("-C", d, "commit", "-q", "-m", said)
+
+    def repository(name, files):
+        d = os.path.join(w.td, name)
+        w.git("init", "-q", "-b", "main", d)
+        for f, data in files.items():
+            with open(os.path.join(d, f), "wb") as out:
+                out.write(data)
+        commit(d, "start")
+        return d
+
+    def asked(d, *args, **env):
+        r = subprocess.run([os.path.join(LAB, "scripts", "check-public.sh"), *args], cwd=d, env=dict(w.env, OPEN_SOURCE_PREP_DIR=lists, **env),
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    odd = {"caf\u00e9.txt": ("a name with an accent", f"write to {mail}\n".encode()),
+           "a\tb.txt": ("a tab in its name", f"write to {mail}\n".encode()),
+           "latin.txt": ("text that isn't UTF-8", f"R\u00e9union: {mail}\n".encode("latin-1")),
+           "wide.txt": ("text in UTF-16", f"{mail}\n".encode("utf-16")),
+           "picture.png": ("bytes that aren't text, and an address among them", b"\x89PNG\0\xff\x1b[2J " + mail.encode() + b"\0\xfe")}
+    d = repository("odd", {"plain.txt": b"nothing in here\n"})
+    rc, out = asked(d)
+    check("a repository with nothing private in it passes", rc == 0 and "0 finding(s) in 1 tracked files" in out, (rc, out))
+    for name, (what, data) in odd.items():
+        d = repository("odd-" + name.split(".")[0], {name: data})
+        rc, out = asked(d)
+        check(f"a tracked file with {what}: what it says is looked at (found, exit 1)", rc == 1 and f"[email: {mail}]" in out
+              and "1 finding(s) in 1 tracked files" in out and "\x1b" not in out, (rc, out))
+    d = repository("odd-link", {"plain.txt": b"nothing in here\n"})
+    os.symlink("/Users/" + "anna/notes.txt", os.path.join(d, "link"))
+    commit(d, "a link")
+    rc, out = asked(d)
+    check("a tracked link: where it leads is what's published, and is looked at", rc == 1 and "link:1: [home-path:" in out, (rc, out))
+    d = repository("odd-gone", {"plain.txt": b"nothing in here\n", "gone.txt": f"write to {mail}\n".encode()})
+    os.remove(os.path.join(d, "gone.txt"))
+    rc, out = asked(d)
+    check("a tracked file that can't be read is a finding", rc == 1 and "gone.txt: [can't be read" in out, (rc, out))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-release-test-")
     try:
@@ -473,6 +525,7 @@ def main():
         prepare(w)
         tag(w)
         bash32_arrays()
+        publish_check(w)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{'FAILED: ' + ', '.join(FAILS) if FAILS else 'all passed'}")

@@ -5,7 +5,8 @@
 #
 # Scans the repository (default: the one containing the current folder):
 #   - every TRACKED file's contents and path, for real-looking email addresses (anything not on a placeholder
-#     domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term;
+#     domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term; one that can't be
+#     read is a finding, and one that isn't text is read for the plain words in it (the last line says how many);
 #   - every commit message reachable from HEAD (with -a: from every local branch and tag), for the same;
 #   - every author and committer email in those commits, which must be a placeholder or on an allow list;
 #   - the history for secrets, with gitleaks when it's installed.
@@ -48,11 +49,11 @@ else
 fi
 
 CONF="$conf" ALL_REFS="$all_refs" python3 -I - "$@" <<'PY' || status=1
-import fnmatch, os, re, subprocess, sys
+import codecs, fnmatch, os, re, subprocess, sys
 
 conf = os.environ["CONF"]
 def git(*a):
-    return subprocess.run(["git", *a], capture_output=True, text=True).stdout
+    return subprocess.run(["git", *a], capture_output=True).stdout.decode("utf-8", "surrogateescape")
 def lines_of(path):
     if not os.path.isfile(path):
         return []
@@ -120,18 +121,36 @@ def report(where, hits, line):
     global found
     for h in hits:
         found += 1
-        print(f"{where}: [{h}] {line.strip()[:110]}")
+        said = f"{where}: [{h}] {line.strip()[:110]}"
+        print("".join(c if c.isprintable() or c == "\t" else "?" for c in said))
 
-files = [f for f in git("ls-files").split("\n") if f]
-for f in files:
+not_text = []
+def text_of(f):
+    """What a tracked file publishes: where a link leads, text, or a file's bytes as they are when it isn't text."""
+    if os.path.islink(f):
+        return os.readlink(f)
+    with open(f, "rb") as file:
+        data = file.read()
+    if data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return data.decode("utf-16", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        not_text.append(f)
+        return data.decode("latin-1")
+
+# (-z: every name as it is. Git writes one that isn't plain ASCII in quotes otherwise, and no file is called that.)
+files = [r.split("\t", 1) for r in git("ls-files", "--stage", "-z").split("\0") if r]
+for entry, f in files:
     if any(fnmatch.fnmatch(f, g) or fnmatch.fnmatch(os.path.basename(f), g) for g in skip):
         continue
     report(f"{f} (path)", [h for h in hits_in(f, f) if h.startswith("deny-list")], f)
-    if not os.path.isfile(f):
+    if entry.startswith("160000 "):          # another repository's commit, named here: its files aren't published with this one's
         continue
     try:
-        text = open(f, encoding="utf-8").read()
-    except UnicodeDecodeError:
+        text = text_of(f)
+    except OSError:
+        report(f, ["can't be read, so what's in it wasn't checked"], "")
         continue
     for n, line in enumerate(text.split("\n"), 1):
         report(f"{f}:{n}", hits_in(line, f), line)
@@ -148,6 +167,9 @@ for rec in git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e").split("\x1e"
         report(f"commit {sha[:7]} message", hits_in(line, ""), line)
 
 print(f"\n{found} finding(s) in {len(files)} tracked files and their commit history.")
+if not_text:
+    print(f"({len(not_text)} of the files aren't UTF-8 text, so only the plain words in them were looked at: "
+          f"{', '.join(map(ascii, not_text[:3]))}{', ...' if len(not_text) > 3 else ''})")
 sys.exit(1 if found else 0)
 PY
 exit $status

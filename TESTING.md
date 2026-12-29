@@ -3714,6 +3714,10 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   `coding-agents/`): server.json and gemini-extension.json saying the new version, and every channel's steps in the
   registry's order, filled in with the version, the tag, the merge commit, the repository (the canonical one when
   origin isn't GitHub's) and the listing's words, no placeholder left, the Cursor directory's "once it's listed".
+- The publish check itself (`scripts/check-public.sh`, on small repositories, with a stand-in `gitleaks` that finds
+  nothing): an address is found in a tracked file whose name isn't plain ASCII or holds a tab, in one that isn't UTF-8
+  (Latin-1, UTF-16, a picture's bytes), and a home folder in where a tracked link leads; a tracked file that can't be
+  read is a finding.
 - The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`
