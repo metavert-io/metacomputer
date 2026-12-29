@@ -177,7 +177,7 @@ func sessionLoadScript(user: String, profile: String) -> String {
 struct Grant {
     let kind: String
     let name: String
-    var gen: String
+    let gen: String
     let claudePID: pid_t?
     let claudeStart: Double?
 }
@@ -199,7 +199,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "capture"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add"]
 /// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
 /// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
 /// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
@@ -298,9 +298,9 @@ final class UnlockServer {
 
     /// Lines for the unlock terminal, each made printable. While a question waits, they go on lines of
     /// their own below it.
-    func say(_ s: String) {
+    func say(_ s: String, max: Int = 400) {
         if promptOpen { eprint(""); promptOpen = false }
-        for line in s.split(separator: "\n", omittingEmptySubsequences: false) { oprint(clean(String(line), max: 400)) }
+        for line in s.split(separator: "\n", omittingEmptySubsequences: false) { oprint(clean(String(line), max: max)) }
     }
 
     func remaining() -> Int { max(0, Int(expires.timeIntervalSinceNow)) }
@@ -370,11 +370,12 @@ final class UnlockServer {
     /// provider's use is allowed for that one use, whatever is typed. `use` and `summary` name the use in the
     /// request list (`requests`), the dialog and the audit log. `gen`: the generation of the secret or session the caller
     /// read. When the vault has another by the time there's an answer, it isn't what the person was asked about: refused.
-    /// (nil: the caller checks what it needs again itself.)
+    /// (nil: the caller checks what it needs again itself.) `note`: the asker's own words on what it's for: they and who asks
+    /// come last in what's shown, the only parts that may be cut short.
     func approve(_ kind: String, _ name: String, _ question: String, _ who: Requester, vm: String, site: String?,
                  gen: String? = nil, use: String, summary: String, usernameHint: String? = nil, identityProvider: Bool = false,
                  proposedID: String? = nil, ruleUse: String? = nil, fixedID: String? = nil, singleUse: Bool = false,
-                 forceLocalAuth: Bool = false, dialogSummary: String? = nil) -> ApprovalOutcome {
+                 forceLocalAuth: Bool = false, dialogSummary: String? = nil, note: String? = nil) -> ApprovalOutcome {
         let changed = "\(name) was replaced, deleted or changed after this was asked for: ask again"
         if let g = gen, g != generation(kind, name) { return ApprovalOutcome(yes: false, how: "each:none", why: changed) }
         if !identityProvider && !singleUse {
@@ -388,18 +389,25 @@ final class UnlockServer {
         if let m = multiplexer, !terminalOK, !touchID {
             return ApprovalOutcome(yes: false, how: "each:none", why: "the unlock terminal runs inside \(m), where any program can type into it, so confirmations there are refused: run unlock outside \(m) (or with --allow-multiplexer, or --touch-id to confirm with Touch ID instead)")
         }
+        // Nothing is asked that can't be shown whole at this terminal, in `requests` and in macOS's dialog.
+        let at = " on VM \(vm)", oneUse = identityProvider || singleUse
+        guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) }),
+              question.prefix(while: { $0 != "\n" }).unicodeScalars.count <= 500 else {
+            return ApprovalOutcome(yes: false, how: "each:none", why: tooLongToAsk)
+        }
         let t = min(promptTimeout, remaining())
         guard t > 0 else { return ApprovalOutcome(yes: false, how: "each:none", why: "the vault's time is up") }
         guard let id = fixedID ?? newRequestID(proposedID) else {
             return ApprovalOutcome(yes: false, how: "each:none", why: "the request id \(clean(proposedID ?? "", max: 12)) isn't 8 hex digits, or was used already in this unlock")
         }
-        let fullSummary = clean(summary + " on VM \(vm), asked by \(who.describe)", max: 400)
+        let tail = at + (note.map { ", for: \($0)" } ?? "") + ", asked by \(who.describe)"
+        let fullSummary = clean(summary + tail, max: maxConfirmText)
         let p = PendingRequest(id: id, use: use, name: name, vm: vm, site: site, usernameHint: usernameHint, who: who,
                                identityProvider: identityProvider, summary: fullSummary)
         p.singleUse = singleUse
         p.forceLocalAuth = forceLocalAuth
         // macOS's dialog (the person's own) may say more than `requests` does: a given link's real host.
-        p.dialogSummary = dialogSummary.map { clean($0 + " on VM \(vm), asked by \(who.describe)", max: 400) }
+        p.dialogSummary = dialogSummary.map { clean($0 + tail, max: maxConfirmText) }
         pendingRequests[id] = p
         defer { pendingRequests[id] = nil }
         var rec: [String: Any] = ["op": "request", "result": "pending", "request_id": id, "use": use, "name": name, "vm": vm,
@@ -415,18 +423,21 @@ final class UnlockServer {
                     + " on VM \(vm), asked by \(who.describe)",
                   action: "Type \(name) in the vault's terminal to allow", project: who.project,
                   data: ["op": kind, "name": name, "site": site ?? "", "request_id": id])
+        // A use that's only ever allowed for itself: its question offers nothing wider.
+        let only = singleUse || identityProvider ? (use == "pay" ? "purchase" : "use") : nil
         // A purchase's question names every site that gets a card part, the total, what approving means and the rules.
         let q = question.components(separatedBy: "\n").prefix(use == "pay" ? payQuestionLines : 4).map { clean($0, max: 500) }.joined(separator: "\n")
             + "\n  Request \(id): or approve it from any terminal with `metacomputer secrets approve \(id)` (Touch ID or your login password)"
             + (identityProvider ? "\n  An identity provider's sign-in (or one that may hold one): what you allow covers this one use." : "")
-            + (singleUse && !identityProvider ? (use == "pay" ? "\n  A purchase: what you allow covers this one purchase." : "\n  A one-time code or link: what you allow covers this one use.") : "")
+            + (singleUse && !identityProvider ? (use == "pay" ? "\n  A purchase: what you allow covers this one purchase." : "\n  What you allow covers this one use.") : "")
         var prompt: String?
         if terminalOK && requirePresence {
-            prompt = presencePrompt(q, name: name, id: id, purchase: use == "pay")
+            prompt = presencePrompt(q, name: name, id: id, only: only)
         } else if terminalOK {
-            prompt = approvalPrompt(q, name: name, purchase: use == "pay")
+            prompt = approvalPrompt(q, name: name, only: only)
         } else {
-            say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.")
+            say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.",
+                max: 500)       // as long as a question's line may be: none of it is cut here
         }
         let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)
         if outcome.allows, let g = gen, g != generation(kind, name) {
@@ -441,7 +452,7 @@ final class UnlockServer {
                 say("  (an identity provider's sign-in: allowed for this use only)")
                 return oneUse
             case _ where singleUse && scope != .use:
-                say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (a one-time code or link: allowed for this use only)")
+                say(use == "pay" ? "  (a purchase: allowed for this one purchase only)" : "  (allowed for this use only)")
                 return oneUse
             case .unlock:
                 if let g = gen { grants.append(Grant(kind: kind, name: name, gen: g, claudePID: nil, claudeStart: nil)) }
@@ -502,7 +513,7 @@ final class UnlockServer {
     /// macOS's dialog for `p`, naming how far allowing it reaches; allowing it grants that and nothing more.
     func scopedLocalAuth(_ p: PendingRequest, _ scope: ApprovalScope) -> LocalAuthAttempt {
         let sc = reachable(p, scope)
-        return startLocalAuth("approve request \(p.id), \(scopeWords(sc, name: p.name)): \(p.dialogSummary ?? p.summary)", scope: sc)
+        return startLocalAuth(confirmRequestText(p.id, sc, name: p.name, p.dialogSummary ?? p.summary), scope: sc)
     }
 
     func waitForDecision(_ p: PendingRequest, prompt: String?, name: String, timeout: Int) -> Decision {
@@ -564,9 +575,10 @@ final class UnlockServer {
                 p.autoLocalAuth = false
             }
             if prompt != nil, !promptOpen, stdinOpen {
-                eprintRaw(p.use == "pay"
-                    ? (requirePresence ? "  (still waiting) the dialog or the passphrase confirms this purchase; anything typed refuses: "
-                       : "  (still waiting) Type \(name) to allow this one purchase; anything else refuses: ")
+                let one = p.use == "pay" ? "purchase" : "use"
+                eprintRaw(p.singleUse || p.identityProvider
+                    ? (requirePresence ? "  (still waiting) the dialog or the passphrase confirms this \(one); anything typed refuses: "
+                       : "  (still waiting) Type \(name) to allow this one \(one); anything else refuses: ")
                     : requirePresence
                     ? "  (still waiting) \(name), \(name) session or \(name) unlock chooses how far it reaches; the dialog or the passphrase confirms; anything else refuses: "
                     : "  (still waiting) Type \(name) to allow (\(name) session / \(name) unlock); anything else refuses: ")
@@ -846,8 +858,10 @@ final class UnlockServer {
               let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture || isMint ? maxCaptureRuleSeconds : maxRuleSeconds) else {
             return failed("bad request")
         }
+        if !project.isEmpty, let why = ruleFolderProblem(project) { return failed("--project \(tildePath(project)): \(why)") }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
+        var was: String? = nil              // what the rule names, as it is now (a secret or a sealed session; other rules name neither)
         if isMint {
             // A mint rule (Mint.swift): the kind (set up), its targets, the name patterns and the destinations (which must exist).
             guard secret == nil, site == nil, session == nil, let kind = req["mint_kind"] as? String, validMintKind(kind),
@@ -883,6 +897,7 @@ final class UnlockServer {
             // One rule, built now with its absolute expiry; the dialog shows exactly its stored fields, and it's stored as is.
             built = buildRule(p, use: "", secret: secret, site: site, session: session, project: project,
                               expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
+            was = built.0.flatMap { p.named(by: $0) }
         }
         let (rule, why) = built
         guard let rule else { return failed(why ?? "can't make that rule") }
@@ -909,7 +924,7 @@ final class UnlockServer {
         while !la.done {
             checkVault()
             codeExpirySweep()
-            if receivedSignal != 0 || stopReason != nil || Moment() >= deadline { la.cancel(); break }
+            if requesterGone() || stopping || Moment() >= deadline { la.cancel(); break }
             serviceHeldDuringWait()
             var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
@@ -917,19 +932,28 @@ final class UnlockServer {
                 if c >= 0 { _ = fcntl(c, F_SETFD, FD_CLOEXEC); serviceDuringWait(c) }
             }
         }
-        guard la.ok else {
+        // A yes makes the rule only while the program that asked is still there (its command may have been stopped because the
+        // rule was wrong), the vault isn't locking and what the rule names is what it was: looked at where the rule is written,
+        // so nothing the owner does meanwhile (`delete`, `set`) comes in between.
+        var stopped: [String: Any]? = requesterGone() ? ["ok": false, "status": "cancelled", "reason": requesterLeftReason]
+            : stopping ? lockedResult("the vault locked before the rule was made")
+            : !la.ok ? denied("not confirmed: \(la.why). Add --passphrase to confirm with the vault passphrase in your own terminal instead")
+            : nil
+        if stopped == nil {
+            var added = false
+            do { try updateVault(paths, key) { p in added = p.addRule(rule, was: was) } } catch { return failed("cannot write the vault") }
+            if !added { stopped = denied(ruleNotMade(rule)) }
+        }
+        if let stopped {
             var rec = rule.record
             rec["op"] = "rule_add"
-            rec["result"] = "denied"
-            rec["reason"] = la.why
+            rec["result"] = stopped["status"]
+            rec["reason"] = stopped["status"] as? String == "denied" && !la.ok ? la.why : stopped["reason"]
             rec["requester"] = who.record
             record(rec)
-            say("          -> no rule (\(la.why))")
-            return denied("not confirmed: \(la.why). Add --passphrase to confirm with the vault passphrase in your own terminal instead")
+            say("          -> no rule (\(rec["reason"] ?? "not confirmed"))")
+            return stopped
         }
-        do {
-            try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
-        } catch { return failed("cannot write the vault") }
         if let q = try? load() { writeCaptureSites(paths, q) }
         var rec = rule.record
         rec["op"] = "rule_add"
@@ -1439,8 +1463,9 @@ final class UnlockServer {
     }
 
     func reply(_ c: Int32, _ obj: [String: Any]) {
-        // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable).
-        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url"]
+        // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable). So do
+        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole.
+        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))
@@ -1448,7 +1473,7 @@ final class UnlockServer {
 
     /// Whether the requester of the request being served has gone away or withdrawn it: its connection hung up, or
     /// reads as ended (it closed its side for writing), or sent anything more (a request is one line). Sticky for the
-    /// request. Only ever true for a fill, sign-in, session or token request (dispatch registers those).
+    /// request. Only ever true for the requests in withdrawableOps (dispatch registers those).
     func requesterGone() -> Bool {
         if requesterWithdrew { return true }
         guard requesterFD >= 0 else { return false }
@@ -1607,6 +1632,9 @@ final class UnlockServer {
     func denied(_ reason: String) -> [String: Any] { ["ok": false, "status": "denied", "reason": reason] }
     func failed(_ reason: String) -> [String: Any] { ["ok": false, "status": "error", "reason": reason] }
     func lockedResult(_ reason: String) -> [String: Any] { ["ok": false, "status": "locked", "reason": reason] }
+    /// What a step that threw came to: a refusal (the provider names another computer than the bound one) is one here too, as in the
+    /// check before the first step. What the vault's own locking ended isn't.
+    func stepFailed(_ e: VaultError) -> [String: Any] { e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }
 
     func target(_ p: Payload, _ vm: String) -> GuestTarget? {
         p.vms[vm].map { GuestTarget(vm: vm, binding: $0) }
@@ -1731,7 +1759,7 @@ final class UnlockServer {
                 chk["origins"] = origins
                 let r: [String: Any]
                 do { r = try guest(chk, nil) } catch let e as VaultError {
-                    return finish("fill", fields, failed(e.message), who, approval: "each")
+                    return finish("fill", fields, stepFailed(e), who, approval: "each")
                 } catch { return finish("fill", fields, failed("the check failed"), who, approval: "each") }
                 guard r["ok"] as? Bool == true else { return finish("fill", fields, r, who, approval: "each") }
                 guard originOK(r, origins), let origin = r["origin"] as? String else {
@@ -1778,7 +1806,7 @@ final class UnlockServer {
         req2["origins"] = origins
         let r: [String: Any]
         do { r = try guest(req2, value) } catch let e as VaultError {
-            return finish("fill", fields, failed(e.message), who, approval: approval, requestID: requestID)
+            return finish("fill", fields, stepFailed(e), who, approval: approval, requestID: requestID)
         } catch {
             return finish("fill", fields, failed("the fill failed"), who, approval: approval, requestID: requestID)
         }
@@ -1865,7 +1893,7 @@ final class UnlockServer {
                     return (failed("the VM reported a site outside this secret's sites; refusing"), nil)
                 }
                 return (r, o)
-            } catch let e as VaultError { return (failed(e.message), nil) } catch { return (failed("the check failed"), nil) }
+            } catch let e as VaultError { return (stepFailed(e), nil) } catch { return (failed("the check failed"), nil) }
         }
         let (pr, originOpt) = check("password", passSel, only.map { [$0] } ?? s.origins)
         guard let origin = originOpt else { return finish("login", fields, pr, who, approval: "each") }
@@ -1904,7 +1932,7 @@ final class UnlockServer {
                 let r = try runner.fill(t, request: r2, value: value, timeout: TimeInterval(min(60, remaining())))
                 if r["ok"] as? Bool == true && !originOK(r, [origin]) { return failed("the VM reported a site outside this secret's sites") }
                 return r
-            } catch let e as VaultError { return failed(e.message) } catch { return failed("the fill failed") }
+            } catch let e as VaultError { return stepFailed(e) } catch { return failed("the fill failed") }
         }
         var filled: [String] = []
         if let us = userSel {
@@ -1965,7 +1993,7 @@ final class UnlockServer {
             return finish("token", fields, lockedResult("the vault is locking"), who, approval: approval)
         }
         let listener: ProxyListener
-        do { listener = try hub.ensure(t) } catch let e as VaultError { return finish("token", fields, failed(e.message), who, approval: approval) } catch {
+        do { listener = try hub.ensure(t) } catch let e as VaultError { return finish("token", fields, stepFailed(e), who, approval: approval) } catch {
             return finish("token", fields, failed("cannot start the proxy"), who, approval: approval)
         }
         let ttl = max(1, min(ttlAsked, tokenMaxTTL, remaining()))
@@ -2362,13 +2390,14 @@ final class UnlockServer {
         if let problem = runner.listenerProblem(t) {
             return finish("session_save", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
         }
-        // Saving always asks (unless a standing approval covers it): the agent starts it, and a saved login is a credential.
+        // Every save asks, whatever was allowed before: the agent starts it, a saved login is a credential, and a save can put
+        // another profile, from another VM, in the place of one worth keeping.
         let question = old.map { "  Replace the sealed session \(name) (saved \($0.saved_at) from VM \($0.vm), profile \($0.profile)) with profile \(profile) from VM \(vm)?" }
             ?? "  Save Chrome profile \(profile) from VM \(vm) as the sealed session \(name)?"
         let was = sessionGen(old)
         let o = approve("session_save", name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: was, use: "session_save",
                         summary: (old == nil ? "save" : "replace the sealed session \(name) with") + " Chrome profile \(profile)" + (old == nil ? " as the sealed session \(name)" : ""),
-                        proposedID: req["request_id"] as? String)
+                        proposedID: req["request_id"] as? String, singleUse: true)
         let approval = o.how
         if !o.yes { return finish("session_save", fields, denied(o.why), who, approval: approval, requestID: o.requestID) }
         if let problem = runner.listenerProblem(t) {
@@ -2377,6 +2406,7 @@ final class UnlockServer {
         let r: ProcResult
         do { r = try runner.opsSSH(t, remote: sessionSaveScript(user: t.binding.guest_user, profile: profile), input: [],
                                    timeout: TimeInterval(min(600, remaining())), maxStdout: 1 << 31) }
+        catch let e as VaultError { return finish("session_save", fields, stepFailed(e), who, approval: approval) }
         catch { return finish("session_save", fields, failed("cannot reach the VM"), who, approval: approval) }
         var archive = r.stdout
         defer { wipe(&archive) }
@@ -2406,8 +2436,6 @@ final class UnlockServer {
                 p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
                                                approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
             }
-            // Standing answers go on covering the session through a save of its own; anything else that changes it ends them.
-            for i in grants.indices where grants[i].name == name && grants[i].kind.hasPrefix("session_") && grants[i].gen == was { grants[i].gen = gen }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
             return finish("session_save", fields, failed(e.message), who, approval: approval)
@@ -2464,24 +2492,26 @@ final class UnlockServer {
             return finish("session_load", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
         }
         if cookies {
-            // Nobody is asked to approve a load that can't work: the profile needs a cookie store first.
-            if let r = try? runner.opsSSH(t, remote: cookieStoreCheckScript(user: t.binding.guest_user, profile: profile), input: [], timeout: 30) {
-                if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: "-") }
-                if r.status == 5 || r.status == 6 {
-                    // The VM may hold cookies loaded earlier: its own words never go on, only the status's meaning.
-                    let why = sessionFailure(r.status, profile: profile, saving: false)
-                    return finish("session_load", fields, r.status == 5 ? denied(why) : failed(why), who, approval: "-")
-                }
-            }
+            // Nobody is asked to approve a load that can't work: the profile needs a cookie store first, on the computer that was bound.
+            let r: ProcResult
+            do { r = try runner.opsSSH(t, remote: cookieStoreCheckScript(user: t.binding.guest_user, profile: profile), input: [], timeout: 30) }
+            catch let e as VaultError { return finish("session_load", fields, stepFailed(e), who, approval: "-") }
+            catch { return finish("session_load", fields, failed("cannot reach the VM"), who, approval: "-") }
+            if requesterGone() { return finish("session_load", fields, failed(requesterLeftReason), who, approval: "-") }
+            if let problem = loadProblem(r, profile) { return finish("session_load", fields, problem, who, approval: "-") }
         }
         var approval = "session"
         // A whole browser profile may hold any sign-in, an identity provider's included: every load asks, whatever
         // its policy, and no grant or rule covers it.
         let idp = meta.alwaysAsks
         if confirmEach || meta.approval != "session" || meta.vm != vm || idp {
+            // The sites asked for are always named. All that the session holds are too, while they're few: a long list would
+            // push the profile and the computer out of the question.
+            let all = (meta.sites ?? []).joined(separator: ", "), few = all.count <= 120
+            let held = few ? all : "\((meta.sites ?? []).count) sites"
             let what = !cookies ? "the sealed session"
-                : only.map { "only the cookies for \($0.joined(separator: ", ")) (of those imported for \((meta.sites ?? []).joined(separator: ", ")))" }
-                    ?? "the cookies imported for \((meta.sites ?? []).joined(separator: ", "))"
+                : only.map { "only the cookies for \($0.joined(separator: ", ")) (of those imported for \(held))" }
+                    ?? "the cookies imported for \(held)" + (few ? "" : " (`metacomputer secrets list --json` names them)")
             let question = cookies
                 ? (meta.vm != vm
                    ? "  Load \(name), \(what) (made for VM \(meta.vm)), into profile \(profile) on a different VM, \(vm)?"
@@ -2493,7 +2523,8 @@ final class UnlockServer {
             // answer given for some of a session's sites is kept for exactly those sites.
             let kind = (meta.vm != vm ? "session_load_elsewhere:\(vm)" : "session_load") + (only.map { "|sites=" + $0.joined(separator: ",") } ?? "")
             let o = approve(kind, name, question + "\n  Asked by \(who.describe).", who, vm: vm, site: nil, gen: sessionGen(meta), use: "session_load",
-                            summary: "load the sealed session \(name) into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
+                            summary: "load the sealed session \(name)" + (meta.vm != vm ? ", \(cookies ? "made for" : "saved from") VM \(meta.vm)," : "")
+                                + " into profile \(profile)" + (only.map { " (only the cookies for \($0.joined(separator: ", ")))" } ?? ""),
                             identityProvider: idp,
                             proposedID: req["request_id"] as? String, ruleUse: (meta.vm == vm && !idp) ? "session_load" : nil)
             approval = o.how
@@ -2532,13 +2563,9 @@ final class UnlockServer {
         let r: ProcResult
         let script = cookies ? cookieLoadScript(user: t.binding.guest_user, profile: profile) : sessionLoadScript(user: t.binding.guest_user, profile: profile)
         do { r = try runner.opsSSH(t, remote: script, input: archive, timeout: TimeInterval(min(600, remaining()))) }
+        catch let e as VaultError { return finish("session_load", fields, stepFailed(e), who, approval: approval) }
         catch { return finish("session_load", fields, failed("cannot reach the VM"), who, approval: approval) }
-        if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: approval) }
-        if r.interrupted || r.timedOut || r.status != 0 {
-            // The VM has the session now and its stderr could carry any of it: only this process's own words go on.
-            let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
-            return finish("session_load", fields, (r.status == 4 || r.status == 5) ? denied(why) : failed(why), who, approval: approval)
-        }
+        if let problem = loadProblem(r, profile) { return finish("session_load", fields, problem, who, approval: approval) }
         do {
             try updateVault(paths, key) { p in
                 p.sessions[name]?.loads += 1
@@ -2546,6 +2573,15 @@ final class UnlockServer {
             }
         } catch { say("          (couldn't record the use in the vault)") }
         return finish("session_load", fields, ["ok": true, "status": "ok", "bytes": sizeBound(archive.count)], who, approval: approval)
+    }
+
+    /// What a step of a load came to in the VM when it didn't end well; nil when it did. The VM holds the session by then, or cookies
+    /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
+    private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
+        if let why = sealedSessionRefusal(r) { return failed(why) }
+        guard r.interrupted || r.timedOut || r.status != 0 else { return nil }
+        let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
+        return r.status == 4 || r.status == 5 ? denied(why) : failed(why)
     }
 }
 

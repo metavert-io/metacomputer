@@ -2462,7 +2462,7 @@ def run(td, procs):
     check("a sealed session that can't be read stops rotate-session-key, with nothing changed", rc != 0 and "can't be read" in out
           and "nothing changed" in out and open(os.path.join(vdir, "vault.json")).read() == vault_before, out)
 
-    # A standing answer for a sealed session goes on through its own saves, and ends when it's made to ask or deleted.
+    # Every save asks: it can write another profile, from another VM, over a login worth keeping.
     def save_s3(answer, *more):
         """Save s3; whether it asked, and the exit code. (Answered `answer` when it asks.)"""
         h = detached_start("session", "save", "s3", "--vm", "opsvm", "--profile", "prof1", *more)
@@ -2472,16 +2472,14 @@ def run(td, procs):
             u.expect("Type s3 to allow")
             u.send(answer + "\n")
         return bool(got and got[0]), detached_wait(h)[0]
-    first, second = save_s3("s3 unlock"), save_s3("no", "--replace")
-    check("'s3 unlock' at a session's first save covers its own next save, without a question", (first, second) == ((True, 0), (False, 0)),
-          (first, second))
-    rc, out = tty([BIN, "session", "policy", "s3", "--approval", "each"], [("Vault passphrase", current + "\n")])
-    third, fourth = save_s3("s3 unlock", "--replace"), save_s3("no", "--replace")
-    rc2, _ = tty([BIN, "session", "delete", "s3"], [("Vault passphrase", current + "\n")])
-    fifth = save_s3("no")
-    check("...session policy --approval each ends that answer, and says so; a session saved under a deleted one's name asks too",
-          rc == rc2 == 0 and "approvals already given for it have ended" in out and (third, fourth, fifth) == ((True, 0), (False, 0), (True, 2)),
-          (out[-300:], third, fourth, fifth))
+    at = len(u.text())
+    first, second, third = save_s3("s3 unlock"), save_s3("s3 session", "--replace"), save_s3("no", "--replace")
+    shown = u.text()[at:]
+    check("every session save asks, and so does replacing one: what's allowed at one ('s3 unlock', 's3 session') covers that one alone",
+          (first, second, third) == ((True, 0), (True, 0), (True, 2)), (first, second, third))
+    check("...and the question says so, and offers nothing wider", shown.count("What you allow covers this one use.") == 3
+          and "(allowed for this use only)" in shown and "one-time code" not in shown
+          and not any(x in shown for x in ("for this Claude Code session", "until the vault locks")), shown[-1500:])
 
     # --- 9b. a VM that remembers a password it was given: nothing it says reaches any output, ever -----------------
     # It spells the last password, hex-encoded, into a later check's reason and every other field, onto its stderr with no

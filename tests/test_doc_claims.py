@@ -1828,7 +1828,7 @@ def nothing_after_lock():
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
             and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
-            and "guard !stopping else {" in cd
+            and 'if stopping || remaining() < 1 { return lockedResult("the vault locked before the value was sent") }' in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
 
 
@@ -2137,6 +2137,54 @@ def answers_for_the_secret_as_it_was():
             and s.count("gen: secretGen(s)") == 4 and "gen: was, use: \"session_save\"" in s and "gen: sessionGen(meta), use: \"session_load\"" in s)
 
 
+def every_session_save_asks():
+    """A session save is a single use: approve() looks for no standing answer and no rule for one, and keeps none after it."""
+    s = raw("vault/Server.swift")
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    save = s[s.index("    func opSessionSave("):s.index("    func opSessionLoad(")]
+    return (save.count('let o = approve("session_save", ') == 1 and 'proposedID: req["request_id"] as? String, singleUse: true)' in save
+            and save.index("if !o.yes {") < save.index("runner.opsSSH(")
+            and "        if !identityProvider && !singleUse {\n            if let g = gen, let how = granted(" in f
+            and "case _ where singleUse && scope != .use:" in f and f.index("case _ where singleUse") < f.index("grants.append("))
+
+
+def shown_whole_or_not_asked(limit):
+    """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
+    before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
+    cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
+    a, s, c = (raw(f"vault/{x}.swift") for x in ("Approvals", "Server", "Codes"))
+    f = s[s.index("    func approve("):s.index("    func reachable(")]
+    d = c[c.index("    func codeDecide("):c.index("    func codeAct(")]
+    return (swift_num("vault/Approvals.swift", r"let maxConfirmText = ([^\n]+)") == limit
+            and "(oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {\n        confirmRequestText(" in a
+            and 0 < f.find("allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })") < f.find("pendingRequests[id] = p")
+            and "question.prefix(while: { $0 != \"\\n\" }).unicodeScalars.count <= 500 else {" in f and ".map { clean($0, max: 500) }" in f
+            and len(re.findall(r"            say\(q \+ [^\n]*,\n {16}max: 500\)", f)) == len(re.findall(r"say\(q\b", f)) == 1
+            and "oprint(clean(String(line), max: max))" in s
+            and 'let tail = at + (note.map { ", for: \\($0)" } ?? "") + ", asked by \\(who.describe)"' in f
+            and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
+            and 0 < d.find("            park(cr)") < d.find('approve("code", ')
+            and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
+            and '"continue_url", "requests"]' in s)
+
+
+def every_question_says_where_and_who():
+    """Each question given to approve() has a line for who asks and names the computer it's for (a mint makes its key at a vendor: it has
+    none). The dialog and `requests` get both from approve() itself."""
+    asked = 0
+    for f in sorted(glob.glob(os.path.join(LAB, "vault", "*.swift")) + glob.glob(os.path.join(LAB, "payments", "*", "vault", "*.swift"))):
+        s = open(f).read()
+        calls = [x.start() for x in re.finditer(r"= approve\(", s)]
+        for before, at in zip([0, *calls], calls):
+            near = s[max(before, at - 2500):at + 700]
+            if not (re.search(r'VM \\\((?:t\.|cr\.)?vm\)|first = "Capture\\\(at\): ', near) or 'approve("mint", name, q, who, vm: "-"' in near):
+                return False
+        if s.count("Asked by \\(") != len(calls):
+            return False
+        asked += len(calls)
+    return asked >= 10
+
+
 def asking_ends_what_was_allowed():
     """policy and session policy `each`: a new generation (API tokens and standing answers don't fit it), and every rule that still
     covers it named; delete, session delete and a set for another account drop the rules that name it, said and recorded. So does a
@@ -2152,6 +2200,18 @@ def asking_ends_what_was_allowed():
             and "return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))" in k
             and k.count("q.storeCaptured(") == k.count("recordRulesOfAnother(vname, rules") == 2
             and m.count("q.storeCaptured(") == m.count("recordRulesOfAnother(vname, rules") == 1)
+
+
+def rules_left_go_once():
+    """unlockKey looks for rules older than what they name while the vault lacks rules_checked, which only the versions that know it write
+    back (the payload is read into a struct and written from it whole), and names each one it removes; a new vault has it."""
+    a, c, s = (raw(f"vault/{x}.swift") for x in ("Approvals", "Commands", "Store"))
+    u = c[c.index("    if payload.rules_checked != true {\n"):c.index("    return (key, payload)\n}")]
+    return (c.index("func unlockKey(") < c.index(u) and "left = p.rulesLeftBehind\n" in u and "p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }\n" in u
+            and "p.rules_checked = true\n" in u and 'oprint(clean("Removed the unattended rule \\(r.id) (\\(r.what), ' in u
+            and "since = s?.rotated ?? s?.created ?? r.session.flatMap { sessions[$0]?.saved_at }\n" in a and "return ruled < there\n" in a
+            and "JSONDecoder().decode(Payload.self, from: Data(plain))" in s and "var plain = Array(try enc.encode(payload))" in s
+            and "audit_key_since: boundary, rules_checked: true)" in s)
 
 
 def replace_keeps_settings():
@@ -5492,10 +5552,43 @@ CLAIMS = [
      and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
+    ("SECURITY.md", r"Anything written to ssh counts as sent; a step that ends before that \(the computer's provider refuses,\s+or can't be asked\) leaves "
+                    r"the request as a refused check does",
+     lambda m: "            runner.sent = false\n            do {\n                let rel = value == nil ? nil : release\n" in raw(CODES)
+     and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
+     and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
+     and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"the step that ended before the value was sent, `check` or `value`",
+     lambda m: set(re.findall(r'return unsent\(.*step: "(\w+)"\)', raw(CODES))) == {"check", "value"} and '"reason": reason, "step": step])' in raw(CODES)),
+    ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
+     lambda m: raw(CODES).count("requesterGone() {\n                // Withdrawn: it ends, and its value goes, whatever it was waiting for.\n"
+                                '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
+     and raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 1
+     and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
+     and 'return unsent(problem.denied ? "denied" : "error", problem.reason, step: "check")' in raw(CODES)
+     and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
-     lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
-    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)),
+     lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
+     and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
+     and len(re.findall(r"= step\(", raw(CODES))) == 2),
+    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
+                    r"the\s+request expires\)",
+     lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
+     and 'if !cr.final, cr.expires.timeIntervalSinceNow < 1 { codeFinish(cr, state: "expired"' in raw(CODES)
+     and "let end = min(deadline ?? .distantFuture, " in raw("vault/Guest.swift")
+     and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
+     and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
+     and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
+     and raw(CODES).count("        if let out = over() { return out }          // it ended while the page was read") == 1),
+    ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
+     lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
+     and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
     ("SECURITY.md", r"and stopping it \(Ctrl-C, a signal, its wrapper killed\) withdraws it",
@@ -6326,7 +6419,7 @@ CLAIMS = [
     ("SECURITY.md", r"Every operation \(the network policy, checkpoints,\s+restore, `sprite exec`, each SSH connection, the vault's binding\) checks against Fly's API that the Sprite of that\s+name has that id",
      lambda m: raw("providers/sprites/adapter.py").count("self._live(name)") >= 6
      and "check_sprite(R, args, ep)" in raw("providers/sprites/remote.py")
-     and "if let problem = providerProblem(t.binding) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and 'body["labels"] = list(labels)' in raw("providers/sprites/cli.py") and "if OP_LABEL + op in labels" in raw("providers/sprites/adapter.py")),
     ("SECURITY.md", r"it's read with a byte cap on each stream \(4 MB of\s+output, 1 MB for `exec`, 64 KB of errors\)",
      lambda m: "MAX_STDOUT = 4 << 20" in raw("providers/sprites/cli.py") and "MAX_STDERR = 64 << 10" in raw("providers/sprites/cli.py")
@@ -6358,8 +6451,13 @@ CLAIMS = [
      and '< <("$PY" "$LAB_ROOT/lib/remote.py" tunnel' not in raw("bin/metacomputer")
      and 'raise Refused(f"the {ep[\'transport\']} transport gives the vault no provider id to check: nothing to bind")' in raw("lib/remote.py")),
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
-     lambda m: "if let problem = providerProblem(b) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
+     lambda m: "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
      and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
+    ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
+     lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
+     and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
+     and raw(SERVER).count("stepFailed(e)") == 8 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
+     and "return e.code == Exit.denied ? denied(e.message) : failed(e.message) }" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(
          g in raw("providers/sprites/cli.sh").split("pv_sprites_snapshot() {", 1)[1].split(call, 1)[0].rsplit(start, 1)[1]
@@ -6574,8 +6672,8 @@ CLAIMS = [
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
-     and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
-     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
+     and raw("vault/Guest.swift").index("if let problem = providerProblem(b, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
+     < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",
      lambda m: 'if secrets_pay_is_end "$@"; then exec "$VAULT_BIN" pay "$@"; fi' in raw("bin/metacomputer")
@@ -6953,11 +7051,38 @@ CLAIMS = [
                     r"given the name later asks\.\s+A secret replaced, deleted or made to ask while its question waits isn't used either: a\s+yes "
                     r"given then is refused",
      lambda m: answers_for_the_secret_as_it_was()),
+    ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"What it would do is shown whole in each of those places, with every site it names, the\s+computer it's for and who asks\. A use "
+                    r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
+                    r"say it's for, may be\s+cut short\.",
+     lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
+     lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
+     and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
+    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
+     lambda m: 0 < raw(SERVER).find("was = built.0.flatMap { p.named(by: $0) }") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
+     < raw(SERVER).find("updateVault(paths, key) { p in added = p.addRule(rule, was: was) }")
+     and "updateVault(paths, key) { p in added = p.addRule(rule, was: existing.named(by: rule)) }" in raw("vault/Approvals.swift")
+     and "        guard named(by: rule) == was else { return false }\n" in raw("vault/Approvals.swift")
+     and 'r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }' in raw("vault/Approvals.swift")),
+    ("SECURITY.md", r"and a yes that comes just then makes no rule\.",
+     lambda m: 0 < raw(SERVER).find("var stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.addRule(rule, was: was)")),
+    ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
+                    r"that itself",
+     lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")
+     and "insideAny(home, [project])" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("if let why = ruleFolderProblem(project) { throw usageError(") for x in ("Approvals", "Mint")] == [2, 1]),
     ("SECURITY.md", r"A rule that names a secret goes with it: `delete` removes it and says so, and so does\s+whatever puts another account "
                     r"under the name \(`set --replace`, a captured or minted key, a\s+rollback\)\. A sealed session's goes with `session "
                     r"delete` and `import-session --replace`\.\s+The secret's API tokens end then too\. `rule remove` alone ends no token the "
                     r"rule allowed",
      lambda m: asking_ends_what_was_allowed()),
+    ("SECURITY.md", r"So the first `unlock` after an earlier version has written the vault removes\s+every rule older than the value its secret or "
+                    r"session has now, and says which",
+     lambda m: rules_left_go_once() and raw("vault/Commands.swift").count("let (key, opened) = try unlockKey(paths)") == 1),
     ("SECURITY.md", r"The session's approval\s+starts at `each`, also when `--replace` replaces one: the approvals given for the old one\s+end, "
                     r"the unattended rules that name it are removed \(the command says which\), and a session\s+that reached an identity "
                     r"provider keeps that mark",
@@ -10032,7 +10157,7 @@ def capture_claims():
          lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
         ("SECURITY.md", r"Every destination is named in what's\s+asked, whole, or nothing is asked",
          lambda m: "if (summary + suffix).unicodeScalars.count > captureSummaryMax" in cap and "let captureSummaryMax = 400" in cap
-         and "clean(summary + \" on VM \\(vm), asked by \\(who.describe)\", max: 400)" in raw("vault/Server.swift")),
+         and "guard [summary, dialogSummary ?? summary].allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })" in raw("vault/Server.swift")),
         ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process\s+group, from `/`: never in the VM, never through the agent's shell, never through a shell at all",
          lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
          and "timeout: timeout, maxStdout: 1 << 16, cwd: \"/\")" in cap
@@ -10047,7 +10172,21 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("c[name] = entry; q.captured = c } } catch {\n            return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
+         lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
+         < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
+         < cap.index("        let old = p.captured?[name]\n") < cap.index("captureExists(p, name: name, targets: targets, deadline: deadline)")
+         < cap.index("        let dests = p.capture_dests ?? [:]\n        var unchanged = false\n") < cap.index("let d = dests[t]!")),
+        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, or store a secret under a name that "
+                        r"was new to the vault\. One you store\s+after that, while the destinations get the value, stays \(a mint's\s+delivery into the "
+                        r"vault leaves it too\)",
+         lambda m: "unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }\n"
+                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })\n"
+                   "                    && (rotate || !q.hasSecret(for: name, in: targets))\n" in cap
+         and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
+         and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
+         and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
@@ -10688,8 +10827,10 @@ def mint_claims():
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
         ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
-                        r"read",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+                        r"read and a vault destination still\s+has no secret under a new name",
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
+         < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
+         < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

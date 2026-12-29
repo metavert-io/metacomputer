@@ -1011,8 +1011,8 @@ def run(td, procs):
     open(answers, "w").write('{"id": "sprite-0042"}\n{"id": "sprite-0099"}\n')
     rT = client("token", "api1", "--vm", "tunvm", "--ttl", "10m")
     check("its token, when the provider names another computer by the time the proxy opens its tunnel: refused, no "
-          "tunnel opened", rT.returncode != 0 and "isn't the one bound" in rT.stdout + rT.stderr and not tunnels_to_tunvm()
-          and open(answers).read() == "", (rT.stdout, rT.stderr, len(tunnels_to_tunvm())))
+          "tunnel opened", rT.returncode == 2 and "isn't the one bound" in rT.stdout + rT.stderr and not tunnels_to_tunvm()
+          and open(answers).read() == "", (rT.returncode, rT.stdout, rT.stderr, len(tunnels_to_tunvm())))
     rT = client("token", "api1", "--vm", "tunvm", "--ttl", "10m")
     check("...and the same computer at each look: the token, through a tunnel", rT.returncode == 0
           and len(tunnels_to_tunvm()) == 1, (rT.stdout, rT.stderr))

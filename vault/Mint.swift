@@ -724,7 +724,7 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
                     var rules: [String] = []
-                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v) } } catch { (why, rules) = ("the vault couldn't be written", []) }
+                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) } } catch { (why, rules) = ("the vault couldn't be written", []) }
                     ok = why == nil
                     let ruled = recordRulesOfAnother(vname, rules, ctx.record)
                     if !ruled.isEmpty { ctx.say(ruled) }
@@ -1100,7 +1100,7 @@ extension UnlockServer {
             if (summary + suffix).unicodeScalars.count > captureSummaryMax || ("Mint: " + summary + "?").unicodeScalars.count > 500 {
                 return refuse("the question would be too long to show every destination whole, so it isn't asked: name fewer destinations, or shorter names")
             }
-            let q = "Mint: \(summary)?\n  No mint rule covers it (\(miss)). It's never replaced: an existing \(name) refuses."
+            let q = "Mint: \(summary)?\n  No mint rule covers it (\(miss)). It's never replaced: an existing \(name) refuses.\n  Asked by \(who.describe)."
             let outcome = approve("mint", name, q, who, vm: "-", site: nil, use: "mint", summary: summary, singleUse: true)
             guard outcome.yes else { return refuse("not allowed: \(outcome.why)") }
             // Everything again, on the vault as it is now (the owner may have changed it while the question waited).
@@ -1116,8 +1116,9 @@ extension UnlockServer {
         let k = plan.k
         if let prob = ctx.sinkProblem(["name": name, "kind": kind, "mint_id": mid]) { return refuse(prob) }
         // The record, reserved before the vendor is asked (pending: a key may exist at the vendor once it's asked), and only
-        // while the kind is still set up as it was read: the checks since took minutes at most, and nothing is made with an
-        // adapter, a credential or a template you've replaced.
+        // while the kind is still set up as it was read, and a new key's names are still free in the vault: the checks since took
+        // minutes at most, and nothing is made with an adapter, a credential or a template you've replaced, or that a vault
+        // destination couldn't take.
         let now = Date()
         let old = plan.old
         var entry = MintedEntry(kind: kind, target: target, state: "pending", id_name: idName, targets: plan.targets, created: isoTime(now))
@@ -1136,8 +1137,11 @@ extension UnlockServer {
         // A rotation's reservation keeps the entry it replaces whole: if the vault stops before the vendor's answer is
         // recorded, resolving the name puts that key (and its destinations) back, never loses it.
         if plan.replacing, let o = old, let data = try? JSONEncoder().encode(o) { entry.previous = String(decoding: data, as: UTF8.self) }
-        guard ctx.save(name, &entry, expect: old?.rev, when: { q in q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true }) else {
-            return refuse("the vault's record of \(name) couldn't be written (or it, or \(kind)'s setup, changed meanwhile), so nothing was made")
+        guard ctx.save(name, &entry, expect: old?.rev, when: { q in
+            q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true
+                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })
+        }) else {
+            return refuse("the vault's record of \(name) couldn't be written (or it, a secret of that name or \(kind)'s setup changed meanwhile), so nothing was made")
         }
         rec["dests"] = plan.targets
         rec["approval"] = plan.how
@@ -1856,12 +1860,8 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     }
     var project = ""
     if let pr = a.last("project") {
-        var isDir: ObjCBool = false
         project = realPath(absolutePath(pr)) ?? ""
-        guard clean(project, max: 4096) == project, FileManager.default.fileExists(atPath: project, isDirectory: &isDir), isDir.boolValue,
-              project != "/", project != realPath(homeDirectory()) else {
-            throw usageError("--project \(pr): an existing folder, the project's own (not / or your home folder)")
-        }
+        if let why = ruleFolderProblem(project) { throw usageError("--project \(pr): \(why)") }
     }
     let rotate = a.has("rotate")
     let unchecked = a.has("allow-unchecked")
@@ -1900,7 +1900,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     var req: [String: Any] = ["op": "rule_add", "use": "mint", "mint_kind": kind, "targets": targets, "names": names, "dests": dests,
                               "rotate": rotate, "unchecked": unchecked, "for_s": seconds, "project": project]
     if let l = lifetime { req["lifetime_s"] = l }
-    let res = try request(paths, req, timeout: 200)
+    let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(res["expires"] ?? "?").", max: 900))
         return Exit.ok

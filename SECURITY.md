@@ -3137,7 +3137,8 @@ pinned before the first connection, read over Fly's authenticated channel), with
   from one call whose failure binds nothing (found by re-check: a lookup that failed was skipped, and the name was
   bound as an address, straight over SSH). The vault pins the id and asks before every connection it makes (each
   step's, and each tunnel its API proxy opens), and for requests on an open tunnel at least once a minute, closing the
-  tunnel and ending that computer's tokens otherwise. A build whose answer was lost deletes only a Sprite carrying
+  tunnel and ending that computer's tokens otherwise. A use that meets another computer at any connection is refused
+  (exit 2, `denied` in the audit log). A build whose answer was lost deletes only a Sprite carrying
   its operation's label: one without it is left alone, and said (found by review: a name and a time were taken as
   proof).
 - **Fly's sign-in stays Fly's.** The `sprite` command keeps its own token in your login keychain; metacomputer runs it
@@ -3582,7 +3583,7 @@ own sites; it never widens them. It's for the secret as it is then: a new value,
 NAME --approval each` and `delete` end it, and another secret given the name later asks.
 A secret replaced, deleted or made to ask while its question waits isn't used either: a
 yes given then is refused, and the use has to be asked for again. The same goes for a
-sealed session, except that a grant goes on through the session's own later saves.
+sealed session. A save of one asks every time: what you allow covers that save alone.
 
 A grant or a rule only decides whether to ask: a use that may ask is always checked in
 the VM first, and the value then goes only to the site the VM reported for that check,
@@ -3615,6 +3616,11 @@ this one use", "for this use and the rest of this Claude Code session", "for eve
 NAME until the vault locks"), the passphrase proof covers it, and the grant made is exactly
 that scope and never more: what's typed at the unlock terminal before or after can't
 widen an approval the dialog or the passphrase gave.
+
+What it would do is shown whole in each of those places, with every site it names, the
+computer it's for and who asks. A use too long for that (over 400 characters in the dialog)
+isn't asked: it's refused, and says so. Only who asks, and what they say it's for, may be
+cut short.
 
 `unlock --touch-id` shows that dialog for every question by itself, beside the terminal
 question; either answer counts, and cancelling the dialog refuses. Inside tmux or screen,
@@ -3741,12 +3747,15 @@ metacomputer secrets rule list | rule remove ID
   save, a load into another VM, or a whole browser profile (only imported sessions,
   whose sites are known, can have one). It decides whether to ask, never where the value
   goes: the fill is bound to the site checked.
+- The folder is one project's: `/`, your home folder and the folders above it are refused.
+  The unlock process checks that itself, since any program of yours can ask it directly.
 - What's confirmed is what's stored. The rule is built, with its absolute expiry, before
   you're asked; macOS's dialog shows its secret, site or session, its project and that
   expiry, and the rule is stored exactly as shown. A rule whose text is too long for the
   dialog to show whole (over 400 characters, a very long project path) is refused there:
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
-  it's shown, and refuses to store anything that differs.
+  it's shown, and refuses to store anything that differs. A secret or session replaced,
+  deleted or changed before the rule is written gets none, confirmed either way: ask again.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
   making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
 - A rule that names a secret goes with it: `delete` removes it and says so, and so does
@@ -3754,6 +3763,10 @@ metacomputer secrets rule list | rule remove ID
   rollback). A sealed session's goes with `session delete` and `import-session --replace`.
   The secret's API tokens end then too. `rule remove` alone ends no token the rule allowed
   (`tokens` lists them, `revoke ID` ends one).
+- Versions before v0.11.0 left such rules in place, and nothing says which account one was
+  made for. So the first `unlock` after an earlier version has written the vault removes
+  every rule older than the value its secret or session has now, and says which: make one
+  again if you still want it.
 - `metacomputer secrets policy NAME --approval session|each` (passphrase) changes
   whether a secret's uses ask at all, without typing its value again. `each` also ends
   the approvals and API tokens given before it. It leaves rules alone, and names each one
@@ -3858,12 +3871,16 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   there (no tab on the site yet, no field focused) leaves the request `given`, since nothing reached the VM:
   `metacomputer secrets fill --request ID [--selector CSS | --human]` tries again until it expires. **Once the value
   is sent, the request is used**, whatever the VM answers: a VM that says "refused" after it got the value can't have
-  it sent again. A link has no such check: it's used once it's sent. Without `--into`, a given request waits for
-  `fill --request`.
+  it sent again. Anything written to ssh counts as sent; a step that ends before that (the computer's provider refuses,
+  or can't be asked) leaves the request as a refused check does. A link has no such check: it's used once it's sent.
+  Stopping the command (Ctrl-C) at any of these steps ends the request, and its value is wiped.
+  Without `--into`, a given request waits for `fill --request`.
 - **Time and approval are checked at every step.** Right before anything goes to the VM (the check, the value), the
   request must not have expired, and an approval that came from a rule must still be covered by a live rule: a rule
-  that expired or was removed while the request waited sends it back to waiting for `approve ID`. No step in the VM
-  may take longer than the request has left (its ssh is ended then, and the request expires), and requests expire on
+  that expired or was removed while the request waited sends it back to waiting for `approve ID`. Both are looked at
+  once more as the value is written to ssh, after a computer's provider was asked about it. No step in the VM
+  may take longer than the request has left (its ssh, or the question to the provider before it, is ended then, and the
+  request expires), and requests expire on
   time even while the unlock process waits on a question or a dialog, or on a step in the VM for another request
   (checked several times a second), or on a client's request arriving: each request must arrive whole within 10
   seconds of its connection, however slowly the bytes come, and expiries are serviced while it's read, every 0.2
@@ -3921,7 +3938,7 @@ with `--json`, `fill --request` always):
 **Audit.** The hash-chained audit log records each step with no value: `code_request` (the site, kind, `why`, target,
 requester), `code_give` (where the value came from: `terminal`, `dialog`, `stdin` or `relay`, and a link's host),
 `request` and `authorize` when you're asked, `code_fill` or `code_relay` (the outcome, the approval, `rule:ID` for a
-rule), `code_refuse` and `code_expire`. Events are cleaned the usual way.
+rule; `step` when it ended before the value was sent), `code_refuse` and `code_expire`. Events are cleaned the usual way.
 
 **Who types codes: `CODES_VIA`.** `CODES_VIA=vault` (the default) is guidance for Claude: it uses `secrets code`,
 `relay` or `ask` and never reads or types a one-time code itself. `CODES_VIA=claude` is your opt-in to let Claude read
@@ -3980,9 +3997,9 @@ answer lists the fields filled, the site and a masked username.
 
 ### A request whose requester goes away stops
 
-While the unlock process serves a `fill`, `login`, `session save|load` or `token`
-request, it watches the requester's connection. If the requester closes its side or
-dies, the vault stops the request:
+While the unlock process serves a `fill`, `login`, `session save|load`, `token` or
+`rule add` request, it watches the requester's connection. If the requester closes its
+side or dies, the vault stops the request:
 
 - **What withdraws it.** The client closes its side when it gets SIGINT, SIGTERM or
   SIGHUP, when the program that ran it ends (the `metacomputer secrets` wrapper killed
@@ -3991,7 +4008,7 @@ dies, the vault stops the request:
   - A question still waiting is withdrawn: the dialog is cancelled and `approve ID` finds
     nothing.
   - No further step starts. A sign-in whose username is being typed never sends the
-    password.
+    password, and a yes that comes just then makes no rule.
   - A step in progress, the ssh to the VM, is killed with its process group.
   - A request still queued behind another's question never starts.
 - **The confirmation.** It then answers (`cancelled`), and records the request as
@@ -4117,7 +4134,8 @@ plain text: delete it once it's imported.
   reads it as its own; the key on this Mac is never copied anywhere.
 - `session load NAME --site HOST` (repeatable) sends only the cookies a browser would send to
   those sites, filtered on the Mac before anything goes to the VM. The question and the audit
-  record (`sites`) name that scope; an answer that reaches further (`NAME session`) covers
+  record (`sites`) name that scope, every site of it (more than a question can show aren't
+  asked for: load them in turns); an answer that reaches further (`NAME session`) covers
   loads of exactly those sites; a site the session doesn't hold, and `--site` on a whole
   browser profile (which loads whole), are refused.
 
@@ -4549,8 +4567,11 @@ Inside a rule nothing asks. Outside every rule a capture is refused, unless you 
 `metacomputer secrets capture-policy --outside-rules ask` (your terminal, the passphrase): then it asks you once, like
 any approval (at the unlock terminal, Touch ID or `approve ID`), for that one capture, and still never replaces a
 stored value (a destination that can't say whether the name exists refuses). Every destination is named in what's
-asked, whole, or nothing is asked. A capture rule covers any program that asks: what bounds it is the site, the names
-and the destinations (the requester is recorded as for every request).
+asked, whole, or nothing is asked, and everything is checked again on the vault as it is once you've answered. A
+capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
+is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
+destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -5044,8 +5065,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
-outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read and a vault destination still
+has no secret under a new name; the adapter answers with an outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
@@ -5649,7 +5670,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `presence`, `presence_why`, `confirmed` | on `unlock` and `authorize`: whether presence mode was on and why, and what confirmed the approval |
 | `truncated`, `NAME_more` | a list past 32 items keeps 32 and counts the rest in `NAME_more`; a record still over 64 KiB keeps only its core fields, with `truncated: true` |
 | `chars`, `bytes`, `route` | how much was typed or sealed, and how |
-| `kind`, `source`, `link_host`, `from`, `target`, `why`, `step` | a one-time code request's kind (`code` or `link`), where its value came from (`terminal`, `dialog`, `stdin`, `relay`), a link's host (only when it's the site's or one a rule lists), the page a relay read from, where it goes (`page` or `human`), why it was asked for, and `check` for a refusal before the value was sent (never the value) |
+| `kind`, `source`, `link_host`, `from`, `target`, `why`, `step` | a one-time code request's kind (`code` or `link`), where its value came from (`terminal`, `dialog`, `stdin`, `relay`), a link's host (only when it's the site's or one a rule lists), the page a relay read from, where it goes (`page` or `human`), why it was asked for, and the step that ended before the value was sent, `check` or `value` (never the value itself) |
 | `token_id`, `ttl_s`, `renewer` | a token's id, and on `token` and `renew` the seconds it has to live then (the vault's own numbers); on `renew`, who renewed it: `same` (its own Claude Code session), `terminal` (you at a terminal) or `other` |
 | `method`, `host`, `path_within`, `status`, `bytes`, `token_id`, `key_withheld` | a proxied API request: never its path, which the VM chose; `path_within` is the secret's own prefix; `status` the API's class (`2xx`) or the proxy's own; `bytes` a size class; `key_withheld` true or absent |
 

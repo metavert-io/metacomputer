@@ -134,6 +134,18 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A `run_script` that names Chrome's window by its id, or an element in it, is refused like one that names Chrome**, for
   the same reason. A number below 65,536 counts as an id only beside `window_id`: a pause of 500 stays a pause. Chrome is
   driven with single calls or `run_steps`.
+- `approve ID --passphrase` works for a request whose text is over 300 characters.
+- **A one-time code that was never sent isn't used up**, when the computer's provider refused or couldn't be asked, say:
+  `metacomputer secrets fill --request ID` can try again until the request expires. The answer names the request, and the
+  audit log has the refusal, also when the computer isn't running (exit 2 now, as for other refusals; it was 4).
+- **When a provider names another computer than the bound one as a use connects**, that's a refusal: exit 2 and `denied` in
+  the audit log, where it was an error (4). `session save` and `session load` say why, and so does a purchase in a
+  human-mode browser.
+- **A load of cookies you imported ends before you're asked to approve it** when the computer's provider names another
+  computer or can't be asked, or the computer doesn't answer.
+- **`metacomputer secrets approve ID` says when the code it approved wasn't filled**, or its link not opened, and why. The
+  request stays approved until it expires: `metacomputer secrets fill --request ID` can try again.
+- A one-time code that runs out of the unlock's time says that the vault locked (exit 3), not that its request expired.
 
 ### Security
 
@@ -199,6 +211,32 @@ All notable changes to metacomputer are recorded here. The format follows
 - **An agent's or a program's `metacomputer task verify` waits its turn.** It's refused (exit 6, no verdict) while another
   session is using the computer, and holds the computer while its checks run. Verify when that session is done, or run
   `metacomputer release` first. The session that did the work goes ahead as before, and so do you at your own terminal.
+- **Saving a sealed browser session asks every time.** What you allow covers that save alone, and its question no longer
+  offers `NAME session` or `NAME unlock`. Nor does the question for an identity provider's page, where they never reached
+  further than that one use.
+- **A question shows all of what you'd allow, or isn't asked.** A use whose sites and computer don't fit in macOS's dialog
+  is refused, and says so: ask for fewer sites at a time (`session load NAME --site HOST`). Loading a session into another
+  computer names both computers in every place you can approve it. The questions for a one-time code and for a capture
+  outside your rules name the computer and who asks, and a mint's names who asks. Inside tmux or screen a long question is
+  no longer cut short.
+- **An unattended rule can't be for `/`, your home folder or a folder above it**, whichever program asks for the rule:
+  name the project's own folder.
+- **`rule add` stopped with Ctrl-C makes no rule**, and takes macOS's dialog with it. A yes that comes just as the vault
+  locks makes none either. Nor is one made for a secret or a session that you replaced, deleted or changed before the rule
+  was written, whether you confirm it with Touch ID or with the passphrase: ask again.
+- **A capture outside your rules is checked again after your answer**, as a mint already was: a destination you removed or
+  replaced, a name you stored or `--outside-rules refuse` set while the question waited counts. While a capture or a mint
+  for a new name is under way, a secret that you store in the vault by that name is never replaced. If you store it before
+  anything was sent, nothing is captured or made.
+- **A one-time code isn't sent once its request has expired, or the rule behind it has ended**, also when that happens
+  while a computer's provider is being asked about it. When only the rule has ended, the request waits for you. A step
+  that's still running when its request expires ends then, also while `metacomputer secrets relay` reads the page that a
+  code comes from. Stopping the command (Ctrl-C) while a code is checked or sent ends its request and drops the code,
+  whatever that step is waiting for.
+- **Unattended rules from before their secret or session was deleted or replaced are removed** when you first type the
+  passphrase after the update, which names each one. v0.10.0 and earlier kept them until they expired. The vault doesn't
+  say whose account a rule was made for, so a rule also goes when you only gave the same account a new password. If you
+  still want it, make it again with `metacomputer secrets rule add`.
 
 ## [0.11.0] - 2026-12-28
 

@@ -280,6 +280,23 @@ func unlockKey(_ paths: Paths) throws -> (VaultKey, Payload) {
         for n in notes { oprint(clean("2FA code \(n)", max: 300)) }
         if !notes.isEmpty { audit(paths, ["op": "totp_links", "result": "ok", "changes": notes], macKey: vaultAuditKey(paths, key)) }
     }
+    // Unattended rules an earlier version left when what they were made for was deleted or replaced: never for another secret or session of
+    // that name. This version drops them itself, so they're looked for only once an earlier one has written the vault.
+    if payload.rules_checked != true {
+        var left: [UnattendedRule] = []
+        try updateVault(paths, key) { p in
+            left = p.rulesLeftBehind
+            p.rules = p.rules?.filter { r in !left.contains { $0.id == r.id } }
+            p.rules_checked = true
+            payload = p
+        }
+        _ = recordDroppedRules(paths, key, left.map { $0.id }, why: "what it was made for had been deleted or replaced")
+        for r in left {
+            oprint(clean("Removed the unattended rule \(r.id) (\(r.what), for Claude Code sessions in \(tildePath(r.project)), until \(r.expires)): "
+                         + "\(r.secret ?? r.session ?? "what it's for") was deleted or replaced after the rule was made. To have it for the one with that "
+                         + "name now, make it again (`metacomputer secrets rule add`).", max: 900))
+        }
+    }
     return (key, payload)
 }
 
@@ -996,7 +1013,7 @@ let withdrawAckSeconds: TimeInterval = 40
 
 /// One request to the unlock process; .locked when nothing is serving.
 ///
-/// cancellable (fill, login, session, token): the request is withdrawn when this process gets SIGINT, SIGTERM or
+/// cancellable (for the ops in withdrawableOps): the request is withdrawn when this process gets SIGINT, SIGTERM or
 /// SIGHUP, when its parent process ends (a wrapper killed), or at `timeout`. Withdrawing closes this side of the connection for writing; the unlock process takes that as
 /// "stop": it stops before its next step, ends a step in progress (its ssh's process group) and withdraws a question,
 /// then answers (status "cancelled", or the outcome if it had finished). That answer is the confirmation, waited for
