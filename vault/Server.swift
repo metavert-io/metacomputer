@@ -2492,8 +2492,15 @@ final class UnlockServer {
             return finish("session_load", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
         }
         if cookies {
-            // Nobody is asked to approve a load that can't work: the profile needs a cookie store first.
-            if let r = try? runner.opsSSH(t, remote: cookieStoreCheckScript(user: t.binding.guest_user, profile: profile), input: [], timeout: 30) {
+            // Nobody is asked to approve a load that can't work: the profile needs a cookie store first, on the computer that was bound.
+            var look: ProcResult?
+            do {
+                look = try runner.opsSSH(t, remote: cookieStoreCheckScript(user: t.binding.guest_user, profile: profile), input: [], timeout: 30)
+            } catch let e as VaultError where e.code == Exit.denied {
+                return finish("session_load", fields, stepFailed(e), who, approval: "-")
+            } catch {}                              // (the load itself says what's wrong)
+            if requesterGone() { return finish("session_load", fields, failed(requesterLeftReason), who, approval: "-") }
+            if let r = look {
                 if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: "-") }
                 if r.status == 5 || r.status == 6 {
                     // The VM may hold cookies loaded earlier: its own words never go on, only the status's meaning.

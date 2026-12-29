@@ -5986,7 +5986,7 @@ CLAIMS = [
     ("SECURITY.md", r"A use that meets another computer at any connection is refused\s+\(exit 2, `denied` in the audit log\)",
      lambda m: "{ e.code == Exit.denied && !stopping ? denied(e.message) : failed(e.message) }" in raw(SERVER)
      and all("throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)" in raw(f) for f in ("vault/Guest.swift", "vault/Proxy.swift"))
-     and raw(SERVER).count("stepFailed(e)") == 7 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
+     and raw(SERVER).count("stepFailed(e)") == 8 and raw(CODES).count("stepFailed(e)") == 1 and "return failed(e.message) } catch { return failed(" not in raw(SERVER) + raw(CODES)
      and "return e.code == Exit.denied ? denied(e.message) : failed(e.message) }" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(

@@ -962,9 +962,9 @@ def run(td, procs):
           r.stdout + r.stderr)
 
     # What a load would do is shown whole wherever it can be allowed (here, in `requests`, in macOS's dialog), or it isn't asked.
-    def load_for(sites, name="multi"):
+    def load_for(sites, name="multi", vm="ivm"):
         """A load of a session's cookies for these sites: the request it files (empty when it ends without one), and the command."""
-        proc = background("session", "load", name, "--vm", "ivm", *sum((["--site", x] for x in sites), []))
+        proc = background("session", "load", name, "--vm", vm, *sum((["--site", x] for x in sites), []))
         while proc.poll() is None:
             waiting = json.loads(client("requests", "--json").stdout or "{}").get("requests")
             if waiting:
@@ -998,6 +998,39 @@ def run(td, procs):
     rc2, out2, _ = finish(proc)
     check("a load of all a session holds asks, however many sites it was imported for, and names the profile and the computer", rc == rc2 == 0
           and "the cookies imported for 4 sites" in u.text()[at:] and "into profile work on VM ivm?" in u.text()[at:], (rc, rc2, out2, u.text()[at:][:900]))
+    # The profile's cookie store is looked at before anyone is asked, and the provider of a computer elsewhere before that look: its second
+    # answer here, which names another computer, or doesn't come until the command is stopped (from a pipe nobody writes to).
+    asked, second, far = (os.path.join(td, x) for x in ("far-asked", "far-second", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
+                         f"if [ $(wc -l < {asked}) = 2 ]; then exec cat {second}; fi\necho '{{\"id\": \"far-0001\"}}'\n")
+    os.chmod(far, 0o755)
+    open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+    rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                   "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                   sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a computer behind its provider's tunnel", rc == 0, out)
+    open(second, "w").write('{"id": "far-9999"}\n')
+    n = len(calls())
+    req, proc = load_for([], vm="farvm")
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("a load whose provider names another computer at the look at the profile's cookie store: refused there, and nobody is asked", not req
+          and rc == 2 and "isn't the one bound" in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
+    for f in (asked, second):
+        os.remove(f)
+    os.mkfifo(second)
+    n, t0 = len(open(alog).read().splitlines()), time.time()
+    proc = background("session", "load", "multi", "--vm", "farvm")
+    while proc.poll() is None and time.time() - t0 < 60 and not (os.path.exists(asked) and len(open(asked).readlines()) == 2):
+        time.sleep(0.05)
+    there = proc.poll() is None
+    proc.send_signal(signal.SIGINT)
+    rc, out, _ = finish(proc)
+    ops = [(x["op"], x["result"]) for x in map(json.loads, open(alog).read().splitlines()[n:])]
+    check("...and one that's stopped (Ctrl-C) during that look ends there: nobody is asked", there and rc == 4 and ops == [("session_load", "cancelled")],
+          (there, rc, out, ops))
 
     # replacing keeps an identity provider's mark
     rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "localhost", "--name", "g", "--vm", "ivm", "--to-profile", "work",
