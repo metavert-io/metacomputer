@@ -262,7 +262,7 @@ def mask_text(texts, env=None, info=None):
         done, hidden, strong = done + rest, hidden + n, strong or bool(shown)
         why = why or ("the shields' record says a window showed a secret" if shown else "")
     if found:
-        hidden += secretmask.replace_values(done, found, lambda _v: secretmask.MASK)
+        hidden += secretmask.replace_values(done, found, lambda _v: secretmask.MASK, neutralize=False)     # (the hub's handles stay)
     if isinstance(info, dict):
         info["strong"], info["why"] = strong, why
     return done, hidden

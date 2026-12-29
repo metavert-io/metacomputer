@@ -2385,6 +2385,9 @@ def mask_portions_checks():
         check("what the hub holds is masked in the last of 200 texts too, and it says that it holds something", n >= 1 and len(got) == 200
               and got[0] == "a word" and SECRET not in got[-1] and info.get("strong") is True and "What holds it:" in info.get("why", ""),
               (n, len(got), info))
+        got, n = capture_gate.mask_text([f"found {key}"] + ["a word"] * 198 + [f"out {SECRET}"], env=renv)
+        check("...its handle stays whole when another text has a key as well", "\u27e6secret h" in got[-1] and "\u27e7" in got[-1]
+              and key not in got[0], (got[0][:80], got[-1][:160]))
     finally:
         h.close()
         r.stop()
