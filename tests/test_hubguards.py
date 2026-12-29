@@ -172,7 +172,7 @@ def order_checks():
     hub = Stand(coord_on=True, bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, foreground_only=False, replay_mode="off",
                 pacing_on=False, bounded_mode=False, act_seq=0, coord_guard=lambda *a: ("coordinate's", {"code": "c"}),
                 bot_target=lambda *a: (7, "recaptcha"), chrome_guard=lambda *a: ("chrome's", None),
-                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}),
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}), call_parts=lambda n, a: [],
                 trace_call=lambda *a: None)
     out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
     check("ACTING: the coordinate guard's refusal comes before the bot check's and the Chrome guard's",
@@ -1072,7 +1072,7 @@ def key_guard_checks():
 def human_checks_checks():
     print("human_checks.py: a human check on screen")
     hub = Stand(bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, bot_target=lambda n, a, m: (7, "recaptcha"),
-                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}))
+                bot_snapshot=lambda n: ({7: ("recaptcha", 1, 0)}, {}, {}), call_parts=lambda n, a: [])
     out = human_checks.gate(hub, call_of("click", {"window_id": 7}))
     check("an acting call aimed at a marked window is refused (bot_check)", isinstance(out, Refusal)
           and out.structured["code"] == "bot_check" and out.structured["hint"] == human_checks.BOT_CHECK_HINT)
@@ -1197,9 +1197,8 @@ def human_checks_checks():
           "typing at x,y, a batch step or a batch on the desktop) could land on it: refused", all(
               hub.bot_target(n, a, hub.bot_marks) == (7, "recaptcha") for n, a in desk),
           [hub.bot_target(n, a, hub.bot_marks) for n, a in desk])
-    check("…a key with no point, a pointer move and a call aimed at another window aren't",
-          hub.bot_target("press_key", {"scope": "desktop", "key": "Tab"}, hub.bot_marks) is None
-          and hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}, hub.bot_marks) is None
+    check("…a pointer move and a call aimed at another window aren't",
+          hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}, hub.bot_marks) is None
           and hub.bot_target("click", {"window_id": 8, "x": 1, "y": 1}, hub.bot_marks) is None)
     check("drag_specs: each drag of parallel_mouse_drag by its window; one without a window id can't be placed",
           human_checks.drag_specs({"drags": [{"window_id": 7}, {"window_id": True}, "x"]})
@@ -1363,6 +1362,29 @@ def bot_reach_checks():
     says("launch_app", {"name": "mousepad"}, hub=hub)
     check("no window list is asked for when no window is marked, nor for a tool it doesn't look at",
           idle is None and hub.asked is None, (idle, hub.asked))
+    # Input that names no window lands wherever the focus, the pointer or the held button is.
+    desk = {"kind": "desktop", "display_id": "primary"}
+    loose = (("press_key", {"scope": "desktop", "key": "Return"}), ("type_text", {"target": desk, "text": "x"}),
+             ("hotkey", {"scope": "desktop", "keys": ["ctrl", "a"]}), ("press_key", {"pid": True, "key": "Return"}),
+             ("run_steps", {"steps": [{"tool": "press_key", "args": {"scope": "desktop", "key": "Tab"}}]}),
+             ("run_steps", dict(at8, steps=[{"tool": "press_key", "args": {"target": desk, "key": "Tab"}}])),
+             ("mouse_drag", {"x": 1, "y": 1}), ("mouse_button_up", {"x": 1, "y": 1}), ("mouse_button_up", {}))
+    got = [says(t, a) for t, a in loose]
+    check("keys on the desktop (directly, in a batch, or beside another window), a held button moved or let go and keys that "
+          "name nothing the hub can place could reach a window that shows a check: refused", got == ["marked"] * len(loose), got)
+    out = human_checks.gate(hub_with(), call_of("press_key", {"scope": "desktop", "key": "Return"}))
+    aimed = human_checks.gate(hub_with(), call_of("press_key", dict(at7, key="Return")))
+    check("...and the refusal says to name the window to work in another one; one for a call aimed at the window doesn't",
+          out is not None and getattr(botcheck, "UNAIMED", "-") in out.text and "window_id" in botcheck.UNAIMED
+          and aimed is not None and botcheck.UNAIMED not in aimed.text, (out and out.text, aimed and aimed.text))
+    got = [says(t, a) for t, a in (("press_key", dict(at8, key="Return")), ("press_key", {"app": "mousepad", "key": "Return"}),
+                                   ("mouse_button_up", at8), ("scroll", {"scope": "desktop", "x": 1, "y": 1}),
+                                   ("run_steps", dict(at8, steps=[{"tool": "press_key", "args": {"key": "Tab"}}])),
+                                   ("run_steps", {"steps": [{"tool": "scroll", "args": {"scope": "desktop"}}]}))]
+    check("...while input that names another window, and scrolling the desktop, go on", got == [None] * 6, got)
+    got = [says(t, a, cleared=True) for t, a in loose]
+    check("on a window whose check the person handled, keys to the focused element go on; a held button moved or let go "
+          "with no window named is pixel input", got == [None] * 6 + ["pixels"] * 3, got)
 
 
 def chrome_guard_checks():

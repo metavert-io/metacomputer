@@ -358,9 +358,16 @@ REFUSED_NO_SHELL = ("Refused by the metacomputer hub (bot check): {where} showed
                     "Nothing was sent.")
 
 
-def refusal(kind, window_id, host="shell"):
+UNAIMED = (" This call isn't aimed at one window, so it could land there: to work in another one, name it (window_id) and "
+           "use its own coordinates.")
+
+
+def refusal(kind, window_id, host="shell", unaimed=False):
+    """What an acting call gets that could reach a window showing a human check. unaimed: it's input on the desktop, or it
+    names no window."""
     return (REFUSED_NO_SHELL if host == "no-shell" else REFUSED).format(
-        where=f"window {window_id}" if isinstance(window_id, int) else "the window", what=LABEL.get(kind, "a human check"))
+        where=f"window {window_id}" if isinstance(window_id, int) else "the window",
+        what=LABEL.get(kind, "a human check")) + (UNAIMED if unaimed else "")
 
 
 # A check the person handled: they ended a `handoff --why captcha` with Hand back or `handoff done` while the window

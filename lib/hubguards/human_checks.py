@@ -23,7 +23,7 @@ import owners
 import secretmask
 from hubguards import Refusal, fails_closed, name_of
 from hubguards.controller import READ_ONLY
-from hubguards.targets import KEY_TOOLS, TOKEN_RE, names_target, window_keys
+from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, TOKEN_RE, names_target, window_keys
 
 BOT_MARK_MAX_S = 1800              # a human check's mark lasts at most this long (BOT_CHECK); so does a hand-back's clearance
 BOT_CHECK_HINT = "metacomputer handoff --why captcha; when it returns, read the window again"
@@ -55,7 +55,10 @@ PAGE_TOOLS = PAGE_INPUT + ("browser_navigate", "browser_dialog")
 # attach the page tools. Every other tool that isn't a read is looked at, one the hub doesn't know included.
 NOT_LOOKED_AT = ("bring_to_front", "set_window_frame", "kill_app", "launch_app", "move_cursor", "page", "browser_prepare")
 SCRIPT_TOOLS = ("run_script", "replay_trajectory")     # they make calls of their own, which the hub can't place
-UNPLACED = {"unplaced": True}      # a part of a call the hub can't place (a page tool's unknown target, a drag's window)
+# Input that lands wherever the focus, the pointer or the held button is when it names no window (placed).
+UNAIMED_INPUT = (INPUT_TOOLS | {"set_value"}) - set(FREE_TOOLS)
+# A part of a call the hub can't place (a page tool's unknown target, a drag's window, input that names none).
+UNPLACED = {"unplaced": True}
 # A read of a window in a call's answer (window_reads): the window (None: it can't tell) and its pid, the read as
 # get_window_state answers one, whether it's of the whole window, and whether it lifts a mark after a handoff when it
 # isn't; then what look saw in it: botcheck.scan's answer (None: not looked at) and the check's widget rows; and the pid
@@ -274,22 +277,23 @@ class HumanChecks:
     def call_specs(self, name, args):
         """The target specs of every part of an acting call, by bot_target's rules: run_steps' steps (step_windows) and
         the batch's own, each drag of parallel_mouse_drag, a page tool's window (page_window), else the call's own.
-        UNPLACED for a part the hub can't place (a page tool's target it didn't see bound, a drag with no window)."""
+        UNPLACED for a part the hub can't place (a page tool's target it didn't see bound, a drag with no window, input
+        that names none: placed)."""
         if name == "run_steps":
-            specs = [w for _i, _t, _a, wins in self.step_windows(args) for w in wins]
+            specs = [w for _t, _a, wins, _b in self.call_parts(name, args) for w in wins]
             return specs + ([window_keys(args)] if names_target(args) else [])
         if name == "parallel_mouse_drag":
             return drag_specs(args) + ([window_keys(args)] if names_target(args) else [])
         if name in PAGE_TOOLS:
             w = self.page_window(args)
             return [{"window_id": w} if _int(w) else UNPLACED]
-        return [window_keys(args)]
+        return placed(name, args, [window_keys(args)])
 
     def call_parts(self, name, args):
         """[(tool, args, specs, batch)]: each part of an acting call that acts (each run_steps step, by step_windows,
         with its batch's args), with the specs it could reach (call_specs)."""
         if name == "run_steps":
-            return [(t, a, wins, args) for _i, t, a, wins in self.step_windows(args)]
+            return [(t, a, placed(t, a, wins), args) for _i, t, a, wins in self.step_windows(args)]
         return [(name, args, self.call_specs(name, args), None)]
 
     def token_unplaced(self, spec):
@@ -349,10 +353,10 @@ class HumanChecks:
     def bot_target(self, name, args, marks):
         """(window id, kind) of a marked window (marks: bot_marks as bot_snapshot took it) an acting call could reach,
         else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window (any pid,
-        when nothing says whose window it is), or an
-        app or title that could resolve to one (every match, off-screen ones too); a part it can't place (call_specs, an
-        element token whose read it can't place), pixel input aimed at the desktop (desktop_pixels) and a script or a
-        replay (SCRIPT_TOOLS) reach every marked window."""
+        when nothing says whose window it is), or an app or title that could resolve to one (every match, off-screen ones
+        too); a part it can't place (call_specs, input that names no window among them; an element token whose read it
+        can't place), pixel input aimed at the desktop (desktop_pixels) and a script or a replay (SCRIPT_TOOLS) reach
+        every marked window."""
         if not marks:
             return None
         first = next(iter(marks.items()))
@@ -548,6 +552,29 @@ def drag_specs(args):
     return out or [UNPLACED]
 
 
+def places(spec):
+    """Whether a target spec names something the hub can place: a window, an element token, a process, a program or a
+    title."""
+    return (_int(spec.get("window_id")) or _int(spec.get("pid")) or spec.get("element_token") not in (None, "")
+            or any(isinstance(spec.get(k), str) and spec[k].strip() for k in ("app", "window")))
+
+
+def placed(tool, a, specs):
+    """The target specs of a call or step (its tool and args), or UNPLACED for input that names no window: keys on the
+    desktop, a held button moved or let go, a step with no window. It lands wherever the focus or the pointer is. A
+    desktop target counts as that whatever window stands beside it."""
+    t = a.get("target") if isinstance(a, dict) else None
+    if tool in UNAIMED_INPUT and (isinstance(t, dict) and t.get("kind") == "desktop" or not any(map(places, specs))):
+        return [UNPLACED]
+    return specs
+
+
+def unaimed(hub, name, args):
+    """Whether part of a call is input that isn't aimed at one window: on the desktop, or naming none."""
+    return any(desktop_pixels(t, a, batch) or t in UNAIMED_INPUT and UNPLACED in specs
+               for t, a, specs, batch in hub.call_parts(name, args))
+
+
 HOLD_ALL = float("-inf")           # open_captcha when the handoff record can't be asked: no mark ends (fails closed)
 
 
@@ -600,7 +627,7 @@ def gate(hub, call):
     marks, cleared, rows = snap                  # one snapshot: a window is marked or cleared in it, never neither
     hit = hub.bot_target(name, args, marks) if marks else None
     if hit:
-        return Refusal(botcheck.refusal(hit[1], hit[0], hub.host_of(call.client)),
+        return Refusal(botcheck.refusal(hit[1], hit[0], hub.host_of(call.client), unaimed=unaimed(hub, name, args)),
                        {"code": "bot_check", "effect": "refused", "window_id": hit[0], "kind": hit[1],
                         "hint": BOT_CHECK_HINT})
     near = hub.bot_cleared_target(name, args, cleared, rows) if cleared else None

@@ -1488,7 +1488,10 @@ window belongs to comes from the read, from what the hub knew or from the call i
 from the driver's window list; when none of them says, such a call is refused whatever process it
 names.
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
-at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
+at x and y, directly or in a batch): it lands on whatever window is there. So is input that names
+no window (keys and typing on the desktop, a held button moved or let go, a batch's step with no
+window): it lands wherever the focus or the pointer is. For both, the refusal says to name the
+window to work in another one. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
 goes with it. While a `--why captcha` handoff that opened within 30 minutes of a mark is open,
 the mark's age counts only until the handoff opened (a read during it ends nothing), and a mark
@@ -1540,7 +1543,8 @@ page and mustn't be clicked, ticked or typed into, and to hand the computer back
 site needs it ticked again or for the final submit. The rest of the form can then be filled. What
 stays refused there (`bot_check`, with a `reason`): an element token on the check's widget, as
 the whole read that handed the token out showed it (the hub keeps these rows for the last 64
-reads), `set_value` on those rows, pixel input aimed at the window or at the desktop (clicks,
+reads), `set_value` on those rows, pixel input aimed at the window, at the desktop or at none
+(clicks,
 drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
 with x and y: the hub can't tell where the widget is), `run_script`, `replay_trajectory`, page
 input there by the page tools (by ref or at a point: the hub can't tell which of a page's refs is
