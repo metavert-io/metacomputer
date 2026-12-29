@@ -3470,6 +3470,14 @@ DELETE_WALK_EXCEPTIONS = {
                                          ["write_json(STAMP, new_stamp)"]),
     ("lib/update.py", "record_build"): ("build-vm.sh: hashes the guest files; writes only RUN_DIR/vm-build.json",
                                         ['write_json(os.path.join(run_dir, "vm-build.json")']),
+    # An agent's settings file, or a note of metacomputer's own, and what's beside it:
+    ("lib/agent_setup.py", "_clear_left"): ("beside the file about to be written: only put_whole's own new files for it, by "
+                                            "their whole name, regular files, an hour old at least",
+                                            ['re.fullmatch(re.escape(name + NEW) + "(-[0-9a-f]{16})?", n)',
+                                             "if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_S:"]),
+    ("lib/agent_setup.py", "put_whole"): (NAMED + ": the new file it's writing, put in the old one's place",
+                                          ['tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False', "os.replace(tmp, path)",
+                                           "os.unlink(tmp)"]),
     # A developer's tool in the checkout, never run by an installed metacomputer:
     ("scripts/build-openai-plugin.py", "main"): ("packages the plugin's skills for OpenAI's plugin directory: lists only "
                                                  "the checkout's plugin/ skill folders to read them; writes only the ZIP "

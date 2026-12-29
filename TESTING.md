@@ -2552,7 +2552,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   settings.json or mcp_config.json that is a link left a link, its file unchanged, with the line to add; another
   program's change landing right after the last read (a file renamed into place, or rewritten in place: a stand-in
   reader) never overwritten; a settings file or a note that there's no room for in full (a file-size limit) left as it
-  was, with nothing beside it, and the part of one that an ended run left taken away; an uninstall that can't take
+  was, with nothing beside it; two that write one file at once, each in a new file of its own, and the part of one that an
+  ended run left taken away once it's an hour old (not sooner, and nothing of another name); an uninstall that can't take
   Antigravity CLI's or Cursor's approval of metacomputer's tools out again unfinished until it's gone, saying which line
   to take out, the command links gone all the same; such a settings file with nothing in it, or only comments, holding no
   approval, and an install writing into an empty one as into a missing one; SKILL.md's rules (refusals

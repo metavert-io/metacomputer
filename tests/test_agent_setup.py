@@ -49,6 +49,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1763,6 +1764,7 @@ def cursor_record_cases():
               first is False and not left and second is True and json.load(open(rec)).get("cli", {}).get("rule") == ag.allow
               and os.listdir(os.path.dirname(rec)) == ["cursor-rules.json"], (first, left, second, os.listdir(os.path.dirname(rec))))
         write(rec + ".metacomputer-new", "{}")          # what an earlier version left after a failed note
+        os.utime(rec + ".metacomputer-new", (time.time() - 7200,) * 2)
         third = ag._remember(env, "allowlist", {"entry": ag.listed, "file": ag.permissions(env)})
         check("...and one an earlier run left behind doesn't stop the next note (it's taken away first)",
               third is True and set(json.load(open(rec))) == {"cli", "allowlist"}
@@ -1861,9 +1863,18 @@ print(json.dumps([agent_setup.replace_if_unchanged(path, old, old.replace(b"echo
 '''
 
 
+KILLED = r'''
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import agent_setup
+agent_setup.put_whole(sys.argv[2], b"half", still=lambda: os.kill(os.getpid(), signal.SIGKILL))
+'''
+
+
 def whole_file_cases():
     """An agent's settings file, or metacomputer's note of what it added there, is replaced only by a whole new one: when that
-    can't be written, the old one stays and nothing is left beside it. What a run that was ended left there is no hindrance."""
+    can't be written, the old one stays and nothing is left beside it. Two that write one file at once don't share theirs, and
+    what a run that was ended left there is no hindrance: it goes when it's an hour old."""
     print("settings files and notes: written whole or not at all")
     t = tempfile.mkdtemp(prefix="mcomp-agents-whole-")
     try:
@@ -1878,14 +1889,69 @@ def whole_file_cases():
               and open(f).read() == old and os.listdir(os.path.dirname(f)) == ["mcp.json"] and os.listdir(notes) == [],
               (p.stdout, p.stderr[-300:], open(f).read(), os.listdir(os.path.dirname(f)), os.listdir(notes) if os.path.isdir(notes) else None))
         env, agy = {"HOME": home}, agent_setup.AGENTS["antigravity"]
+        new, beside, ago = old.replace("echo", "true"), os.path.dirname(f), (time.time() - 7200,) * 2
         write(f, old)
-        write(f + ".metacomputer-new", old[:24])
-        write(agy.record(env) + ".metacomputer-new", "{")
-        new = old.replace("echo", "true")
+        for at in (f, agy.record(env)):
+            write(at + ".metacomputer-new", old[:24])           # (the one name earlier versions gave it)
+            os.utime(at + ".metacomputer-new", ago)
         got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode()), agy._remember(env, True)
-        check("the part of one that a run left when it was ended is taken away, and the file and the note are written", got == ("ok", True)
-              and open(f).read() == new and os.listdir(os.path.dirname(f)) == ["mcp.json"] and agy._recorded(env)
-              and os.listdir(notes) == ["antigravity-rule.json"], (got, open(f).read(), os.listdir(os.path.dirname(f)), os.listdir(notes)))
+        check("the part of one that an earlier version left when it was ended is taken away, and the file and the note are written",
+              got == ("ok", True) and open(f).read() == new and os.listdir(beside) == ["mcp.json"] and agy._recorded(env)
+              and os.listdir(notes) == ["antigravity-rule.json"], (got, open(f).read(), os.listdir(beside), os.listdir(notes)))
+        write(f, old)
+        subprocess.run([sys.executable, "-I", "-c", KILLED, os.path.join(LAB, "lib"), f], timeout=60, stdin=subprocess.DEVNULL)
+        left = [n for n in os.listdir(beside) if n != "mcp.json"]
+        got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode())
+        check("a file that a run made here a moment ago may still be written by it: it stays, and is in nobody's way", len(left) == 1
+              and got == "ok" and open(f).read() == new and sorted(os.listdir(beside)) == sorted(["mcp.json", *left]),
+              (left, got, open(f).read(), os.listdir(beside)))
+        theirs = ["mcp.json.metacomputer-new-notes.txt", "mcp.json.metacomputer-new.bak", "other.json.metacomputer-new"]
+        for n in theirs:
+            write(os.path.join(beside, n), "mine\n")
+        os.makedirs(os.path.join(beside, "mcp.json.metacomputer-new"))
+        for n in os.listdir(beside):
+            os.utime(os.path.join(beside, n), ago)
+        got = agent_setup.replace_if_unchanged(f, new.encode(), old.encode())
+        check("...once it's an hour old, that run is over, and it's taken away; another file's, a file with a longer name and a folder stay",
+              got == "ok" and sorted(os.listdir(beside)) == sorted(["mcp.json", "mcp.json.metacomputer-new", *theirs]),
+              (got, os.listdir(beside)))
+        os.rmdir(os.path.join(beside, "mcp.json.metacomputer-new"))
+        for n in theirs:
+            os.remove(os.path.join(beside, n))
+        write(f, old)
+        os.chmod(beside, 0o300)
+        try:
+            got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode())
+        finally:
+            os.chmod(beside, 0o755)
+        check("a folder that can't be listed doesn't stop the write", got == "ok" and open(f).read() == new, (got, open(f).read()))
+        # Two at once, an install and a benchmark's clean-up, say: the second has just made its file, with nothing in it yet,
+        # when the first puts its own in place.
+        write(f, old)
+        real, made, go, said = os.open, threading.Event(), threading.Event(), []
+        second = threading.Thread(target=lambda: said.append(agent_setup.replace_if_unchanged(f, old.encode(), b"the second's\n")))
+
+        def held(p, flags, *a, **k):
+            fd = real(p, flags, *a, **k)
+            if flags & os.O_EXCL and threading.current_thread() is second:
+                made.set()
+                go.wait(30)
+            return fd
+
+        def meanwhile():
+            second.start()
+            return made.wait(30)
+        os.open = held
+        try:
+            first, now = agent_setup.put_whole(f, new.encode(), 0o600, meanwhile), open(f).read()
+        finally:
+            go.set()
+            second.join(30)
+            os.open = real
+        check("two that write one file at once: what's put in place is the first's whole file, and the second, which finds it "
+              "changed, leaves it so, with nothing beside it", first is True and now == new and said == ["changed"]
+              and open(f).read() == new and os.listdir(beside) == ["mcp.json"], (first, now, said, open(f).read(), os.listdir(beside)))
+        write(f, new)
         os.chmod(f, 0o664)
         was = os.umask(0o077)
         try:

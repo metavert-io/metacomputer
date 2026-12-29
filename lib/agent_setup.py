@@ -51,8 +51,10 @@ Stdlib only; Python 3.11 or later (as lib/agents.py).
 import contextlib
 import json
 import os
+import re
 import stat
 import sys
+import time
 
 if __name__ == "__main__":         # the agents' setup.py import this module by its name: the same module, not a second
     sys.modules.setdefault("agent_setup", sys.modules[__name__])
@@ -462,16 +464,32 @@ def _still(path, data):
     return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)
 
 
+NEW = ".metacomputer-new"           # after a file's name: the new one put_whole is writing beside it
+LEFT_S = 3600                       # nobody writes one for this long: it was left by a run that was ended
+
+
+def _clear_left(path):
+    """Take away what runs that were ended left beside path: only put_whole's own files for it, by their whole name
+    (earlier versions gave them all the first part alone), and only an hour after, so never what another run is writing
+    now. One that can't be taken away stays: it's in nobody's way."""
+    folder, name = os.path.split(path)
+    with contextlib.suppress(OSError):
+        for n in os.listdir(folder):
+            if re.fullmatch(re.escape(name + NEW) + "(-[0-9a-f]{16})?", n):
+                with contextlib.suppress(OSError):
+                    st = os.lstat(os.path.join(folder, n))
+                    if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > LEFT_S:
+                        os.unlink(os.path.join(folder, n))
+
+
 def put_whole(path, new, mode=0o600, still=lambda: True):
     """Put a new file that holds new, with that mode, in path's place: written beside it to the last byte first, so with
     no room for all of it path stays as it is. still, asked right before the rename: False leaves path too. True once
-    it's there, False when still said no, an OSError when it couldn't be written; nothing stays beside path then. (What
-    a run that was ended left there goes first: one install runs at a time.)"""
-    tmp, done = path + ".metacomputer-new", False
-    try:
-        os.unlink(tmp)                  # (the name itself: a link there is removed, never followed)
-    except FileNotFoundError:
-        pass
+    it's there, False when still said no, an OSError when it couldn't be written; nothing stays beside path then. The
+    new file's name is its own each time: another run that writes path too (a benchmark's clean-up takes no install
+    lock) can't take it away or put it in place half written."""
+    _clear_left(path)
+    tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
         with open(fd, "wb") as f:       # (every byte or an error; os.write may stop short and only say so in its count)

@@ -1489,13 +1489,14 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole:
-    O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole: a
+    name of its own, O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
     content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
     last."""
     f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
     return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
+            and 'tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False' in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
             and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
             and "f.write(new)" in put and "os.write(fd" not in put
