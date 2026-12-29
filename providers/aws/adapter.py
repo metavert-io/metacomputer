@@ -706,6 +706,11 @@ class AWSAPI(API):
         t = ec2.tags(gs[0])
         return t.get(TAG), t.get(OP_TAG)
 
+    def instance_nsgs(self, iid, known=()):
+        """The security groups on the instance now, on any of its network cards. None: the instance is gone."""
+        i = self.instance(iid)
+        return None if i is None else i["groups"]
+
     def nsgs_of_op(self, name, op):
         return [g["id"] for g in self._groups(name, op)]
 

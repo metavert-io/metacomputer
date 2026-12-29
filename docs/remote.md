@@ -370,7 +370,8 @@ its name: teardown says so, and you delete it in OCI's console once you know it'
 after teardown looked stops the network's deletion too, with nothing deleted). Both change the network
 under the same lock as `vm create`. For `hetzner`, `digitalocean` and `vultr`: `cloud
 status` lists the servers, firewalls and keys metacomputer made there (Hetzner: and their IPv4 addresses), `cloud
-doctor` checks the token and each computer's firewall (SSH only in; out, public addresses or nothing), `cloud setup`
+doctor` checks the token and the firewall that's on each computer now (one, SSH only in; out, public addresses or
+nothing; taken off it, or with another beside it, that check fails), `cloud setup`
 checks the token (there's no shared network to make), and `cloud teardown` deletes first-boot keys left over, once no
 server is left and no computer is being made (its firewall there without its server).
 
@@ -460,7 +461,9 @@ nothing that's already right:
   - **Open connections too.** A tightened rule applies to connections already open: the only packets let out as
     part of an existing connection are replies to connections made to the computer (SSH).
   - **`metacomputer net status`** says the setting, what's enforced outside the VM, and what's in force inside it,
-    each apart. **`net egress internet|off`** changes it on a computer that's set up: the provider's rules first
+    each apart. Outside, it's what's on the computer at its provider now: `internet`, `off`, `other` (rules that are
+    neither), `none` (nothing outside holds it) or `unknown` (it can't be told), with why where it can say.
+    **`net egress internet|off`** changes it on a computer that's set up: the provider's rules first
     (read back), then the guest's firewall (read back), then the setting; if the computer doesn't answer or the
     provider can't be asked, nothing is changed.
 - **Your Mac's things stay on your Mac**: no file of yours, no secret and no key but the computer's own goes to it;

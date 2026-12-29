@@ -201,6 +201,18 @@ class DigitalOceanAPI(API):
         d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
         return None if d is None else fw_owner((d.get("firewall") or {}).get("name"))
 
+    def instance_nsgs(self, iid, known=()):
+        """The firewalls applied to the Droplet now: each names the Droplets it's on, and the tags whose Droplets it's
+        on. The ones in `known` are read by their ids too: DigitalOcean's list can lag behind. None: the Droplet is
+        gone."""
+        d = self._get(iid)
+        if d is None:
+            return None
+        tags, fws = set(d.get("tags") or ()), {f["id"]: f for f in self._fw_list()}
+        for fw in known:
+            fws[fw] = (self.call("GET", f"/firewalls/{fw}", missing_ok=True) or {}).get("firewall") or {}
+        return [fw for fw, f in fws.items() if int(iid) in (f.get("droplet_ids") or ()) or tags & set(f.get("tags") or ())]
+
     def nsgs_of_op(self, name, op):
         return [f["id"] for f in self._fw_list() if fw_owner(f.get("name")) == (name, op[:12])]
 

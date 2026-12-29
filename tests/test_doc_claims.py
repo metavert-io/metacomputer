@@ -4900,12 +4900,18 @@ CLAIMS = [
      and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
      and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")
      and "r.read(" not in py_top_fn("lib/provider_http.py", "stream")),
-    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer",
+    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer,\s+read by its id, marked for its operation and on the computer now",
      lambda m: "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_egress")
      and "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
+     and 'if fw not in (a.api.instance_nsgs(st["instance"], [fw]) or ()):' in py_top_fn("lib/remote.py", "check_firewall")
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"`net status` and `cloud doctor` read every firewall\s+the provider applies to the computer, added up, never one found by its name",
+     lambda m: "on = self.api.instance_nsgs(iid, known)" in raw("lib/cloud/vps.py")
+     and 'on, rules = self.on_server(i["id"])' in raw("lib/cloud/vps.py") and "api.nsg(" not in raw("lib/cloud/vps.py")
+     and all("def instance_nsgs(self, iid, known=()):" in raw(f"providers/{p}/adapter.py")
+             for p in ("oci", "hetzner", "digitalocean", "vultr", "aws"))),
     ("SECURITY.md", r"everything `lib/remote.py` prints passes a last filter for the credentials it was given",
      lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)" in py_top_fn("lib/remote.py", "main")
      and "no_creds(e)" in py_top_fn("lib/remote.py", "delete_op_parts") and "no_creds(e)" in py_top_fn("lib/remote.py", "cmd_delete")

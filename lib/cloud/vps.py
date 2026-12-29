@@ -313,7 +313,9 @@ class API:
 
     # Each driver: instances, instance, public_ip, image, launch, action, terminate, nsg, make_nsg, nsg_egress,
     # nsg_rules, egress_of, firewalls, delete_nsg, delete_nsg_by_id, nsg_names, make_key, keys, delete_key_by_id,
-    # delete_keys.
+    # delete_keys, and instance_nsgs(iid, known): the ids of the firewalls the provider applies to a server now, however
+    # they were put on it and whatever they're called (None: the server is gone). `known`: ids to read one by one too,
+    # where a listing can lag behind.
 
 
 scrub_errors(API, API.scrubber)
@@ -581,6 +583,12 @@ class VPS(RemoteVM):
         self._state(name)
         return []
 
+    def on_server(self, iid, known=()):
+        """(ids, rules): the firewalls the provider applies to the server now, and all their rules, which it adds up.
+        That's what holds it: a firewall found by the computer's name, or the one its record names, may not be on it."""
+        on = self.api.instance_nsgs(iid, known)
+        return on, [r for fw in on or () for r in self.api.nsg_rules(fw)]
+
     def egress(self, name):
         st = self.states.get(check_name(name)) or {}
         s = self._settings(name)
@@ -589,18 +597,23 @@ class VPS(RemoteVM):
             if not self.manifest["outside_egress"]["enforced"]:
                 out["outside"] = "none"
                 return out
+            label = self.manifest["label"]
             try:
                 api = self.api              # the provider's API, when its token is here (else: not known)
             except AdapterError:
                 api = None
-            fw = (st.get("nsg") or api.nsg(name)) if api else None
-            rules = api.nsg_rules(fw) if fw is not None else []
-            if fw is None or not rules and api.nsg_owner(fw) is None:
-                out["outside"] = None       # a firewall that isn't there holds nothing: not known, never "off"
-            elif self.RESOLVER_EXCEPTION:
-                out["outside"] = api.egress_of(rules, resolvers=st.get("resolvers") or [])
+            on, rules = self.on_server(st["instance"], [st["nsg"]] if st.get("nsg") else []) if api else (None, [])
+            if on is None:
+                out["outside"] = None       # not asked, or the server is gone: not known
+            elif not on:
+                out.update(outside="none", why=f"no firewall is on it at {label}, so nothing outside it holds its egress. "
+                           f"Put its own back on it in {label}'s console, or delete it and make it again")
             else:
-                out["outside"] = api.egress_of(rules)
+                kw = {"resolvers": st.get("resolvers") or []} if self.RESOLVER_EXCEPTION else {}
+                out["outside"] = api.egress_of(rules, **kw)
+                if out["outside"] == "other" and len(on) > 1:
+                    out["why"] = (f"{len(on)} firewalls are on it at {label}, which adds up their rules. Only its own "
+                                  f"should be: metacomputer cloud status {self.name} lists metacomputer's")
         return out
 
     def status(self, name):
@@ -639,14 +652,15 @@ class VPS(RemoteVM):
             out.append({"check": f"token scope {scope}", "ok": ok, "detail": detail})
         enforced = self.manifest["outside_egress"]["enforced"]
         for i in servers:
-            fw = api.nsg(i["name"])
-            rules = api.nsg_rules(fw) if fw else []
-            out.append({"check": f"{i['name']}: its own firewall lets in SSH only", "ok": bool(fw) and inbound_ok(rules),
-                        "detail": f"{len(rules)} rules" if fw else "no firewall"})
+            on, rules = self.on_server(i["id"])     # what's on it, not what's named for it
+            one = len(on or ()) == 1
+            detail = f"{len(rules)} rules" if one else f"{len(on)} firewalls are on it" if on else "no firewall is on it"
+            out.append({"check": f"{i['name']}: its own firewall lets in SSH only", "ok": one and inbound_ok(rules),
+                        "detail": detail})
             if enforced:
-                eg = api.egress_of(rules) if fw else None
+                eg = api.egress_of(rules) if one else None
                 out.append({"check": f"{i['name']}: its firewall lets out public addresses only, or nothing",
-                            "ok": eg in ("internet", "off"), "detail": eg or "no firewall"})
+                            "ok": eg in ("internet", "off"), "detail": eg or detail})
         if not enforced:
             out.append({"check": "egress outside the computer", "ok": True,
                         "detail": f"none: {self.manifest['label']}'s firewall filters only what comes in; each "

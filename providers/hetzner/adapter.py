@@ -190,6 +190,12 @@ class HetznerAPI(API):
         labels = (d.get("firewall") or {}).get("labels") or {}
         return labels.get(TAG), labels.get(OP_TAG)
 
+    def instance_nsgs(self, iid, known=()):
+        """The firewalls Hetzner applies to the server's public interface now, put there directly or by a label. None:
+        the server is gone."""
+        s = self._get_server(iid)
+        return None if s is None else [str(f["id"]) for f in (s.get("public_net") or {}).get("firewalls") or []]
+
     def nsgs_of_op(self, name, op):
         """The firewalls marked with this computer and operation (one whose create answer was lost is found so)."""
         return [str(f["id"]) for f in self._all("/firewalls", "firewalls", {"label_selector": f"{TAG}={name}"})

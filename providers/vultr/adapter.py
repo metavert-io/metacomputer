@@ -176,6 +176,11 @@ class VultrAPI(API):
         d = self.call("GET", f"/firewalls/{fw}", missing_ok=True)
         return None if d is None else fw_owner((d.get("firewall_group") or {}).get("description"))
 
+    def instance_nsgs(self, iid, known=()):
+        """The firewall group linked to the instance now (Vultr links one at most). None: the instance is gone."""
+        i = self._get(iid)
+        return None if i is None else [g for g in (i.get("firewall_group_id"),) if g]
+
     def nsgs_of_op(self, name, op):
         return [g["id"] for g in self._groups() if fw_owner(g.get("description")) == (name, op[:12])]
 

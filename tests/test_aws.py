@@ -1331,6 +1331,19 @@ def metadata_and_egress(td):
         why = raises(R.cmd_egress, s, type("A", (), {"set": "off"})(), kind=R.NotOwned)
         check("...a group now tagged for another operation: no rule changed (NotOwned)", why and sg["out"], why)
         sg["tags"]["metacomputer-op"] = OP1
+        # Another group put on it in the console, and its own taken off: what's on it counts, not what's recorded.
+        R.cmd_egress(s, type("A", (), {"set": "off"})())
+        extra = h.nid("sg")
+        h.sgs[extra] = dict(sg, groupId=extra, groupName="wide-open", out=[("-1", None, "0.0.0.0/0")], tags={})
+        i["extra_sgs"] = [extra]
+        check("a second security group on it that lets everything out: its egress outside doesn't read as off",
+              a.egress("box")["outside"] == "internet", a.egress("box"))
+        i["sg"], i["extra_sgs"] = extra, []
+        why = raises(R.cmd_egress, s, type("A", (), {"set": "off"})(), kind=R.NotOwned)
+        check("...its own taken off it: net egress refuses, changing no rule, and says what to do", why and "isn't on it"
+              in why and "vm delete box" in why and h.sgs[extra]["out"] == [("-1", None, "0.0.0.0/0")], why)
+        i["sg"] = sg["groupId"]
+        R.cmd_egress(s, type("A", (), {"set": "internet"})())
     finally:
         R.API_FACTORY = None
     stt = a.status("box")

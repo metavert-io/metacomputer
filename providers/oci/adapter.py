@@ -269,8 +269,9 @@ class SDK:
         return {"id": i.id, "state": i.lifecycle_state, "shape": i.shape, "name": (i.freeform_tags or {}).get(TAG),
                 "ad": i.availability_domain, "op": (i.freeform_tags or {}).get(OP_TAG)}
 
-    def instance_nsgs(self, iid):
-        """The security groups on the instance's network cards, as OCI applies them (what doctor reports)."""
+    def instance_nsgs(self, iid, known=()):
+        """The security groups on the instance's network cards, as OCI applies them (lib/cloud/vps.py says what `known`
+        is for: nothing lags here)."""
         out = []
         for att in self._all(self.compute.list_vnic_attachments, self.compartment, instance_id=iid):
             if att.lifecycle_state == "ATTACHED":
@@ -904,9 +905,20 @@ class OCI(RemoteVM):
                 api = None
             gid = st.get("nsg")      # the recorded one, still tagged for it and its operation; else not known
             who = api.nsg_owner(gid) if api and gid else None
-            rules = api.nsg_rules(gid) if who and who[0] == name and who[1] and who[1] == st.get("op") else None
-            out["outside"] = None if rules is None else egress_of(rules)
-            more = lists_let_out(api.security_rules(st["instance"])) if rules is not None else ""
+            if not (who and who[0] == name and who[1] and who[1] == st.get("op")):
+                return dict(out, outside=None)
+            # What holds it is what's on its network card, which OCI adds up: its own group (one taken off it holds
+            # nothing), any other put there, and its subnet's lists.
+            on = api.instance_nsgs(st["instance"])
+            if gid not in on:
+                return dict(out, outside=None, why="its own security group isn't on its network card at Oracle Cloud, so "
+                            "its rules hold nothing there. Put it back on it in Oracle Cloud's console, or delete it and "
+                            "make it again")
+            out["outside"] = egress_of([r for g in on for r in api.nsg_rules(g)])
+            if out["outside"] == "other" and len(on) > 1:
+                out["why"] = (f"{len(on)} security groups are on its network card at Oracle Cloud, which adds up their "
+                              "rules. Only its own should be")
+            more = lists_let_out(api.security_rules(st["instance"]))
             if more:                 # neither off nor public addresses only, whatever its group says
                 out.update(outside="other", why=more)
         return out

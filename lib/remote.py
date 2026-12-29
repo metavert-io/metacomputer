@@ -994,8 +994,8 @@ def check_recorded(s, st, a):
 def check_firewall(s, st, a):
     """Before any rule outside the computer changes (net egress, the resolver's exception): its recorded instance is
     still its (owned: name and operation), and the firewall is the one recorded for it, read by its own id, marked now
-    for this computer and this operation (its labels, or its name's operation part, where the provider has one).
-    NotOwned otherwise: no rule is changed."""
+    for this computer and this operation (its labels, or its name's operation part, where the provider has one), and on
+    it: the rules of one that was taken off hold nothing. NotOwned otherwise: no rule is changed."""
     if not stop_start(a) or not st.get("instance"):
         return
     name, op = s["VM_NAME"], st.get("op")
@@ -1019,6 +1019,10 @@ def check_firewall(s, st, a):
         raise NotOwned(f"{label}'s firewall {fw}, recorded for {name}'s operation {op[:12]}, is now marked for "
                        f"{said(a, comp)!r}'s operation {said(a, str(mark or 'none')[:12])}: no rule was changed, and the "
                        f"record stays. Look at it: {look_for(a, name, op)}")
+    if fw not in (a.api.instance_nsgs(st["instance"], [fw]) or ()):
+        raise NotOwned(f"{name}'s own firewall {fw} isn't on it at {label}, so its rules hold nothing there: no rule was "
+                       f"changed. Put it back on it in {label}'s console, or delete {name} (metacomputer vm delete {name}) "
+                       "and make it again")
 
 
 def cmd_wake(s, args):
@@ -1748,9 +1752,10 @@ def cmd_egress(s, args):
         out = net.change(change, ended=True, setup=args.setup) if net else change()
     else:
         out = a.egress(s["VM_NAME"])
-    if out.get("why"):              # why it isn't what the setting says, when the adapter can tell
-        print(f"metacomputer: {s['VM_NAME']}'s egress outside it: {out['why']}", file=sys.stderr)
-    print(out.get("outside") or "unknown")
+    outside, why = out.get("outside") or "unknown", out.get("why")   # (why: when the adapter can tell)
+    if why and args.set:            # what set it reads one word back
+        print(f"metacomputer: {s['VM_NAME']}'s egress outside it reads back as {outside}: {why}", file=sys.stderr)
+    print(f"{outside}: {escape_for_terminal(why)}" if why and not args.set else outside)
     return 0
 
 

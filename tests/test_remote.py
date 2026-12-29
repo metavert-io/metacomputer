@@ -652,7 +652,7 @@ class FakeOCI:
         del self.nsgs[gid]
         return True
 
-    def instance_nsgs(self, iid):
+    def instance_nsgs(self, iid, known=()):
         i = self.inst.get(iid)
         return [i["nsg"]] if i and i.get("nsg") in self.nsgs else []
 
@@ -939,7 +939,8 @@ class StandInREST:
             if s is None:
                 return self.err(404, "not_found", "server not found")
             if m == "GET":
-                return self.ok(200, {"server": s})
+                on = [{"id": f["id"], "status": "applied"} for f in self.fws.values() if s["id"] in f["applied_to"]]
+                return self.ok(200, {"server": dict(s, public_net=dict(s["public_net"], firewalls=on))})
             if m == "DELETE":
                 del self.servers[int(p[1])]
                 for f in self.fws.values():
@@ -1108,7 +1109,7 @@ class StandInREST:
             sid = self._id()
             s = {"id": sid, "label": d["label"], "status": "active", "power_status": "running", "plan": d["plan"],
                  "region": d["region"], "main_ip": "203.0.113.9", "date_created": "t", "body": d,
-                 "default_password": "SYNTHETIC-ROOT-PASSWORD"}
+                 "firewall_group_id": d.get("firewall_group_id") or "", "default_password": "SYNTHETIC-ROOT-PASSWORD"}
             self.servers[sid] = s
             return self.ok(202, {"instance": s})
         if p[0] == "instances":
@@ -1147,7 +1148,7 @@ class StandInREST:
                 return self.ok(201, {"firewall_rule": r})
             if m == "GET":
                 return self.ok(200, {"firewall_group": f})
-            if any(s["body"].get("firewall_group_id") == p[1] for s in self.servers.values()):
+            if any(s.get("firewall_group_id") == p[1] for s in self.servers.values()):
                 return self.err(400, "", "Firewall group is linked to instances")
             del self.fws[p[1]]
             return self.ok(204)
@@ -1183,6 +1184,16 @@ def plant_fw(h, prov, name, op):
         h.fws[fid] = {"id": fid, "description": f"metacomputer-{name}.{op[:12]}", "instance_count": 0}
         h.rules[fid] = []
     return fid
+
+
+def put_on(h, prov, sid, fws):
+    """What a provider's console can do: exactly these firewalls on the server `sid` of a stand-in."""
+    if prov == "vultr":
+        h.servers[sid]["firewall_group_id"] = fws[0] if fws else ""
+        return
+    key = "applied_to" if prov == "hetzner" else "droplet_ids"
+    for fid, f in h.fws.items():
+        f[key] = [x for x in f[key] if x != sid] + ([sid] if fid in fws else [])
 
 
 def vps_api(prov, standin):
@@ -1296,8 +1307,8 @@ def vps_drivers():
             check(f"{label}: ...and internet again", s.egress("box")["outside"] == "internet")
             there = dict(h.fws)
             h.fws.clear()
-            check(f"{label}: its firewall not there any more: what holds outside isn't known, never read as off",
-                  s.egress("box")["outside"] is None, s.egress("box"))
+            check(f"{label}: its firewall not there any more: nothing outside holds it, never read as off",
+                  s.egress("box")["outside"] == "none" and "no firewall" in s.egress("box")["why"], s.egress("box"))
             h.fws.update(there)
         else:
             check(f"{label}: its firewall filters only what comes in: nothing claimed outside, `net egress` can't set it there",
@@ -2532,6 +2543,92 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   and [x for x in h.fws[j["nsg"]]["outbound_rules"] if x.get("ports") == "53"], (rc, said, j.get("resolvers")))
         parts.append(part_resolver_named)
 
+        def part_firewall_on_it():
+            # What a server's outside layer is: the firewalls the provider applies to it now, all of them together, and
+            # never one that has the computer's name, or that its record names, but isn't on it.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls, op = cloud.ADAPTERS[prov], "a9" * 16
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=op))
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                sid, own = next(iter(h.servers)), next(iter(h.fws))
+
+                def said():
+                    """What doctor says of the server's firewall ([in, out]), and what net status reads outside."""
+                    d = {c["check"]: c["ok"] for c in cls(api=api).doctor()}
+                    rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                    return ([d["box: its own firewall lets in SSH only"]] + ([d["box: its firewall lets out public "
+                            "addresses only, or nothing"]] if enforced else [])), out.strip(), rc
+                good, word = [True] * (1 + enforced), "internet" if enforced else "none"
+                got = said()
+                check(f"{label}: as made, its own firewall is on it: doctor passes", got[0] == good
+                      and got[1].split(":")[0] == word, got)
+                # A leftover one of the same name, listed first, with other rules, that isn't on the server.
+                left = plant_fw(h, prov, "box", "7c" * 16)
+                h.fws = {left: h.fws[left], **h.fws}
+                got = said()
+                check(f"{label}: a leftover firewall with its name, listed first and not on it: not what doctor and net "
+                      "status read", got[0] == good and got[1].split(":")[0] == word, got)
+                # Its own taken off it in the provider's console, still in the account with the right rules.
+                put_on(h, prov, sid, [])
+                got = said()
+                check(f"{label}: its own firewall taken off it: doctor fails, though the account still has it",
+                      got[0] == [False] * len(good), got)
+                if not enforced:
+                    continue
+                check(f"{label}: ...and net status says no firewall is on it, never off or internet",
+                      got[1].startswith("none: no firewall is on it"), got)
+                h.calls.clear()
+                whys = [raises(remote_mod.cmd_egress, st0, args(set="off", setup=False), kind=remote_mod.NotOwned)]
+                if prov == "digitalocean":
+                    whys.append(raises(remote_mod.cmd_resolvers, st0, type("A", (), {"set": [], "first_boot": False,
+                                       "pinned": True})(), kind=remote_mod.NotOwned))
+                check(f"{label}: ...net egress{' and the resolver exception' if prov == 'digitalocean' else ''} refuse, "
+                      "changing no rule, and say what to do",
+                      all(w and "isn't on it" in w and "no rule was changed" in w and "vm delete box" in w for w in whys)
+                      and not [c for c in h.calls if c[0] in ("PUT", "POST")], (whys, acted(h)))
+                # A second one beside its own, which lets everything in and out.
+                wide = plant_fw(h, prov, "web", "7d" * 16)
+                anyone = ["0.0.0.0/0", "::/0"]
+                if prov == "hetzner":
+                    h.fws[wide]["rules"] = [{"direction": "in", "protocol": "tcp", "port": "1-65535", "source_ips": anyone},
+                                            {"direction": "out", "protocol": "tcp", "port": "1-65535",
+                                             "destination_ips": anyone}]
+                else:
+                    h.fws[wide].update(inbound_rules=[{"protocol": "tcp", "ports": "all", "sources": {"addresses": anyone}}],
+                                       outbound_rules=[{"protocol": "tcp", "ports": "all",
+                                                        "destinations": {"addresses": anyone}}])
+                put_on(h, prov, sid, [own, wide])
+                got = said()
+                check(f"{label}: a second firewall on it that lets everything through: doctor fails, and net status says "
+                      "other, with how many there are", got[0] == [False, False] and got[1].startswith("other: 2 "), got)
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))
+                check(f"{label}: ...net egress off changes its own and reads back other, saying why, so the command stops "
+                      "there", rc == 0 and out.strip() == "other" and "2 firewalls" in err and err.isprintable() is False
+                      and api.egress_of(api.nsg_rules(j["nsg"])) == "off", (out, err))
+                put_on(h, prov, sid, [own])
+                got = said()
+                check(f"{label}: ...taken off again: off, as set", got == (good, "off", 0), got)
+                if prov == "digitalocean":
+                    # DigitalOcean applies a firewall to the Droplets it names and to those with one of its tags.
+                    h.servers[sid]["tags"], h.fws[wide]["tags"] = ["web"], ["web", "db"]
+                    got = said()
+                    check(f"{label}: a second firewall applied to it by a tag is seen too", got[0] == [False, False]
+                          and got[1].startswith("other: 2 "), got)
+                    h.servers[sid]["tags"] = []
+                    # Its lists can lag behind: the recorded one is read by its id.
+                    h.lag = True
+                    rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set="internet", setup=False))
+                    h.lag = False
+                    check(f"{label}: its own firewall not in the list yet: read by its id, and its rules changed as asked",
+                          (rc, out.strip()) == (0, "internet"), (rc, out, err))
+                # The server gone from the account: nothing is known of it, and nothing is changed.
+                h.servers.clear()
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                check(f"{label}: its server gone: unknown", (rc, out.strip()) == (0, "unknown"), (rc, out, err))
+        parts.append(part_firewall_on_it)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)
@@ -3445,6 +3542,9 @@ def oci_groups():
             return ((c.get("network lets in SSH only") or {}).get("ok"), next((v["ok"] for k, v in c.items()
                     if k.startswith("network lets nothing out")), None),
                     c["box: its own security group lets out public addresses only"]["ok"], out.getvalue().strip(), c)
+
+        def word(text):
+            return text.split(":")[0]
         o.rules[theirs] = []
         got = seen()
         check("(OCI groups) the network as it's made: SSH in only, its security list lets nothing out, and the computer's "
@@ -3455,7 +3555,8 @@ def oci_groups():
         check("(OCI groups) the network's security list lets everything out: doctor says so, of the network and of the "
               "computer, and what to run", got[:3] == (True, False, False) and any("cloud setup oci" in v["detail"]
                                                                                     for v in got[4].values()), got)
-        check("(OCI groups) ...and its egress outside doesn't read as off any more, nor as internet", got[3] == "other", got[3])
+        check("(OCI groups) ...and its egress outside doesn't read as off any more, nor as internet: net status says why",
+              got[3].startswith("other: ") and "security list" in got[3], got[3])
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             remote_mod.cmd_egress(s1, args(set="internet"))
@@ -3470,14 +3571,30 @@ def oci_groups():
         o.subnet_lists["subnet-1"] = ["sl-1", "sl-2"]
         got = seen()
         check("(OCI groups) a second list on the network's subnet that lets anything in and a private range out: both seen",
-              got[:4] == (False, False, False, "other"), got)
+              got[:3] == (False, False, False) and word(got[3]) == "other", got)
         o.subnet_lists.update({"subnet-1": ["sl-1"], "subnet-2": ["sl-2"]})
         card = o.vnics[o.instances[remote_mod.read_state(s1["RUN_DIR"])["instance"]]["vnic"]]
         card["subnet_id"] = "subnet-2"
         got = seen()
         check("(OCI groups) a computer whose network card is in another subnet: that subnet's lists are the ones read for "
-              "it", got[:4] == (True, True, False, "other"), got)
+              "it", got[:3] == (True, True, False) and word(got[3]) == "other", got)
         card["subnet_id"] = "subnet-1"
+        # 3c. What's on the network card counts, not what the record names: its own group taken off it, and another
+        #     group put beside it.
+        rules, n = list(o.rules[mine]), len(o.rule_changes)
+        card["nsg_ids"] = []
+        got = seen()
+        check("(OCI groups) its own group taken off its network card: doctor fails, and net status doesn't say off",
+              got[2] is False and got[3].startswith("unknown: ") and "network card" in got[3], got)
+        why = raised(remote_mod.cmd_egress, s1, args(set="off"), kind=remote_mod.NotOwned)
+        check("(OCI groups) ...net egress refuses, changing no rule, and says what to do", why and "isn't on it" in why
+              and "vm delete box" in why and len(o.rule_changes) == n and o.rules[mine] == rules, (why, o.rule_changes[n:]))
+        o.rules[theirs] = [{"id": "x", "direction": "EGRESS", "protocol": "all", "destination": "10.0.0.0/8", "source": None}]
+        card["nsg_ids"] = [mine, theirs]
+        got = seen()
+        check("(OCI groups) a second group on its network card that lets a private range out: doctor fails, and net status "
+              "says other", got[2] is False and got[3].split(":")[0] == "other", got)
+        o.rules[theirs], card["nsg_ids"] = [], [mine]
         # 4. vm delete: its instance and its own group go; the same-named group of another operation stays.
         rc = quiet(remote_mod.cmd_delete, s1, args())
         check("(OCI groups) vm delete deletes the computer's own group (by its recorded id, checked) and never a "

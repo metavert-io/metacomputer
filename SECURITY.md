@@ -2902,7 +2902,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
   and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
-  read by its id and marked for its operation. Every error from a provider's
+  read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
+  the provider applies to the computer, added up, never one found by its name. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
   PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
