@@ -76,6 +76,8 @@ def flag(n):
 def val(n, default=None):
     p = os.path.join(d, n)
     return open(p).read() if os.path.exists(p) else default
+with open(os.path.join(d, "connections"), "a") as f:
+    f.write("1")                                # (one for each that began, whether or not it's given anything)
 raw = sys.stdin.buffer.read()
 rec = {{"argv": argv, "user": user, "stdin": raw.decode("utf-8", "replace")}}
 try:
@@ -108,6 +110,11 @@ elif user == "mcfill":
         elif req.get("what") == "links":
             out = {{"ok": True, "mode": "read", "origin": origin, "links": json.loads(val("read-links", "[]"))}}
         else:
+            if flag("slow-read-next"):
+                # A page that takes a while to answer (it says so once it has, unless somebody ends it first).
+                import time
+                time.sleep(float(val("slow-read-s", "5")))
+                open(os.path.join(d, "slow-read-done"), "w").write("done")
             out = {{"ok": True, "mode": "read", "origin": origin, "text": val("read-text", "")}}
     elif mode == "check" and flag("slow-check-next"):
         import time
@@ -655,8 +662,8 @@ def run(td, procs):
         outputs.append(p.text())
         return rc, p.text()
 
-    def start_unlock(extra=None):
-        p = ts.Pty([BIN, "unlock", "--for", "30m", *allow], dict(env, **(extra or {})))
+    def start_unlock(extra=None, life="30m"):
+        p = ts.Pty([BIN, "unlock", "--for", life, *allow], dict(env, **(extra or {})))
         procs.append(p)
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
@@ -1027,7 +1034,7 @@ def run(td, procs):
 
     def clear_flags():
         """One-shot stub flags a step didn't use (an older vault makes other calls) never carry over to the next."""
-        for f in ("deny-next", "deny-check-next", "deny-after-value-next", "slow-check-next", "slow-fill-next", "echo-next",
+        for f in ("deny-next", "deny-check-next", "deny-after-value-next", "slow-check-next", "slow-fill-next", "slow-read-next", "echo-next",
                   "human-echo-next", "human-deny-next", "slow-started", "slow-done"):
             sunflag(f)
 
@@ -1051,6 +1058,14 @@ def run(td, procs):
           r.returncode == 7 and CODE2 not in r.stdout + r.stderr + q and "tracker.example" not in r.stdout + q
           and CODE2 not in (open(alog).read() if os.path.exists(alog) else ""), (r.stdout[-300:], q[-300:]))
     client("deny", js(r.stdout).get("request_id", "00000000"))
+    far = ".".join(x * 60 for x in "abc") + ".example"
+    r = client("code", "--vm", "cvm", "--site", SITE2, "--kind", "link", "--into", SITE2, "--json", stdin=f"https://{far}/x\n")
+    rid = js(r.stdout).get("request_id", "00000000")
+    q = client("requests", "--json").stdout
+    check("a given link whose host is so long that macOS's dialog would cut off the site and the computer: refused, and it doesn't wait",
+          r.returncode == 2 and js(r.stdout).get("state") == "refused" and "too long to be shown whole" in js(r.stdout).get("reason", "")
+          and far not in r.stdout + r.stderr + q and rid not in q and '"requests"' in q, (r.returncode, r.stdout[-300:], q[-300:]))
+    client("deny", rid)
     # Extra hosts are matched by origin: a listed host on another port (or over http) isn't the listed origin.
     n7 = len(calls())
     r = client("code", "--vm", "cvm", "--site", SITE, "--kind", "link", "--into", SITE, "--json", stdin="https://links.example.net:8443/c/x\n")
@@ -1084,6 +1099,276 @@ def run(td, procs):
     check("a rule that expired while the request waited no longer covers its retry: needs approval (exit 7), nothing sent",
           js(r.stdout).get("state") == "given" and r2.returncode == 7 and not value_calls(n7, CODE3), (r.stdout[-200:], r2.stdout[-200:]))
     client("deny", rid)
+    far = ".".join(x * 40 for x in "abc") + ".example"          # (a rule for it fits the dialog; the link's question names it twice)
+    made = client("rule", "add", "code", "--site", SITE3, "--from", "stdin", "--link-host", far, "--expires", "1h")
+    rid = js(client("ask", "--vm", "cvm", "--site", SITE3, "--kind", "link", "--why", "later", "--json").stdout).get("request_id", "00000000")
+    r = client("give", rid, "--vm", "cvm", "--json", stdin=f"https://{far}/x\n")
+    client("rule", "remove", (re.findall(r"Rule ([0-9a-f]{8})", made.stdout) or ["00000000"])[0])
+    n7 = len(calls())
+    r2 = client("fill", "--request", rid, "--vm", "cvm", "--selector", "#link")
+    check("...and one whose question couldn't be shown whole is refused then: it doesn't wait for an answer", js(r.stdout).get("status") == "given"
+          and r2.returncode == 2 and "too long to be shown whole" in r2.stdout + r2.stderr and state(rid) is None and len(calls()) == n7,
+          (made.stdout[-200:], made.stderr[-200:], r.stdout[-200:], r2.returncode, r2.stdout[-300:]))
+    client("deny", rid)
+    # Behind its provider's tunnel, a computer's provider is asked before every connection, the one that carries the value too,
+    # and may take a while to answer. (This stand-in is asked before the check, for the check and for the value: it waits with the
+    # answer whose number far-hold holds, while it does, and gives what far-says-N holds as its answer number N, if that's there.)
+    asked, hold, says, far = (os.path.join(td, x) for x in ("far-asked", "far-hold", "far-says", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\nn=$(($(wc -l < {asked})))\n"
+                         f"while [ \"$(cat {hold} 2>/dev/null)\" = $n ]; do sleep 0.1; done\n"
+                         f"if [ -e {says}-$n ]; then cat {says}-$n; exit; fi\n"
+                         "echo '{\"id\": \"far-0001\"}'\n")
+    os.chmod(far, 0o755)
+    open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
+    rc, out = tty([BIN, "bind", "farvm", "--port", "22", "--host", "127.0.0.1", "--host-key-alias", "mcomp-farvm", "--tunnel", far,
+                   "--tunnel-arg=proxy", "--tunnel-id", "far-0001", "--tunnel-check-arg=check", "--host-key-line", hostkey, "--fill-key",
+                   sshdir + "/fill", "--fill-user", "mcfill", "--ops-key", sshdir + "/ops", "--ops-user", "cua"],
+                  [("Type yes to pin", "yes\n"), ("Vault passphrase", PASS + "\n")])
+    check("bind a computer behind its provider's tunnel", rc == 0, out)
+
+    def ends_meanwhile(start):
+        """The code START(SECONDS) sends to farvm while something it needs lasts SECONDS: that ends while the provider is asked,
+        right before the value would go. Its exit code and answer, and the times the value went (None: not brought about; it
+        gets longer when a busy Mac let it end before then)."""
+        for life in (4, 10, 24):
+            if os.path.exists(asked):
+                os.remove(asked)
+            open(hold, "w").write("3")
+            n = len(calls())
+            p = start(life)
+            wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == 3, 60)
+            there = p.poll() is None and [x.get("mode") for x in calls()[n:]] == ["check"]
+            if there:
+                time.sleep(life + 0.5)
+            os.remove(hold)
+            o, e = p.communicate(timeout=90)
+            outputs.append(o + e)
+            if there:
+                return p.returncode, js(o), len(value_calls(n, CODE))
+            client("deny", js(o).get("request_id", "00000000"))
+        return None, {}, None
+
+    def send(*argv):
+        p = subprocess.Popen([BIN, "code", "--vm", "farvm", *argv, "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        p.stdin.write(CODE + "\n")
+        p.stdin.close()
+        p.stdin = None
+        return p
+
+    def under_a_rule(life):
+        client("rule", "add", "code", "--site", SITE3, "--from", "stdin", "--expires", f"{life}s")
+        return send("--site", SITE3, "--human")
+    rc, j, went = ends_meanwhile(lambda life: send("--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{life}s"))
+    check("a code whose request expires while the provider is asked, right before the value would go: nothing is sent, and it's expired",
+          went == 0 and rc == 6 and j.get("state") == "expired", (rc, j, went))
+    rc, j, went = ends_meanwhile(under_a_rule)
+    check("...nor when the rule that let it go ahead ends then: the request waits for you", went == 0 and rc == 7
+          and (state(j.get("request_id")) or {}).get("needs_approval") is True, (rc, j, went))
+    client("deny", j.get("request_id", "00000000"))
+    # Every step ends with the request, however long the provider took before it: here one that never answers, and then the read of a
+    # relay that nothing covers, whose page would answer once the request has expired.
+    def cut_at_its_end(ask, before, *argv, given=""):
+        """A command to farvm with a request that lasts some seconds, the provider's answer number ASK held back until BEFORE seconds
+        before its end (None: until the command is done): its exit code, its answer and how long after that end it came. (The
+        request lasts longer when a busy Mac hadn't got that far by then.)"""
+        for life in (6, 14, 40):
+            clear_flags()
+            sflag("slow-read-next")
+            if os.path.exists(asked):
+                os.remove(asked)
+            open(hold, "w").write(str(ask))
+            t0 = time.time()
+            p = subprocess.Popen([BIN, *argv, "--vm", "farvm", "--ttl", f"{life}s", "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            p.stdin.write(given)
+            p.stdin.close()
+            p.stdin = None
+            there = wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == ask, 60) and p.poll() is None
+            if before is not None:
+                time.sleep(max(0, t0 + life - before - time.time()))
+                there = there and time.time() < t0 + life - before + 0.5
+                os.remove(hold)
+            o, e = p.communicate(timeout=120)
+            late = time.time() - t0 - life
+            outputs.append(o + e)
+            if os.path.exists(hold):
+                os.remove(hold)
+            if there:
+                return p.returncode, js(o), late
+        return None, {}, None
+    n = len(calls())
+    ends = [cut_at_its_end(k, None, "code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n") for k in (1, 3)]
+    ends.append(cut_at_its_end(1, None, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3))
+    check("a request whose provider doesn't answer, before its first step or right before the value would go: the question to it ends "
+          "with the request, which is expired",
+          all(rc == 6 and j.get("state") == "expired" and late < 10 for rc, j, late in ends) and not value_calls(n, CODE), ends)
+    sunflag("slow-read-done")
+    sflag("slow-read-s", "4")
+    sflag("read-text", "Your code is 482913")
+    rc, j, late = cut_at_its_end(2, 2, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3)
+    told = [x for x in events() if "approval_waiting" in x.get("type", "") and (x.get("data") or {}).get("request_id") == j.get("request_id")]
+    check("a relay whose page answers after the request's end: the read ends with the request, which is expired, and nobody is asked to approve it",
+          rc == 6 and j.get("state") == "expired" and not os.path.exists(os.path.join(stubdir, "slow-read-done")) and not told
+          and not (state(j.get("request_id")) or {}).get("needs_approval"), (rc, j, late, told))
+    clear_flags()
+    # A request is used once its value was sent, not when it never got that far.
+    tried = {}
+    for ask, said, why in [(k, *x) for k in (1, 2, 3) for x in (('{"id": "far-9999"}', "isn't the one bound"), ("", "couldn't be asked"))]:
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(f"{says}-{ask}", "w").write(said)
+        n = len(calls())
+        p = send("--site", SITE, "--into", SITE + "/#otp")
+        o, e = p.communicate(timeout=90)
+        outputs.append(o + e)
+        os.remove(f"{says}-{ask}")
+        j, went = js(o), len(value_calls(n, CODE))
+        told = [(x["result"], x.get("step")) for x in audit_recs() if x.get("op") == "code_fill" and x.get("request_id") == j.get("request_id")]
+        r = client("fill", "--request", j.get("request_id", "00000000"), "--vm", "farvm")
+        tried[ask, why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went, told), (r.returncode, js(r.stdout).get("state"),
+                                                                                                  len(value_calls(n, CODE)))
+    check("a code whose provider names another computer, or can't be asked, before the check, for it or right before the value would go: "
+          "nothing is sent, it's recorded (as a refusal, or an error), and `fill --request` can still fill it",
+          tried == {(k, why): ((2, "given", True, 0, [(result, "value" if k == 3 else "check")]), (0, "filled", 1)) for k in (1, 2, 3)
+                    for why, result in (("isn't the one bound", "denied"), ("couldn't be asked", "error"))}, tried)
+    # Whoever approves one is told what came of it, also when it's approved and yet nothing was filled.
+    LATER = "https://later.example"             # (no rule covers it)
+
+    def waiting(kind, value, *where):
+        """A request that waits for approval: asked for, then given from a pipe."""
+        r = client("ask", "--vm", "farvm", "--site", LATER, "--kind", kind, "--why", "later", *where, "--json")
+        rid = js(r.stdout).get("request_id", "00000000")
+        client("give", rid, "--vm", "farvm", "--json", stdin=value + "\n")
+        return rid
+
+    def approved(rid, computer="far-0001"):
+        """What `approve` says of a request while the provider names COMPUTER."""
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(f"{says}-1", "w").write(json.dumps({"id": computer}))
+        r = client("approve", rid, "--vm", "farvm")
+        os.remove(f"{says}-1")
+        return r.returncode, r.stdout.replace(rid, "ID"), r.stderr.replace(rid, "ID")
+    told = [approved(waiting("code", CODE, "--into", LATER + "/#otp"), "far-9999"), approved(waiting("link", LATER + "/verify", "--human")),
+            approved(waiting("code", CODE))]
+    words = "mcomp-vault: request ID is approved, but the {} (`fill --request ID` can try again until it expires): {}"
+    check("approve, when nothing was filled (its computer is refused, or its link has no browser that opens it): says that the request is "
+          "approved, why nothing was filled and what can try again",
+          [x[:2] for x in told[:2]] == [(2, "")] * 2
+          and told[0][2].startswith(words.format("code wasn't filled", "the provider's computer of that name isn't the one bound"))
+          and told[1][2].startswith(words.format("sign-in link wasn't opened", "a sign-in link opens only in")), told[:2])
+    check("...and of a request with no place to go yet, that it waits for one",
+          told[2] == (0, "Approved request ID for this one use: it waits for `fill --request ID`.\n", ""), told[2])
+    # Stopped just after macOS said yes, before the vault has seen either: while its dialog waits the vault serves another client, whose
+    # half request keeps it busy until both have happened. (One more keeps it busy until those two wait behind it, in that order.)
+    def raw(line):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(os.path.join(vdir, "vault.sock"))
+        s.sendall(line)
+        return s
+    rid = waiting("code", CODE, "--into", LATER + "/#otp")
+    for pause in (1, 4, 8):                     # (the yes comes after 0.3 s, or later on a busy Mac: the request still waits then)
+        shown = u.text().count(f"request {rid}: asking macOS")
+        first = raw(b'{"op": "sta')
+        stopped = raw(json.dumps({"op": "approve", "id": rid, "method": "local-auth", "vm": "farvm"}).encode() + b"\n")
+        half = raw(b'{"op": "sta')
+        first.close()
+        there = wait_for(lambda: u.text().count(f"request {rid}: asking macOS") > shown, 30)
+        stopped.shutdown(socket.SHUT_WR)
+        time.sleep(pause)
+        half.close()
+        stopped.settimeout(60)
+        j = js(stopped.makefile().readline())
+        stopped.close()
+        if not (state(rid) or {}).get("needs_approval"):
+            break
+    r = client("fill", "--request", rid, "--vm", "farvm")
+    check("...and of one whose `approve` is stopped just after macOS said yes, that it's approved: `fill --request` fills it",
+          there and (j.get("ok"), j.get("status"), j.get("state")) == (False, "cancelled", "given") and r.returncode == 0,
+          (there, j, r.returncode, r.stdout[-200:]))
+    # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
+    def held_at(ask, *argv, given=""):
+        """A command to farvm, started, and whether it waits for the provider's answer number ASK (held back until hold is removed)."""
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(hold, "w").write(str(ask))
+        p = subprocess.Popen([BIN, *argv, "--vm", "farvm", "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        p.stdin.write(given)
+        p.stdin.close()
+        p.stdin = None
+        return p, wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == ask, 60) and p.poll() is None
+
+    def stopped_at(ask, *argv, given=""):
+        """That command, stopped there: its answer, what the log has on its request, and what `fill --request` does with it afterwards."""
+        n = len(calls())
+        p, there = held_at(ask, *argv, given=given)
+        p.send_signal(signal.SIGINT)
+        o, e = p.communicate(timeout=90)
+        os.remove(hold)
+        outputs.append(o + e)
+        rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request" and "request_id" in x][-1]
+        ops = [x["op"] for x in audit_recs() if x.get("request_id") == rid]
+        r = client("fill", "--request", rid, "--vm", "farvm", *([] if argv[0] == "code" else ["--selector", "#otp"]))
+        return (there, p.returncode, js(o).get("state"), "went away" in js(o).get("reason", ""), ops), (r.returncode, js(r.stdout).get("state"),
+                                                                                                        len(value_calls(n, CODE)))
+    stops = [stopped_at(k, "code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n") for k in (1, 2, 3)]
+    stops += [stopped_at(k, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3) for k in (1, 2)]
+    check("a request whose command is stopped (Ctrl-C) while the provider is asked, at any of its questions: it ends there and says so, and "
+          "`fill --request` can't fill it afterwards",
+          stops == [((True, 2, "refused", True, ops), (2, "refused", 0))
+                    for ops in [["code_request", "code_give", "code_refuse"]] * 3 + [["code_request", "code_refuse"]] * 2], stops)
+    if os.path.exists(asked):
+        os.remove(asked)
+    open(hold, "w").write("3")
+    n = len(calls())
+    p = send("--site", SITE, "--into", SITE + "/#otp")
+    there = wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == 3, 60) and p.poll() is None
+    r = client("lock")
+    o, e = p.communicate(timeout=90)
+    os.remove(hold)
+    u.wait(15)
+    outputs.extend([o + e, u.text()])
+    check("...and when the vault locks then: it says so (exit 3), and nothing is sent", there and r.returncode == 0 and p.returncode == 3
+          and js(o).get("status") == "locked" and not value_calls(n, CODE), (there, r.returncode, p.returncode, o[-300:], e[-200:]))
+
+    def in_its_last_second(*argv, given=""):
+        """A command to farvm whose provider first answers in the unlock's last second: its exit code and status, and what the log has on
+        its request. (The unlock lasts longer when a busy Mac hadn't asked the provider by then.)"""
+        for life in (5, 15, 40):
+            u = start_unlock(life=f"{life}s")
+            end = time.time() + life                                # (or a little before)
+            p, there = held_at(1, *argv, given=given)
+            time.sleep(max(0, end - 0.9 - time.time()))
+            there = there and p.poll() is None and time.time() < end - 0.5
+            os.remove(hold)
+            o, e = p.communicate(timeout=90)
+            u.wait(20)
+            outputs.extend([o + e, u.text()])
+            if there:
+                rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request" and "request_id" in x][-1]
+                return p.returncode, js(o).get("status"), [x["op"] for x in audit_recs() if x.get("request_id") == rid]
+        return None, None, None
+    ends = [in_its_last_second("code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n"),
+            in_its_last_second("relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3)]
+    check("...and in the unlock's last second: it says that the vault locked, not that the request expired",
+          ends == [(3, "locked", ["code_request", "code_give"]), (3, "locked", ["code_request"])], ends)
+    slow_hook = os.path.join(td, "slow-hook")
+    u = start_unlock(extra={"MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_SLOW_HOOK": slow_hook})
+    connections = os.path.join(stubdir, "connections")
+    for ttl in (4, 12, 40):                     # (longer when a busy Mac hadn't begun that connection by then)
+        open(slow_hook, "w").write(str(ttl + 1))
+        open(connections, "w").close()
+        n = len(calls())
+        r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{ttl}s", "--json", stdin=CODE + "\n")
+        begun = os.path.getsize(connections) == 2                   # (the check's, then the value's)
+        os.remove(slow_hook)
+        if begun:
+            break
+    check("a code whose request expires once the value's connection has begun, before any of it is written: it's expired, not refused",
+          begun and r.returncode == 6 and js(r.stdout).get("state") == "expired" and [x.get("mode") for x in calls()[n:]] == ["check"],
+          (begun, r.returncode, r.stdout[-300:], [x.get("mode") for x in calls()[n:]]))
     # Expiry holds during a step: a step can't outlast the request's time. (This one would take a minute; the request gets
     # longer when a busy Mac let it expire before the step began.)
     begun, step = os.path.join(stubdir, "slow-started"), None

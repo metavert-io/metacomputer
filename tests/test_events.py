@@ -19,8 +19,10 @@ Everything lives in a temporary folder; nothing is sent off this Mac.
 """
 import ast
 import base64
+import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
 import pty
@@ -35,6 +37,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TD = tempfile.mkdtemp(prefix="mcomp-events-test-")
@@ -125,6 +128,33 @@ def local_log():
         return [json.loads(x) for x in open(os.path.join(ENV["MCOMP_LOG_DIR"], "events.jsonl"))]
     except OSError:
         return []
+
+
+@contextlib.contextmanager
+def own_folders(name):
+    """This process's events (and its children's) in folders of their own meanwhile, with no sink and nothing recorded yet."""
+    own = {k: os.path.join(TD, name, k) for k in ("MCOMP_EVENTS_DIR", "MCOMP_EVENTS_SPOOL", "MCOMP_LOG_DIR", "MCOMP_RUN_DIR")}
+    os.environ.update(own)
+    try:
+        yield
+    finally:
+        os.environ.update({k: ENV[k] for k in own})
+
+
+def recorded():
+    """The local log's lines where own_folders() has it, as they are."""
+    try:
+        return open(events.log_path(), encoding="utf-8").read().split("\n")[:-1]
+    except OSError:
+        return []
+
+
+def noted():
+    """What the event code noted for `events status` (events-state/errors.log)."""
+    try:
+        return open(os.path.join(events.state_dir(), "errors.log"), encoding="utf-8").read()
+    except OSError:
+        return ""
 
 
 # --- receivers -----------------------------------------------------------------------
@@ -680,6 +710,862 @@ def late_sink(relays, fake, env):
         rx.close()
 
 
+# --- a disk that fills ------------------------------------------------------------------------------
+# A program whose files may not grow past one of them: a long event for that one gets what a full disk gives it, a write
+# that takes the first part and then an error. (A program of its own: the limit is on all its files.)
+FULL_DISK = r'''
+import json, os, resource, sys
+sys.path.insert(0, sys.argv[1])
+import events
+free = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+
+def emit(message, full=None):
+    """Whether an event was recorded (not sent yet); full: the file that has no room for all of it."""
+    if full:
+        message += " x" * 230
+        resource.setrlimit(resource.RLIMIT_FSIZE, (os.path.getsize(full) + 10, free))
+    ev = events.emit("task", "finished", message, deliver_now=False)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (free, free))
+    return ev is not None
+
+got, log = [emit("one"), emit("two")], events.append_log
+if sys.argv[2] == "queue":
+    events.append_log = lambda ev: None     # (the log is on another disk, say)
+    got.append(emit("three", full=events._queue_files()[0]))
+    events.append_log = log
+else:
+    got.append(emit("three", full=events.log_path()))
+print(json.dumps(got + [emit("four")]))
+'''
+
+
+def full_disk():
+    """An event that doesn't fit on the disk takes no other with it, and one that's lost is said and never counted as
+    waiting."""
+    print("a disk that fills in the middle of an event")
+
+    def child(which):
+        r = subprocess.run([PY, "-c", FULL_DISK, os.path.join(LAB, "lib"), which], capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout) if r.returncode == 0 else r.stderr[-400:]
+
+    def words(evs):
+        return [e["message"].split()[0] for e in evs]
+    with own_folders("full-log"):
+        got, lines = child("log"), recorded()
+        check("an event the local log has no room for isn't said to be recorded, leaves nothing there, and the next one is "
+              "whole", got == [True, True, False, True] and len(lines) == 3
+              and words(map(json.loads, lines)) == ["one", "two", "four"] and "File too large" in noted(), (got, lines, noted()))
+    rx = HTTPRx()
+    with own_folders("full-queue"):
+        sink = {"kind": "webhook", "url": rx.url(), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        events.save_config({"version": 1, "sinks": {"web": sink}})
+        got = child("queue")
+        events.drain(force=True)
+        check("...one a sink's backlog has no room for is recorded all the same, and noted: those before and after it are "
+              "delivered, and nothing is left waiting", got == [True] * 4 and words(rx.events()) == ["one", "two", "four"]
+              and "sink web: task.finished 3 couldn't be queued" in noted() and events.backlog("web", "g1") == 0,
+              (got, words(rx.events()), events.backlog("web", "g1"), noted()))
+        # What an earlier version left: half an event in the backlog, counted, and half of one in the local log.
+        half = json.dumps({"id": "x", "seq": 5, "message": "half"})[:-9]
+        for path in (events.sink_file("web", "g1", "queue"), events.log_path()):
+            with open(path, "a") as f:
+                f.write(half)
+        events.write_private(events.sink_file("web", "g1", "appended"), str(events.appended("web", "g1") + 1))
+        n = len(rx.events())
+        events.emit("task", "finished", "after a half")
+        lines, st = recorded(), stat_of("web")
+        check("after half an event that was left there, the next one is a line of its own in the log and is delivered",
+              words(rx.events()[n:]) == ["after"] and json.loads(lines[-1])["message"] == "after a half", (rx.events()[n:], lines))
+        check("...and the lost one is counted as dropped and said, not as waiting for ever", events.backlog("web", "g1") == 0
+              and st["dropped"] == 1 and "1 event(s) queued for sink web couldn't be read back" in noted(), (st, noted()))
+        # One that was queued but not counted: the disk was full right after it.
+        events.write_private(events.sink_file("web", "g1", "appended"), "3")
+        events.emit("task", "finished", "level again")
+        events.emit("task", "finished", "waiting", deliver_now=False)
+        check("a backlog's count is right again once the backlog has been empty", events.backlog("web", "g1") == 1,
+              (events.appended("web", "g1"), stat_of("web")))
+    rx.close()
+
+
+# --- secrets written with %XX ------------------------------------------------------------------------
+def encoded_secrets():
+    """A sink's secret that its URL or a header writes with %XX is hidden from an event, however the event writes it."""
+    print("secrets written with %XX")
+    rx = HTTPRx()
+    with own_folders("encoded"):
+        topic, key = "tok%2Fen123%3Frest%3Bmore", "key%2Bwith%3Dsigns"
+        sink = {"kind": "webhook", "url": rx.url("/" + topic), "generation": "g1", "headers": [["X-Key", key]],
+                "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        mid = "tok%3Bmid%3Ftail"
+        events.save_config({"version": 1, "sinks": {
+            "web": sink, "mid": dict(sink, url="https://h.example/" + mid, headers=[], families=["security"])}})
+        hidden = rx.url("/[redacted]")
+        said = {f"posting to {rx.url('/' + topic)} failed": f"posting to {hidden} failed",
+                f"posting to {rx.url('/' + topic.lower())} failed": f"posting to {hidden} failed",
+                f"posting to {rx.url('/' + unquote(topic))}&x=1 failed": f"posting to {hidden} failed",
+                f"posting to https://h.example/{mid}&next=/private/path token=secret": "posting to https://h.example/[redacted]",
+                f"the topic is {topic}, or {unquote(topic)}": "the topic is [redacted], or [redacted]",
+                f"the key is {key}, or {unquote(key)}": "the key is [redacted], or [redacted]"}
+        for m in said:
+            events.emit("task", "finished", m, data={"note": m}, project="/")
+        got = [(e["message"], e["data"]["note"]) for e in rx.events()]
+        kept = [(e["message"], e["data"]["note"]) for e in map(json.loads, recorded())]
+        check("a sink's secret written with %XX is hidden from events and from the local log: as it's written, decoded, "
+              "and one a link would be cut in, with all that follows it there", got == kept == [(m, m) for m in said.values()],
+              (got, kept))
+    rx.close()
+
+
+# --- a VM that floods the stream ---------------------------------------------------------------------
+def vm_flood():
+    """What a VM sets off by itself has a limit of its own, so a flood of it holds back nothing else."""
+    print("a flood of events that a VM sets off")
+    rx = HTTPRx()
+    with own_folders("flood"):
+        sink = {"kind": "webhook", "url": rx.url(), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        events.save_config({"version": 1, "sinks": {"web": sink}})
+
+        def blocked(vm, n):
+            st = {}
+            events.add_blocked(st, [{"dst": f"10.3.0.{n}:80", "reason": "r", "proto": "tcp"}])
+            return events.emit_dict(events.blocked_event(st, vm), origin="watcher")
+        folder = ("symlink_neutralized", "special_file_removed", "quarantine_restored", "hidden_text")
+        for n in range(3):
+            blocked("testvm", n)
+            for t in folder:
+                events.emit("security", t, "The VM did it", vm="testvm", origin="watcher", deliver_now=False)
+        events.emit("security", "storage_protection_failed", "Protection failed", "error", vm="testvm", deliver_now=False)
+        events.emit("security", "actions_verify_failed", "A log was changed", "error", vm="testvm", deliver_now=False)
+        blocked("othervm", 1)
+        events.drain(force=True)
+        got = [(e["type"], e["vm"]) for e in rx.events()]
+        check("a VM that sets off more than the limit holds back no other security event, nor another VM's",
+              got[-3:] == [("storage_protection_failed", "testvm"), ("actions_verify_failed", "testvm"),
+                           ("blocked_connections", "othervm")], got)
+        held = events.status_info()["rate_limited"]
+        check("...10 of its own in 10 minutes reach the sinks; the rest are in the local log, and `events status` says so",
+              len(got) == 13 and held == {"security from testvm": 5}
+              and sum(1 for x in recorded() if json.loads(x).get("rate_limited")) == 5, (got, held))
+        n = len(rx.events())
+        age_window("ratelimit.json", "security from testvm", 601)
+        events.drain(force=True)
+        last = [(e["type"], e["vm"], e["data"].get("suppressed"), "testvm" in e["message"]) for e in rx.events()[n:]]
+        check("...and summed up afterwards, as that VM's", last == [("suppressed", "testvm", 5, True)], rx.events()[n:])
+    rx.close()
+
+
+# --- what a failed delivery says ----------------------------------------------------------------------
+class OddRx:
+    """A server that answers every request with the same bytes."""
+
+    def __init__(self, answer):
+        self.srv = socket.create_server(("127.0.0.1", 0))
+
+        def serve():
+            while True:
+                try:
+                    c, _ = self.srv.accept()
+                except OSError:
+                    return
+                with c:
+                    c.recv(65536)
+                    c.sendall(answer)
+        threading.Thread(target=serve, daemon=True).start()
+
+    def url(self, path=""):
+        return f"http://127.0.0.1:{self.srv.getsockname()[1]}{path}"
+
+    def close(self):
+        self.srv.close()
+
+
+def failure_words():
+    """Why a delivery failed never quotes the sink's URL, one of its headers or what the server sent: `sink list` and
+    `events status` print it."""
+    print("what a failed delivery says")
+    secret, osc = "hooks-SECRETTOKEN", "\x1b]52;c;aGVsbG8=\x07"
+    odd, written_out = OddRx(f"{osc}from-the-server\r\n\r\n".encode()), False
+    with own_folders("words"):
+        r = sink_add("stray", "--kind", "webhook", "--url", odd.url(f"/{secret} x"))
+        with contextlib.suppress(events.EventsError):
+            written_out = events.check_url("webhook", odd.url("/a%20b?c=%C3%A9")) is None
+        check("sink add refuses a URL with a space in its path (%20 is fine), and doesn't quote it", r.returncode == 2
+              and "a space" in r.stderr and secret not in r.stdout + r.stderr and written_out
+              and not events.load_config()["sinks"], r.stdout + r.stderr)
+        signed = {"kind": "webhook", "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        sinks = {"space": dict(signed, url=odd.url(f"/{secret} x")), "accent": dict(signed, url=odd.url(f"/{secret}\u00e9")),
+                 "header": dict(signed, url=odd.url("/h"), headers=[["X-Key", f"{secret}\nX: 1"]]),
+                 "answer": dict(signed, url=odd.url("/h"))}
+        events.save_config({"version": 1, "sinks": sinks})       # (as an earlier version, or an editor, wrote them)
+
+        def shown():
+            return "".join(cli(*x).stdout for x in (("sink", "list"), ("sink", "list", "--json"), ("status",),
+                                                    ("status", "--json"), ("sink", "show", "space")))
+        events.emit("task", "finished", "to all of them")
+        out, errs = shown(), {n: stat_of(n)["last_error"] for n in sinks}
+        check("a delivery that fails on the sink's URL, on a header or on an answer that isn't HTTP says so without "
+              "quoting any of it", all(errs.values()) and out.count("backlog 1") == 4
+              and not any(x in out + "".join(errs.values()) for x in (secret, "\x1b", "\x07", "from-the-server")), (errs, out))
+        # What an earlier version kept of such an error.
+        was = f"InvalidURL: URL can't contain control characters. '/{secret} x' {osc}(found at least ' ')"
+        events.save_status("space", "g1", dict(stat_of("space"), last_error=was))
+        for name in ("admin.log", "errors.log"):
+            events.append_private(os.path.join(events.state_dir(), name), f"refused by space ({was})\n".encode())
+        out = shown()
+        check("...and one that an earlier version kept is cleaned before it's shown", "control characters" in out
+              and not any(x in out for x in (secret, "\x1b", "\x07", "\\u001b")), out)
+    odd.close()
+
+
+# --- sink changes that were cut short, and what's remembered of them -----------------------------------
+def cut_short():
+    """A sink change that was interrupted is announced all the same, whatever comes after it, and what's remembered of the
+    sinks is always whole: a later edit by hand is compared with it."""
+    print("sink changes that were cut short, and what's remembered of them")
+    web, two = HTTPRx(), HTTPRx()
+
+    def sink(rx, path, gen):
+        return {"kind": "webhook", "url": rx.url(path), "headers": [], "families": ["all"], "min_severity": "info",
+                "generation": gen, "hmac_key": base64.b64encode(b"k" * 32).decode()}
+
+    def cut(fn, after, *change):
+        """A sink change whose process ends at its call of events.fn, or right after that."""
+        orig = getattr(events, fn)
+
+        def end(*a, **kw):
+            if after:
+                orig(*a, **kw)
+            raise KeyboardInterrupt
+        setattr(events, fn, end)
+        try:
+            events.change_sink(*change)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            setattr(events, fn, orig)
+
+    def by_hand(**sinks):
+        with open(events.config_path(), "w") as f:
+            json.dump({"version": 1, "sinks": sinks}, f)
+
+    def said(evs):
+        """What announcements say: (type, the sinks they name)."""
+        return [(e["type"], e["data"].get("sink") or "/".join(f"{k} {x['sink']}" for k in ("added", "removed", "changed")
+                                                              for x in e["data"][k])) for e in evs]
+
+    def told(rx, since=0):
+        return said(json.loads(b)["data"] for _, _, b in rx.changes[since:])
+
+    def logged():
+        return said(e for e in map(json.loads, recorded()) if e["type"].startswith("sink_"))
+    w, x, y = sink(web, "/w", "w1"), sink(two, "/x", "x1"), sink(two, "/y", "y1")
+    with own_folders("cut-then-changed"):
+        events.change_sink("web", w, None)
+        cut("save_config", True, "first", x, None)
+        events.change_sink("second", y, None)
+        check("a sink change that was written but not announced yet is announced when another one follows",
+              told(web) == [("sink_added", "first"), ("sink_added", "second")], (told(web), logged()))
+        n = len(web.changes)
+        cut("save_config", True, "third", dict(x, generation="x3"), None)
+        by_hand(**{k: v for k, v in events.load_config()["sinks"].items() if k != "second"})
+        events.emit("task", "finished", "later")
+        check("...and when an edit by hand does, which is announced too",
+              told(web, n) == [("sink_added", "third"), ("sink_config_changed", "removed second")], (told(web, n), logged()))
+    n, m = len(web.changes), len(two.changes)
+    with own_folders("cut-then-edited"):
+        events.change_sink("web", w, None)
+        cut("remember_config", False, "first", x, None)
+        events.emit("task", "finished", "later")
+        by_hand(web=w)
+        events.emit("task", "finished", "later still")
+        check("a change cut short before it was remembered is remembered whole by the next event: taking that sink out by hand "
+              "is announced, to that sink too", told(web, n) == [("sink_added", "first"), ("sink_config_changed", "removed first")]
+              and told(two, m) == [("sink_config_changed", "removed first")], (told(web, n), told(two, m)))
+        n, m, was = len(web.changes), len(two.changes), open(events.config_path()).read()
+        web.mode = "503"                    # (so its announcements wait)
+        events.change_sink("again", y, None)
+        put_back = open(events.config_path()).read()
+        events.change_sink("again", None, "y1")
+        with open(events.config_path(), "w") as f:
+            f.write(put_back)
+        events.emit("task", "finished", "after an older events.json was put back")
+        check("an older events.json put back by hand is announced, also while its own announcement waits",
+              logged()[-1] == ("sink_config_changed", "added again"), logged()[-3:])
+        web.mode = "ok"
+        with open(events.config_path(), "w") as f:
+            f.write(was)
+        events.config_guard()
+        events.flush_admin(force=True)
+    with own_folders("deleted"):
+        events.change_sink("web", w, None)
+        web.mode = "503"
+        os.remove(events.config_path())
+        events.emit("task", "finished", "with no events.json")
+        by_hand()
+        events.emit("task", "finished", "with an empty one")
+        check("events.json deleted by hand is announced once, whatever takes its place",
+              logged() == [("sink_added", "web"), ("sink_config_changed", "removed web")], logged())
+        m = len(two.changes)
+        by_hand(two=x)
+        events.emit("task", "finished", "with another sink")
+        os.remove(events.config_path())
+        events.emit("task", "finished", "deleted again")
+        check("...and so is a sink that's added by hand after that, and its removal", logged()[2:] == [
+              ("sink_config_changed", "added two"), ("sink_config_changed", "removed two")]
+              and told(two, m) == [("sink_config_changed", "removed two")], (logged(), told(two, m)))
+        web.mode = "ok"
+    for what in ("link", "pipe"):
+        with own_folders(f"a-{what}"):
+            events.change_sink("web", w, None)
+            conf, n = events.config_path(), len(web.changes)
+            os.rename(conf, conf + ".was")
+            os.symlink(conf + ".was", conf) if what == "link" else os.mkfifo(conf)
+            try:
+                r = [cli("emit", "task", "finished", "--message", f"{i}", timeout=20).returncode for i in range(2)]
+                line = cli("status", "--line", timeout=20).stdout
+            except subprocess.TimeoutExpired as e:
+                r, line = [], str(e)
+            os.remove(conf)
+            os.rename(conf + ".was", conf)
+            events.emit("task", "finished", "with the file again")
+            check(f"a {what} in the place of events.json holds nothing up, is said, and is announced once to the sinks that were "
+                  "there", len(r) == 2 and "can't be read" in line and [t for t, _ in told(web, n)] == ["sink_config_changed"]
+                  and web.events()[-1]["message"] == "with the file again", (r, line, told(web, n)))
+    web.close()
+    two.close()
+
+
+# --- an entry of events.json that isn't a sink --------------------------------------------------------
+def odd_entries():
+    """A hand edit that leaves an entry in events.json that isn't a sink: it's named wherever sinks are, the others go on
+    getting their events, the edit is announced, and what the entry holds is hidden from events as a sink's secrets are."""
+    print("an entry of events.json that isn't a sink")
+    web, new_rx = HTTPRx(), HTTPRx()
+    signed = {"kind": "webhook", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+    w, x = dict(signed, url=web.url("/w"), generation="w1"), dict(signed, url=new_rx.url("/x"), generation="x1")
+
+    def by_hand(**sinks):
+        with open(events.config_path(), "w") as f:
+            json.dump({"version": 1, "sinks": sinks}, f)
+    with own_folders("odd"):
+        events.change_sink("web", w, None)
+        by_hand(odd="junk", web=w, added=x)
+        ev = events.emit("task", "finished", "after the edit")
+        ch = [json.loads(b)["data"] for _, _, b in web.changes]
+        check("an edit by hand that adds a sink and an entry that isn't one is announced, and names both",
+              [c["type"] for c in ch] == ["sink_config_changed"] and [b["sink"] for b in ch[0]["data"]["added"]] == ["added"]
+              and ch[0]["data"]["unusable"] == ["odd"] and "added added" in ch[0]["message"]
+              and "can't be used as a sink: odd" in ch[0]["message"], (ch, noted()))
+        check("...the event itself is recorded, and sent to the sinks", ev and [e["message"] for e in web.events()]
+              == [e["message"] for e in new_rx.events()] == ["after the edit"], (ev, web.events(), noted()))
+        ls, js, st = cli("sink", "list"), cli("sink", "list", "--json"), cli("status")
+        check("...and `sink list` and `status` show the sinks and name the entry", ls.returncode == js.returncode == 0
+              and "web" in ls.stdout and "odd" in ls.stderr and [r["name"] for r in json.loads(js.stdout)] == ["added", "web"]
+              and "2 sinks" in st.stdout and "odd" in st.stdout, (ls.stdout, ls.stderr, js.stderr[-300:], st.stdout))
+        by_hand(odd="junk", web="broken", added=x)
+        events.emit("task", "finished", "after the second edit", only_sinks=set())
+        ch = [[json.loads(b)["data"] for _, _, b in rx.changes] for rx in (web, new_rx)]
+        check("...a sink that an edit broke is told so itself, and what was named before isn't named again",
+              [c["data"]["unusable"] for c in ch[0]] == [["odd"], ["web"]] and ch[1] == ch[0][1:]
+              and ch[1][0]["data"]["removed"] == [], ch)
+        by_hand(odd="junk", web=w, added=x)
+        added, taken = (sink_add(n, "--kind", "webhook", "--url", web.url("/more")) for n in ("more", "odd"))
+        shown, now = cli("sink", "show", "odd"), json.load(open(events.config_path()))["sinks"]
+        check("...`sink add` leaves the entry as it is, and takes its name only with --replace", added.returncode == 0
+              and taken.returncode == shown.returncode == 2 and "exists" in taken.stderr and "odd" in shown.stderr
+              and sorted(now) == ["added", "more", "odd", "web"] and now["odd"] == "junk", (added, taken, shown, sorted(now)))
+        shapes = [None, 7, ["x"], {}, {"kind": "webhook"}, {"url": "https://h.example/"}, dict(w, url=5), dict(w, kind=None),
+                  dict(w, families="task"), dict(w, families=[["task"]]), dict(w, headers={"X-Key": "v"}),
+                  dict(w, headers=[["X-Key"]]), dict(w, min_severity=["warn"])]
+        refill()
+        n, lost = len(web.events()), []
+        for i, shape in enumerate(shapes):
+            by_hand(odd=shape, web=w)
+            events.emit("actions", "call", f"with shape {i}", only_sinks={"web"}, exempt=True)
+            if [e["message"] for e in web.events()[n + i:]] != [f"with shape {i}"] or "odd" not in events.status_line(
+                    events.status_info()):
+                lost.append((i, shape))
+        check(f"...and whatever that entry is ({len(shapes)} tried)", not lost, (lost, noted()[-300:]))
+        outside, lost = os.path.join(TD, "outside"), []
+        os.mkdir(outside)
+        os.chmod(outside, 0o755)
+        for name in ("a\0b", "\ud800", "x" * 300, "", "team/ops", "../x", outside + "/x"):
+            by_hand(**{name: x, "web": w})
+            ev = events.emit("actions", "call", "beside an odd name", only_sinks={"web", name}, exempt=True)
+            if not ev or web.events()[-1]["id"] != ev["id"] or len(events.status_info().get("unusable") or ()) != 1 \
+                    or os.path.lexists(events.sink_file(name, "x1", "queue")):
+                lost.append(name)
+        by_hand(web=dict(w, headers=[["X-Number", 5]], families=[], min_severity=None))
+        events.emit("task", "finished", "with a number in a header")
+        check("...or a name that its files can't have, or that would put them in another folder; a number as a header's value "
+              "goes on working", not lost and os.stat(outside).st_mode & 0o777 == 0o755 and not os.listdir(outside)
+              and web.events()[-1]["message"] == "with a number in a header"
+              and web.reqs[-1][1].get("x-number") == "5", (lost, os.listdir(outside), web.reqs[-1][1], noted()[-300:]))
+        by_hand(**{"no\x1b[2Jkey": 5, "\ud800": 5}, keyless={"kind": "webhook", "url": web.url("/keyless")})
+        ls, key = cli("sink", "list"), cli("sink", "show", "keyless", "--key")
+        check("a name is shown without what would act on a terminal, and a sink added by hand without a signing key is shown",
+              ls.returncode == key.returncode == 0 and "\x1b" not in ls.stderr and "nokey" in ls.stderr
+              and re.search(r"^hmac_key +None$", key.stdout, re.M), (ls, key))
+        n = len(web.changes)
+        by_hand(odd=7, web=w, **{"https://h.example/path-in-a-name": "webhook", "h.example%2Fpath-in-a-name": 5, "": x})
+        events.emit("task", "finished", "after the third edit", only_sinks=set())
+        change = [json.loads(b)["data"] for _, _, b in web.changes[n:]]
+        said = [c["message"] for c in change] + [cli("status").stdout, cli("sink", "list").stderr]
+        rest = [json.dumps(change), cli("status", "--json").stdout, *recorded(), noted()]
+        check("an entry whose name is a sink's address, or is empty, is said to be there, and the address shown nowhere",
+              [c["data"]["unusable"] for c in change] == [["odd", "one with a / in its name", "one without a name"]]
+              and all("odd, one with a / in its name, one without a name" in x for x in said)
+              and "path-in-a-name" not in "".join(said + rest), (said, rest))
+        by_hand(odd={"url": "https://h.example/path-of-odd", "headers": {"X-Key": "Bearer key-of-odd-1"}}, web=w,
+                text="https://h.example/path-of-text", late=dict(x, headers=[["X-Key", "key-of-late-1"]]))
+        secrets = ["path-of-odd", "key-of-odd-1", "path-of-text", "key-of-late-1"]
+        ev = events.emit("task", "finished", "saw " + ", ".join(secrets), deliver_now=False)
+        check("what such an entry holds is hidden from events like a sink's secrets, and so are the secrets of the sinks "
+              "after it", ev and ev["message"] == "saw " + ", ".join(["[redacted]"] * 4), ev and ev["message"])
+        with open(events.config_path(), "a") as f:
+            f.write("}")
+        ev = events.emit("task", "finished", "saw " + ", ".join(secrets), deliver_now=False)
+        check("...also from the local log when the file can't be read at all", ev and "-of-" not in recorded()[-1], recorded()[-1:])
+        import actionlog
+        by_hand(odd="junk", odd2={"families": 5}, log=dict(w, families=["actions"]))
+        check("a sink for `actions` after such an entry gets the records of a command's log", actionlog._actions_sink())
+    web.close()
+    new_rx.close()
+
+
+# --- an event that can't be recorded now ----------------------------------------------------------------
+@contextlib.contextmanager
+def no_room(word="", what="append_log"):
+    """An event whose message has this word can't be recorded meanwhile, as when the disk is full; what: "_put", that it can't
+    be queued for a sink."""
+    real = getattr(events, what)
+
+    def full(ev, *a):
+        if word in ev["message"]:
+            raise OSError(28, "No space left on device")
+        real(ev, *a)
+    setattr(events, what, full)
+    try:
+        yield
+    finally:
+        setattr(events, what, real)
+
+
+def told_later():
+    """What the watcher, the spool and the limits have to tell isn't lost when it can't be recorded (no room on the disk, or
+    another program has the state): the next look tells it, once."""
+    print("an event that can't be recorded now")
+
+    def logged(type_, field="data"):
+        return [e[field] for e in map(json.loads, recorded()) if e["type"] == type_]
+    with own_folders("later"):
+        st, ng = {}, os.path.join(events.log_dir(), "netgw-blocked.jsonl")
+        os.makedirs(events.log_dir())
+        open(ng, "w").close()
+
+        def block(*hosts):
+            with open(ng, "a") as f:
+                f.writelines(json.dumps({"t": "2026-11-17T10:00:00Z", "event": "blocked", "reason": "lab:private-lan",
+                                         "proto": "tcp", "dst": f"{h}:22"}) + "\n" for h in hosts)
+
+        def look():
+            return events.blocked_step(st, tail, "testvm")
+        tail = events.NetgwTail(ng, st)
+        block("10.0.0.1")
+        with no_room():
+            lost = look()
+        st = json.loads(json.dumps(st))                     # (as a watcher started again finds it)
+        tail = events.NetgwTail(ng, st)
+        block("10.0.0.2")
+        got, again, saw = look(), look(), logged("blocked_connections")
+        check("a blocked connection whose event can't be recorded is told at the next look, once, still as the first after a "
+              "quiet spell", lost is None and got and again is None and [(d["count"], d["first"]) for d in saw] == [(2, True)],
+              (lost, got, again, saw, noted()[-300:]))
+        block("10.0.0.1", "10.0.0.2")
+        st["netgw_last"] -= 7200                            # (its batch is due)
+        lock, wait = os.path.join(events.state_dir(), "lock"), events.global_lock
+        events.global_lock = lambda wait=10.0: events.Lock(lock, 0.1)
+        try:
+            with events.Lock(lock, 5):                      # (another program has the state, for longer than anybody waits)
+                lost, repeat = look(), st.get("netgw_repeat")
+        finally:
+            events.global_lock = wait
+        got, saw = look(), logged("blocked_connections")[1:]
+        check("...and so is a batch, counted as sent once", lost is None and got and repeat == 0 and st["netgw_repeat"] == 1
+              and [(d["count"], d["first"], d["same_as_before"]) for d in saw] == [(2, False, True)],
+              (lost, repeat, st, saw, noted()[-300:]))
+
+        real, well = events.probe_health, {"vm": "running", "gateway": True, "ssh": True, "recording": {"expected": False},
+                                           "guest": {"ready": True, "driver_doctor_rc": 0, "disk_free_gb": 20}}
+        ill = dict(well, ssh=False, recording={"expected": True, "name": "demo", "running": False})
+        try:
+            for h, word in ((ill, "SSH"), (ill, None), (ill, None), (well, "Recovered: ssh"), (well, None), (well, None)):
+                events.probe_health = lambda h=h: h
+                with (no_room(word) if word else contextlib.nullcontext()):
+                    events.watch_cycle(st, tail, "testvm", health=True)
+        finally:
+            events.probe_health = real
+        saw = [(d["condition"], d["state"]) for d in logged("health")]
+        check("...and a health condition that started or cleared, but not the others again",
+              saw == [("recording_failed", "problem"), ("ssh", "problem"), ("recording_failed", "ok"), ("ssh", "ok")], saw)
+
+        import handoff
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        with no_room():
+            told = handoff.announce(rec, False, deliver_now=False)
+        check("a hand-over's notice that can't be recorded isn't called one that went out already", told
+              and "Not sent again" not in told and "events status" in told and "say it in your reply" in told, told)
+
+        events.private_dir(events.spool_dir())
+        for n in ("a", "b"):
+            with open(os.path.join(events.spool_dir(), f"{n}.json"), "w") as f:
+                json.dump({"family": "task", "type": "spooled", "message": f"spooled {n}"}, f)
+        with no_room("spooled"):
+            events.drain()
+        kept = sorted(os.listdir(events.spool_dir()))
+        events.drain()
+        check("a spool file whose event can't be recorded stays there for the next look, and isn't called invalid",
+              [n for n in kept if n.endswith(".json")] == ["a.json", "b.json"] and "not valid events" not in noted()
+              and logged("spooled", "message") == ["spooled a", "spooled b"]
+              and not [n for n in os.listdir(events.spool_dir()) if n.endswith(".json")], (kept, recorded()[-2:], noted()[-300:]))
+
+        for i in range(12):
+            events.emit("lifecycle", "started", f"start {i}", deliver_now=False)
+        w = events.read_json(events.family_window(), {})
+        held = (w.get("lifecycle") or {}).get("held")
+        w["lifecycle"]["times"] = [t - 2 * events.RATE_WINDOW for t in w["lifecycle"]["times"]]
+        events.write_private(events.family_window(), json.dumps(w))
+        with no_room("weren't sent"):
+            for _ in range(events.RATE_CAP + 1):
+                events.watch_cycle(st, tail, "testvm")
+            ev = events.emit("lifecycle", "started", "one more", deliver_now=False)
+        events.watch_cycle(st, tail, "testvm")
+        events.watch_cycle(st, tail, "testvm")
+        saw = [d["suppressed"] for d in logged("suppressed")]
+        check("how many events a limit held back is still said, once, when that can be recorded; until then it holds up no "
+              "event", held and ev and not ev.get("rate_limited") and saw == [held], (held, ev, saw))
+
+        rx = HTTPRx()
+        events.save_config({"version": 1, "sinks": {"web": {"kind": "webhook", "url": rx.url(), "generation": "g1",
+                                                            "hmac_key": base64.b64encode(b"k" * 32).decode()}}})
+        os.unlink(events.family_window())
+        st["netgw_last"] -= 7200
+        block("10.0.0.3")
+        with open(os.path.join(events.spool_dir(), "c.json"), "w") as f:
+            json.dump({"family": "needs_you", "type": "spooled", "message": "spooled c"}, f)
+        with no_room():
+            for _ in range(events.RATE_CAP + 1):
+                events.watch_cycle(st, tail, "testvm")
+        events.watch_cycle(st, tail, "testvm")
+        sent = sorted(e["type"] for e in rx.events())
+        counted = {k: len(b["times"]) for k, b in events.read_json(events.family_window(), {}).items()}
+        check("an event that was tried for a while is sent when it can be recorded, and counts once against its limit",
+              sent == ["blocked_connections", "spooled"] and counted == {"security from testvm": 1, "needs_you": 1},
+              (sent, counted, noted()[-300:]))
+        rx.close()
+
+        rx = HTTPRx()
+        sinks = {n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "families": ["task"],
+                     "hmac_key": base64.b64encode(b"k" * 32).decode()} for n in ("broken", "well")}
+        events.save_config({"version": 1, "sinks": sinks})
+        os.makedirs(events.sink_file("broken", "g1", "queue"))      # (its backlog can't be written)
+        ev = events.emit("task", "finished", "for both")
+        rep = dict(events.delivery_report(events.load_config(), ev)) if ev else {}
+        check("a sink whose backlog can't be written keeps no event from the others; that's noted, and not called queued",
+              [p for p, _, _ in rx.reqs] == ["/well"] and rep.get("well") == "delivered"
+              and rep.get("broken", "").startswith("couldn't be queued") and "sink broken: task.finished" in noted(),
+              (rx.reqs, rep, noted()[-300:]))
+        rx.close()
+
+
+# --- what can't be written once an event is in the log ------------------------------------------------------
+@contextlib.contextmanager
+def unwritable(name):
+    """A file of the state folder that this process can't write meanwhile."""
+    real = events.write_private
+
+    def write(path, text):
+        if os.path.basename(path) == name:
+            raise OSError(28, "No space left on device")
+        real(path, text)
+    events.write_private = write
+    try:
+        yield
+    finally:
+        events.write_private = real
+
+
+def recorded_once():
+    """An event is recorded once its line is in the local log. What can't be written after that (a sink's backlog, the limit's
+    count, the mark of a repeat) is noted, and never has it recorded again, held back, or kept from another sink."""
+    print("an event that's in the log, and a backlog or a count that can't be written")
+    rx = HTTPRx()
+
+    def sinks(**fams):
+        """A sink for each name, for these families (none: all); the one called "shut" has a folder in its backlog's place."""
+        events.save_config({"version": 1, "sinks": {
+            n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "families": f,
+                "hmac_key": base64.b64encode(b"k" * 32).decode()} for n, f in fams.items()}})
+        if "shut" in fams:
+            os.makedirs(events.sink_file("shut", "g1", "queue"))
+
+    def spool(*evs):
+        events.private_dir(events.spool_dir())
+        for i, (family, message) in enumerate(evs):
+            with open(os.path.join(events.spool_dir(), f"{i}.json"), "w") as f:
+                json.dump({"family": family, "type": "spooled", "message": message}, f)
+
+    def state():
+        """Each event in the log (and whether it was held back), the limits' places and counts, what waits in the spool."""
+        w, d = events.read_json(events.family_window(), {}), events.spool_dir()
+        return ([(e["message"], e.get("rate_limited", False)) for e in map(json.loads, recorded())],
+                {k: (len(b["times"]), b.get("held") or 0) for k, b in w.items()},
+                [n for n in os.listdir(d) if n.endswith(".json")] if os.path.isdir(d) else [])
+
+    def got(n=0):
+        return [e["message"] for e in rx.events()[n:]]
+
+    def summaries(messages):
+        return [m[:6] for m in messages if "weren't sent" in m]
+
+    with own_folders("one-shut"):
+        sinks(shut=["needs_you"], well=["task"])
+        spool(("needs_you", "a"), ("task", "b"), ("needs_you", "c"), ("task", "d"))
+        for _ in range(3):
+            events.drain()
+        check("a sink whose backlog can't be written: what only it takes is recorded once, counts once against its limit, is "
+              "noted, and holds up nothing else in the spool", state() == (
+                  [(m, False) for m in "abcd"], {"needs_you": (2, 0), "task": (2, 0)}, []) and got() == ["b", "d"]
+              and noted().count("sink shut: needs_you.spooled") == 2, (state(), got(), noted()[-300:]))
+
+    n = len(rx.events())
+    with own_folders("all-shut"):
+        sinks(shut=[])
+        spool(("needs_you", "a"))
+        st, ng = {}, os.path.join(events.log_dir(), "netgw-blocked.jsonl")
+        os.makedirs(events.log_dir())
+        open(ng, "w").close()
+        tail = events.NetgwTail(ng, st)
+        with open(ng, "a") as f:
+            f.write(json.dumps({"t": "2026-11-17T10:00:00Z", "event": "blocked", "reason": "lab:private-lan", "proto": "tcp",
+                                "dst": "10.0.0.1:22"}) + "\n")
+        for _ in range(events.RATE_CAP + 1):
+            events.watch_cycle(st, tail, "testvm")
+        log, places, waits = state()
+        check("...also when it's the only sink, however long that lasts: nothing is tried again, held back or left waiting",
+              len(log) == 2 and not any(held for _, held in log) and places == {"needs_you": (1, 0), "security from testvm": (1, 0)}
+              and not waits, (log, places, waits, noted()[-300:]))
+        said, sent = cli("notify", "the login page wants a code"), cli("emit", "task", "finished", "--message", "done")
+        tried = cli("sink", "test", "shut")
+        import handoff
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        told = handoff.announce(rec, False, deliver_now=False) or ""
+        check("...`notify`, a hand-over, `emit` and `sink test` say that nobody has it, not that it's on its way",
+              all(x.startswith("Nobody was notified") and "events status" in x and "in your reply" in x for x in (said.stdout, told))
+              and all(r.returncode == 1 for r in (said, sent, tried)) and "couldn't be queued" in sent.stdout
+              and "couldn't be queued" in tried.stdout and "stays in the backlog" not in tried.stdout,
+              (said, told, sent, tried))
+        os.rmdir(events.sink_file("shut", "g1", "queue"))
+        events.emit("task", "finished", "well again")
+        check("...and it gets the next one when its backlog can be written again", got(n) == ["well again"], got(n))
+
+    n = len(rx.events())
+    with own_folders("no-count"):
+        sinks(well=[])
+        spool(("task", "a"))
+        with unwritable("ratelimit.json"):
+            for _ in range(3):
+                events.drain()
+            evs = [events.emit("task", "finished", "b")]
+        with unwritable("debounce.json"):
+            evs.append(events.emit("task", "finished", "c", debounce="c"))
+        real = events.flush_admin
+        events.flush_admin = lambda *a, **kw: 1 / 0
+        try:
+            evs.append(events.emit("task", "finished", "d"))
+        finally:
+            events.flush_admin = real
+        check("a limit's count that can't be written, the mark of a repeat, or a delivery that fails: each event is recorded and "
+              "sent once, and whoever sent it hears that it's recorded", all(evs) and state()[0] == [(m, False) for m in "abcd"]
+              and not state()[2] and got(n) == list("abcd"), (evs, state(), got(n), noted()[-300:]))
+
+    n = len(rx.events())
+    with own_folders("summary"):
+        sinks(shut=[], well=[])
+        for i in range(events.RATE_CAP + 2):
+            events.emit("task", "finished", f"n{i}")
+        age_window("ratelimit.json", "task", 601)
+        with unwritable("ratelimit.json"):
+            for _ in range(3):
+                events.drain()
+        early = summaries(got(n))
+        for _ in range(3):
+            events.drain()
+        log, places, _ = state()
+        check("a summary of what a limit held back is recorded once and counts once, reaches the sink that can take it, and waits "
+              "while the count can't be written", not early and summaries(m for m, _ in log) == summaries(got(n)) == ["2 more"]
+              and places == {"task": (1, 0)} and "sink shut: task.suppressed" in noted(),
+              (early, summaries(got(n)), places, noted()[-300:]))
+    rx.close()
+
+
+def given_or_not():
+    """Who has an event is said of that very event: a sink that couldn't be given it goes on with the next ones, and how far it
+    got says nothing on this one."""
+    print("an event that a sink couldn't be given, and a later one that it got")
+    import handoff
+    rx = HTTPRx()
+
+    def sinks(*names):
+        events.save_config({"version": 1, "sinks": {
+            n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+            for n in names}})
+    with own_folders("given"):
+        sinks("web")
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        with no_room("sign in", "_put"):
+            told = handoff.announce(rec, False) or ""
+        got = [e["type"] for e in rx.events()]
+        check("a hand-over whose notice a sink couldn't be given says that nobody was notified, also when the sink got the "
+              "event after it", told.startswith("Nobody was notified") and got == ["handoff_opened"], (told, got))
+        real, said = events.emit, []
+
+        def then_another(*a, **kw):
+            ev = real(*a, **kw)
+            cli("emit", "task", "finished", "--message", "another program's", "--debounce", "0")
+            return ev
+        events.emit = then_another
+        try:
+            with no_room(what="_put"):
+                for args in (["notify", "a code"], ["emit", "task", "finished", "--message", "done"], ["sink", "test", "web"]):
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        said.append((events.main(args), out.getvalue()))
+        finally:
+            events.emit = real
+        got = [e["message"] for e in rx.events()[1:]]
+        check("...and so do `notify`, `emit` and `sink test`, when another program's event got there meanwhile",
+              [rc for rc, _ in said] == [1, 1, 1] and said[0][1].startswith("Nobody was notified")
+              and all("couldn't be queued" in words for _, words in said) and got == ["another program's"] * 3, (said, got))
+    with own_folders("given-one"):
+        sinks("shut", "well")
+        shut = events.sink_file("shut", "g1", "queue")
+        os.makedirs(shut)
+        evs = [events.emit("task", "finished", "a")]
+        os.rmdir(shut)
+        evs.append(events.emit("task", "finished", "b"))
+        reps = [events.delivery_report(events.load_config(), ev) for ev in evs]
+        check("...with two sinks, each is named with what became of that event there", reps == [
+            [("shut", events.NOT_QUEUED), ("well", "delivered")], [("shut", "delivered"), ("well", "delivered")]], reps)
+        with events.global_lock():                          # (the same event again, as when its sender ends just then)
+            events.record(evs[0], events.load_config())
+        with open(events.sink_file("well", "g1", "queue"), encoding="utf-8") as f:
+            wrote = [json.loads(x) for x in recorded() + f.read().split("\n")[:-1]]
+        fields = set(events.build_event("task", "finished", "x"))
+        check("...and that isn't written or sent with an event", len(wrote) == 4
+              and all(set(e) == fields for e in wrote + rx.events()), [set(e) - fields for e in wrote])
+    rx.close()
+
+
+def closed_spool():
+    """A spool whose files can't be taken, or whose bad files have nowhere to go, holds up no other event."""
+    print("a spool that can't be written")
+    d, real = events.spool_dir, os.mkdir
+
+    def drop(name, text='{"family": "task", "type": "spooled", "message": "from the spool"}'):
+        events.private_dir(d())
+        with open(os.path.join(d(), name), "w") as f:
+            f.write(text)
+
+    def said():
+        return [json.loads(x)["message"] for x in recorded()]
+    with own_folders("closed-spool"):
+        drop("a.json")
+        os.chmod(d(), 0o500)
+        try:
+            here = events.emit("task", "finished", "b", deliver_now=False)
+            there = [cli("emit", "task", "finished", "--message", m) for m in "cd"]
+        finally:
+            os.chmod(d(), 0o700)
+        meanwhile, waits = said(), os.listdir(d())
+        for _ in range(2):
+            events.drain()
+        check("events are recorded while the spool's folder can't be written, and what's in it is, once, when it can be again",
+              here and not any(r.returncode for r in there) and meanwhile == ["b", "c", "d"] and "a.json" in waits
+              and said() == ["b", "c", "d", "from the spool"] and "a.json" not in os.listdir(d()),
+              (meanwhile, waits, said(), there[-1].stderr, noted()[-300:]))
+
+    def locked(*_):
+        raise OSError(30, "Read-only file system")
+    with own_folders("open-spool"):
+        drop("a.json")
+        sent, chmod, fds = [], os.fchmod, len(os.listdir("/dev/fd"))
+        os.fchmod = locked
+        try:
+            for mode in (0o755, 0o555):
+                os.chmod(d(), mode)
+                sent += [events.emit("task", "finished", f"{mode:o}", deliver_now=False) for _ in range(2)]
+        finally:
+            os.fchmod = chmod
+        fds, waits = len(os.listdir("/dev/fd")) - fds, os.listdir(d())
+        check("...also while it's open to others and can't be closed to them: that's said once, and no file is left open",
+              all(sent) and said() == ["755", "755", "555", "555"] and "a.json" in waits and noted().count(d()) == 1
+              and fds <= 0, (sent, said(), waits, fds, noted()[-300:]))
+        events.emit("task", "finished", "closed", deliver_now=False)
+        mode, waits = os.stat(d()).st_mode & 0o777, os.listdir(d())
+        os.chmod(d(), 0o755)
+        events.drain()
+        check("...and one that was closed for writing stays so when it's closed to others", mode == 0o500 and "a.json" in waits
+              and said()[4:] == ["closed", "from the spool"] and os.stat(d()).st_mode & 0o777 == 0o700,
+              (oct(mode), waits, said()))
+
+    def full(path, *a, **kw):
+        if path == ".quarantine":
+            raise OSError(28, "No space left on device")
+        real(path, *a, **kw)
+    with own_folders("no-quarantine"):
+        drop("a.json")
+        drop("bad.json", "{")
+        os.mkdir = full
+        try:
+            first = events.emit("task", "finished", "b", deliver_now=False)
+        finally:
+            os.mkdir = real
+        left = os.listdir(d())
+        with unwritable("spool.json"):
+            drop("bad2.json", "{")
+            second = events.emit("task", "finished", "c", deliver_now=False)
+        check("...also while a bad file there can't be moved aside, or counted: that one is never deleted", first and second
+              and said() == ["from the spool", "b", "c"] and left == ["bad.json"] and ".quarantine" in os.listdir(d()),
+              (said(), left, os.listdir(d()), noted()[-300:]))
+
+
+# --- the version that goes out with an event --------------------------------------------------------------
+def own_version():
+    """The version a receiver is told is this checkout's, whatever repository the caller's environment names, as a git hook's
+    does."""
+    print("the version that goes out with an event")
+    import git_folders
+    d = os.path.join(TD, "another-repository")
+    os.makedirs(d)
+    for args in (("init", "-q"), ("commit", "-q", "--allow-empty", "-m", "x"), ("tag", "v99.9.9")):
+        git_folders._git(*args, cwd=d)
+    hook, said = {"GIT_DIR": d + "/.git", "GIT_WORK_TREE": d}, []
+    plain = subprocess.run(["git", "-C", LAB, "describe", "--tags"], env=dict(os.environ, **hook), capture_output=True, text=True)
+    was = dict(os.environ)
+    for env in ({}, hook):
+        events._version.clear()
+        os.environ.update(env)
+        try:
+            said.append(events.service_version())
+        finally:
+            for k in env:
+                os.environ.pop(k)
+            os.environ.update(was)
+            events._version.clear()
+    check("it's this checkout's, not that of a repository the caller's environment names (plain git's answer is)",
+          plain.stdout.strip() == "v99.9.9" and said[0] == said[1] != "v99.9.9", (plain, said))
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -690,6 +1576,17 @@ def main():
     sysrx = SyslogRx(certs[1], certs[2]) if certs else None
     token = "tk_ingest-only-" + "9" * 20
     try:
+        full_disk()
+        encoded_secrets()
+        vm_flood()
+        failure_words()
+        cut_short()
+        odd_entries()
+        told_later()
+        recorded_once()
+        given_or_not()
+        closed_spool()
+        own_version()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",
@@ -2286,7 +3183,7 @@ def main():
         check("B2 putting the same sinks back is taken quietly, and delivery resumes",
               len(web.changes) == bw and "can't be read" not in cli("status", "--line").stdout)
         jr = HTTPRx()
-        cur_hash = events._config_file_hash()
+        cur_hash = hashlib.sha256(open(events.config_path(), "rb").read()).hexdigest()
         target = {"kind": "webhook", "url": jr.url("/j"), "headers": [], "hmac_key": hk, "families": ["all"]}
         with events.global_lock():
             _, pa = events.journal_announcement("sink_added", "prepared and written", {}, {"jt": target},

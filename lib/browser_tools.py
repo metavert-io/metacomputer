@@ -62,6 +62,7 @@ import time
 from urllib.parse import urljoin, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import boundedrun  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 from termsafe import escape_for_terminal  # noqa: E402
@@ -69,6 +70,10 @@ from termsafe import escape_for_terminal  # noqa: E402
 LAB = owners.LAB
 MCOMP_CLI = os.path.join(LAB, "bin", "metacomputer")
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+OUT_MAX = 1 << 20       # the most that's read of what a command prints
+# How long a command in the VM gets, and closing a run's windows there. Both hold the dispatch lock meanwhile, and
+# opening a handoff waits 40 s for it (lib/handoff.py OPEN_WAIT_S). (The longest command is a curl of 20 s at most.)
+GUEST_S, CLOSE_S = 35, 20
 URL_RE = re.compile(r"^https?://[^\s\"'`\\]+$")
 VAGUE_LINKS = {"click here", "here", "more", "read more", "learn more", "link", "this"}
 INTERACTIVE = {"button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch",
@@ -105,17 +110,26 @@ def say(msg):
 
 
 def lab(*args, check=True, timeout=None):
+    """What a metacomputer command printed. The VM's own words can be in it, so no more than OUT_MAX is read, and the
+    command is ended past that or past timeout: a Fail."""
+    what = f"metacomputer {' '.join(args[:2])}"
     try:
-        r = subprocess.run([MCOMP_CLI, *args], capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise Fail(f"metacomputer {' '.join(args[:2])} didn't finish in {timeout} s")
-    if check and r.returncode != 0:
-        raise Fail(f"metacomputer {' '.join(args)} failed: {(r.stderr or r.stdout).strip()[:300]}")
-    return r.stdout
+        # (stdin as it is: at the user's own terminal some commands do more)
+        rc, out, err = boundedrun.run([MCOMP_CLI, *args], stdin=0, max_out=OUT_MAX, max_err=OUT_MAX,
+                                      timeout=float("inf") if timeout is None else timeout)
+    except boundedrun.Timeout:
+        raise Fail(f"{what} didn't finish in {timeout:.0f} s")
+    except boundedrun.Overflow:
+        raise Fail(f"{what} printed more than {OUT_MAX >> 20} MB")
+    out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    if check and rc != 0:
+        raise Fail(f"metacomputer {' '.join(args)} failed: {(err or out).strip()[:300]}")
+    return out
 
 
-def guest(cmd):
-    return lab("ssh", "ops", cmd, check=False)
+def guest(cmd, timeout=None):
+    """What a command in the VM printed, whatever its exit status; a Fail when it takes longer than GUEST_S."""
+    return lab("ssh", "ops", cmd, check=False, timeout=GUEST_S if timeout is None else timeout)
 
 
 # --- driver session ----------------------------------------------------------
@@ -214,11 +228,16 @@ class Driver:
         browser stay; messages call them `label` windows."""
         ids = w.get("opened") or [w["window_id"]]
         # Closing goes to the VM over SSH, not through the hub, so it looks for a handoff itself (under the dispatch
-        # lock, held while it closes them): while the user has the computer the windows stay open.
+        # lock, held while it closes them): while the user has the computer the windows stay open. Opening a handoff
+        # waits for that lock, so all of them together get CLOSE_S.
         try:
             with owners.acting():
+                end = time.monotonic() + CLOSE_S
                 for wid in ids:
-                    guest(f"/opt/metacomputer/bin/session-run wmctrl -ic {hex(wid)}")
+                    guest(f"/opt/metacomputer/bin/session-run wmctrl -ic {hex(wid)}", timeout=end - time.monotonic())
+        except Fail as e:
+            say(f"this run's {label} window(s) {[hex(x) for x in ids]} may still be open: {e}")
+            return False
         except owners.HandoffOpen:
             say(f"left this run's {label} window(s) {[hex(x) for x in ids]} open: the user has the computer "
                 "(metacomputer handoff)")
@@ -254,7 +273,7 @@ class Run:
         CURRENT.append(self)
         self.d.claim(f"web {kind}", a.override)
         # Without --record nothing is recorded, so no copier (and no task finish to end one).
-        out = lab("task", "start", f"web-{kind}", *([] if a.record else ["--no-sync"]))
+        out = lab("task", "start", f"web-{kind}", *([] if a.record else ["--no-sync"]), timeout=60)
         kv = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
         self.task = kv["NAME"]
         self.rec_dir = kv["RECORDING_DIR"].split()[0]
@@ -840,13 +859,20 @@ def page_text(out):
         (f" ({out['uploaded']})" if out.get("uploaded") else "")
 
 
+def task_name(name):
+    """--task NAME: a folder in results/, never results/ itself or one anywhere else on the Mac."""
+    if name and (os.path.isabs(name) or os.pardir in name.split("/") or os.path.normpath(name) == os.curdir or "\0" in name):
+        raise argparse.ArgumentTypeError("NAME is a folder in results/, like my-check: no leading / and no ..")
+    return name
+
+
 def main(argv):
     ap = strictargs.Parser(prog="metacomputer web", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("compare", "responsive", "a11y", "open-untrusted"):
         p = sub.add_parser(name)
         p.add_argument("url")
-        p.add_argument("--task", help="write into results/TASK/ (default: a new web-* task folder)")
+        p.add_argument("--task", type=task_name, help="write into results/TASK/ (default: a new web-* task folder)")
         p.add_argument("--record", action="store_true", help="record the screen while it runs")
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
         p.add_argument("--json", action="store_true", help="print the report as JSON")
@@ -868,7 +894,7 @@ def main(argv):
         p.add_argument("--browser", choices=browsers.web_choices(name) + (("both",) if name == "gpu" else ()),
                        default=browsers.web_default(name))
         p.add_argument("--wait", type=float, default=5.0 if name == "gpu" else 3.0, help="seconds after load")
-        p.add_argument("--task", help="write into results/TASK/")
+        p.add_argument("--task", type=task_name, help="write into results/TASK/")
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
         p.add_argument("--json", action="store_true", help="print the report as JSON")
         if name == "debug":

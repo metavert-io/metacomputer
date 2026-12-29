@@ -15,3 +15,8 @@ docs/install.md	The bundle format has no field for the processor, so its long de
 docs/install.md	\*\*Unsigned\.\*\* The app shows it as an unsigned extension	channel.py	The bundle isn't signed.
 docs/install.md	\*\*GUI tools only\.\*\* In the app's chats Claude has no shell on your Mac	channel.py	"env": {"MCOMP_HOST": "no-shell"},
 docs/install.md	\*\*Not in Cowork\.\*\* Cowork runs in a Linux VM of its own that can't reach your Mac; if the server lands there, it says so	mcpb/index.cjs	if (process.env.CLAUDE_MCP_HOSTED_IN === "cowork-vm") {\n  serveOnly(WORDS.cowork);
+docs/commands.md	The link takes the place only of metacomputer's own \(this checkout's, or one whose checkout is gone\); another checkout's moves here with `--switch`	setup.sh	  if old_target "$to" || { [ -n "$od" ] && [ "$od" = "$(real_dir "$ROOT")" ]; }; then echo ours\n  elif [ -n "$od" ] && is_checkout "$od"; then printf 'checkout
+docs/commands.md	The link takes the place only of metacomputer's own \(this checkout's, or one whose checkout is gone\); another checkout's moves here with `--switch`	setup.sh	if [ "$SWITCH" = 1 ] || ask "Claude Code's skill link is another checkout's
+docs/commands.md	Anything else of that name, a link to your own copy of the skill or a folder, is left as it is, and the step counts as unfinished	setup.sh	move it away, then $again"\n      CLAUDE_FAILED=1; return 1 ;;\n  esac
+docs/commands.md	Until the link is there, `--no-plugin` leaves the plugin where it is	setup.sh	    skill_link || linked=0\n    if register_server; then
+docs/commands.md	Until the link is there, `--no-plugin` leaves the plugin where it is	setup.sh	if [ "$linked" = 1 ]; then remove_plugin || CLAUDE_FAILED=1

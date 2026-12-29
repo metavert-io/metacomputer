@@ -603,8 +603,10 @@ def lessons_record(sw):
 
 
 def read_or_none(path):
+    """A file's bytes as they are (what's compared with it later, or put back, has to be exactly them), or None when it
+    can't be read."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, "rb") as f:
             return f.read()
     except OSError:
         return None

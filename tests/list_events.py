@@ -118,6 +118,21 @@ LATER = [("upgraded", (), None, []),
          ("internet", (), "unread", []),
          ("internet", (), None, [(LIFTED, "warn", {"why": "cleared"}, False)]),
          ("internet", (), None, [])]
+# With EGRESS=off the end of a list looks from outside like its last name taken off: only the command itself knew which.
+ENDED = [("off", (), None, []),
+         ("allow", (A,), None, [(STARTED, "warn", {"names": 1}, True)]),
+         ("clear", (), "unread", []),
+         ("show", (), None, [(LIFTED, "info", {"why": "cleared"}, False)]),
+         ("show", (), None, []),
+         ("allow", (A, B), None, [(STARTED, "warn", {"names": 2}, True)]),
+         ("off", (), "cut off", []),
+         ("allow", (B,), None, [(LIFTED, "info", {"why": "cleared"}, False), (STARTED, "warn", {"names": 1}, True)]),
+         ("clear", (), "refused", []),
+         ("remove", (B,), "unread", []),
+         ("show", (), None, [(CHANGED, "info", {"names": 0, "removed": 1}, False)]),
+         ("clear", (), "refused", []),
+         ("allow", (C,), None, [(CHANGED, "warn", {"names": 1, "added": 1}, True)]),
+         ("internet", (), None, [(LIFTED, "warn", {"why": "cleared"}, True)])]
 
 
 def hook(provider, call, shown=None, failed="", egress="off", ssh=1):
@@ -342,6 +357,9 @@ def changes(check, remote, hooks, s, widens, policy, wildcards=True):
         got = play_failing(LATER)
         check("...and one that couldn't be read then, or that was made at the provider, by the next command that reads the "
               "list", got == LATER, differ(got, LATER))
+        got = play_failing(ENDED)
+        check("...the end of a list as that, also when a list without names lets out as much, and one that failed not at all",
+              got == ENDED, differ(got, ENDED))
         check("...a security event of this computer's, from the command itself, and never a name of the list",
               sent() and all(e["family"] == "security" and e["origin"] == "cli" and e["vm"] == s["VM_NAME"] for e in sent())
               and "example.com" not in open(log).read(), sent()[-1:])

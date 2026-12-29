@@ -45,6 +45,8 @@ so every acting call waits until the user hands the computer back. Its record,
 CLI (used by bin/metacomputer):
   owners.py who [--json]      list controllers
   owners.py check             exit 3 (and explain) if another controller is active; 4 while the user has it (a handoff)
+  owners.py check --besides-handoff   the same for what the user runs while they have it: a handoff isn't in its way, but
+                              the session that waits for it counts as active, like any other at work
   owners.py release           forget other sessions' claims (after the user agrees)
   owners.py at-terminal [--stderr]   exit 0 when stdin (and stderr) is the user's own terminal (at_user_terminal)
   owners.py internal-caller [--user] [cli:SUB|script:NAME...]   exit 0 when bin/metacomputer was started by one of
@@ -1287,7 +1289,7 @@ def main(argv):
     # Its command line (lib/strictargs.py): anything else (`release --help`, an option it doesn't have, a word) is
     # refused, or the usage shown, before any claim is read or released.
     import strictargs
-    strictargs.expect(argv[1:], ["[who] [--json]", "check", "release", "at-terminal [--stderr]",
+    strictargs.expect(argv[1:], ["[who] [--json]", "check [--besides-handoff]", "release", "at-terminal [--stderr]",
                                  "internal-caller [--user] [CALLER...]", "sitting"], prog="owners.py", usage=__doc__)
     cmd = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "who"
     if cmd == "sitting":        # the owner's sitting: its refusal, exit 0; none: exit 5, nothing printed
@@ -1339,6 +1341,12 @@ def main(argv):
         return 0
     if cmd == "check":
         found = others()
+        if "--besides-handoff" in argv:
+            found = [o for o in found if o["kind"] != "handoff"]
+            # The session that handed it over waits for the user: still at work, however long ago it acted, if it did.
+            h = open_handoff() or {}
+            if alive(h.get("claude_pid")) and not any(o["active"] and o.get("claude_pid") == h["claude_pid"] for o in found):
+                found.append({**h, "kind": "session", "active": True, "idle_s": int(time.time() - h["opened"]), "last_tool": "handoff"})
         busy = [o for o in found if o["active"]]
         idle = [o for o in found if not o["active"]]
         for o in idle:

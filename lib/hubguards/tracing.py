@@ -3,7 +3,7 @@ guard and pacing, with the app of its window, and the reads it needs, into a tra
 decides nothing and never raises."""
 import json
 
-from hubguards.targets import TOKEN_RE, window_keys
+from hubguards.targets import TOKEN_RE, _int, window_keys
 
 class Tracing:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: tracer."""
@@ -15,7 +15,8 @@ class Tracing:
             if not self.tracer.wants(sess):
                 return
             v = window_keys(args) if isinstance(args, dict) else {}
-            pid = v.get("pid") if isinstance(v.get("pid"), int) else self.window_pid.get(v.get("window_id"))
+            pid, wid = v.get("pid"), v.get("window_id")
+            pid = pid if _int(pid) else self.window_pid.get(wid) if _int(wid) else None
             app = self.app_of.get(pid, "") if pid is not None else (v.get("app") if isinstance(v.get("app"), str) else "")
             tok = args.get("element_token") if isinstance(args, dict) else None
             if not app and isinstance(tok, str):         # a call by element token alone: the app of the read it came from

@@ -79,6 +79,9 @@ def run(cmd, stdin=None, max_out=1 << 20, max_err=64 << 10, timeout=60):
         except subprocess.TimeoutExpired:
             _end(p)
             raise Timeout(f"no complete answer within {timeout} s")
+    except KeyboardInterrupt:           # (the terminal's Ctrl-C reaches this process's group only, not the command's)
+        _end(p)
+        raise
     finally:
         sel.close()
         for f in (p.stdout, p.stderr):
