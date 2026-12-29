@@ -2304,7 +2304,7 @@ def test_s3_no_auto_resync():
     """Audit F11: when rclone asks for a resync, it's never run on its own; the first sync of a copy that
     already holds files needs it asked for too."""
     rec = s3_fixture("rs")
-    rcl, log = fake_rclone("rs", 'case "$*" in *--resync*) exit 0 ;; esac\n'
+    rcl, log = fake_rclone("rs", 'case "$*" in *--resync*|*" lsf "*) exit 0 ;; esac\n'
                                  'echo "ERROR : Bisync aborted. Must run --resync to recover." >&2\nexit 2\n')
     os.makedirs(os.path.join(storage.s3_dir("rs"), "bisync"), exist_ok=True)
     open(os.path.join(storage.s3_dir("rs"), "bisync", "x.path1.lst"), "w").close()   # not the first sync
@@ -2335,9 +2335,10 @@ def test_s3_resync_said():
         open(os.path.join(rec["path"], "already-here.txt"), "w").write("x")
         r, log = sync_with(rec, "exit 0\n", resync=False)
         said = {"the first sync": r.get("summary", "")}
-        _, log = sync_with(rec, ': > "$5/x.path1.lst"\nexit 0\n')
+        _, log = sync_with(rec, 'case "$1" in bisync) : > "$5/x.path1.lst" ;; esac\nexit 0\n')
         kept = "--backup-dir2" in log
-        r, _ = sync_with(rec, 'echo "ERROR : Bisync aborted. Must run --resync to recover." >&2\nexit 2\n', resync=False)
+        r, _ = sync_with(rec, 'case "$1" in bisync) echo "ERROR : Bisync aborted. Must run --resync to recover." >&2; exit 2 ;; esac\n'
+                              'exit 0\n', resync=False)
         said["one that rclone asks for"] = r.get("summary", "")
         told = "a prefix: the older copy is kept on either side" if prefix else \
             "a whole bucket: its older copies are lost without versioning, and it says so"
@@ -3673,6 +3674,8 @@ def test_s3_renamed_by_case():
 
     def run_and_vm_writes(*a, **k):
         out = real_run(*a, **k)
+        if a[0][0] != "bisync":
+            return out
         put(shared, {"todo.txt": "the VM's\n", "same.txt": "same\n"})
         shutil.copystat(os.path.join(sync, "Same.txt"), os.path.join(shared, "same.txt"))
         return out
@@ -3700,6 +3703,38 @@ def test_s3_renamed_by_case():
     done = [storage.s3_sync(rec, reason="manual", rclone="/usr/bin/false", security=FAKE_SEC_PATH[0], sandbox=False)["before"] for _ in "12"]
     check("...and is no change at the next sync", all(not d[k] for d in done for k in (
         "to_vm", "from_vm", "deleted_in_vm", "deleted_from_vm", "conflicts", "skipped")), done)
+
+
+def test_s3_two_names_in_bucket():
+    """A bucket can hold two files whose names a Mac's disk takes for one. A sync that finds that stops before rclone changes anything,
+    and names them: rclone would write one over the other, here and then in the bucket."""
+    rec, shared, sync = s3_stage("twice")
+    open(os.path.join(shared, "keep.txt"), "w").write("k\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("twice"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+
+    def tried(names, rc=0):
+        """A sync of a bucket that lists names: (its result, whether rclone synced)."""
+        ran = os.path.join(storage.s3_dir("twice"), "ran")
+        if os.path.exists(ran):
+            os.unlink(ran)
+        r, _ = sync_with(rec, 'case "$1" in\n  lsf) ' + "".join(f"echo '{n}'; " for n in names) + f'exit {rc} ;;\n'
+                              f'  bisync) echo ran > {ran} ;;\nesac\nexit 0\n', resync=False)
+        return r, os.path.exists(ran)
+    accent = "docs/caf\u00e9.txt"
+    for what, one, two in (("two files whose names differ only by case", "docs/README.md", "docs/readme.md"),
+                           ("two folders", "Docs/a.txt", "docs/b.txt"),
+                           ("two files whose accents are encoded in two ways", accent, unicodedata.normalize("NFD", accent))):
+        r, ran = tried(["keep.txt", one, "docs/other.md", two])
+        parts = [os.path.dirname(n) if "folders" in what else n for n in (one, two)]
+        check(f"{what} in the bucket: the sync stops before rclone changes anything, and names them", not r["ok"] and not ran
+              and f"{parts[0]} and {parts[1]}" in r["summary"] and "volume sync twice" in r["summary"]
+              and os.listdir(shared) == os.listdir(sync) == ["keep.txt"], (r.get("summary"), ran))
+    r, ran = tried(["keep.txt", "docs/README.md", "docs/README.txt", "README.md", "a\u2028note.txt", "b\u2028Note.txt"])
+    check("...names that differ otherwise are synced", r["ok"] and ran, r)
+    r, ran = tried(["ERROR : no answer from the bucket"], rc=1)
+    check("...and when the bucket can't be listed, rclone doesn't sync it either, and the reason is said", not r["ok"] and not ran
+          and "no answer from the bucket" in r["summary"], (r, ran))
 
 
 def test_s3_names_apart():
@@ -3930,6 +3965,26 @@ def test_s3_real_renamed_by_case():
         r = sync()
         check("...and renamed so in the VM, the bucket has them so after one sync",
               r["ok"] and has({"REPORT.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
+
+
+def test_s3_real_two_names():
+    """With the real rclone: a bucket with two names that a Mac's disk takes for one keeps both files, however often it's synced."""
+    with real_store("rtwice") as store:
+        if store is None:
+            return
+        sync, put, drop, held = store
+        files = {"readme.txt": "one\n", "README.txt": "two\n", **{f"other{n}.txt": "o\n" for n in range(4)}}
+        for n, text in files.items():
+            put(n, text)
+        tries = [sync(resync=True), sync(), sync()]
+        check("the real rclone with README.txt and readme.txt in the bucket: both are still there after three syncs, which say so",
+              held()["bucket"] == files and all(not r["ok"] and "README.txt and readme.txt" in r["summary"] for r in tries),
+              (held()["bucket"], [r["summary"] for r in tries]))
+        if "readme.txt" in held()["bucket"]:
+            drop("readme.txt")
+        r = sync(resync=True)
+        files.pop("readme.txt")
+        check("...and once one of them is gone from there, it's synced", r["ok"] and all(v == files for v in held().values()), (held(), r))
 
 
 def test_s3_sandbox():
@@ -5436,11 +5491,13 @@ def main():
         test_s3_exchange()
         test_s3_replaced_while_read()
         test_s3_renamed_by_case()
+        test_s3_two_names_in_bucket()
         test_s3_names_apart()
         test_s3_space_claims()
         test_rclone_planted()
         test_s3_real_rclone()
         test_s3_real_renamed_by_case()
+        test_s3_real_two_names()
         test_image_paths()
         test_reconnected_drive()
         test_drive_not_connected()

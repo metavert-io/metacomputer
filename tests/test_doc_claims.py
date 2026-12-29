@@ -7111,6 +7111,13 @@ CLAIMS = [
      and '"--fix-case"' in py_top_fn("lib/storage.py", "s3_sync")
      and 'out["skipped"] = after["skipped"]' in py_top_fn("lib/storage.py", "s3_sync")
      and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
+    ("docs/storage.md", r"a sync lists the bucket's names first and, when two of them are one here, stops before rclone changes anything "
+                        r"and says which two",
+     lambda m: (lambda f: 0 < f.find('run_rclone(["lsf", "-R", "--files-only"') < f.find('twice = one_name_twice(text.split("\\n"), sync)')
+                < f.find("raise StorageError(f\"the bucket has two names that this Mac's disk takes for one")
+                < f.find("rc, text = run(base_args + extra") and "whole=True" in f and f.count("run(base_args") == 2)(
+         py_top_fn("lib/storage.py", "s3_sync"))
+     and "name = os.path.dirname(name)" in py_top_fn("lib/storage.py", "one_name_twice")),
     ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
                         r"whether it is\): the message that asks for a resync says which of the two it is",
      lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")

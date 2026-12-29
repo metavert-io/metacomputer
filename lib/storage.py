@@ -3514,11 +3514,11 @@ def sandbox_profile(rclone, state):
 RCLONE_OUT_MAX = 4 << 20       # the tail of rclone's output kept for the log and for reading conflicts
 
 
-def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sandbox=True, watch_free=None):
+def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sandbox=True, watch_free=None, whole=False):
     """rclone with the remote in its environment, confined by sandbox-exec to state (the volume's own folder,
     which holds its sync copy). watch_free: a path whose filesystem must keep the free-space reserve while
-    rclone runs (checked twice a second; below it, rclone is stopped). Returns (rc, the tail of its output
-    with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox."""
+    rclone runs (checked twice a second; below it, rclone is stopped). Returns (rc, the tail of its output, or all of
+    it with whole, with any key scrubbed): 124 past timeout, 125 stopped for space, 126 no sandbox."""
     import signal
     state = state or os.path.join(state_home(), "s3", "_rclone")
     os.makedirs(state, mode=0o700, exist_ok=True)
@@ -3562,7 +3562,8 @@ def run_rclone(args, b, keys, rclone, timeout=1800, stdin=None, state=None, sand
             p.wait()
     try:
         with open(outp, "rb") as f:
-            f.seek(max(0, os.fstat(f.fileno()).st_size - RCLONE_OUT_MAX))
+            if not whole:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - RCLONE_OUT_MAX))
             text = f.read().decode("utf-8", "replace")
     except OSError:
         text = ""
@@ -4327,6 +4328,28 @@ def folder_empty(path):
         return False
 
 
+PC_CASE_SENSITIVE = 11                # <unistd.h>: the disk keeps a.txt and A.txt apart
+
+
+def one_name_twice(names, disk):
+    """The first two of names (files in a bucket, with their folders) that the disk at path disk takes for one, or None."""
+    try:
+        apart = os.pathconf(disk, PC_CASE_SENSITIVE) == 1
+    except OSError:
+        apart = False
+    seen = {}
+    for name in names:
+        while name:
+            key = unicodedata.normalize("NFD", name) if apart else fold(name)
+            if key in seen:
+                if seen[key] != name:
+                    return seen[key], name
+                break                      # (a folder: those above it were looked at with it)
+            seen[key] = name
+            name = os.path.dirname(name)
+    return None
+
+
 def resync_keeps(rec):
     """What becomes of the older of two different copies in a resync, in words. rclone can put the bucket's aside only for a
     volume with a prefix (--backup-dir2: a folder in the bucket, outside of what's synced)."""
@@ -4400,14 +4423,14 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     cap = max(left[2], 0)
                     if cap <= 0:
                         raise StorageError("no free space left in this sync's claim for rclone; not syncing")
+                    leave_out = ["--exclude", ".DS_Store", "--exclude", "._*", "--exclude", "*.link-removed.txt",
+                                 "--exclude", ".metacomputer-*", "--exclude", "*" + PARTIAL]
                     base_args = ["bisync", sync, s3_remote(b), "--workdir", os.path.join(d, "bisync"),
                                  "--conflict-resolve", "newer", "--conflict-loser", "num", "--conflict-suffix", "conflict",
                                  "--suffix-keep-extension", "--resilient", "--recover", "--max-lock", "2m",
                                  "--backup-dir1", os.path.join(d, "backup"), "--max-transfer", f"{cap}B",
                                  "--partial-suffix", PARTIAL, "--fix-case",    # (else a rename by case in the bucket stops it)
-                                 "--exclude", ".DS_Store", "--exclude", "._*",
-                                 "--exclude", "*.link-removed.txt", "--exclude", ".metacomputer-*",
-                                 "--exclude", "*" + PARTIAL, "-v"]
+                                 *leave_out, "-v"]
                     extra = []
                     if first or resync:
                         extra = ["--resync", "--resync-mode", "newer"]
@@ -4417,7 +4440,18 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     free_before = free_bytes_path(sync)
                     run = lambda args: run_rclone(args, b, keys, rclone, state=d, sandbox=sandbox,  # noqa: E731
                                                   watch_free=sync)
-                    rc, text = run(base_args + extra + (["--force"] if force else []))
+                    # A bucket can hold two names that are one to a Mac's disk. rclone would write one of the files over the
+                    # other in the sync copy, and then in the bucket, so the bucket's names are looked at first. (The slash:
+                    # a folder, which rclone needn't find out first, and says why when the store can't be reached.)
+                    rc, text = run_rclone(["lsf", "-R", "--files-only", *leave_out, s3_remote(b) + "/"], b, keys, rclone,
+                                          state=d, sandbox=sandbox, whole=True)
+                    if rc == 0:
+                        twice = one_name_twice(text.split("\n"), sync)
+                        if twice:
+                            raise StorageError(f"the bucket has two names that this Mac's disk takes for one, {twice[0]} and "
+                                               f"{twice[1]}, and one would be written over the other. Rename or move one of them "
+                                               f"in the bucket, then: metacomputer volume sync {name}")
+                        rc, text = run(base_args + extra + (["--force"] if force else []))
                     if rc != 0 and "all files were changed" in text and not force and count_files(sync) < SMALL_FOLDER:
                         rc, text = run(base_args + extra + ["--force"])
                         out["forced"] = True

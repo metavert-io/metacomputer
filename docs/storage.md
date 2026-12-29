@@ -342,6 +342,11 @@ again, and its first sync brings the bucket's files back.
   `--force`, and for a larger one the sync fails with an error event and
   `volume sync NAME --force` after you've checked. A failed sync never drops a write: the
   files stay where they are until the next sync succeeds (`task.s3_sync_failed` says so).
+- **Two names that are one on a Mac.** A bucket can hold `README.txt` beside `readme.txt`,
+  or a folder `Docs` beside `docs`; a Mac's disk takes the two for one name, and rclone
+  would write one file over the other, here and then in the bucket. So a sync lists the
+  bucket's names first and, when two of them are one here, stops before rclone changes
+  anything and says which two: rename or move one of them in the bucket, then sync again.
 - **Resyncs only when you ask.** A resync (rclone's `--resync`) doesn't rename conflicts:
   wherever both sides have a different file it keeps the newer one. So it's never run on
   its own: when rclone says one is needed, the sync fails with an event and the command to
