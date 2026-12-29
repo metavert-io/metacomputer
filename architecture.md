@@ -1296,7 +1296,8 @@ events watcher (30 s): spool, backlogs, netgw-blocked.jsonl (checked every 2 s),
   `bin/metacomputer` and `scripts/lib.sh` use too); `events emit` and the spool
   can't use the types only metacomputer's own code makes. Origins tell code
   paths apart; they don't authenticate producers. A strict sliding window per
-  family lets at most 10 events in any 10 minutes reach the sinks; the rest are
+  family lets at most 10 events in any 10 minutes reach the sinks (what each VM
+  can set off by itself has one of its own: `SET_OFF_BY_VM`); the rest are
   logged locally and summed up in one `suppressed` event (only code paths can
   exempt an event: sink tests, the action log's). Each phone (ntfy) sink
   also has its own cap, 10 in any 10 minutes and 30 in any hour, taken right
