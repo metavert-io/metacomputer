@@ -2248,6 +2248,34 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         check("a delete at the vendor that got no answer: the key is never delivered after it, and your revoke settles it", rc == 4
               and "may still be at the vendor" in j.get("reason", "") and "mint revoke odd/DARK" in j.get("reason", "") and e.get("state") == "unknown"
               and rc2 == 2 and odd_has("odd/DARK") is None and rc3 == 0 and entry_of(v, "odd/DARK").get("state") == "revoked", (j, e, j2, out[-300:]))
+        check("...and the answer names that key", j.get("key_id") and j.get("key_id") == cut_lines("made")[-1].split()[0] and j.get("fingerprint"), j)
+
+        # The same on a rotation: the key in use is what the record goes back to, and never what's reported as the failed one. (Its first
+        # destination's program can't be started any more: what runs it is gone.)
+        sh, prog = (os.path.join(TD, "dests", x) for x in ("lame-sh", "lame"))
+        os.symlink("/bin/sh", sh)
+        open(prog, "w").write(f'#!{sh}\ncat > "{deploy}/lame"\n')
+        os.chmod(prog, 0o755)
+        rcs = [owner_tty(v, ["dest", "add", "lame", "--run", prog, "--stdin", "value"])[0],
+               owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", "lame/*", "--to", "lame", "--rotate",
+                             "--lifetime", "7d", "--passphrase"])[0]]
+        rc, j = cut_mint("lame/KEY")
+        first, shown = j.get("key_id"), len(v.unlock.text())
+        os.remove(sh)
+        open(cut("dark"), "w").close()
+        rc2, j2 = cut_mint("lame/KEY", "--rotate")
+        os.remove(cut("dark"))
+        new, e, said = cut_lines("made")[-1].split()[0], entry_of(v, "lame/KEY"), " ".join(v.unlock.text()[shown:].split())
+        spool = v.env["MCOMP_EVENTS_SPOOL"]
+        ev = [x.get("data", {}) for x in (json.load(open(os.path.join(spool, f))) for f in os.listdir(spool) if f.endswith(".json"))
+              if x.get("type") == "secret_mint_failed" and x.get("data", {}).get("name") == "lame/KEY"]
+        check("a rotation undone whose delete got no answer: the answer, the unlock terminal and the event name the new key, and the record is the "
+              "key in use's, with the new one listed", rcs == [0, 0] and rc == 0 and rc2 == 4 and new != first and j2.get("key_id") == new
+              and j2.get("fingerprint") and j2.get("fingerprint") != j.get("fingerprint") and j2.get("old_key_active") == first
+              and f"key {new}, fingerprint {j2.get('fingerprint')}" in said and [(x.get("key_id"), x.get("fingerprint")) for x in ev] == [(new, j2.get("fingerprint"))]
+              and e.get("key_id") == first and e.get("state") == "active" and [x.get("key_id") for x in e.get("unknowns", [])] == [new],
+              (rcs, j, j2, e, ev, said[-400:]))
+        owner_tty(v, ["mint-revoke", "lame/KEY"])
 
     def _landed():
         # A write that fails once the new file is in place (its folder can't be opened to flush it): what the vault holds counts, a

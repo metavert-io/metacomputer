@@ -750,8 +750,9 @@ func mintSetAside(_ e: MintedEntry, old: MintedEntry?, _ u: MintUnknown) -> Mint
 }
 
 /// A new key that no destination has is deleted at the vendor again, and NAME's record goes back to OLD. The record is set aside
-/// before the vendor is asked, so whatever stops this, nothing delivers a deleted key later. E is the record as it is after;
-/// returns whether the key is gone, and what to say.
+/// before the vendor is asked, so whatever stops this, nothing delivers a deleted key later. E stays the new key's, whatever the
+/// record says after: what's answered and recorded of this mint is that key's, never the one in use. Returns whether the key is
+/// gone, and what to say.
 func mintUndo(_ ctx: MintCtx, _ name: String, _ e: inout MintedEntry, old: MintedEntry?) -> (gone: Bool, said: String) {
     let kid = e.key_id ?? ""
     // (A revoke deletes the new key by its id, but on a rotation the one in use too.)
@@ -771,7 +772,6 @@ func mintUndo(_ ctx: MintCtx, _ name: String, _ e: inout MintedEntry, old: Minte
         return (true, "the new key was deleted at the vendor again, but the vault's record couldn't be put back: \(name) can't be minted again until the owner runs `metacomputer secrets mint resolve \(name)`")
     }
     if gone == .no, ctx.save(name, &e, expect: aside.rev) { return (false, "deleting the new key failed: \(later) (\(said))") }
-    e = aside
     return (false, (gone == .no ? "deleting the new key failed, and the vault's record couldn't be put back: " : "the new key may still be at the vendor: ") + "\(end) (\(said))")
 }
 
