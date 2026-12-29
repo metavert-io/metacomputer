@@ -566,6 +566,11 @@ def run(td, procs):
     check("nothing the vault says gives the command that binds a computer, or starts it, by hand, where it could leave out "
           "the computer (vmCommand names it)", sources and not bare, bare)
 
+    proxy = open(os.path.join(LAB, "vault", "Proxy.swift")).read()
+    stop = proxy[proxy.index("    func stop() {"):proxy.index("/// Whether a token's computer is still the one")]
+    check("a tunnel's ssh that has ended and was reaped isn't signalled (its number may be another program's by then)",
+          0 < stop.find("guard waitpid(pid, &st, WNOHANG) == 0 else { return }") < stop.find("kill("), stop)
+
     # --- creating the vault --------------------------------------------------------------
     r = client("init")
     check("init without a terminal refused", r.returncode != 0 and "own terminal" in r.stderr and not os.path.exists(vdir + "/vault.json"))

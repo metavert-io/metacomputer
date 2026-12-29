@@ -104,11 +104,11 @@ final class Tunnel: @unchecked Sendable {
     }
     func stop() {
         // ssh's process group (ssh alone: a provider's tunnel wrapper leaves it, and ends its tunnel when ssh goes),
-        // only while ssh is unreaped, so the group's id is still its own.
-        var st0: Int32 = 0
-        if waitpid(pid, &st0, WNOHANG) == 0 { kill(-pid, SIGTERM) }
-        kill(pid, SIGTERM)
+        // only while ssh is unreaped, so its id and the group's are still its own.
         var st: Int32 = 0
+        guard waitpid(pid, &st, WNOHANG) == 0 else { return }
+        kill(-pid, SIGTERM)
+        kill(pid, SIGTERM)
         for _ in 0..<20 where waitpid(pid, &st, WNOHANG) == 0 { usleep(50_000) }
         if waitpid(pid, &st, WNOHANG) == 0 { kill(pid, SIGKILL); waitpid(pid, &st, 0) }
     }
