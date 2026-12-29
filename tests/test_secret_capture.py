@@ -737,6 +737,33 @@ def long_value_checks():
     check("...in a read it's hidden with no handle (the vault stores none that long, and a part of it is no key); its window "
           "is on display until a whole read shows none", n == 2 and not made and not st.handles and key[:40] not in dumps(m)
           and on and not st.shielded(7), (n, made, len(st.handles), on, st.status()))
+    # One in a script's answer withholds every window's pictures until reads show that it's gone, however long it is.
+    def say(text, window=None):
+        m = {"result": {"content": [{"type": "text", "text": text}]}}
+        st.mask_message(m, window, 1 if window else None, None, whole=window is not None)
+        return m["result"]["content"][0]["text"]
+    wrong = []
+    for size in (top + 1, secretmask.MAX_DIGEST_VALUE, secretmask.MAX_DIGEST_VALUE + 1, 3_000_000):
+        st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), blob(f"s{size}", size)
+        first = say(f"API key: {key}")
+        st.windows_listed({7, 8})
+        got = [say("Overview", 7), say(f"src=data:font/x;base64,{key}; next", 8)]
+        st.windows_listed({7, 8})
+        on = [st.shielded(7), st.shielded(8)]
+        say("Overview", 8)
+        st.windows_listed({7, 8})
+        if (first, got[1], on, st.shielded(7), st.shielded(8)) != (f"API key: {secretmask.MASK}", f"src=data:font/x;base64,{secretmask.MASK}; next",
+                                                                   [True, True], False, False):
+            wrong.append((size, first[:60], got[1][:60], got[1][-60:], on, st.shielded(7), st.shielded(8), st.every_window_words()))
+    check("...one from no window keeps every window's pictures back until each window was read whole without it, however long it "
+          "is; a read that shows it again, with no label, has it masked whole and keeps them back", not wrong, wrong)
+    st, key = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0), "abcdefg1" * 1_000_000
+    say(f"API key: {key}")
+    t0_ = time.process_time()
+    again = say(f"x {key} y", 7)
+    took = time.process_time() - t0_
+    print(f"MEASURE: a string of {len(key):,} characters that repeats itself, seen before, searched for again: {took:.2f} s")
+    check("...one that repeats itself is found again in time", again == f"x {secretmask.MASK} y" and took < 5, (again[:80], took))
     picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"".join(hashlib.sha256(bytes([i % 256, i // 256])).digest()
                                                                  for i in range(400))).decode()
     found = secretmask.find_values([f"<img src='data:image/png;base64,{picture}'>"], strong=True)

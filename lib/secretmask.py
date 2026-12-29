@@ -155,6 +155,7 @@ PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert", "alert dialog", "file chooser
 # One row of the driver's markdown tree: its indent, index, role, name and (when it has one) value.
 _ROW = re.compile(r'^( *)- \[(\d{1,7})\] ([a-z][a-z ]{0,40}?) "((?:[^"\\\n]|\\.){0,400})"(?: value="((?:[^"\\\n]|\\.){0,4096})")?')
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+_TOKEN_REST = re.compile(r"[A-Za-z0-9+/=_-]*")
 # A token that is a name, '=' and a value (window_id=12345678, pid=1482): when the name is lowercase words joined by
 # underscores (each a word: _word_piece), its value is judged first, then the whole token; a value of digits alone or
 # a driver id is passed over. Never a random string's own '=' padding.
@@ -800,7 +801,8 @@ class _EverySite(frozenset):
 
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
-MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
+MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (a longer one by its first MAX_VALUE characters when it's one
+#                             token, as a guess's is; any other: no read ends it, fail-closed)
 MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 96: forms())
 FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (more: likewise, and no more are made)
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
@@ -909,7 +911,8 @@ def find_held(value, index, salt):
     every position. index: (the keyed hash of each form's first DIGEST_Q characters -> its lengths, every form's salted
     digest, the digests of the values as seen). Each position whose first DIGEST_Q characters hash to one of them
     (Python's keyed string hash, at C speed) is checked whole (salted SHA-256): no splitting, so a value inside a path,
-    a quoted or escaped string, brackets or a sentence is found. Raises Unfinished past SCAN_MAX characters, CHECKS_MAX
+    a quoted or escaped string, brackets or a sentence is found. What could be the first MAX_VALUE characters of a longer
+    one (_forms_of) is taken with the rest of its token. Raises Unfinished past SCAN_MAX characters, CHECKS_MAX
     checks or HASH_MAX bytes hashed: a message it can't search whole isn't passed on."""
     pre, digests, raw = index
     found, found_raw = set(), set()
@@ -926,8 +929,10 @@ def find_held(value, index, salt):
         if chars > SCAN_MAX:
             raise Unfinished("too much text to search for what every window's shield saw")
         heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))
-        slen = len(s)
+        slen, past = len(s), 0
         for i in compress(count(), map(has, heads)):
+            if i < past:                        # (inside a longer value: hidden with it)
+                continue
             for n in pre.get(hash(s[i:i + DIGEST_Q]), ()):
                 checks += 1                 # (every candidate counts, before anything is cut or hashed)
                 if checks > CHECKS_MAX:
@@ -943,6 +948,9 @@ def find_held(value, index, salt):
                 h.update(data)
                 dg = h.digest()
                 if dg in digests:
+                    if n == MAX_VALUE:
+                        past = _TOKEN_REST.match(s, i + n).end()
+                        piece = s[i:past]
                     found.add(piece)
                     if dg in raw:
                         found_raw.add(piece)
@@ -2153,7 +2161,10 @@ class CaptureState:
     def _forms_of(self, value, known=False):
         """[(the keyed hash of its first DIGEST_Q characters, its length, its salted digest)] for each form a value can
         stand in (forms(), known as there), never the form itself; (None, its length, None) for a form outside
-        DIGEST_Q..MAX_DIGEST_VALUE (not hashed: it can't be kept); or None (the value can't be searched for)."""
+        DIGEST_Q..MAX_DIGEST_VALUE (not hashed: it can't be kept); or None (the value can't be searched for). A longer one
+        that is one token (a guess's always is) is kept by its first MAX_VALUE characters: find_held takes the rest."""
+        if not known and len(value) > MAX_DIGEST_VALUE and _TOKEN.fullmatch(value):
+            value = value[:MAX_VALUE]
         fl = forms(value, known) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
         if fl is None:
             return None
@@ -2184,7 +2195,7 @@ class CaptureState:
         hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
         digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
         (the lengths kept as a set of their own); readers only look things up. A value it can't search for (shorter
-        than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, a form outside those lengths, past MAX_LENGTHS
+        than DIGEST_Q, longer than MAX_DIGEST_VALUE and more than one token, a control character, a form outside those lengths, past MAX_LENGTHS
         lengths or MAX_DIGESTS digests, or one whose forms weren't made: _forms_for) makes it full: no read ends it then
         (fail-closed). kept: each value's forms (_forms_of), never the forms themselves. digs: digests already made.
         Each value has one record (vals), by its digest: [its forms, the browsers whose tabs showed it, whether reads

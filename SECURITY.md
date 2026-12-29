@@ -4652,8 +4652,9 @@ read that isn't whole leaves a window read whole before as it was, unless it sho
 `inspect` included, and the hub's own words (a closing notice it logs: strongly, runs of words too, while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured; another form of a value a `--from`
 capture took gets none in that shield: a `--from` capture still takes it), and a hash, a UUID or a
-file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
-control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
+file's name in a window doesn't keep it on. One longer than 64 KiB characters that is a single run of letters, digits and
+`+/=_-`, as every guess is, is looked for by its first 8,192 characters and masked to its end. A value shorter than 8 or
+any other longer than 64 KiB characters, one holding a control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
 more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
 are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one
 that can't be searched for counts its characters too). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
