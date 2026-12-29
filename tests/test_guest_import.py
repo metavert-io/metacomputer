@@ -974,6 +974,23 @@ def vm_words_checks(td):
     check("`metacomputer get`: the VM's error is said, without the key in it, and the copy failed", r.returncode != 0
           and "tar: the server said" in r.stderr and "could not copy" in r.stderr and key not in r.stderr + r.stdout,
           (r.returncode, r.stderr.replace(key, "<THE KEY>")[-600:]))
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        add_file(tf, key, b"new")
+        add_file(tf, "notes", b"new")
+    env = fake_vm(box, b.getvalue())
+    said = {}
+    for name in (key, "notes"):
+        got = os.path.join(box, "got-" + name[:3])
+        os.makedirs(got)
+        with open(os.path.join(got, name), "w") as f:
+            f.write("old")
+        r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "get", "/home/u/notes", got], capture_output=True, text=True,
+                           env=env, stdin=subprocess.DEVNULL, timeout=120)
+        said[name] = (r.returncode, r.stdout + r.stderr)
+    check("...and the name of a file that's there already: said without the key, whole where it's the one you asked for", all(
+        rc != 0 and "already exists" in text and key not in text for rc, text in said.values()) and "got-not/notes already" in said["notes"][1],
+        str(said).replace(key, "<THE KEY>"))
     import capture_gate
     import guest_put
     with open(os.path.join(box, "note.txt"), "w") as f:

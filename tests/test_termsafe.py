@@ -285,7 +285,7 @@ case "$*" in
     printf 'recording stream:x \033]52;c;SGk=\007\033[2J\n' ;;
   *python3*) cat >/dev/null; printf '{"note": "n\\u001b]52;c;SGk=\\u0007 \342\200\256"}\n' ;;
   *input-reset*) printf '0\033[2J\n' ;;
-  *restart-desktop*) printf 'helper:z \033]52;c;SGk=\007\033[2J\n'; exit 1 ;;
+  *restart-desktop*) printf 'helper:z \033]52;c;SGk=\007\033[2J %s\n' "${FAKE_KEY:-}"; exit 1 ;;
   *) exit 0 ;;
 esac
 '''
@@ -332,6 +332,21 @@ def cli_checks():
             rc == 1 and "didn't restart its desktop session: ssh says \\x1b]52" in out and "helper:z \\x1b]52" in out
             and "\x1b]" not in out and "\x1b[2J" not in out for rc, out in ((rc, out), (piped.returncode, piped.stderr))),
               (rc, out[-300:], piped.returncode, piped.stderr[-300:]))
+        key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"           # (made up)
+        r = subprocess.run([cli, "desktop-restart"], env=dict(env, FAKE_KEY=key), capture_output=True, text=True, timeout=60)
+        check("...a secret in it is masked", r.returncode == 1 and "helper:z" in r.stderr and key not in r.stdout + r.stderr,
+              (r.stdout + r.stderr).replace(key, "<THE KEY>")[-300:])
+        # The list of recordings: names and descriptions synced from the VM are the VM's words.
+        os.makedirs(os.path.join(td, "rec"), exist_ok=True)
+        for name, task in (("demo", f"the task {key}"), (key, "another")):
+            with open(os.path.join(td, "rec", name + ".mp4"), "w") as f:
+                f.write("x")
+            with open(os.path.join(td, "rec", name + ".json"), "w") as f:
+                json.dump({"task": task, "result": "passed"}, f)
+        r = subprocess.run([cli, "recordings", "2"], env=env, capture_output=True, text=True, timeout=60)
+        check("`recordings`: a secret in a recording's name or its description is masked, the rest is as it was", r.returncode == 0
+              and os.path.join(td, "rec", "demo.mp4") + "  the task " in r.stdout and "another [passed]" in r.stdout
+              and key not in r.stdout + r.stderr, (r.returncode, (r.stdout + r.stderr).replace(key, "<THE KEY>")[-600:]))
         rc, out = on_pty([cli, "record", "start", "clip1"], env)
         check("record start on a terminal: the recorder's answer is escaped", "\x1b]52" not in out and "\x1b[2J" not in out
               and "\\x1b]52" in out and "recording the guest desktop" in out, (rc, out[-300:]))

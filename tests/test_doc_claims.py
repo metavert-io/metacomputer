@@ -10331,13 +10331,15 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the\s+commands that copy files",
          lambda m: claude_masked() and "return capture_gate.mask_text([text], env[0])[0][0]" in function_src("lib/tasks.py", "masker")),
-        ("SECURITY.md", r"with what their messages quote from the VM:\s+its errors, and the names of files left out or put under another name",
+        ("SECURITY.md", r"with what their messages quote from the VM:\s+its errors, and the names of files left out or put under another name "
+                         r"\(`recordings`' list too\)",
          lambda m: "texts, _n = mask_text(texts, env)" in function_src("lib/capture_gate.py", "quoted")
          and "return [NOT_SHOWN] * len(texts)" in function_src("lib/capture_gate.py", "quoted")
          and "zip(quoted(" in function_src("lib/capture_gate.py", "left_out")
          and "escape_for_terminal" not in raw("lib/guest_import.py") and "from capture_gate import quoted" in raw("lib/recording.py")
          and "quoted([err.strip()])" in raw("lib/guest_put.py") and 'print(it["shown"])' in raw("lib/guest_put.py")
-         and 'vm_tar_copy "$stage"' in function_text("do_get")),
+         and 'vm_tar_copy "$stage"' in function_text("do_get")
+         and '$(vm_file_name "${e##*/}" "$src") already exists' in function_text("do_get") and "words = quoted(words)" in function_text("do_recordings")),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
         ("docs/guide.md", r"the value of a password, token or key option \(`--password X`, `api_key=X`\),\s+`-u NAME:X`, "

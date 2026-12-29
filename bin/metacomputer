@@ -1429,6 +1429,12 @@ term_safe() { if [ -t 1 ]; then "$PY" "$LAB_ROOT/lib/termsafe.py"; else cat; fi;
 esc_text() { printf '%s' "$1" | "$PY" "$LAB_ROOT/lib/termsafe.py"; }   # one value from the VM, for a message
 # Lines from the VM for a message, always escaped: inside $(...) nothing is a terminal, and term_safe passes them on as they are.
 esc_lines() { "$PY" "$LAB_ROOT/lib/termsafe.py"; }
+vm_said() { capture_gate mask | esc_lines; }       # ...and secrets masked (nothing where that can't be told)
+vm_file_name() { # NAME PATH: a file's name from the VM for a message: as it is where it's PATH's, else as vm_said gives it
+  [ "$1" != "$(basename "$2")" ] || { printf '%s' "$1" | esc_lines; return; }
+  local n; n="$(printf '%s' "$1" | vm_said)" || n=""
+  printf '%s' "${n:-(a name not shown)}"
+}
 mcp_probe() { ( export_options; "$PY" "$LAB_ROOT/lib/mcomp_sdk.py" probe ); }   # through the hub, like every client
 
 # --- the hub (lib/mcp_hub.py): one process per VM holds the connection to the driver -----
@@ -2747,8 +2753,8 @@ do_recordings() {
 import os, sys, time
 root, n, extra, run_dir = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 sys.path.insert(0, os.path.join(os.path.dirname(root), "lib"))
-from termsafe import escape_for_terminal as esc
 import recording
+from capture_gate import quoted      # names and descriptions that came from the VM, secrets masked
 vids, roots = [], [root]
 if extra and os.path.isdir(extra) and not os.path.realpath(extra).startswith(os.path.realpath(root) + os.sep):
     roots.append(extra)   # RECORD_DIR outside this checkout
@@ -2763,14 +2769,18 @@ for line in recording.unfinished(run_dir, extra or os.path.join(root, "manual"))
 if not vids:
     print("no recordings yet"); sys.exit(0)
 length = recording.lengths()
-for mt, p in vids[:n]:
+vids, words = vids[:n], []
+for _mt, p in vids:
     j = recording.read_description(p[:-4] + ".json") or {}      # (the VM's to write, in what was synced from it)
-    task = str(j.get("task") or j.get("test") or j.get("kind") or "")[:200]
-    if j.get("result"): task += f" [{str(j['result'])[:80]}]"
+    words += [os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p,
+              str(j.get("task") or j.get("test") or j.get("kind") or ""), str(j.get("result") or "")]
+words = quoted(words)
+for (mt, p), name, task, result in zip(vids, words[::3], words[1::3], words[2::3]):
+    task = task[:200] + (f" [{result[:80]}]" if result else "")
     dur = length(p)
     dur = "   ?  " if dur is None else f"{dur:6.1f}s"
     print(f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}  {dur}  {os.path.getsize(p)/2**20:6.1f} MB  "
-          f"{esc(os.path.relpath(p, os.path.dirname(root)) if p.startswith(root + os.sep) else p)}  {esc(task)}")
+          f"{name}  {task}")
 EOF
 }
 
@@ -2952,7 +2962,7 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   # The guest's own helper: its refusal or failure is said, never taken for a restart.
   local out=""
   out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
-    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | esc_lines)"
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | vm_said | tail -n 3)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"
@@ -3040,7 +3050,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   local e got=0
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
-    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
+    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/$(vm_file_name "${e##*/}" "$src") already exists"; fi
   done
   for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
     [ -e "$e" ] || [ -L "$e" ] || continue
