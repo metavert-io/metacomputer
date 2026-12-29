@@ -992,9 +992,9 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
-keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
-that) is restarted before a person takes over
+mode of it ([below](#a-macos-computers-live-view)). x11vnc gives each viewer threads of its
+own, so your clicks and keys go in as they come; one that has fallen behind anyway (or runs
+with older settings, in a VM built before that) is restarted before a person takes over
 ([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
 fallen behind").
 
@@ -1303,14 +1303,22 @@ make room for a new one without forgetting one of them, the answer is refused wh
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
 
-**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
-more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
-backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
-waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
-`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
+**A live view server that has fallen behind.** x11vnc on its own reads a viewer's input (pointer motion, keys, update
+requests) more slowly than a viewer can send it: a viewer left connected for days builds a backlog in its socket's
+receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then waits behind hours of old
+input, which still lands later in whatever window is in front. With `-allinput`, which earlier builds had, it reads all
+of it between two pictures: a click's press and release can land in the same instant, which some pages ignore, and a
+viewer that stops reading holds up everyone's input. New builds start it with `-threads -rfbwait 20000` (session-init):
+each viewer's input goes in as it comes, and a viewer that takes nothing for 20 seconds is dropped (until then the
+others' picture stands still, but not their clicks and keys). x11vnc with threads has two weak spots of its own. A
+connection that ends can leave a thread and two open files behind. And it stands still for good once the screen's size
+changes while someone watches, so session-init watches the size and starts it again when it changes: its viewers are
+dropped and can connect again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a
 small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
-image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
-`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
+image). It starts that watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc
+was started, how many ended connections it still holds and whether its main loop still runs. When the queue is over 64
+KiB, or x11vnc has stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it
+stops x11vnc and starts it again as session-init does: every viewer is dropped, and the
 input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel

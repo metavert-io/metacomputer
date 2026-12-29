@@ -3,20 +3,31 @@
 Runs INSIDE the guest as the desktop user: lib/live_view_reset.py pipes this file to `python3 -I -` over the ops SSH
 key (as `metacomputer inspect` sends guest_inspect.py), so a VM built before it gets it too.
 
-x11vnc reads a viewer's input (pointer motion, keys, update requests) more slowly than a viewer can send it unless it's
-started with -allinput. Without it, a viewer left connected for days builds a backlog in its socket's receive queue:
-each click or key then waits behind hours of old input, which still lands later in whatever window is in front. This
-reads the largest receive queue of the established connections on the live view's port (`ss`), and whether the running
-x11vnc has -allinput. When the queue is over --limit bytes, or (with --upgrade) the running x11vnc lacks -allinput, it
-stops x11vnc and starts it again the way session-init does, with -allinput (through session-run, only when the
-live-view password file is there, on the address /etc/metacomputer/vnc-listen names). Restarting drops every viewer and
-the input queued for it. --check only reads.
+A viewer's input (pointer motion, keys, update requests) has to reach the desktop as it comes. session-init starts
+x11vnc with FLAGS for that: with -threads each viewer has threads of its own, and with -rfbwait one that takes nothing
+for 20 s is dropped (until then the others' picture stands still, not their clicks and keys). An x11vnc started
+otherwise falls short. Without -threads it reads a viewer's input more slowly than a viewer can send it, so one left
+connected for days builds a backlog in its socket's receive queue, and each click or key waits behind hours of old
+input, which still lands later in whatever window is in front. With -allinput (VMs built before) it reads all of it
+between two pictures, so a click's press and release can land in the same instant, and a viewer that stops reading
+holds up everyone's input.
+
+This reads the largest receive queue of the established connections on the live view's port (`ss`), whether the running
+x11vnc has FLAGS, how many connections it still holds that have ended (with -threads, one that ends while x11vnc reads
+the screen leaves a thread and two open files behind; it would run out of files at about 500), and whether it stands
+still: its main thread, which reads the screen and hands out the picture, hasn't run for STILL_S. When the queue is over
+--limit bytes, x11vnc stands still, or (with --upgrade) it lacks FLAGS or holds HELD_LIMIT ended connections, it stops
+x11vnc and starts it again the way session-init does (through session-run, only when the live-view password file is
+there, on the address /etc/metacomputer/vnc-listen names). Restarting drops every viewer and the input queued for it.
+With --upgrade it also starts WATCH, as session-init does, when nothing watches the screen's size yet. --check only
+reads.
 
 It prints one line, which the Mac parses with a size limit and takes only numbers and fixed words from:
-    live-view backlog BYTES|unknown allinput yes|no|none result ok|needed|restarted|started|failed|cannot
-(allinput: the x11vnc running before; none: no x11vnc runs. result: ok, nothing needed; needed, --check found it
-needed; started, none ran and --upgrade started one (a person is about to look); cannot, it was needed but the password
-file, the session or session-run isn't there, so nothing was stopped.)
+    live-view backlog BYTES|unknown settings current|old|none held N|unknown still yes|no result WORD
+(settings: the x11vnc running before: with FLAGS, without them, or none runs. held: the ended connections it held.
+still: whether it stood still. WORD: ok, nothing needed; needed, --check found it needed; restarted; started, none ran
+and --upgrade started one (a person is about to look); failed, it was stopped or not there and didn't come up; cannot,
+it was needed but the password file, the session or session-run isn't there, so nothing was stopped.)
 
     python3 -I - [--check] [--upgrade] [--limit BYTES]
 """
@@ -35,10 +46,26 @@ RUN = f"/run/user/{os.getuid()}/metacomputer"
 SESSION_ENV = os.path.join(RUN, "session.env")
 SESSION_RUN = "/opt/metacomputer/bin/session-run"
 LISTEN_FILE = "/etc/metacomputer/vnc-listen"
-# x11vnc's own flags, as session-init starts it (tests/test_guests.py checks the two stay the same): -allinput reads
-# all of a viewer's input before each screen update, so its socket never falls behind.
-FLAGS = ("-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput")
+PROC = "/proc"
+# x11vnc's own flags, as session-init starts it (tests/test_guests.py checks the two stay the same): -threads takes each
+# viewer's input as it comes, -rfbwait drops a viewer that takes nothing for that long (with -threads alone: a week).
+FLAGS = ("-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-threads", "-rfbwait", "20000")
+# With -threads, x11vnc 0.9.16 stands still for good when the screen's size changes while someone watches (it waits for a
+# lock it holds itself). So this watches the size, in the desktop session, and starts the running x11vnc again when it
+# changes ("$@" is its command line): its viewers are dropped and can connect again. It ends with the session. The same
+# text is in session-init (tests/test_guests.py checks it). The lock is main()'s, and x11vnc doesn't inherit it.
+WATCH = r'''xprop -root -spy _NET_DESKTOP_GEOMETRY | while read -r now; do
+  case $now in *=*) ;; *) continue ;; esac
+  if [ "$now" != "${was:-$now}" ]; then (
+    flock 9; pkill -x x11vnc || exit 0; n=0
+    while pgrep -x x11vnc && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL -x x11vnc; sleep 0.1; done
+    "$@" 9>&-
+  ) 9>"$XDG_RUNTIME_DIR/metacomputer/live-view-reset.lock"; fi
+  was=$now
+done'''
 DEFAULT_LIMIT = 65536
+HELD_LIMIT = 100              # ended connections still held (two open files each, of the 1,024 it may have)
+STILL_S = 2.0                 # an x11vnc whose main thread hasn't run for this long stands still (it rests 0.25 s at most)
 SS_MAX_LINES = 1024
 STOP_WAIT_S = 3.0             # SIGTERM, then SIGKILL and 1 s more
 START_WAIT_S = 6.0            # after session-run returns (at most START_RUN_S)
@@ -76,9 +103,9 @@ def session_display():
     return ":0"
 
 
-def backlog():
-    """The largest receive queue (bytes) of the established TCP connections on the live view's port, 0 with none,
-    None when `ss` can't say."""
+def queues():
+    """The receive queues (bytes) of the established TCP connections on the live view's port, one for each viewer; None
+    when `ss` can't say."""
     try:
         p = subprocess.run(["ss", "-Htn", "state", "established", f"( sport = :{PORT} )"], stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SS_TIMEOUT_S)
@@ -86,38 +113,72 @@ def backlog():
         return None
     if p.returncode != 0:
         return None
-    best = 0
+    got = []
     for line in p.stdout.decode("ascii", "replace").splitlines()[:SS_MAX_LINES]:
         t = line.split()
         if t and not t[0].isdigit():         # a State column (some versions print it with one state asked for)
             t = t[1:]
         if len(t) >= 4 and t[0].isdigit() and t[2].endswith(f":{PORT}"):
-            best = max(best, int(t[0]))
-    return best
+            got.append(int(t[0]))
+    return got
 
 
-def servers():
-    """The x11vnc processes of this account: [(pid, has -allinput)]."""
+def own(comm):
+    """This account's processes of that name: [(pid, its command line's words)]."""
     out, uid = [], os.getuid()
-    for d in os.listdir("/proc"):
+    for d in os.listdir(PROC):
         if not d.isdigit():
             continue
         try:
-            if os.stat(f"/proc/{d}").st_uid != uid:
+            if os.stat(f"{PROC}/{d}").st_uid != uid:
                 continue
-            with open(f"/proc/{d}/comm") as f:
-                if f.read().strip() != "x11vnc":
+            with open(f"{PROC}/{d}/comm") as f:
+                if f.read().strip() != comm:
                     continue
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                argv = f.read().split(b"\0")
+            with open(f"{PROC}/{d}/cmdline", "rb") as f:
+                out.append((int(d), f.read().split(b"\0")))
         except OSError:
             continue
-        out.append((int(d), b"-allinput" in argv))
     return out
 
 
+def status(pid, field):
+    """The numbers in the lines of a process's main thread's status whose name ends in field, added up; None when it can't be
+    read."""
+    try:
+        with open(f"{PROC}/{pid}/task/{pid}/status") as f:
+            return sum(int(x.split()[1]) for x in f if x.split(":")[0].endswith(field))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def servers():
+    """The x11vnc processes of this account: [(pid, runs with FLAGS, its threads)]."""
+    flags = {w.encode() for w in FLAGS}
+    return [(pid, b"-allinput" not in argv and flags <= set(argv), status(pid, "Threads") or 1)
+            for pid, argv in own("x11vnc")]
+
+
+def stands_still(procs):
+    """Whether one of them has a main thread that doesn't run (its context switches stay the same) for STILL_S."""
+    left, end = {pid: status(pid, "ctxt_switches") for pid, *_ in procs}, time.monotonic() + STILL_S
+    while True:
+        left = {pid: n for pid, n in left.items() if n is not None and status(pid, "ctxt_switches") == n}
+        if not left or time.monotonic() > end:
+            return bool(left)
+        time.sleep(0.05)
+
+
+def held(procs, viewers):
+    """How many ended connections the running x11vnc still holds a thread for: with -threads it has two of its own and
+    two for each viewer. 0 for one without FLAGS, None when the number of viewers isn't known."""
+    if not all(current for _, current, _ in procs):
+        return 0
+    return None if viewers is None else max(0, sum(n - 2 for _, _, n in procs) - 2 * viewers)
+
+
 def stop(procs):
-    for pid, _ in procs:
+    for pid, *_ in procs:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -125,7 +186,7 @@ def stop(procs):
     end = time.monotonic() + STOP_WAIT_S
     while servers() and time.monotonic() < end:
         time.sleep(0.1)
-    for pid, _ in servers():
+    for pid, *_ in servers():
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
@@ -136,7 +197,7 @@ def stop(procs):
 
 
 def start():
-    """x11vnc started as session-init starts it: True once one with -allinput runs."""
+    """x11vnc started as session-init starts it: True once one with FLAGS runs."""
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     try:
         subprocess.run([SESSION_RUN] + x11vnc_argv(session_display(), loopback_only()), stdin=subprocess.DEVNULL,
@@ -146,10 +207,23 @@ def start():
         pass
     end = time.monotonic() + START_WAIT_S
     while time.monotonic() < end:
-        if any(allin for _, allin in servers()):
+        if any(current for _, current, _ in servers()):
             return True
         time.sleep(0.2)
     return False
+
+
+def watch_size():
+    """WATCH started as session-init starts it, unless the screen's size is watched already."""
+    words = WATCH.split(" |")[0].encode().split()
+    if any(argv[:len(words)] == words for _, argv in own("xprop")):
+        return
+    try:
+        subprocess.Popen([SESSION_RUN, "sh", "-c", WATCH, "live-view-size"]
+                         + x11vnc_argv(session_display(), loopback_only()), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
 
 
 def can_start():
@@ -199,9 +273,12 @@ def main(argv):
     lock = os.open(os.path.join(RUN, "live-view-reset.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)
     procs = servers()
-    queued = backlog() if procs else 0
-    allin = "none" if not procs else "yes" if all(a for _, a in procs) else "no"
-    needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))
+    waiting = queues() if procs else []
+    queued = None if waiting is None else max(waiting, default=0)
+    settings = "none" if not procs else "current" if all(current for _, current, _ in procs) else "old"
+    kept, still = held(procs, None if waiting is None else len(waiting)), stands_still(procs)
+    needed = bool(procs) and ((queued is not None and queued > limit) or still
+                              or (upgrade and (settings == "old" or (kept is not None and kept >= HELD_LIMIT))))
     if not procs and upgrade and not check and can_start():
         result = "started" if start() else "failed"       # a person is about to look: a live view that isn't there
     elif not needed:
@@ -213,7 +290,10 @@ def main(argv):
     else:
         stop(procs)
         result = "restarted" if start() else "failed"
-    print(f"live-view backlog {'unknown' if queued is None else queued} allinput {allin} result {result}", flush=True)
+    if upgrade and not check and can_start():
+        watch_size()
+    print(f"live-view backlog {'unknown' if queued is None else queued} settings {settings} "
+          f"held {'unknown' if kept is None else kept} still {'yes' if still else 'no'} result {result}", flush=True)
     return 0
 
 

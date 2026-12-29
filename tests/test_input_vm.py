@@ -14,7 +14,10 @@ L  The live view after the agent. Firefox driven in human mode (background input
    with the handoff still open. Then the user's clicks and keys, sent the way Screen Sharing sends them (a VNC client
    on this Mac through the live view's port, tests/vncuser.py; x11vnc turns them into the X server's core pointer and
    keyboard events), reach the modal, the iframe and the banner, trusted, in Chrome and in Firefox. The user's "done"
-   (a pseudo-terminal no agent session is above, tests/userterm.py) ends it, and the agent's next call acts.
+   (a pseudo-terminal no agent session is above, tests/userterm.py) ends it, and the agent's next call acts. Then 30
+   clicks held for 60 ms from a viewer that takes every picture, as Screen Sharing does: by the X server's own times,
+   each press and its release arrive apart. Then the screen's size is changed while someone watches, and changed back:
+   each time a new viewer gets a picture of the new size.
 K  (about 6 minutes) Page-mode Chrome is still open after a 6-minute handoff: Cua Driver ends a driver session after 5
    minutes without a call in it, and closes the browser with its own session or with the connection's (which one call
    without a label begins here); the hub keeps both through the handoff.
@@ -29,6 +32,8 @@ import os
 import pty
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -378,6 +383,115 @@ def live_view(env, cfg, td):
         call(env, "end_session", {"session": CHROME_SESSION}, session=CHROME_SESSION)
 
 
+def take_pictures(v, stop):
+    """Takes every picture the live view sends (raw) and asks for the next, as a viewer does, until STOP is set."""
+    s, (w, h) = v.sock, v.size
+
+    def take(n):
+        while n:
+            got = len(s.recv(min(n, 1 << 20)))
+            if not got:
+                raise OSError("the live view closed the connection")
+            n -= got
+    s.sendall(struct.pack(">BxHi", 2, 1, 0) + struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+    try:
+        while not stop.is_set():
+            kind = s.recv(1)
+            if kind == b"\0":                           # a picture: its rectangles
+                for _ in range(struct.unpack(">xH", s.recv(3, socket.MSG_WAITALL))[0]):
+                    _, _, rw, rh, _ = struct.unpack(">HHHHi", s.recv(12, socket.MSG_WAITALL))
+                    take(rw * rh * 4)
+                s.sendall(struct.pack(">BBHHHH", 3, 1, 0, 0, w, h))
+            elif kind == b"\3":                         # the desktop's clipboard
+                take(struct.unpack(">xxxI", s.recv(7, socket.MSG_WAITALL))[0])
+            elif not kind:
+                break
+    except (OSError, struct.error):
+        pass
+    stop.set()
+
+
+def steady_clicks(env, port, password):
+    log = f"{GUEST_DIR}/clicks.log"
+    # (a film, so that the live view always has a picture to send when a click comes)
+    sh(env, f"pkill -x mousepad; export DISPLAY=:0; (setsid nohup xinput test-xi2 --root > {log} 2>/dev/null &)\n"
+            "(setsid nohup ffplay -loglevel quiet -x 640 -y 480 -left 1100 -top 60 -f lavfi -i testsrc=size=640x480:rate=30 "
+            ">/dev/null 2>&1 &)\n")
+    film = window(env, lambda w: w.get("app_name") == "ffplay")
+    ff = window(env, lambda w: w.get("app_name") == "firefox", tries=1)
+    pt = (ff and film and free_point(ff, [film])) or (900, 900)
+    stop, sent = threading.Event(), []
+    with vncuser.LiveView(port, password) as v:
+        taker = threading.Thread(target=take_pictures, args=(v, stop), daemon=True)
+        taker.start()
+        time.sleep(2)
+        for _ in range(30):
+            v.pointer(*pt)
+            time.sleep(0.12)
+            v.pointer(*pt, 1)
+            down = time.time()
+            time.sleep(0.06)
+            v.pointer(*pt, 0)
+            sent.append(round(1000 * (time.time() - down)))
+            time.sleep(0.15)
+        time.sleep(1)
+        ended = stop.is_set()
+        stop.set()
+    played = sh(env, "pgrep -x ffplay; pkill -x ffplay; pkill -x xinput; true\n").stdout.strip() != ""
+    times = {"Press": set(), "Release": set()}
+    for block in re.split(r"(?m)^EVENT type ", guest_text(env, log) or "")[1:]:
+        m = re.match(r"\d+ \(RawButton(Press|Release)\)[^E]*?time:\s*(\d+)", block)
+        if m:
+            times[m.group(1)].add(int(m.group(2)))
+    gaps = [r - p for p, r in zip(sorted(times["Press"]), sorted(times["Release"]))]
+    check("30 clicks held for 60 ms while a film plays, from a viewer that takes every picture: each press and its release reach "
+          "the desktop apart (3 at most closer than 20 ms, which a busy Mac's own delays can make)",
+          len(times["Press"]) == len(times["Release"]) == 30 and sum(g < 20 for g in gaps) <= 3 and film and played and not ended,
+          (len(times["Press"]), len(times["Release"]), gaps, sent, bool(film), played, ended))
+
+
+def new_viewer(port, password, size, timeout=15):
+    """Tries until a new viewer gets a picture of SIZE: the seconds it took, or what the last one got."""
+    t0, got = time.time(), None
+    while time.time() - t0 < timeout:
+        try:
+            with vncuser.LiveView(port, password) as v:
+                got = "{}x{}".format(*v.size)
+                v.sock.settimeout(5)
+                v.sock.sendall(struct.pack(">BxHi", 2, 1, 0) + struct.pack(">BBHHHH", 3, 0, 0, 0, *v.size))
+                if v.sock.recv(1) == b"\0" and got == size:
+                    return round(time.time() - t0, 1)
+        except (OSError, vncuser.VNCError) as e:
+            got = f"{type(e).__name__}: {e}"
+        time.sleep(0.2)
+    return got
+
+
+def size_changes(env, port, password):
+    said = sh(env, "DISPLAY=:0 xrandr --current\n").stdout
+    out, now = re.search(r"(?m)^(\S+) connected", said), re.search(r"current (\d+) x (\d+)", said)
+    now = f"{now[1]}x{now[2]}" if now else ""
+    modes = re.findall(r"(?m)^\s+(\d+x\d+)\s", said)
+    other = next((m for m in modes if m != now), None)
+    if not out or now not in modes or not other:
+        print(f"SKIP the live view and the screen's size: this computer's screen has one size ({now or 'unknown'})")
+        return
+    got = []
+    try:
+        for size in (other, now):
+            stop = threading.Event()
+            with vncuser.LiveView(port, password) as v:
+                threading.Thread(target=take_pictures, args=(v, stop), daemon=True).start()
+                time.sleep(1)
+                sh(env, f"DISPLAY=:0 xrandr --output {out[1]} --mode {size}\n")
+                got.append(new_viewer(port, password, size))
+                stop.set()
+    finally:
+        sh(env, f"DISPLAY=:0 xrandr --output {out[1]} --mode {now}\n")
+    check(f"the screen's size changed while someone watches ({now} to {other} and back): each time a new viewer gets a picture "
+          "of the new size", len(got) == 2 and all(isinstance(x, float) for x in got), got)
+
+
 # --- K: page-mode Chrome through a long handoff -----------------------------------------------------------------------
 def keep_browser(env, td):
     print("K: page-mode Chrome through a 6-minute handoff")
@@ -451,12 +565,22 @@ def main(argv):
                 call(env, "launch_app", {"name": "firefox", "additional_arguments": [URL + "/typing.html"]})
                 window(env, lambda w: w.get("app_name") == "firefox", tries=60)
             live_view(env, cfg, td)
+            port, store = settings(cfg)
+            pw_file = os.path.join(json.loads(mc(env, "hub", "env", "--json").stdout).get("MCOMP_SSH_DIR", ""), "vnc-pass")
+            if store == "file" and os.path.isfile(pw_file):
+                with open(pw_file) as f:
+                    password = f.read().strip()
+                steady_clicks(env, port, password)
+                size_changes(env, port, password)
+            else:
+                print(f"SKIP the live view's steady clicks and the screen's size: VNC_PASSWORD_STORE={store} (these read the file "
+                      "store)")
         if "K" in parts:
             keep_browser(env, td)
     finally:
         as_user(env, "handoff", "cancel")
         call(env, "end_session", {"session": SESSION})
-        sh(env, f"pkill -f 'serve.py 841'; pkill -x mousepad; pkill -x firefox-bin; pkill -x firefox; rm -rf {GUEST_DIR}; true\n")
+        sh(env, f"pkill -f 'serve.py 841'; pkill -x mousepad; pkill -x ffplay; pkill -x xinput; pkill -x firefox-bin; pkill -x firefox; rm -rf {GUEST_DIR}; true\n")
         mc(env, "input-reset")
         mc(env, "release")
         shutil.rmtree(td, ignore_errors=True)

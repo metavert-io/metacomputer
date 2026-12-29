@@ -7,8 +7,13 @@
 #  - starts the password-protected VNC view on :5900 (reachable only through
 #    the host gateway's 127.0.0.1 forward; on a VM reached over the internet it
 #    listens on 127.0.0.1 only, /etc/metacomputer/vnc-listen, reached through SSH)
-#    with -allinput, so it reads all of a viewer's input before each update and never falls behind (its flags
-#    are also in guests/ubuntu/live_view_reset.py, which restarts it: tests/test_guests.py keeps the two the same)
+#    with -threads (each viewer has threads of its own: its clicks and keys go in as they come, whatever the picture or
+#    another viewer does) and -rfbwait 20000 (a viewer that takes nothing for 20 s is dropped; with -threads alone
+#    x11vnc would wait a week for it, and everyone's picture with it)
+#  - starts it again when the screen's size changes: with -threads it would stand still for good if someone was watching
+#    (its viewers are dropped and can connect again)
+#    Its flags and this watch are also in guests/ubuntu/live_view_reset.py, which restarts it before a person takes
+#    over: tests/test_guests.py keeps the two the same
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -42,11 +47,23 @@ LISTEN=0.0.0.0 V6=""
 # On loopback only: x11vnc also opens an IPv6 listener on every address ([::]:5900) despite -noipv6 (found on a Fly
 # Sprite); -rfbportv6 -1 turns it off.
 [ "$(head -n 1 /etc/metacomputer/vnc-listen 2>/dev/null)" = 127.0.0.1 ] && LISTEN=127.0.0.1 V6="-rfbportv6 -1"
-if [ -s "$HOME/.config/metacomputer/vnc-pass" ] && ! pgrep -u "$(id -u)" -x x11vnc >/dev/null; then
-  x11vnc -display "${DISPLAY:-:0}" -rfbport 5900 -listen "$LISTEN" -noipv6 $V6 \
-    -forever -shared -repeat -noxdamage -quiet -allinput \
+WATCH='xprop -root -spy _NET_DESKTOP_GEOMETRY | while read -r now; do
+  case $now in *=*) ;; *) continue ;; esac
+  if [ "$now" != "${was:-$now}" ]; then (
+    flock 9; pkill -x x11vnc || exit 0; n=0
+    while pgrep -x x11vnc && [ $n -lt 40 ]; do n=$((n+1)); [ $n -ne 30 ] || pkill -KILL -x x11vnc; sleep 0.1; done
+    "$@" 9>&-
+  ) 9>"$XDG_RUNTIME_DIR/metacomputer/live-view-reset.lock"; fi
+  was=$now
+done'
+if [ -s "$HOME/.config/metacomputer/vnc-pass" ]; then
+  set -- x11vnc -display "${DISPLAY:-:0}" -rfbport 5900 -listen "$LISTEN" -noipv6 $V6 \
+    -forever -shared -repeat -noxdamage -quiet -threads -rfbwait 20000 \
     -passwdfile "$HOME/.config/metacomputer/vnc-pass" \
-    -o "$HOME/.cache/metacomputer/x11vnc.log" -bg >/dev/null 2>&1 || true
+    -o "$HOME/.cache/metacomputer/x11vnc.log" -bg
+  pgrep -u "$(id -u)" -x x11vnc >/dev/null || "$@" >/dev/null 2>&1 || true
+  pkill -u "$(id -u)" -f '^xprop -root -spy _NET_DESKTOP_GEOMETRY$' || true   # (an earlier run's watch ends with it)
+  XDG_RUNTIME_DIR="${RUN%/metacomputer}" sh -c "$WATCH" live-view-size "$@" >/dev/null 2>&1 </dev/null &
 fi
 
 # Identity: every desktop screenshot and recording should say this is the

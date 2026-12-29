@@ -8,6 +8,22 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **Your clicks in the live view arrive as you made them** (session-init, `guests/ubuntu/live_view_reset.py`,
+  `lib/live_view_reset.py`; SECURITY.md "Handing the computer to you", docs/guide.md "When Claude needs you"). On an Ubuntu
+  computer, the live view's server read everything that a viewer had sent between two pictures. On a busy computer a click's
+  press and release could then reach a page in the same instant, which some pages ignore, and a viewer that had stopped reading
+  held up everyone's clicks for up to 20 seconds. Each viewer has threads of its own in the server now (`-threads -rfbwait
+  20000`): your clicks and keys go in as they come, and the picture answers a click sooner. A viewer that takes nothing for 20
+  seconds is dropped; until then the others' picture stands still, but not their clicks and keys. A computer built by an earlier
+  version gets this too: opening a handoff, `metacomputer view --open` and `metacomputer input-reset` in your own terminal
+  restart a server that runs with other settings, once after each start of the computer, and say so in one line (reconnect if
+  your viewer was open). They also restart one that has stopped passing on the screen, or that still holds 100 connections that
+  have ended: with threads, each can leave a thread and two open files behind. **The live view now closes when the size of the
+  computer's screen changes**, and can be opened again at once: with threads the server would stand still from then on, so it's
+  started again. In `input-reset --json`, `live_view` has `settings` (`current`, `old` or `none`), `held` (a number) and `still`
+  (`true` or `false`) now, and no longer `allinput`. Tests: `tests/test_guests.py` ("the live view's restart
+  program"), `tests/test_handoff.py`, and on a real computer `tests/test_input_vm.py` L (30 clicks from
+  a viewer that takes every picture while a film plays; the screen's size changed while someone watches).
 - **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
   `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
   15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a
