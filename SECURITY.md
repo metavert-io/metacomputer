@@ -2902,7 +2902,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   read by its id and marked for its operation. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped. What a build makes of the shared network and its computer's
+  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
+  and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact
   resources and no others; at Oracle Cloud each build makes a group of its own, tagged with the computer and its
   operation, never one found by its name, and `net egress` and `vm delete` act only on the OCIDs the computer's record

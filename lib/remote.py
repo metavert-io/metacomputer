@@ -80,6 +80,7 @@ from cloud import manifests  # noqa: E402
 from cloud import transport  # noqa: E402
 from cloud.adapter import AdapterError  # noqa: E402
 from guestkit import manifests as guest_manifests, registry as guests  # noqa: E402
+from termsafe import escape_for_terminal  # noqa: E402
 
 STATE_FILE = "remote.json"
 ROLES = ("admin", "ops", "mcp", "view")
@@ -142,13 +143,18 @@ def no_creds_bytes(data):
 
 class NoCreds:
     """A stream every write of which goes through no_creds (no_creds_bytes for its .buffer): whatever this program
-    prints, a note, a warning or an error, never shows a credential it was given."""
+    prints, a note, a warning or an error, never shows a credential it was given. `words`: a stream people read
+    (standard error), where what a provider said can't move the cursor, rewrite the screen or set the clipboard either
+    (lib/termsafe.py). Standard output stays exact: other programs read it."""
 
-    def __init__(self, stream, binary=False):
-        self._stream, self._binary = stream, binary
+    def __init__(self, stream, binary=False, words=False):
+        self._stream, self._binary, self._words = stream, binary, words
 
     def write(self, data):
-        return self._stream.write(no_creds_bytes(data) if self._binary else no_creds(data))
+        if self._binary:
+            return self._stream.write(no_creds_bytes(data))
+        data = no_creds(data)
+        return self._stream.write(escape_for_terminal(data) if self._words else data)
 
     @property
     def buffer(self):
@@ -156,6 +162,12 @@ class NoCreds:
 
     def __getattr__(self, name):
         return getattr(self._stream, name)
+
+
+def shown(text, cap=100):
+    """A name a provider gives (its image's, a zone's), as it goes into a message: escaped, on one line, cut to `cap`."""
+    out = escape_for_terminal(str(text)).replace("\n", "\\n")
+    return out if len(out) <= cap else out[:cap - 3] + "..."
 
 
 def take_credentials(environ=None):
@@ -634,13 +646,14 @@ def cmd_create(s, args):
         a.api.terminate(made["instance"])
         raise Refused(f"couldn't record the instance it made ({e.strerror}), so it was deleted again; nothing is left "
                       "billing") from None
-    print(f"  {getattr(a, 'thing', 'instance')} launched in {str(made['ad']).split(':')[-1]} ({made['shape']}, "
-          f"{made['image']})", file=sys.stderr)
+    print(f"  {getattr(a, 'thing', 'instance')} launched in {shown(str(made['ad']).split(':')[-1])} "
+          f"({shown(made['shape'])}, {shown(made['image'])})", file=sys.stderr)
     a.api.wait_state(made["instance"], "RUNNING")
     host = None
     for _ in range(60):
         host = a.api.public_ip(made["instance"])
         if host:
+            host = given_address(a, s["VM_NAME"], host)
             break
         time.sleep(5)
     if not host:
@@ -662,6 +675,16 @@ LOST_LAUNCH_GAP_S = 10      # this far apart (a listing can lag behind what was 
 class NotOwned(Refused):
     """An instance this Mac was about to act on doesn't carry, now, the computer's name and the operation recorded for
     it: nothing is acted on, and the record stays."""
+
+
+def given_address(a, name, host):
+    """The address the provider gives for computer `name`, once it is one (transport.check_host): it's recorded, shown and
+    given to ssh. Refused otherwise, without its text."""
+    try:
+        return transport.check_host(host)
+    except AdapterError:
+        raise Refused(f"{a.manifest['label']} gives an address for {name} that isn't a computer's own: it isn't recorded, "
+                      "and nothing connects to it") from None
 
 
 def said(a, text, cap=64):
@@ -1018,7 +1041,7 @@ def cmd_wake(s, args):
     if out.get("woke_in_s") is not None:
         print(f"answered in {out['woke_in_s']} s", file=sys.stderr)
     if out.get("host") and out["host"] != st.get("host"):
-        st["host"] = out["host"]
+        st["host"] = given_address(a, s["VM_NAME"], out["host"])
         write_state(rd, st)
     st["woken"] = now()
     write_state(rd, st)
@@ -1181,8 +1204,11 @@ def cmd_status(s, args):
     else:
         out = told(s, st, a, a.status(s["VM_NAME"]))
         if out.get("host") and out["host"] != st.get("host"):
-            st["host"] = out["host"]
-            write_state(rd, st)
+            try:
+                out["host"] = st["host"] = given_address(a, s["VM_NAME"], out["host"])
+                write_state(rd, st)
+            except Refused as e:
+                out.update(host=None, note=str(e))
         out["host"] = out.get("host") or st.get("host")
         if out.get("provider_state") == "RUNNING" and guest_up(s, st, tries=1) is False:
             if getattr(a, "CONSOLE_POWEROFF", False):
@@ -1211,7 +1237,7 @@ def cmd_status(s, args):
     else:
         for k in ("where", "state", "host", "size", "arch", "egress", "idle_stop", "input", "billing"):
             if out.get(k) is not None:
-                print(f"{k}: {out[k]}")
+                print(f"{k}: {escape_for_terminal(out[k])}")
     return 0
 
 
@@ -1423,8 +1449,8 @@ def delete_shared_unused(a):
     command: what it uses stays, and it's named."""
     there = sorted({i["name"] for i in a.list()} | set(a.api.nsg_names()))
     if there:
-        print(f"metacomputer: {a.manifest['label']} still has something of {', '.join(there)} in {a.api_region()}: its "
-              "network there stays", file=sys.stderr)
+        print(f"metacomputer: {a.manifest['label']} still has something of {', '.join(map(shown, there))} in "
+              f"{a.api_region()}: its network there stays", file=sys.stderr)
         return {"network_deleted": False, "still_there": there}
     return delete_shared(a)
 
@@ -1916,7 +1942,7 @@ def no_teardown(prov):
 def main(argv=None):
     """The command line. Everything it prints, on standard output and error, passes no_creds (NoCreds)."""
     real = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1])
+    sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)
     try:
         return run(argv)
     finally:

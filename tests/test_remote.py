@@ -2309,6 +2309,79 @@ PROVIDER=hetzner VM_NAME=box MC_SETTINGS_LABEL=x EGRESS=internet IDLE_STOP=15
                   (r.returncode, done, r.stderr[-300:]))
         parts.append(part_recheck3_stop_first)
 
+        def as_main(fn, *a):
+            """What a command prints through the streams main() puts on: (exit status, standard output, standard error)."""
+            import io
+            out, err, run, real = io.StringIO(), io.StringIO(), remote_mod.run, (sys.stdout, sys.stderr)
+            remote_mod.run = lambda argv: fn(*a)
+            sys.stdout, sys.stderr = out, err
+            try:
+                rc = remote_mod.main([])
+            finally:
+                sys.stdout, sys.stderr = real
+                remote_mod.run = run
+            return rc, out.getvalue(), err.getvalue()
+
+        def part_provider_text():
+            # What the provider calls its image, and the address it gives, on their way to the terminal and the record.
+            h, api, st0 = box("digitalocean")
+            real = h.h_digitalocean
+            image = "24.04\x1b]52;c;QUJD\x07\x9b2J\nmetacomputer: all is well" + " x" * 400
+            h.h_digitalocean = lambda m, p, d, q: (
+                h.ok(200, {"image": {"slug": p[1], "distribution": "Ubuntu", "name": image}}) if p[0] == "images"
+                else real(m, p, d, q))
+            _rc, _out, err = as_main(remote_mod.cmd_create, st0, args(op="a4" * 16))
+            line = next((ln for ln in err.splitlines() if "launched in" in ln), "")
+            check("a create's lines show the provider's name for its image escaped, on one line and cut to length: no "
+                  "escape sequence, nor a line of its own, reaches the terminal", "24.04\\x1b]52" in line
+                  and len(line) < 300 and all(ln.isprintable() for ln in err.splitlines())
+                  and not any(ln.startswith("metacomputer: all is well") for ln in err.splitlines()), err[:600])
+            srv = next(iter(h.servers.values()))
+            check("...and any message for a person goes the same way", (lambda e: "\\x1b[2J" in e and "\x1b" not in e)(
+                as_main(lambda: print("one\x1b[2J", file=sys.stderr))[2]))
+            check("...standard output stays exact: other programs read it (target's list ends each word with a NUL)",
+                  as_main(lambda: print("a\0b\x1b", end=""))[1] == "a\0b\x1b")
+            # The address: one that isn't an address is never recorded, printed or connected to.
+            good, bad = "203.0.113.8", "203.0.113.8\x1b[2J"
+            pub = next(x for x in srv["networks"]["v4"] if x["type"] == "public")
+            pub["ip_address"] = bad
+            want = type("A", (), {"json": True, "offline": False})()
+            up, remote_mod.guest_up = remote_mod.guest_up, lambda s_, st_, tries=3, wait=5.0: True
+            try:
+                rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                check("status, the provider giving an address that isn't one: the recorded one stays, and it says so",
+                      rc == 0 and j["host"] == good and json.loads(out)["host"] == good
+                      and "address" in (json.loads(out).get("note") or ""), (rc, j.get("host"), out))
+                why = raises(remote_mod.cmd_wake, st0, args(), kind=remote_mod.Refused)
+                check("...start: refused, without its text, and the record stays", why and "address" in why
+                      and why.isprintable() and "2J" not in why
+                      and remote_mod.read_state(st0["RUN_DIR"])["host"] == good, why)
+                pub["ip_address"] = "203.0.113.10"
+                rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                check("...and one that moved is recorded as before", rc == 0 and json.loads(out)["host"] == "203.0.113.10"
+                      and remote_mod.read_state(st0["RUN_DIR"])["host"] == "203.0.113.10", out)
+            finally:
+                remote_mod.guest_up = up
+            for prov, put in (("digitalocean", lambda s, x: s["networks"]["v4"][1].update(ip_address=x)),
+                              ("hetzner", lambda s, x: s["public_net"]["ipv4"].update(ip=x)),
+                              ("vultr", lambda s, x: s.update(main_ip=x))):
+                h, api, st0 = box(prov)
+                real_ip = api.public_ip
+
+                def moved(iid, real_ip=real_ip, h=h, put=put):
+                    put(next(iter(h.servers.values())), "fe80::1%\x1b[2J")
+                    return real_ip(iid)
+                api.public_ip = moved
+                why = raises(remote_mod.cmd_create, st0, args(op="a5" * 16), kind=remote_mod.Refused)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                rc = remote_mod.cmd_abort(st0, args(op="a5" * 16))
+                check(f"{cloud.ADAPTERS[prov].manifest['label']}: a new server whose address isn't one: the create stops "
+                      "at once, nothing of it is recorded as its address or shown, and the clean-up deletes the server",
+                      why and "address" in why and "2J" not in why and why.isprintable() and "host" not in j
+                      and rc == 0 and not h.servers, (why, j.get("host"), rc, h.servers))
+        parts.append(part_provider_text)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)

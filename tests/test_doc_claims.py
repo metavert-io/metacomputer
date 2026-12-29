@@ -4894,9 +4894,15 @@ CLAIMS = [
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
     ("SECURITY.md", r"everything `lib/remote.py` prints passes a last filter for the credentials it was given",
-     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1])" in py_top_fn("lib/remote.py", "main")
+     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)" in py_top_fn("lib/remote.py", "main")
      and "no_creds(e)" in py_top_fn("lib/remote.py", "delete_op_parts") and "no_creds(e)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "why = said(stderr, 200)" in raw("providers/sprites/cli.py")),
+    ("SECURITY.md", r"What a provider calls its things \(an image's name, say\) reaches your terminal with control characters "
+                    r"written out,\s+and the address it gives for a computer is recorded, shown and connected to only if it is one",
+     lambda m: "escape_for_terminal(data) if self._words else data" in raw("lib/remote.py")
+     and "transport.check_host(host)" in py_top_fn("lib/remote.py", "given_address")
+     and all('given_address(a, s["VM_NAME"], ' in py_top_fn("lib/remote.py", f)
+             for f in ("cmd_create", "cmd_wake", "cmd_status"))),
     ("SECURITY.md", r"nor an instance that doesn't carry its operation's mark",
      lambda m: 'if cur.get("name") != name or cur.get("op") != op:' in py_top_fn("lib/remote.py", "owned")
      and '"op": (i.freeform_tags or {}).get(OP_TAG)' in raw("providers/oci/adapter.py")),
