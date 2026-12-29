@@ -1480,9 +1480,9 @@ and pick nothing in a window: `bring_to_front`, `set_window_frame`, `kill_app`, 
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
 `get_browser_state` bound its target to. While any window is marked, `run_script`,
-`replay_trajectory`, a page tool whose target the hub didn't see bound and an element token whose
-read it can't place (one out of its memory, or a read that named no window) are refused too: the
-hub can't place them.
+`replay_trajectory`, a page tool whose target the hub didn't see bound, an element token whose
+read it can't place (one out of its memory, or a read that named no window) and an app or title
+it can't look up in the driver's whole window list are refused too: the hub can't place them.
 A call that names only a process reaches that process's marked windows. Which process a marked
 window belongs to comes from the read, from what the hub knew or from the call it was read in, else
 from the driver's window list; when none of them says, such a call is refused whatever process it

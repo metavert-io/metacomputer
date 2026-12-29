@@ -5487,7 +5487,7 @@ CLAIMS = [
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
      lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
      and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
-     and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
+     and "self.resolve_named(spec, every=True, rec=rec)" in hub_fn("bot_target") and '"code": "bot_check"' in hub_src()),
     ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any "
                     r"`get_window_state` of it does after a handoff opened \(one a call met while it was open, or a "
                     r"`--why captcha` handoff you handed back\)",
@@ -5506,8 +5506,8 @@ CLAIMS = [
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
                     r"any window is marked, `run_script`, `replay_trajectory`, a page tool whose target the hub didn't see "
-                    r"bound and an element token whose read it can't place \(one out of its memory, or a read that named no "
-                    r"window\) are refused too",
+                    r"bound, an element token whose read it can't place \(one out of its memory, or a read that named no "
+                    r"window\) and an app or title it can't look up in the driver's whole window list are refused too",
      lambda m: bot_routes_placed()),
     ("SECURITY.md", r"So is pixel input aimed at the desktop \(a click with or without a point, a drag, typing or keys at x "
                     r"and y, directly or in a batch\): it lands on whatever window is there",
@@ -7626,6 +7626,7 @@ def bot_routes_placed():
             and 'return [{"window_id": w} if _int(w) else UNPLACED]' in hub_fn("call_specs")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("bot_target")
             and "if spec is UNPLACED or self.token_unplaced(spec):" in hub_fn("cleared_reach")
+            and all("if found is None or not rec.complete:" in hub_fn(f) for f in ("bot_target", "cleared_reach"))
             and "return snap is None or not _int(snap[1])" in hub_fn("token_unplaced")
             and "if name in SCRIPT_TOOLS:" in hub_fn("bot_target") and "if name in SCRIPT_TOOLS:" in hub_fn("bot_cleared_target")
             and 'hub.learn_target(r.args, r.res)' in raw("lib/hubguards/targets.py")

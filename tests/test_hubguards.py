@@ -1385,6 +1385,20 @@ def bot_reach_checks():
     got = [says(t, a, cleared=True) for t, a in loose]
     check("on a window whose check the person handled, keys to the focused element go on; a held button moved or let go "
           "with no window named is pixel input", got == [None] * 6 + ["pixels"] * 3, got)
+    # A window named by its program or its title, when the driver's window list can't say whose it is.
+    named = [{"app": "chrome"}, {"window": "Verify"}, {"app": "mousepad"}]
+    acts = [("click", dict(at, role="button", name="Send")) for at in named] + [
+        ("run_steps", {"steps": [{"tool": "press_key", "args": dict(at, key="Return")}]}) for at in named]
+
+    def part():
+        hub = hub_with()
+        hub.named_record = lambda: targets.NamedList(1, both, False, now)      # a window skipped, or a title cut short
+        return hub
+    got = {what: [says(t, a, hub=hub()) for t, a in acts] for what, hub in (
+        ("no list", lambda: hub_with(windows=None)), ("part of it", part), ("the whole list", hub_with))}
+    check("a program or a title the window list can't settle (it can't be read, or it isn't whole) could be the window that "
+          "shows a check: refused; with the whole list, only one that matches it is", got == {
+              "no list": ["marked"] * 6, "part of it": ["marked"] * 6, "the whole list": ["marked", None, None] * 2}, got)
 
 
 def chrome_guard_checks():

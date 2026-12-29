@@ -355,8 +355,8 @@ class HumanChecks:
         else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window (any pid,
         when nothing says whose window it is), or an app or title that could resolve to one (every match, off-screen ones
         too); a part it can't place (call_specs, input that names no window among them; an element token whose read it
-        can't place), pixel input aimed at the desktop (desktop_pixels) and a script or a replay (SCRIPT_TOOLS) reach
-        every marked window."""
+        can't place; a name it can't resolve against a whole window list), pixel input aimed at the desktop
+        (desktop_pixels) and a script or a replay (SCRIPT_TOOLS) reach every marked window."""
         if not marks:
             return None
         first = next(iter(marks.items()))
@@ -381,7 +381,11 @@ class HumanChecks:
                     if mpid is None or mpid == pid:
                         return w, kind
             if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
-                for w in self.resolve_named(spec, every=True) or []:
+                rec = self.named_record()
+                found = self.resolve_named(spec, every=True, rec=rec)
+                if found is None or not rec.complete:
+                    return first[0], first[1][0]      # the list can't say which window that is: it could be a marked one
+                for w in found:
                     if w["window_id"] in marks:
                         return w["window_id"], marks[w["window_id"]][0]
         return None
