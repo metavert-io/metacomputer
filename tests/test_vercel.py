@@ -107,6 +107,7 @@ class Stand:
         self.looks = 0               # a session that begins now is pending for so many looks at it
         self.says_own = True         # a running session says its own network policy (as in Vercel's documentation)
         self.keeps = False           # a session answers a change of its policy, and keeps the one it has
+        self.forgets = None          # a sandbox's record comes without its session when that has this status
         self.meanwhile = None        # done once, right before a change of the sandbox's policy arrives
 
     def _id(self, kind):
@@ -165,7 +166,7 @@ class Stand:
         if self.says_own and s["status"] == "running":
             s["networkPolicy"] = dict(self.readback(sb["policy_live"]), allowedCIDRs=[], forwardRules=[], injectionRules=[],
                                       responseRules=[])
-        return {"sandbox": dict(sb["sandbox"]), "session": s, "routes": []}
+        return {"sandbox": dict(sb["sandbox"]), **({} if s["status"] == self.forgets else {"session": s}), "routes": []}
 
     def route(self, method, path, q, data):
         nf = (404, {"error": {"code": "not_found", "message": "Sandbox not found"}})
@@ -603,6 +604,31 @@ def policy_and_sessions(td):
     e = raises(a.apply_egress, "box", "off")
     check("...one that's stopping: waited for, then changed for the next start, which has it", e is None
           and sb["session"]["status"] == "stopped" and a.wake("box") and sb["policy_live"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped()
+    st.forgets, n0 = "stopped", len(st.log)
+    e = raises(a.apply_egress, "box", "off")
+    check("a stopped computer whose record comes without a session: changed for the next start, which has it, with nothing to "
+          "wait for", e is None and [x["method"] for x in st.log[n0:]][:2] == ["GET", "PATCH"] and a.wake("box")
+          and sb["policy_live"] == off, e)
+    late, clock = [0.0], time.monotonic         # (what waits for a stop looks at the time)
+    with mock.patch.object(time, "monotonic", lambda: clock() + late[0]), \
+            mock.patch.object(time, "sleep", lambda s: late.append(late.pop() + s)):
+        out = [raises(a.sleep, "box"), raises(lambda: a.sleep("box")["note"] == "it was stopped already" or 1 / 0)]
+        check("...a stop sees that it has stopped, and so does one that's asked for again", out == [None, None], out)
+        a.wake("box")
+        st.forgets = None
+        a.states["box"]["checkpoints"] = {"one": [a.snapshot("box", "one")["version"]], "two": []}
+        a.wake("box")
+        a.states["box"]["checkpoints"]["two"] = [a.snapshot("box", "two")["version"]]
+        st.forgets = "stopped"
+        e = raises(a.restore, "box", "one")
+    check("...a checkpoint is brought back", e is None and sb["sandbox"]["currentSnapshotId"] == a.states["box"][
+        "checkpoints"]["one"][0], e)
+    a.wake("box")
+    st.forgets, n0 = "running", len(st.log)
+    e, e2 = raises(a.apply_egress, "box", "internet") or "", raises(a.sleep, "box") or ""
+    check("...one that runs, and whose session isn't known: refused, and nothing sent", "box is still changing at Vercel" in e
+          and "session ID that isn't one" in e2 and all(x["method"] == "GET" for x in st.log[n0:]), (e, e2))
     for own in (True, False):
         st, a, sb = stopped(says_own=own)
         a.wake("box")

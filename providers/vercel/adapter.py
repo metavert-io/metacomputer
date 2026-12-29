@@ -162,6 +162,12 @@ def policy_kind(p):
     return "other", []
 
 
+def state_of(cur):
+    """How a sandbox is, by its record at Vercel: its session's state, or its own when the record comes without a session (a
+    stopped one's may)."""
+    return (cur.get("session") or {}).get("status") or cur["sandbox"].get("status")
+
+
 def own_policy(p):
     """policy_kind of the policy a running session says is its own (which lists the kinds of rules it has none of too), or
     None when it doesn't say one."""
@@ -329,7 +335,7 @@ class Vercel(RemoteVM):
                 self.api._sleep(SETTLE_STEP_S)
             sandbox, cur, _st = self._live(name)
             state = (cur.get("session") or {}).get("status")
-            if state == "running" or STATES.get(state) == "stopped":
+            if state == "running" or STATES.get(state_of(cur)) == "stopped":
                 return sandbox, cur
         raise AdapterError(f"{name} is still {STATES.get(state, 'changing')} at Vercel, and a change made now might not reach "
                            f"it: try again in a few minutes (metacomputer --vm {name} status says how it is)")
@@ -455,11 +461,10 @@ class Vercel(RemoteVM):
         """Stop the session: Vercel snapshots the disk, then powers the VM off (about 15 s). The snapshot it replaces is
         deleted unless a checkpoint names it (gc_snapshots)."""
         sandbox, cur, st = self._live(name)
-        s = cur.get("session") or {}
-        if s.get("status") in ("stopped", "failed", "aborted"):
+        if state_of(cur) in ("stopped", "failed", "aborted"):
             return {"name": name, "place": self.manifest["place"], "state": "stopped", "note": "it was stopped already"}
         t0 = time.monotonic()
-        self.api.stop(s["id"])
+        self.api.stop((cur.get("session") or {}).get("id"))
         self.wait_stopped(name)
         gone = self.gc_snapshots(name)
         return {"name": name, "place": self.manifest["place"], "state": "stopped",
@@ -470,7 +475,7 @@ class Vercel(RemoteVM):
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
             cur = self.api.sandbox(self._sandbox(name))
-            if cur is None or (cur.get("session") or {}).get("status") in ("stopped", "failed", "aborted") \
+            if cur is None or state_of(cur) in ("stopped", "failed", "aborted") \
                     and cur["sandbox"].get("status") not in ("stopping", "snapshotting"):
                 return cur
             time.sleep(1.5)
@@ -665,7 +670,7 @@ class Vercel(RemoteVM):
         if snap is None or snap.get("status") != "created":
             raise AdapterError(f"{name}'s checkpoint {label} is gone at Vercel (deleted or expired): nothing was changed")
         sandbox, cur = self.settled(name)
-        if cur["session"]["status"] == "running":
+        if cur["session"].get("status") == "running":
             self.api.stop(cur["session"]["id"])
             self.wait_stopped(name)
         self.api.update(sandbox, currentSnapshotId=v)
@@ -707,12 +712,12 @@ class Vercel(RemoteVM):
         is judged first (judge), on what it takes the place of at that moment."""
         want, own, saved = policy_kind(policy), None, False
         sandbox, cur = self.settled(name)
-        if cur["session"]["status"] != "running":
+        if cur["session"].get("status") != "running":
             self.judge(policy, replaced(cur))
             self.api.set_policy(sandbox, policy)
             saved = True
             sandbox, cur = self.settled(name)       # one that began meanwhile may have the policy from before
-        if cur["session"]["status"] == "running":
+        if cur["session"].get("status") == "running":
             self.judge(policy, replaced(cur), saved)
             own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
         _sandbox, cur, _st = self._live(name)

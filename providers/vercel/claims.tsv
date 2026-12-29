@@ -30,7 +30,7 @@ SECURITY.md	a running session whose own policy Vercel doesn't say\s+counts as on
 docs/vercel.md	Whether it lets out more is judged then, on what\s+that session has	adapter.py	self.judge(policy, replaced(cur), saved)\n            own = own_policy(self.api.set_policy(
 docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
 docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	cli.sh	then = d.get("next")
-docs/vercel.md	A restore made while an earlier start is\s+still under way waits for it, about a minute, and past that is refused	adapter.py	sandbox, cur = self.settled(name)\n        if cur["session"]["status"] == "running":\n            self.api.stop(
+docs/vercel.md	A restore made while an earlier start is\s+still under way waits for it, about a minute, and past that is refused	adapter.py	sandbox, cur = self.settled(name)\n        if cur["session"].get("status") == "running":\n            self.api.stop(
 SECURITY.md	The broker never starts a stopped computer	broker.py	if s.get("status") != "running":
 SECURITY.md	The broker never starts a stopped computer	broker.py	!resume
 SECURITY.md	`EGRESS=internet` \(every name and address but private, shared, link-local\s+and reserved IPv4 ranges, refused outright	adapter.py	return {"allow": ["*"], "subnets": {"deny": list(DENY)}}
