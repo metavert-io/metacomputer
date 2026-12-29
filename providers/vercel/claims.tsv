@@ -11,8 +11,15 @@ SECURITY.md	from it the computer's \*\*broker\*\* \(`providers/vercel/broker\.py
 SECURITY.md	a peer of another account is refused\)	broker.py	if uid is not None and uid != os.getuid():
 SECURITY.md	a peer of another account is refused\)	broker.py	os.umask(0o177)
 docs/vercel.md	Its snapshots never\s+expire by themselves \(`snapshotExpiration` 0\)	api.py	"persistent": True, "snapshotExpiration": 0
-SECURITY.md	the running session's policy is changed, which Vercel also keeps for the next ones, and read back	api.py	/network-policy"
-SECURITY.md	the running session's policy is changed, which Vercel also keeps for the next ones, and read back	adapter.py	self.api.set_policy(sandbox, policy, session=s.get("id") if s.get("status") == "running" else None)
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	api.py	/network-policy"
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
+SECURITY.md	the running session's own policy is changed, which Vercel also keeps\s+for the next ones, and both are read back	adapter.py	for got in (own or now, then):
+SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	want, own = policy_kind(policy), None\n        sandbox, cur = self.settled(name)
+SECURITY.md	it's\s+waited for, and the change is refused when it goes on starting	adapter.py	raise AdapterError(f"{name} is still {STATES.get(state, 'changing')} at Vercel
+SECURITY.md	or the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e):\n        return
+docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
+docs/vercel.md	`net status` shows what's in force and, if it's\s+another, what the next start has	cli.sh	then = d.get("next")
+docs/vercel.md	A restore made while an earlier start is\s+still under way waits for it, about a minute, and past that is refused	adapter.py	sandbox, cur = self.settled(name)\n        if cur["session"]["status"] == "running":\n            self.api.stop(
 SECURITY.md	The broker never starts a stopped computer	broker.py	if s.get("status") != "running":
 SECURITY.md	The broker never starts a stopped computer	broker.py	!resume
 SECURITY.md	`EGRESS=internet` \(every name and address but private, shared, link-local\s+and reserved IPv4 ranges, refused outright	adapter.py	return {"allow": ["*"], "subnets": {"deny": list(DENY)}}

@@ -413,12 +413,13 @@ def probe(R, args, ep):
 
 # --- the network policy ---------------------------------------------------------------------------------------------
 def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
-    """A change of the network policy whose end state lets out anything the policy in force doesn't runs only at the
-    user's own terminal, however it's split into steps (adapter.widens). The one exception is the setup's own: --setup,
-    while this computer's setup hasn't finished (setup_done), opens it to EGRESS=internet for its downloads."""
+    """A change of the network policy whose end state lets out anything the policy in force doesn't (or the next session's,
+    when that's another) runs only at the user's own terminal, however it's split into steps (adapter.widens). The one
+    exception is the setup's own: --setup, while this computer's setup hasn't finished (setup_done), opens it to
+    EGRESS=internet for its downloads."""
     import owners
     cur = a.egress(s["VM_NAME"])
-    if not vc.widens(cur.get("outside"), cur.get("allow") or [], new_policy):
+    if not any(vc.widens(e.get("outside"), e.get("allow") or [], new_policy) for e in (cur, cur.get("next")) if e):
         return
     if setup:
         if st.get("setup_done"):
@@ -427,8 +428,8 @@ def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
             raise R.Refused("the setup opens the policy to EGRESS=internet, and nothing else. Nothing changed")
         return
     if not owners.at_user_terminal((0, 2)):
-        raise R.Refused(f"{what} lets the computer reach more than the policy in force does: only at your own terminal: "
-                        f"metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
+        raise R.Refused(f"{what} lets the computer reach more than the policy in force (or at its next start) does: only at "
+                        f"your own terminal: metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
 
 
 def egress_check(R, s, a, st, args):
@@ -554,7 +555,8 @@ def cmd_allow(R, s, a, st, args):
         require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
         k_new, n_new = vc.policy_kind(new)
         out = net.change(lambda: a.set_egress(name, n_new, exact=True) if k_new == "allowlist" else a.apply_egress(name, "off"))
-    print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", [])}, sort_keys=True))
+    print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", []),
+                      **{k: out[k] for k in ("next", "starting") if out.get(k)}}, sort_keys=True))
     return 0
 
 

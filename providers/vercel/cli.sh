@@ -64,6 +64,13 @@ words = {"internet": "every name and address but private, shared, link-local (th
 print(f"network of {vm}:")
 print(f"  setting (in {label})  EGRESS={setting}")
 print("  Vercel's network policy (outside the computer)  " + (f"allowlist: {', '.join(names)}" if kind == "allowlist" else f"{kind}: {words.get(kind, '')}"))
+then = d.get("next")
+if then:
+    k, keep = then.get("outside") or "unknown", f", or keep what's in force: metacomputer --vm {vm} net egress {kind}" if kind in ("internet", "off") else ""
+    print("  ! from its next start  " + (f"allowlist: {', '.join(then.get('allow') or [])}" if k == "allowlist" else k)
+          + f" (the last change didn't reach both: make it again{keep})")
+if d.get("starting"):
+    print(f"  ! it's starting: what this session has can't be told until it runs (metacomputer --vm {vm} status)")
 if kind in ("internet", "off") and kind != setting:
     print(f"  ! what's in force isn't the setting: metacomputer --vm {vm} net egress {setting}")
 if kind == "allowlist":

@@ -10,6 +10,8 @@
 - The API client (providers/vercel/api.py) on the stand-in: teamId on every call, the project, the bodies (persistent,
   snapshots never expiring, tags, the policy), a stop with a body, the running session's policy changed (not the
   sandbox's alone), commands with their standard input at offsets, errors scrubbed of the token and the IDs.
+- A session that's starting: waited for before its network policy or its checkpoint is changed, or the change refused;
+  a running session's own policy is what's in force, said apart from the next start's when they differ.
 - The adapter: create (refused over a sandbox of that name), every operation checked against the sandbox's creation
   time and tags, wake (a session, then the boot script as root; never an exec that starts one), stop (and the snapshot
   it replaced deleted, checkpoints kept), checkpoints (a snapshot stops it), restore, delete with every snapshot (those
@@ -98,6 +100,10 @@ class Stand:
         self.hidden = {}             # sandbox name -> lookups that answer 404 although it exists (Vercel's delay)
         self.orphans = True          # Vercel deletes the snapshot a deleted sandbox's session started from, later
         self.stuck = set()           # snapshots whose DELETE is answered but which stay created
+        self.looks = 0               # a session that begins now is pending for so many looks at it
+        self.says_own = True         # a running session says its own network policy (as in Vercel's documentation)
+        self.keeps = False           # a session answers a change of its policy, and keeps the one it has
+        self.meanwhile = None        # done once, right before a change of the sandbox's policy arrives
 
     def _id(self, kind):
         self.n += 1
@@ -134,8 +140,28 @@ class Stand:
                 return sb
         return None
 
+    def begin(self, name):
+        """A new session, as a start makes one: from the current snapshot, with the policy the sandbox has now."""
+        sb = self.sandboxes[name]
+        sb["session"] = self._session(name, sb["sandbox"].get("currentSnapshotId"))
+        sb["sandbox"]["status"] = "running"
+        sb["policy_live"] = sb.get("policy_saved", sb["policy_live"])
+        if self.looks:
+            sb["session"]["status"], sb["looks"] = "pending", self.looks
+
+    def looked(self, sb):
+        """One look at a session on its way up or down, which gets there after `looks` of them."""
+        if sb.get("looks"):
+            sb["looks"] -= 1
+            if not sb["looks"]:
+                sb["session"]["status"] = {"pending": "running", "stopping": "stopped"}[sb["session"]["status"]]
+
     def view(self, sb):
-        return {"sandbox": dict(sb["sandbox"]), "session": dict(sb["session"]), "routes": []}
+        s = dict(sb["session"])
+        if self.says_own and s["status"] == "running":
+            s["networkPolicy"] = dict(self.readback(sb["policy_live"]), allowedCIDRs=[], forwardRules=[], injectionRules=[],
+                                      responseRules=[])
+        return {"sandbox": dict(sb["sandbox"]), "session": s, "routes": []}
 
     def route(self, method, path, q, data):
         nf = (404, {"error": {"code": "not_found", "message": "Sandbox not found"}})
@@ -169,12 +195,16 @@ class Stand:
                 self.hidden[name] -= 1
                 return nf
             if method == "GET":
-                if q.get("resume") == "true" and sb["session"]["status"] != "running":
-                    sb["session"] = self._session(name, sb["sandbox"].get("currentSnapshotId"))
-                    sb["sandbox"]["status"] = "running"
-                    sb["policy_live"] = sb.get("policy_saved", sb["policy_live"])
+                if q.get("resume") == "true" and sb["session"]["status"] == "pending":
+                    sb["session"]["status"], sb["looks"] = "running", 0       # (it's answered once the session runs)
+                elif q.get("resume") == "true" and sb["session"]["status"] != "running":
+                    self.begin(name)
+                self.looked(sb)
                 return 200, self.view(sb)
             if method == "PATCH":
+                if "networkPolicy" in data and self.meanwhile:
+                    now, self.meanwhile = self.meanwhile, None
+                    now()
                 for k, v in data.items():
                     if k == "networkPolicy":
                         sb["policy_saved"] = v
@@ -235,9 +265,12 @@ class Stand:
                 s["timeout"] += data["duration"]
                 return 200, {"session": dict(s)}
             if sub == "/network-policy":
-                sb["policy_live"] = sb["policy_saved"] = data
+                if s["status"] != "running":
+                    return 422, {"error": {"code": "unprocessable", "message": "the session isn't running"}}
+                sb["policy_saved"] = data
+                sb["policy_live"] = sb["policy_live"] if self.keeps else data
                 sb["sandbox"]["networkPolicy"] = self.readback(data)
-                return 200, {"session": dict(s, networkPolicy=self.readback(data))}
+                return 200, {"session": self.view(sb)["session"]}
             if sub == "/cmd" and method == "POST":
                 if s["status"] != "running":
                     return 410, {"error": {"code": "sandbox_stopped", "message": "stopped"}}
@@ -513,6 +546,93 @@ def adapter():
     check("plan notes: Hobby's 45 minutes, pointing to Pro", "45 minutes" in a.plan_note() and "Pro" in a.plan_note())
     st.plan = "pro"
     check("...Pro's 24 hours", "24 hours" in a.plan_note())
+
+
+def policy_and_sessions(td):
+    print("\nthe network policy of a session that's starting, and a session's own")
+    off, internet = vc.policy_for("off"), vc.policy_for("internet")
+
+    def stopped(**kw):
+        st = Stand()
+        for k, v in kw.items():
+            setattr(st, k, v)
+        a, _ = made(st)
+        a.sleep("box")
+        return st, a, st.sandboxes["box"]
+
+    def shown(a):
+        """What `net status` reads (remote.py allow --show), through the hook."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hooks.cmd_allow(remote, dict(a.computers["box"], RUN_DIR=td), a, a.states["box"], A(show=True, clear=False, names=[],
+                                                                                               remove=False, exact=False))
+        return json.loads(out.getvalue())
+    st, a, sb = stopped(looks=4)
+    st.begin("box")                         # a start under way: in another terminal, or one that was cut off
+    e = raises(a.apply_egress, "box", "off")
+    check("net egress off while a session is starting, with the policy from before it: waited for, then changed on the "
+          "session itself", e is None and sb["policy_live"] == off and sb["policy_saved"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped(looks=10 ** 6)
+    st.begin("box")
+    n0 = len(st.log)
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that goes on starting: refused, with what to do, and nothing sent", e and "still starting at Vercel" in e
+          and "metacomputer --vm box status" in e and all(x["method"] == "GET" for x in st.log[n0:]), e)
+    rc, said = list_events.hook("vercel", "net_status", shown(a))
+    check("...and net status says that what this session has can't be told yet", rc == 0 and "! it's starting: "
+          "what this session has can't be told until it runs" in said, said)
+    st, a, sb = stopped(looks=3)
+    st.meanwhile = lambda: st.begin("box")
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that starts between the look and the change of a stopped computer's policy: changed too", e is None
+          and sb["policy_live"] == off and sb["policy_saved"] == off, (e, sb["policy_live"]))
+    st, a, sb = stopped()
+    a.wake("box")
+    sb["session"]["status"], sb["looks"] = "stopping", 3
+    e = raises(a.apply_egress, "box", "off")
+    check("...one that's stopping: waited for, then changed for the next start, which has it", e is None
+          and sb["session"]["status"] == "stopped" and a.wake("box") and sb["policy_live"] == off, (e, sb["policy_live"]))
+    for own in (True, False):
+        st, a, sb = stopped(says_own=own)
+        a.wake("box")
+        st.keeps = own
+        e = raises(a.apply_egress, "box", "off")
+        check("a session that says it has another policy than the one it was given: said, never taken for changed" if own
+              else "...one that doesn't say its own: Vercel's answer and the sandbox's policy count, as before",
+              ("reads back as internet, not off" in (e or "")) if own else e is None and sb["policy_live"] == off, e)
+    st, a, sb = stopped()
+    a.wake("box")
+    a.api.set_policy("box", off)             # what an earlier version did when a session was starting: the sandbox alone
+    e = a.egress("box")
+    check("a running session with another policy than the sandbox keeps: what's in force is the session's, and the next "
+          "start's is told apart", e["outside"] == "internet" and (e.get("next") or {}).get("outside") == "off", e)
+    import owners
+    real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+    try:
+        e = raises(hooks.egress_check, remote, a.computers["box"], a, a.states["box"], A(set="internet"))
+    finally:
+        owners.at_user_terminal = real_term
+    check("...a change that lets out more than the next start does: only at the user's own terminal", e
+          and "only at your own terminal" in e, e)
+    rc, said = list_events.hook("vercel", "net_status", shown(a), egress="off")
+    check("...net status shows both, and how to make them one", rc == 0 and "internet: every name" in said
+          and "! from its next start  off (the last change didn't reach both: make it again, or keep what's in force: "
+              "metacomputer --vm box net egress internet)" in said and "isn't the setting: metacomputer --vm box net egress off" in said, said)
+    # A restore, cut off while Vercel starts the computer from the checkpoint (minutes), then a restore of another one
+    st, a, sb = stopped()
+    a.wake("box")
+    for label in ("one", "two"):
+        a.states["box"].setdefault("checkpoints", {})[label] = [a.snapshot("box", label)["version"]]
+        a.wake("box")
+    a.restore("box", "one")
+    st.looks = 3
+    st.begin("box")
+    a.restore("box", "two")
+    st.looks = 0
+    a.wake("box")
+    check("restore while the start of an earlier one is under way: that session is waited for and stopped, and the computer "
+          "runs from the checkpoint asked for", sb["session"]["sourceSnapshotId"] == a.states["box"]["checkpoints"]["two"][0],
+          (sb["session"]["sourceSnapshotId"], a.states["box"]["checkpoints"]))
 
 
 # --- lib/remote.py and the hooks ---------------------------------------------------------------------------------
@@ -1371,6 +1491,7 @@ def main():
         manifest()
         api_client()
         adapter()
+        policy_and_sessions(td)
         journal(td)
         broker()
         for part in (lambda: review_firewall(td), review_cleanup, review_lost_launch, review_delete_owner,

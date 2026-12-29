@@ -94,9 +94,11 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   are Vercel snapshots of the whole disk, named in the computer's record on your Mac. **Taking one stops the computer**
   (Vercel's snapshot ends the session): metacomputer starts it again, but open apps close and connections are cut. **A
   restore** stops it, then starts it from the checkpoint: **starting from a snapshot that isn't the latest took Vercel 4
-  to 5 minutes** (measured twice), against seconds for a start after a stop. Both finish a desktop recording first; a
-  restore copies no other recording from the computer (`recordings --sync` does, while it runs). Each change waits while
-  the user has the computer (`metacomputer handoff`) or another session is using it (`--override` goes ahead).
+  to 5 minutes** (measured twice), against seconds for a start after a stop. A restore made while an earlier start is
+  still under way waits for it, about a minute, and past that is refused: try again. Both finish a desktop recording
+  first; a restore copies no other recording from the computer (`recordings --sync` does, while it runs). Each change
+  waits while the user has the computer (`metacomputer handoff`) or another session is using it (`--override` goes
+  ahead).
 - **What's lost, and when.** metacomputer makes its snapshots never expire. A sandbox whose snapshots expire (one
   changed by hand to `snapshotExpiration` above 0) loses its latest one 30 days after it was last used, and Vercel then
   removes a sandbox that can't resume after 14 days of inactivity: about six weeks stopped and it's gone. `status`
@@ -149,6 +151,9 @@ the one layer, and the manifest's `outside_egress` says so.
   whose resulting policy lets out anything the one in force doesn't runs only at your own terminal, however it's split
   into steps; narrowing it runs anywhere. Addresses can't be listed: only names. HTTPS reaches a listed name; plain HTTP
   and bare addresses are reset (a name can only be matched in TLS), and an unlisted name fails at DNS.
+- **While it's starting**, a change waits until it runs, about a minute, and past that is refused: make it again once
+  `status` says it's running (a start from a checkpoint takes minutes). `net status` shows what's in force and, if it's
+  another, what the next start has.
 - **What Vercel says**: names are matched by SNI, so a listed name can carry traffic for another site on the same
   servers (domain fronting); a list constrains which name a connection asks for, not where the request ends up.
 - **The browsers' own DNS over HTTPS is locked off** (Firefox's and Chrome's policies), as on a Sprite.
