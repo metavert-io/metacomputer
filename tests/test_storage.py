@@ -4393,6 +4393,101 @@ def test_checkpoint_save_whole():
           (e, snapshots_beside(a, b)))
 
 
+def test_checkpoint_restore_whole():
+    """Restoring a checkpoint with two volumes: while either can't be rolled back, neither is, nothing of it stays beside their
+    images, and both can still be used. Where that can only be seen half way, it says which one was."""
+    a, b = make_volume("rwa"), make_volume("rwb")
+    both, copies = [a["path"], b["path"]], [r["path"] + ".restoring" for r in (a, b)]
+    real_copy, real_rename = storage.clone_or_copy, os.rename
+
+    def write(text):
+        for p in both:
+            with open(p, "r+b") as f:
+                f.write(text)
+
+    def holds():
+        return [open(p, "rb").read(4) if os.path.exists(p) else None for p in both]
+
+    def step(op):
+        os.environ["MCOMP_VOLUMES"] = "rwa rwb"
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name="back"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def usable():
+        """What each volume says when it's opened as a start, a checkpoint or a resize opens it."""
+        return [refusal(lambda n=n: os.close(storage.open_image(storage.reg_load("volume", n)))) for n in ("rwa", "rwb")]
+
+    def second(error):
+        n = [0]
+
+        def copy(*args, **kw):
+            n[0] += 1
+            if n[0] == 2:
+                raise error
+            return real_copy(*args, **kw)
+        return copy
+    write(b"then")
+    step("save")
+    for what, error in (("there's no room for the second copy", storage.StorageError("not enough free space for a copy of 20 GB")),
+                        ("the second copy fails on the disk", OSError(errno.EIO, "Input/output error")),
+                        ("its user stops it at the second copy", KeyboardInterrupt())):
+        write(b"now!")
+        storage.clone_or_copy = second(error)
+        try:
+            e = step("restore")
+        finally:
+            storage.clone_or_copy = real_copy
+        check(f"a restore where {what}: neither volume is rolled back, no copy stays, and both can be used", e is not None
+              and "CRASH" not in e and holds() == [b"now!", b"now!"] and not any(map(os.path.exists, copies))
+              and usable() == [None, None], (e, holds(), copies, usable()))
+    write(b"now!")
+    os.chflags(b["path"], stat.UF_IMMUTABLE)
+    e = step("restore")
+    os.chflags(b["path"], 0)
+    check("a restore where the second image is locked: refused before the first is rolled back, naming it", e is not None
+          and "CRASH" not in e and b["path"] in e and holds() == [b"now!", b"now!"] and not any(map(os.path.exists, copies)),
+          (e, holds()))
+    write(b"now!")
+
+    def rename(src, dst, *args, **kw):
+        if os.path.basename(dst) == "rwb.img":
+            raise OSError(errno.EIO, "Input/output error")
+        return real_rename(src, dst, *args, **kw)
+    os.rename = rename
+    try:
+        e = step("restore")
+    finally:
+        os.rename = real_rename
+    check("a restore whose second image can't be put in its place: it says which one was rolled back and which wasn't, and to run "
+          "it again; both can be used", e is not None and "CRASH" not in e and "'rwa'" in e and "'rwb'" in e and "again" in e
+          and holds() == [b"then", b"now!"] and not any(map(os.path.exists, copies)) and usable() == [None, None],
+          (e, holds(), usable()))
+    e = step("restore")
+    check("...and run again, it rolls both back", e is None and holds() == [b"then", b"then"] and usable() == [None, None],
+          (e, holds(), usable()))
+    killed = ("import os, signal, types\nreal, n = storage.clone_or_copy, [0]\ndef copy(*args, **kw):\n    n[0] += 1\n"
+              "    if n[0] == 2:\n        os.kill(os.getpid(), signal.SIGKILL)\n    return real(*args, **kw)\n"
+              "storage.clone_or_copy = copy\nstorage.cmd_checkpoint(types.SimpleNamespace(op='restore', name='back'))\nprint('DONE')\n")
+    write(b"now!")
+    said = elsewhere(killed)
+    left = [p for p in copies if os.path.exists(p)]
+    check("a restore killed at the second copy: neither volume is rolled back, and both can be used", "DONE" not in said
+          and holds() == [b"now!", b"now!"] and usable() == [None, None] and left == copies[:1], (said, holds(), left, usable()))
+    e = step("restore")
+    check("...and the next one goes through, with no copy left", e is None and holds() == [b"then", b"then"]
+          and not any(map(os.path.exists, copies)), (e, holds()))
+    elsewhere(killed)
+    left = os.path.exists(copies[0])
+    e = refusal(storage.cmd_volume_delete, Args(name="rwa", yes=True))
+    check("...or the volume's delete takes what it left", left and e is None and not os.path.exists(copies[0])
+          and not os.path.exists(a["path"]), (left, e))
+    step("delete")
+
+
 def test_space_pools():
     """Recheck 2 N4: APFS volumes in one container share one claim; a long copy re-checks free space."""
     a, b = TMP, "/System/Volumes/VM"          # the Data volume and the VM volume: one container, two devices
@@ -4698,6 +4793,7 @@ def main():
         test_checkpoint_all_volumes()
         test_checkpoint_snapshots_apart()
         test_checkpoint_save_whole()
+        test_checkpoint_restore_whole()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

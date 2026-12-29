@@ -1901,19 +1901,21 @@ restore_from() { # SOURCE_VM LABEL EVENT_TYPE: replace the working VM with a cop
   save_and_stop "$evtype" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
   # Stopped before its volumes are rolled back and it's deleted, whichever way it got here (or not there at all).
   vm_absent "$VM_NAME" || vm_stopped_or_die "$VM_NAME" "replacing it with $label" "Nothing was deleted, replaced or rolled back"
+  local rolled=""
   if [ -n "${RESTORE_VOLUMES:-}" ]; then
-    storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back; the VM wasn't replaced"
+    storage_py checkpoint restore "$RESTORE_VOLUMES" || die "the volumes couldn't be rolled back (above), so $VM_NAME wasn't replaced"
+    rolled=". The volumes are rolled back already: run this again, so that the VM is too"
   fi
   expect_guard   # again, right before the working VM is deleted and replaced
   # Its storage location (VM_STORAGE), checked again now, before anything is deleted: the copy stays there.
   mc_clone_args "$src" "$VM_NAME"
   if vm_exists "$VM_NAME"; then
-    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced"
+    runner_delete "$VM_NAME" >/dev/null || die "$VM_NAME wasn't deleted (above); it wasn't replaced$rolled"
     recordings_gone
   fi
   say "cloning $src -> $VM_NAME"
   mc_clone_args "$src" "$VM_NAME"
-  "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "lume clone failed"
+  "$LUME" clone "$src" "$VM_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "$label couldn't be copied to $VM_NAME (above)$rolled"
   recordings_gone      # (there was no VM to delete, then: the copy got its name)
   ok "restored from $label"
   rm -f "$RUN_DIR/build-unfinished-$VM_NAME" "$RUN_DIR/seed.iso"     # it's $label's copy now, not a build under way

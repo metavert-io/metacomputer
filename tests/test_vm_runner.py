@@ -495,6 +495,18 @@ def lifecycle_cases(td):
         r, done = run(unread + "do_checkpoints", "stopped", None)
         check("...while checkpoints still names it, and says that its volumes can't be told", r.stdout.startswith("c1 ")
               and "can't be told" in r.stdout and "its list is damaged" in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
+        # A restore with volumes: they're rolled back before the VM goes, and what stops it after that says so.
+        back = ('set +eE\nstorage_py() { note "STORAGE $*"; [ "$2" != list ] || echo work; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
+                'runner_delete() { note "DELETE $1"; [ -z "${FAKE_NO_DELETE:-}" ]; }\ndo_restore c1 --yes')
+        roll, gone, copy = "STORAGE checkpoint restore c1", "DELETE life-vm", "LUME clone life-vm-ckpt-c1 life-vm"
+        for how, extra, steps, says in (
+                ("whose volumes can't be rolled back", {"FAKE_NO_STORAGE": "restore"}, [roll], "life-vm wasn't replaced"),
+                ("whose VM can't be deleted then", {"FAKE_NO_DELETE": "1"}, [roll, gone], "The volumes are rolled back already"),
+                ("whose VM can't be copied then", {"FAKE_NO_CLONE": "1"}, [roll, gone, copy], "The volumes are rolled back already")):
+            r, done = run(back, "stopped", None, **extra)
+            check(f"restore of a checkpoint with volumes, {how}: it ends there and says so ({says!r})",
+                  [d for d in done if d.startswith(changes) and " list " not in d] == steps and r.returncode != 0
+                  and says in r.stderr and "restored" not in r.stdout, (r.returncode, done, r.stdout, r.stderr[-400:]))
         # A checkpoint's delete: its volumes' snapshots first, and nothing goes while they can't. What an earlier version left of
         # one (its list of volumes, with no VM) goes the same way. (+e as above.)
         drop = ('set +eE\nstorage_py() { note "STORAGE $*"; [ "$2" != list ] || echo "${FAKE_VOLUMES:-}"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'

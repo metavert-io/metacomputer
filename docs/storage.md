@@ -108,7 +108,9 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   Saving and restoring then hold exactly the volumes they copy or roll back until every
   change is made (registry entries included), so they take turns, and no VM can attach a
   volume meanwhile; a restore checks
-  that each volume is still the one in the checkpoint before it changes anything. A
+  that each volume is still the one in the checkpoint before it changes anything, and copies
+  every snapshot before one replaces an image: while one can't be copied, no volume is
+  rolled back. A
   `volume delete` takes the locks of the checkpoints that hold the volume too. A manifest
   that's there and can't be read stops each of them, `restore` before it asks, and every
   `volume delete` (it may name that volume too): it's never taken for a checkpoint without

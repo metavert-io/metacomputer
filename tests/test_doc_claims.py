@@ -288,6 +288,18 @@ def checkpoint_deleted_whole():
             < rest.find('"$LUME" clone'))
 
 
+def checkpoint_restored_whole():
+    """A restore makes the copy of every snapshot (lib/storage.py restore_checkpoint) before the first goes in an image's place
+    (swap_image, which alone renames one), and bin/metacomputer rolls the volumes back before it deletes the VM."""
+    st, swap = py_top_fn("lib/storage.py", "restore_checkpoint"), py_top_fn("lib/storage.py", "swap_image")
+    cmd = fn_src("bin/metacomputer", "restore_from")
+    return (0 < st.find("raise StorageError(f\"volume '{v['name']}' is now another volume") < st.find('unlink_walked(v["path"], look=True)')
+            < st.find("for v, copy in zip(vols, copies):") < st.find('clone_or_copy(v["snapshot"], copy)')
+            < st.rfind("for v, copy in zip(vols, copies):") < st.find("swap_image(v, copy)")
+            and "rename(" not in st and swap.count("os.rename(") == 1
+            and 0 < cmd.find("storage_py checkpoint restore ") < cmd.find('runner_delete "$VM_NAME"') < cmd.find('"$LUME" clone'))
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -7055,7 +7067,8 @@ CLAIMS = [
      lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
      and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
-          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:\n'
+                   "        unlink_walked(path, look=True)")
           < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
           < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
@@ -7072,6 +7085,9 @@ CLAIMS = [
                         r"one of them can't go, the checkpoint stays\. A checkpoint saved without volumes removes the snapshots that are "
                         r"still there under its name",
      lambda m: checkpoint_deleted_whole()),
+    ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
+                        r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
+     lambda m: checkpoint_restored_whole()),
     ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
                         r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
      lambda m: checkpoint_lists_strict()),

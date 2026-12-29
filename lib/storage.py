@@ -2493,7 +2493,7 @@ def delete_disk(a, rec, snaps):
     extra = f" and its {len(snaps)} checkpoint snapshot(s)" if snaps else ""
     if not keep:
         unlink_walked(rec["path"], rec, look=True)
-    for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:
+    for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:
         unlink_walked(path, look=True)
     # The checkpoints' lists and the volume's record are rewritten or removed too (a link may lead to their folder).
     for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:
@@ -2510,6 +2510,7 @@ def delete_disk(a, rec, snaps):
             if v["name"] == a.name:
                 unlink_walked(v["snapshot"])
         atomic_json(m, dict(man, **{k: [v for v in man[k] if v["name"] != a.name] for k in CKPT_LISTS if k in man}))
+    unlink_walked(restoring_path(rec["path"]))      # (what a restore that was killed left)
     unlink_walked(sidecar_path(rec))
 
 
@@ -3071,11 +3072,17 @@ def save_checkpoint(vols, vm, name, man_path, old):
     return 0
 
 
+def restoring_path(path):
+    """The copy of a snapshot that a restore makes beside the image at path, to put in its place."""
+    return path + ".restoring"
+
+
 def restore_checkpoint(man_path, man):
     """With the checkpoint and exactly the volumes its manifest names held. Checked before anything changes: each
-    snapshot is this checkpoint's and is there (reached without links), and a volume registered under a name the manifest
-    uses is the same volume (same image path and UUID). Each image is then replaced by renaming a copy of its snapshot
-    over it, in its own folder (walked), and the registry records the new file's identity."""
+    snapshot is this checkpoint's and is there (reached without links), a volume registered under a name the manifest
+    uses is the same volume (same image path and UUID), and its image can be replaced. Then every snapshot is copied, and
+    only when all the copies are there does each go in its image's place (swap_image): while one can't be made, no volume
+    is rolled back."""
     vols = ckpt_volumes(man)
     for v in vols:
         other = taken_over(man_path, man, v)
@@ -3094,31 +3101,54 @@ def restore_checkpoint(man_path, man):
                     or rec.get("uuid") != v.get("uuid")):
             raise StorageError(f"volume '{v['name']}' is now another volume than the one in this checkpoint; nothing "
                                "was rolled back")
+        unlink_walked(v["path"], look=True)
+    copies, done = [restoring_path(v["path"]) for v in vols], []
+    try:
+        for v, copy in zip(vols, copies):
+            unlink_walked(copy)                     # (what a restore that was killed left)
+            clone_or_copy(v["snapshot"], copy)
+        for v, copy in zip(vols, copies):
+            swap_image(v, copy)
+            done.append(v["name"])
+    except BaseException as e:
+        for copy in copies:
+            try:
+                unlink_walked(copy)
+            except StorageError:
+                pass                                # (the next restore removes it, or the volume's delete)
+        why = f" ({e.strerror})" if isinstance(e, OSError) else ""
+        if done and len(done) < len(vols):
+            left = [v["name"] for v in vols[len(done):]]
+            raise StorageError(f"volume {', '.join(map(repr, left))} couldn't be rolled back{why}, and {', '.join(map(repr, done))} "
+                               "already is, so they no longer belong together. Run the restore again") from None
+        if isinstance(e, OSError):
+            raise StorageError(f"the volumes couldn't be rolled back{why}; none of them was") from None
+        raise
     for v in vols:
-        dfd, leaf = walk_parent(v["path"])
-        try:
-            tmp = leaf + ".restoring"
-            try:
-                os.unlink(tmp, dir_fd=dfd)
-            except FileNotFoundError:
-                pass
-            clone_or_copy(v["snapshot"], os.path.join(os.path.dirname(v["path"]), tmp))
-            os.chmod(tmp, 0o600, dir_fd=dfd, follow_symlinks=False)
-            os.rename(tmp, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
-            fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
-            try:
-                made = made_at(fd)
-            finally:
-                os.close(fd)
-        finally:
-            os.close(dfd)
-        rec = reg_load("volume", v["name"]) or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"],
-                                                "created": now()}
-        rec.pop("drive", None)
-        rec.update(made)
-        reg_save("volume", rec)
         print(f"  ✓ volume '{v['name']}' rolled back with the checkpoint")
     return 0
+
+
+def swap_image(v, copy):
+    """The copy of a snapshot goes in the place of its volume's image (v, as the manifest has it): renamed over it, in its
+    own folder (walked). The registry records the new file's identity."""
+    dfd, leaf = walk_parent(v["path"])
+    try:
+        tmp = os.path.basename(copy)
+        os.chmod(tmp, 0o600, dir_fd=dfd, follow_symlinks=False)
+        os.rename(tmp, leaf, src_dir_fd=dfd, dst_dir_fd=dfd)
+        fd = os.open(leaf, FILE_NOFOLLOW, dir_fd=dfd)
+        try:
+            made = made_at(fd)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+    rec = reg_load("volume", v["name"]) or {"name": v["name"], "kind": "disk", "path": v["path"], "uuid": v["uuid"],
+                                            "created": now()}
+    rec.pop("drive", None)
+    rec.update(made)
+    reg_save("volume", rec)
 
 
 # --- S3-backed folder volumes ----------------------------------------------------------------
