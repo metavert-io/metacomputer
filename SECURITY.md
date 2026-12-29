@@ -2703,7 +2703,8 @@ boundaries:
   and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). Before
   every request, the VM by its name must still be the one made for that controller (the line its vm create wrote
   with the agent's id for it, and the host key its build pinned): otherwise its entry is dropped and nothing is done
-  to it. A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
+  to it. When its settings or that key can't be read, the request is refused and the entry stays.
+  A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
   (the one its build, start, `vm delete`, restore and checkpoints take; a copy's source's too), passed on to each step
   (lib.sh takes an inherited lock as held): the host's own commands can't delete or replace the VM between the check
   and a step. Nothing the agent does while it holds that lock waits on the controller: a step's output is passed on

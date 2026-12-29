@@ -4147,6 +4147,13 @@ CLAIMS = [
      and 'vms[name].update(state="ready", host_key=hk)' in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "' in raw("lib/hostkit/agent.py")
      and '"# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."' in raw("scripts/vm-commands.sh")),
+    ("SECURITY.md", r"When its settings or that key can't be read, the request is refused and the entry stays",
+     lambda m: 'raise Refused(f"couldn\'t read {hname}\'s settings on this host: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'raise Refused(f"{x}: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and py_top_fn("lib/hostkit/agent.py", "verified").count("change_registry(") == 1
+     and "except Disowned:" in py_top_fn("lib/hostkit/agent.py", "op_list")),
+    ("docs/hosts.md", r"When its settings or its pinned key can't be read, the request is refused and the list stays as it is",
+     lambda m: 'raise Refused(f"{x}: nothing was done") from None' in py_top_fn("lib/hostkit/agent.py", "verified")),
     ("SECURITY.md", r"A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM",
      lambda m: all(f'with held(controller, w, "{o}"):' in py_top_fn("lib/hostkit/agent.py", f"op_{o}") for o in ("start", "stop", "delete"))
      and 'with held(controller, w, f"checkpoint {w[\'action\']}"):' in py_top_fn("lib/hostkit/agent.py", "op_checkpoint")

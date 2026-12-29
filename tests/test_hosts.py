@@ -838,6 +838,33 @@ def _agent_requests(h):
         check(f"...and then it's no VM of the controller's ({tag}: delete finds none)", rc == 1 and f"there's no VM {tag}"
               in err and len(h.calls()) == n, (rc, err))
     check("...each one logged as forgotten", sum(1 for e in h.log() if e.get("op") == "forget") == 3)
+    # A look that can't be taken says nothing about whose the VM is: refused, nothing run, its entry kept (and listed,
+    # its state unknown), and no word of "no such VM", which the controller's own vm delete takes for deleted.
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create id4 ubuntu", keys_doc("klmno"))
+    vid = (ans or {}).get("id")
+    pinned = os.path.join(h.home, ".ssh", "metacomputer-ctrla1-id4", "known_hosts")
+    sets = os.path.join(h.co, "config", "vms", "ctrla1-id4.env")
+    for what, path, spoil in (("pinned host key can't be read", pinned, lambda p: os.chmod(p, 0)),
+                              ("pinned host key is missing", pinned, os.remove),
+                              ("pinned host key's file is empty (a build is writing it, say)", pinned, lambda p: write(p, "")),
+                              ("settings can't be read", sets, lambda p: os.chmod(p, 0))):
+        was = open(path).read()
+        spoil(path)
+        n = len(h.calls())
+        got = [h.ask("ctrla1", f"mchost/1 {op} id4") for op in ("status", "start", "delete")]
+        rc, ans, err = h.ask("ctrla1", "mchost/1 list")
+        listed = [v.get("state") for v in (ans or {}).get("vms") or [] if v.get("name") == "id4"]
+        if os.path.exists(path):
+            os.chmod(path, 0o600)
+        write(path, was)
+        check(f"a VM whose {what}: refused, saying so, nothing run, and still its controller's (listed, its state "
+              "unknown)", all(r == 1 and "couldn't read ctrla1-id4's" in e and "there's no VM" not in e
+                                    for r, _, e in got) and len(h.calls()) == n
+              and (reg_of().get("id4") or {}).get("id") == vid and listed == ["unknown"], (got, listed, h.calls()[n:]))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start id4")
+    rc2, ans2, err2 = h.ask("ctrla1", "mchost/1 delete id4")
+    check("...and once they can be read again, it starts and is deleted as before", vid and rc == 0 and rc2 == 0
+          and "id4" not in reg_of(), (rc, err, rc2, err2))
     for tag in ("id1", "id2", "id3"):
         for p in (os.path.join(h.co, "config", "vms", f"ctrla1-{tag}.env"),):
             if os.path.exists(p):
