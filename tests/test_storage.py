@@ -3928,6 +3928,57 @@ def test_s3_rename_not_made():
           (tree(shared), tree(sync), r))
 
 
+def test_s3_left_is_named():
+    """What a sync leaves for the next one is counted and named: a file that's being written while it's read, also when that's over
+    by the time the sync ends (the bucket hasn't got it), and one that can't be read."""
+    rec, shared, sync = s3_stage("left")
+    log, bucket = os.path.join(shared, "log.txt"), os.path.join(storage.s3_dir("left"), "bucket.txt")
+    for n in ("log.txt", "other.txt"):
+        open(os.path.join(shared, n), "w").write("one\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("left"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    real, scans = storage.stage_scan, []
+
+    def tried(until_scan):
+        """A sync while a program in the VM writes to its log after each of the first scans (there are two in each exchange): its
+        result, and what the bucket has."""
+        def scan(*a, **k):
+            out = real(*a, **k)
+            scans.append(1)
+            if len(scans) <= until_scan:
+                with open(log, "a") as f:
+                    f.write("more\n")
+            return out
+        scans.clear()
+        storage.stage_scan = scan
+        try:
+            r, _ = sync_with(rec, f'case "$1" in bisync) cp "$2/log.txt" "{bucket}" ;; esac\nexit 0\n', resync=False)
+            return r, open(bucket).read()
+        finally:
+            storage.stage_scan = real
+    for until_scan, what in ((4, "all the while a sync runs"), (2, "when a sync begins")):
+        r, has = tried(until_scan)
+        check(f"a file in the VM that's written to {what} isn't synced, and it's named", r["ok"] and has == "one\n"
+              and r["skipped"] == ["log.txt"] and "1 file(s) not synced" in r["summary"], (r.get("skipped"), r["summary"], has))
+    r, has = tried(0)
+    check("...and the next sync takes it", r["ok"] and has == open(log).read() and not r["skipped"] and "not synced" not in r["summary"],
+          (r.get("skipped"), r["summary"], has))
+
+    shut = [f"shut{i:02}.txt" for i in range(25)]
+    for n in shut:
+        open(os.path.join(shared, n), "w").write("s\n")
+        os.chmod(os.path.join(shared, n), 0)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("files that can't be read: all counted, and the first of them named", r["ok"] and r["skipped"] == shut[:20]
+          and "25 file(s) not synced" in r["summary"] and sorted(os.listdir(sync)) == ["log.txt", "other.txt"],
+          (r.get("skipped"), r["summary"], os.listdir(sync)))
+    for n in shut:
+        os.chmod(os.path.join(shared, n), 0o644)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("...until they can be", r["ok"] and not r["skipped"] and sorted(os.listdir(sync)) == ["log.txt", "other.txt", *shut],
+          (r.get("skipped"), os.listdir(sync)))
+
+
 def test_s3_two_names_in_bucket():
     """A bucket can hold two files whose names a Mac's disk takes for one. A sync that finds that stops before rclone changes anything,
     and names them: rclone would write one over the other, here and then in the bucket."""
@@ -5974,6 +6025,7 @@ def main():
         test_s3_renamed_by_case()
         test_s3_renamed_on_both()
         test_s3_rename_not_made()
+        test_s3_left_is_named()
         test_s3_two_names_in_bucket()
         test_s3_nothing_yet()
         test_s3_names_apart()

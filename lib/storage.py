@@ -3958,8 +3958,8 @@ class Exchange:
         """Copy the file at rel from side src (it must still be want) to side dst (whose entry must still be
         expect, None for none). A file bound for the shared copy is made in its staging folder (no VM sees it),
         given the quarantine attribute through the descriptor this process holds, and only then renamed into
-        the shared copy in one step. Returns the new file's signature on dst, or None when it was left for the
-        next exchange (something changed meanwhile, or the place is taken by a folder or a link)."""
+        the shared copy in one step. Returns the new file's signature on dst, or None when it's left for the next
+        exchange (something changed meanwhile, it can't be read, or the place is taken by a folder or a link)."""
         parts = rel.split("/")
         name = parts[-1]
         sdir = _dir_at(self.root[src], parts[:-1])
@@ -3980,11 +3980,7 @@ class Exchange:
                 return None
             ddir = _dir_at(self.root[dst], parts[:-1], create=True, quarantine=to_vm,
                            stage=self.stage if to_vm else None, prefix=self.prefix)
-            if ddir is None:
-                self.skipped.append(rel)
-                return None
-            if _lstat_sig(ddir, name) != (list(expect) if expect else None):
-                self.skipped.append(rel)
+            if ddir is None or _lstat_sig(ddir, name) != (list(expect) if expect else None):
                 return None
             tdir = self.stage if to_vm else ddir
             tmp = self.prefix + uuid.uuid4().hex[:12]
@@ -4006,7 +4002,6 @@ class Exchange:
                     os.rename(tmp, name, src_dir_fd=tdir, dst_dir_fd=ddir)
             except OSError as e:
                 if e.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTEMPTY, errno.ENOTDIR):
-                    self.skipped.append(rel)
                     return None
                 raise
             tmp = None
@@ -4021,6 +4016,14 @@ class Exchange:
             for fd in (tfd, sfd, ddir, sdir):
                 if fd is not None:
                     os.close(fd)
+
+    def carry(self, src, dst, rel, want, expect):
+        """copy(), noted for both sides. A file that's left for the next exchange is named, unless it's gone by now."""
+        new = self.copy(src, dst, rel, want, expect)
+        if new:
+            self.base[src][rel], self.base[dst][rel] = want, new
+        elif not self.gone(src, rel):
+            self.skipped.append(rel)
 
     def gone(self, side, rel):
         """Whether there's really no file at rel on side any more, for one that the scan didn't find. A scan passes over what's
@@ -4235,7 +4238,8 @@ class Exchange:
                     # checked descriptor. The same: recorded as in step. Different: a conflict (below; both kept).
                     h1, h2 = self.digest(1, rel, s[1]), self.digest(2, rel, s[2])
                     if h1 is None or h2 is None:
-                        continue                       # one changed meanwhile: the next exchange sees it
+                        self.skipped.append(rel)       # one changed meanwhile, or can't be read
+                        continue
                     if h1 == h2:
                         B[1][rel], B[2][rel] = s[1], s[2]
                         continue
@@ -4249,9 +4253,7 @@ class Exchange:
                     taken.add(newrel)
                     self.conflicts.append(rel)
                     B[lose].pop(rel, None)
-                    new = self.copy(win, lose, rel, s[win], None)
-                    if new:
-                        B[win][rel], B[lose][rel] = s[win], new
+                    self.carry(win, lose, rel, s[win], None)
                     continue
                 src = 2 if s[1] is None else 1            # changed on one side, deleted on the other: the change
             else:
@@ -4262,10 +4264,10 @@ class Exchange:
                     B[1].pop(rel, None)
                     B[2].pop(rel, None)
                     emptied[dst].add(rel.rsplit("/", 1)[0] if "/" in rel else "")
+                else:
+                    self.skipped.append(rel)
             else:
-                new = self.copy(src, dst, rel, s[src], s[dst])
-                if new:
-                    B[src][rel], B[dst][rel] = s[src], new
+                self.carry(src, dst, rel, s[src], s[dst])
         for side in (1, 2):
             parents = set()
             for p in emptied[side]:
@@ -4648,20 +4650,22 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
                     # Whatever rclone managed (all of it, part, nothing) reaches the shared copy the same way.
                     if users_check:
                         users_check()
+                    back = Exchange({1: root1, 2: root2}, base, left, time.monotonic() + EXCHANGE_MAX, stage1, session)
                     try:
-                        after = Exchange({1: root1, 2: root2}, base, left, time.monotonic() + EXCHANGE_MAX,
-                                         stage1, session).run()
+                        after = back.run()
                     finally:
                         atomic_json(stage_base_path(name), base)
                     out["after"] = after
                     out["quarantined"] = after["to_vm"]
                     out["conflicts"] += [c for c in out["before"]["conflicts"] + after["conflicts"]
                                          if c not in out["conflicts"]]
-                    out["skipped"] = after["skipped"]
+                    # (Also what only the first exchange left: it's in the sync copy by now, but the bucket hasn't got it.)
+                    skipped = list(dict.fromkeys(ex.skipped + back.skipped))
+                    out["skipped"] = skipped[:20]
                     if out["ok"] and out["conflicts"]:
                         out["summary"] += f"; {len(out['conflicts'])} conflict(s): both copies kept"
-                    if out["ok"] and out["skipped"]:
-                        out["summary"] += f"; {len(out['skipped'])} file(s) not synced"
+                    if out["ok"] and skipped:
+                        out["summary"] += f"; {len(skipped)} file(s) not synced"
         except (StorageError, ProtectionFailure) as e:
             out["ok"] = False
             out["error"] = str(e)
@@ -4948,8 +4952,8 @@ def cmd_volume_sync(a):
     for c in r["conflicts"][:20]:
         print(f"    conflict: {esc(c)} (both copies kept)")
     for c in r.get("skipped", []):
-        print(f"    not synced: {esc(c)} (it's being changed, it or its folder is locked and can't be renamed, or something else "
-              "has its name on the other side; the next sync tries again)")
+        print(f"    not synced: {esc(c)} (it's being changed or can't be read, it or its folder is locked and can't be renamed, or "
+              "something else has its name on the other side; the next sync tries again)")
     return 0 if r["ok"] else 1
 
 

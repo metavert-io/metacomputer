@@ -2889,7 +2889,8 @@ And in the same suite:
   step under its new name, and one that's renamed on one side and deleted on the other is kept; two such names are two
   files when both copies are on a case-sensitive disk (one made for the test); two names in the bucket that are one to
   this Mac's disk, or a bucket that can't be listed, stop the sync before rclone changes anything; what can't go
-  across is named. What asks for a resync says what becomes of the older copies, with a prefix and without. The same
+  across is counted and named, also a file that's written to only when the sync begins, and one that can't be read.
+  What asks for a resync says what becomes of the older copies, with a prefix and without. The same
   with the pinned rclone and its own S3 server on 127.0.0.1 (skipped until rclone is fetched): renames by case both
   ways, one of a locked file, two such names, and a new volume on an empty bucket that's filled first from the VM or
   from the bucket.

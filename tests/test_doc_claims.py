@@ -7165,8 +7165,8 @@ CLAIMS = [
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
     ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
                         r"With both copies on disks that keep two such names apart, each is a file of its own\. "
-                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it; `volume sync` names it, and "
-                        r"the next sync tries again",
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it\. A sync says how many files "
+                        r"that is, `volume sync` names them \(up to twenty\), and the next sync tries again",
      lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
                 and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
                 and "for k in (1, 2)}\n            if not any(is_one.values()):\n                continue\n" in f
@@ -7174,10 +7174,12 @@ CLAIMS = [
                 and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
                     "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
                 and "self.skipped += sorted(rel for rel in left " in f
-                and f.count("self.skipped.append(rel)\n                return None") >= 2)(
+                and f.count("self.copy(") == 1 and f.count("self.carry(") == 2
+                and "        elif not self.gone(src, rel):\n            self.skipped.append(rel)\n" in f
+                and "                else:\n                    self.skipped.append(rel)\n            else:\n                self.carry(" in f)(
          raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
-     and '"--fix-case"' in py_top_fn("lib/storage.py", "s3_sync")
-     and 'out["skipped"] = after["skipped"]' in py_top_fn("lib/storage.py", "s3_sync")
+     and (lambda f: '"--fix-case"' in f and "skipped = list(dict.fromkeys(ex.skipped + back.skipped))" in f
+          and 'out["skipped"] = skipped[:20]' in f and "{len(skipped)} file(s) not synced" in f)(py_top_fn("lib/storage.py", "s3_sync"))
      and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
     ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
                         r"64 MB/s takes\. `start` says when it's still at it",
@@ -7518,7 +7520,7 @@ def volume_users_strict():
             py_top_fn("lib/storage.py", "_related")
             and "users_check=same_users" in sy and 'handoff_gate.refuse(f"volume' in sy
             and s3.index("if users_check:\n                    users_check()") < s3.index("root1 = open_copy_root(rec)")
-            and s3.index("if users_check:\n                        users_check()") < s3.index("after = Exchange("))
+            and s3.index("if users_check:\n                        users_check()") < s3.index("after = back.run()"))
 
 
 def config_computer():
