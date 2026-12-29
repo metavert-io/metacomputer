@@ -9845,8 +9845,7 @@ def capture_claims():
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
         ("SECURITY.md", r"Where one value starts inside another, the second one's handle says\s+how much of its end is left there "
-                        r"\(`the last (\d+) of (\d+) chars`\), and a `--from` capture stores the text of the field or\s+the clipboard to the "
-                        r"character",
+                        r"\(`the last (\d+) of (\d+) chars`\), so a `--from` capture of such a text stores each\s+character once",
          lambda m: run_together() == (int(m[1]), int(m[2]))
          and "out += s[at:i], text if i >= at else last_of(text, end - at)" in sm
          and "value = self.capture.unmask(raw, strict=True)" in hub and 'text = self.capture.unmask(sc["text"], strict=True)' in hub),

@@ -4464,8 +4464,8 @@ What is out of scope, and isn't engineered around:
    page reads, browser states, script results and clipboard reads alike. Once found, a value is masked wherever it
    shows in that message and in every later one from that computer while its handle lives, so the hub's notes and a
    later read in another form can't hand it back. Where one value starts inside another, the second one's handle says
-   how much of its end is left there (`the last 14 of 57 chars`), and a `--from` capture stores the text of the field or
-   the clipboard to the character. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
+   how much of its end is left there (`the last 14 of 57 chars`), so a `--from` capture of such a text stores each
+   character once. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
    out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
    masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
    image or a sound whose bytes are one (checked) is, and a guess is never made of a value with the exact shape of one
