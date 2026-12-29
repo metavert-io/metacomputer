@@ -624,6 +624,9 @@ def card_json_text():
     name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
     whole, and one over a list's numbers is hidden too; however long the text is."""
     import cardmask
+    kept = '{"cvc": "none", "x":1.10, "x": 1e999, "c": "%s"}'
+    if any(cardmask.mask_value(kept % "4242 4242 4242 4242", a) != (kept % cardmask.CARD_MASK, 1) for a in ((), CARD_HINTS)):
+        return False
     quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
     if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
@@ -632,7 +635,7 @@ def card_json_text():
     numbers = cardmask.mask_value('{"n": [42424242.42424242, 17.4242424242424242, 4.2424242424242425e15], "expiry": "11/30"}', CARD_HINTS)
     if (json.loads(numbers[0]), numbers[1]) != ({"n": [M, M, M], "expiry": cardmask.EXP_MASK}, 4):
         return False
-    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
+    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": ["%s", "%s"]}' % (M, M), 2) for a in ((), CARD_HINTS)):
         return False
     if json.loads(cardmask.mask_value('{"n": [17.4242424242424242, 4242424242424242]}', ())[0]) != {"n": [M, M]}:
         return False
@@ -6769,7 +6772,8 @@ CLAIMS = [
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
                     r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
                     r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole, with no purchase open too\.\s+"
-                    r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
+                    r"Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something\s+"
+                    r"hidden in it may be written with other codes for the same characters\.",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
                     r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "

@@ -625,6 +625,23 @@ def offline_rows(td, cardmask, M):
         cardmask.MAX_NODES = old
     check("JSON text nested too deeply, or with JSON text of too many values in it, is masked as text with no purchase open, and not passed on with one",
           got == [True, "Unfinished", True, "Unfinished"], got)
+    # What's hidden in JSON text is changed in it, and nothing else.
+    odd = '{"note":"first",  "note":"\\u00e9 \\/ \u00e9","x":1.10,"a":1e999, "b":[1.0E+2,-0],"cvc":%s,"c":"a\\/b %s",\n "n":%s, "in":"{\\"x\\": 1.50, \\"y\\":[%s, 7]}"}'
+    q = json.dumps(M)
+    left = [got for a, code, kept_ in (((), "321", "321"), (act, "321", json.dumps(C))) for n in ("17.4242424242424242", "4242424242424242e2", "4.242424242424242e15", NUMBER)
+            for got in [mask(odd % (code, "4242 4242 4242 4242", n, n), a)]
+            if (got[0].replace("a\\/b", "a/b"), got[1]) != ((odd % (kept_, M, q, q.replace('"', '\\"'))).replace("a\\/b", "a/b"), 3 + bool(a))]
+    check("what's hidden in JSON text is changed in place, with a purchase open or not: fields written twice, other numbers and the layout stay", not left, left[:2])
+    left = [(v, got) for a in ((), act) for v in ('{"n": 4.242424242424242e15}', '{"n": 4242424242424.242e3}', '[-4.242424242424242E+15]', '{"n": 4242424242424242e0}')
+            for got in [mask(v, a)] if got != (re.sub(r"-?[0-9][0-9.]*[eE][+]?[0-9]+", q, v), 1)]
+    check("...a number written with a power among what's hidden, with none open too", not left, left)
+    over = '{"n": [4242,"4242",4242,"4242 ok"], "m": ["4242","4242","4242","4242"], "o": [5, 500080, 63608377, "2"]}'
+    left = [got for a in ((), act) for got in [mask(over, a)[0]] if re.search("4242|500080", got) or len(json.loads(got)["m"]) != 4 or len(json.loads(got)["n"]) != 4]
+    check("...and one over several numbers and strings of a list, each of them on its own, so it's still JSON with as many values", not left, left)
+    quiet_ = [odd % ("321", "4242", "17.41", "7"), '{"a": 1.10, "a": 2e400}', "[1, 2", '{"at": 1735401234567, "x": 0.1234567890123456, "p": 1.7354e12}']
+    check("...while text with nothing to hide stays as it came", all(mask(v, ()) == (v, 0) for v in quiet_), [mask(v, ()) for v in quiet_])
+    same = '{"cvc": "321", "cvc": "654", "4242 4242 4242 4242": 1, "4000 0566 5566 5556": 2}'
+    check("...and of fields written twice, or hidden alike, each keeps its place", mask(same, act) == (f'{{"cvc": "{C}", "cvc": "{C}", "{M}": 1, "{M}": 2}}', 4), mask(same, act))
     check("...but not an object's position and size, numbers with something else between them, or ones that make no card number", not changed, changed)
 
 
@@ -937,7 +954,7 @@ def offline_masks(td, cardmask, M):
         out, n = cardmask.mask_value(t, act)
         left += [power[:24]] if "123" in out or '"11"' in out or '"17.41"' not in out or n != 3 else []
     out, n = cardmask.mask_value('{"cvc":\n123, "x": %s, "expiry": {"month": "11"}, "s": "17.41"}' % ("9" * 5000), act)
-    left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out)["x"] != "9" * 5000 or n != 2 else []
+    left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out, parse_int=str)["x"] != "9" * 5000 or n != 2 else []
     for inner in ('{"a": {"name": "CVC", "element_index": 123, "value": ""}, "at": 1735401234567, "x": %s}',
                   '{"said": "Security code", "then": "123", "at": 1735401234567, "x": %s}'):    # (JSON in JSON)
         got = json.loads(cardmask.mask_value(json.dumps({"page": inner % ("9" * 5000)}), act)[0])["page"].replace("9" * 5000, "0")

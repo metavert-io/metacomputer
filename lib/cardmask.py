@@ -518,7 +518,7 @@ def mask(text, active=(), as_json=False):
         return [s for look in looks for s in find(look, *how)]
 
     def cards(find, look):
-        if look not in groups and digits <= GROUPS_AT_ONCE:     # (once for the text as it is now: a mask in it makes another)
+        if look not in groups and digits <= 4 * GROUPS_AT_ONCE:     # (once for the text as it is now: a mask in it makes another)
             groups[look] = list(_groups(look))
         return _in_groups(look, find, groups.get(look, ()))
 
@@ -530,7 +530,8 @@ def mask(text, active=(), as_json=False):
             total += len(edits)
 
     def hide(spans, as_what):
-        put([(s, e, as_what) for s, e in _merged(spans)])
+        spans = _merged(spans)
+        put([(s, e, as_what) for s, e in (_in_strings(text, spans) if as_json else spans)])
     # (the rows are read before anything is hidden: one label can name the parts in several of them)
     rows = found(_row_spans, active) if active and digits and not as_json and ("\n" in text or '"' in text) else []
     if active and len(looks) > 1 and digits >= 12:      # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
@@ -649,21 +650,29 @@ def _parsed(s, **hooks):
 
 def _set_aside(text):
     """JSON text for the masks of text: its strings as they are, but for one of the driver's own ids, an image's bytes and
-    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside, but for a
-    number with a part of a card number that the text spells (over a list's numbers, say)."""
-    cards = _merged(_in_groups(apart_json(text), _card_spans))
-    starts = [a for a, _b in cards]
-
+    JSON text (masked as such already); the digits of these and of a number (an index, a position) set aside."""
     def piece(m):
         s = m.group()
-        if s[0] == '"':
-            stays = (not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
-                     and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
-        else:
-            i = bisect.bisect_right(starts, m.start()) - 1
-            stays = i >= 0 and m.start() < cards[i][1]
+        stays = (s[0] == '"' and not DRIVER_ID.match(s[1:-1]) and not media_bytes(s[1:-1])
+                 and (s[1] not in "{[ \\" or _parsed(json.loads(s)) is None))
         return s if stays else s.translate(_ASIDE)
     return _JSON_PIECES.sub(piece, text)
+
+
+def _in_strings(text, spans):
+    """Of JSON text: these places without the quotes between strings that they go over, and what's outside of the strings."""
+    out = []
+    for s, e in spans:
+        for m in re.finditer('"', text[s:e]):
+            at = s + m.start()
+            before = at
+            while before > 0 and text[before - 1] == "\\":
+                before -= 1
+            if (at - before) % 2 == 0:            # (not a quote of the string's own)
+                out.append((s, at))
+                s = at + 1
+        out.append((s, e))
+    return [(s, e) for s, e in out if any(c.isalnum() for c in text[s:e])]
 
 
 _SMALL_POWER = re.compile(r"([+-]?)0*([0-9]{1,9})")
@@ -695,43 +704,115 @@ def _json_text(s, active, kinds):
     return None
 
 
+class _Again(str):
+    """A field's name that its object has already: a dict keeps both."""
+    __slots__ = ()
+    __hash__, __eq__ = object.__hash__, object.__eq__
+
+
+def _every_field(pairs):
+    """A JSON object with all of its fields, also those written twice."""
+    out = dict(pairs)
+    if len(out) < len(pairs):
+        out = {}
+        for k, v in pairs:
+            out[_Again(k) if k in out else k] = v
+    return out
+
+
+def _leaves(value):
+    """The names and values of JSON, as its text has them one after another."""
+    walk = [iter((value,))]
+    while walk:
+        for v in walk[-1]:
+            if isinstance(v, (dict, list)):
+                walk.append(itertools.chain.from_iterable(v.items()) if isinstance(v, dict) else iter(v))
+                break
+            yield v
+        else:
+            walk.pop()
+
+
+# The same in the text, and its numbers with a power, which can have a card number that their digits don't show.
+_JSON_LEAF = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|-?(?:[0-9][0-9.eE+\-]*|Infinity)|NaN|true|false|null')
+_HAS_POWER = re.compile(r"[0-9][eE][+\-]?[0-9]")
+_POWER = re.compile(r"(?<![0-9.])[0-9][0-9.]*[eE][+\-]?[0-9]+")
+_CODE = re.compile(r"\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|\\.|[^\\]")
+
+
+def _cards_in_json(text, active):
+    """[(start, end, what goes there)] of the card numbers in JSON text, which stays JSON: a number that has one goes whole, and
+    of one over several numbers and strings what's in each. In a string alone only with no purchase open (else it's masked as a
+    text of its own), where JSON text in a string is looked into as well."""
+    looks = [apart_json(text)] if active else dict.fromkeys((apart(text), uncoloured(text)))
+    spans, edits, i = _merged([s for look in looks for s in _in_groups(look, _card_spans)]), [], 0
+    for m in _JSON_LEAF.finditer(text):
+        a, b = m.span()
+        while i < len(spans) and spans[i][1] <= a:
+            i += 1
+        hits = spans[i:bisect.bisect_left(spans, [b, 0], i)] if i < len(spans) and spans[i][0] < b else []
+        if text[a] in "-0123456789":
+            n = text[a:b]
+            if hits or (len(n) >= 12 and (_card_in_number(n) or (not n.isdigit() and "I" not in n and _card_in_number(repr(float(n)))))):
+                edits.append((a, b, f'"{CARD_MASK}"'))
+        elif text[a] == '"':
+            over = [(s, e) for s, e in hits if s <= a or e >= b]
+            if not active and not over and text[a + 1] in "{[ \\" and (hits or _POWER.search(text, a, b)):
+                inner = _cards_inside(text, a, b)
+                if inner:
+                    edits += inner
+                    continue
+            places = [(max(s, a + 1), min(e, b - 1)) for s, e in (over if active else hits)]
+            edits += [(s, e, CARD_MASK) for s, e in places if any(map(str.isdigit, text[s:e]))]
+    return edits
+
+
+def _cards_inside(text, a, b):
+    """The same for the JSON text that a string of JSON text is (from its quote at a), with no purchase open."""
+    inner = json.loads(text[a:b])
+    try:
+        if _parsed(inner) is None:
+            return []
+        edits = _cards_in_json(inner, ())
+    except (Unfinished, RecursionError):
+        return []
+    at = [m.start() for m in _CODE.finditer(text, a + 1, b - 1)] + [b - 1] if edits else []       # (where each of its characters is)
+    return [(at[s], at[e], json.dumps(what)[1:-1]) for s, e, what in edits]
+
+
 def _as_json(s, active, kinds):
     """Text that is a JSON object or list, masked as JSON (while a purchase is open its fields' names count, and kinds, the
-    card parts named above it), then written again, and its strings masked as text too (a code can stand in the value after
-    its name); (text, how many), the text as it came when neither finds anything, or None when it isn't JSON. With no
-    purchase open it's read as JSON only when a card number is in it, so that it's still JSON without that; None when it
-    has too many values for it (then it's masked as text)."""
+    card parts named above it), and its strings masked as text too (a code can stand in the value after its name); (text, how
+    many), or None when it isn't JSON. Only what's hidden is changed in it, so it's still JSON and all else is as it came."""
     if not active:
         if s.lstrip()[:1] not in ("{", "["):
             return None
-        if not mask(s, active)[1]:
+        plain = mask(s, active)
+        if not plain[1] and not (_HAS_POWER.search(s) and any(map(_card_in_number, _POWER.findall(s)))):
             return s, 0
-    twice, hidden = [], []
-
-    def fields(pairs):
-        out = dict(pairs)
-        if len(out) < len(pairs):
-            twice.append(True)
-        return out
-
-    def number(digits):
-        value = float(digits)
-        if _card_in_number(digits) or _card_in_number(repr(value)):         # (as it stands, and as it would be written again)
-            hidden.append(True)
-            return CARD_MASK                 # (whole: what a mask left of it would be no JSON)
-        return value
-    obj = _parsed(s, object_pairs_hook=fields, parse_float=number)
+        try:
+            edits = _cards_in_json(s, active) if _parsed(s) is not None else ()
+        except Unfinished:                      # (it's a text like any other)
+            edits = ()
+        return (_edited(s, edits), len(edits)) if edits else plain
+    obj = _parsed(s, object_pairs_hook=_every_field)
     if obj is None:
         return None
-    obj, n = mask_value(obj, active, kinds)
-    n += len(hidden)
-    if twice and not n:
-        return None                         # (JSON keeps one of two fields with one name, the text has both)
-    text = json.dumps(obj) if n else _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
+    text = _ASIDE_CHARS.sub(lambda m: json.dumps(m[0])[1:-1], s)
+    cards = _cards_in_json(text, active)        # (first: a mask of some of its parts would hide it)
+    text = _edited(text, cards)
+    obj, n = mask_value(_parsed(text, object_pairs_hook=_every_field) if cards else obj, active, kinds, every=True)
+    if n:
+        edits = []
+        for m, old, new in itertools.zip_longest(_JSON_LEAF.finditer(text), _leaves(_parsed(text, object_pairs_hook=_every_field)), _leaves(obj)):
+            if m is None or old is None and m[0] != "null":
+                raise Unfinished("its values can't be told apart")
+            if isinstance(new, str) and str(new) != str(old):
+                edits.append((*m.span(), json.dumps(new, ensure_ascii=m[0].isascii())))
+        text = _edited(text, edits)
     out, more = mask(_set_aside(text), active, as_json=True)
-    if not n + more:
-        return (s, 0) if active else None       # (with none open the text had one: it's masked as text)
-    return out.translate(_BACK), n + more
+    n += len(cards) + more
+    return (out.translate(_BACK), n) if n else (s, 0)
 
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
@@ -797,9 +878,10 @@ def _parts_apart(value):
     return places + [place for run in _divided(said) for part in run for place in part[3]]
 
 
-def mask_value(value, active=(), kinds=()):
+def mask_value(value, active=(), kinds=(), every=False):
     """A JSON value with card details masked in every string (keys too) and every number shaped like a card number, at
-    any depth, without recursion. kinds: the card parts the field it's in names. Returns (value, count); raises
+    any depth, without recursion. kinds: the card parts the field it's in names. every: two of an object's names that are
+    masked alike both stay (JSON text has them). Returns (value, count); raises
     Unfinished past MAX_NODES."""
     active = _shapes(active)
     count = [0]
@@ -856,6 +938,7 @@ def mask_value(value, active=(), kinds=()):
             pairs = {}
             for key, x in items:
                 nk = scalar(key) if isinstance(key, str) else key
+                nk = _Again(nk) if every and nk in v else nk
                 v[nk] = x
                 pairs[nk] = key                 # two keys masked alike: the last one's value stays
             for nk, key in pairs.items():

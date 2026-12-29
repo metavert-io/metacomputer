@@ -5436,7 +5436,8 @@ second leaves the numbers in them that no name marks, and the driver's own ids: 
 it was. A card number in those numbers is masked all the same: over a list's numbers, across a point
 (`42424242.42424242`), after it, or before it however that's written (`4.2424242424242425e15`); a number that
 holds all of one goes whole, with no purchase open too.
-(Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
+Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something
+hidden in it may be written with other codes for the same characters. A line
 break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
 a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
 so a detail is looked for with them and without them. The hub
