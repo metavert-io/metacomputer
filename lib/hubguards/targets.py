@@ -112,19 +112,23 @@ class Targets:
         cap, seen = getattr(self, "capture", None), getattr(self, "window_seen", None)
         if cap is not None and seen is not None and _int(wid):
             self._remember(seen, wid, cap.next_seq(), MAX_WINDOW_PIDS)
-    def learn_apps(self, obj, depth=0, by_name=True):
+    def learn_apps(self, obj, depth=0, by_name=True, owner=None):
         """pid -> app name, window id -> pid and snapshot id -> (pid, window id, app name), from a result.
-        by_name: a "name" beside a pid is the app's (list_apps); in batch results it can be an element's."""
+        by_name: a "name" beside a pid is the app's (list_apps); in batch results it can be an element's, unless a list of
+        windows is there too. owner: the pid beside the list of windows this is in, for the windows that say none
+        themselves (launch_app says it once, for all of them)."""
         if depth > 6:
             return
         if isinstance(obj, dict):
-            pid, name = obj.get("pid"), obj.get("app_name") or (obj.get("name") if by_name else None)
+            pid = obj.get("pid")
             pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+            own = pid and (by_name or isinstance(obj.get("windows"), list))
+            pid, name = pid or owner, obj.get("app_name") or (obj.get("name") if own else None)
             if pid and isinstance(name, str) and name:
                 self._remember(self.app_of, pid, name[:200], MAX_APPS)
             wid = obj.get("window_id") if _int(obj.get("window_id")) else None
             if wid is not None:
-                self.saw_window(wid)            # (with no pid beside it too: a launch gives it once, for all its windows)
+                self.saw_window(wid)
             if pid and wid is not None:
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
                 title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
@@ -138,12 +142,12 @@ class Targets:
             if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or wid is not None):
                 app = obj.get("app_name") if isinstance(obj.get("app_name"), str) else None
                 self._remember(self.snapshots, sid, (pid, wid, app[:200] if app else None), MAX_SNAPSHOTS)
-            for v in obj.values():
+            for k, v in obj.items():
                 if isinstance(v, (dict, list)):
-                    self.learn_apps(v, depth + 1, by_name)
+                    self.learn_apps(v, depth + 1, by_name, pid if k == "windows" else None)
         elif isinstance(obj, list):
             for v in obj[:400]:
-                self.learn_apps(v, depth + 1, by_name)
+                self.learn_apps(v, depth + 1, by_name, owner)
     def saw_windows(self, r):
         """The windows a list of the driver's (or launch_app's answer) showed, for the hub's shields (secretmask
         windows_seen): a window a list once named is taken off display when an unfiltered list no longer names it.

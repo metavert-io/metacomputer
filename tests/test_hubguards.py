@@ -1525,7 +1525,8 @@ def chrome_guard_checks():
     g = type("G", (chrome_guard.ChromeGuard, site_secrets.SiteSecrets, TargetsHub), {})()
     g.__dict__.update(env={}, up_gen=1, desk_lock=threading.Lock(), listed_apps=collections.OrderedDict(),
                       window_seen=collections.OrderedDict(), capture=secretmask.CaptureState("t", None, None))
-    rows = [(500, 77, "Google Chrome", "Inbox", None, 1), (70000, 77, "Google Chrome", "News", None, 2), (9, 50, "TextEdit", "Notes", None, 3)]
+    rows = [(500, 77, "Google Chrome", "Inbox", None, 1), (70000, 77, "Google Chrome", "News", None, 2), (9, 50, "TextEdit", "Notes", None, 3),
+            (80000, 50, "TextEdit", "Draft", None, 4)]
 
     def answers(tool, sc):
         targets.learn(g, hubguards.Result({"tool": tool, "client": None}, {}, {"structuredContent": sc}, None))
@@ -1582,6 +1583,25 @@ def chrome_guard_checks():
           "can say it closed", not wrong, wrong)
     answers("launch_app", {"pid": 50, "windows": [{"pid": 50, "app_name": "TextEdit", "window_id": 70000}]})
     check("...and another program's window with that number is that program's", refused(big) == [False] * 2)
+    # A launch says its pid and its program once, for all its windows.
+    chrome, editor = "Google Chrome", "TextEdit"
+    turns = {"an editor's before, the browser's now": (80000, lambda p: {"pid": p, "name": chrome, "windows": [
+                 {"window_id": 80000, "title": "New"}]}, [True, chrome_guard.SET_VALUE_REFUSED]),
+             "the browser's before, an editor's now": (70000, lambda p: {"pid": 50, "name": editor, "windows": [
+                 {"window_id": 70000, "title": "New"}]}, [False, None]),
+             "one that says whose it is": (70000, lambda p: {"pid": p, "name": chrome, "windows": [
+                 {"window_id": 70000, "pid": 50, "app_name": editor}]}, [False, None])}
+    wrong = []
+    for pid, tool, wrap in ((80, "launch_app", lambda sc: sc), (81, "run_steps", lambda sc: {"steps": [{"tool": "launch_app", "result": sc}]})):
+        for what, (wid, sc, want) in turns.items():
+            lists((500, 70000, 9, 80000))
+            lists((500, 9))
+            answers(tool, wrap(sc(pid)))
+            got = refused((f"await a.focus({wid})",)) + [g.chrome_guard("set_value", {"window_id": wid, "value": "x"})[0]]
+            if got != want:
+                wrong.append((tool, what, got))
+    check("a launched program's windows are its own, whoever had their numbers before, alone and in a batch: " + ", ".join(turns),
+          not wrong, wrong)
     c = call_of("click")
     chrome_guard.check(Stand(chrome_guard=lambda n, a: (None, "metacomputer bridge (x): note")), c)
     check("input it sends in the foreground goes on, with its note", c.notes == ["metacomputer bridge (x): note"])
