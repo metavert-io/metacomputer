@@ -7276,7 +7276,7 @@ CLAIMS = [
                         r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
                         r"volume isn't made while the private folder of an earlier one by that name is still there",
      lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),')
-                < f.find('with GlobalLock():\n                        safedelete.rmtree(d)\n'
+                < f.find('with GlobalLock():\n                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)\n'
                          '                        reg_delete("volume", a.name)\n')
                 < f.find("except OSError as e:\n                    raise StorageError("))(
          py_top_fn("lib/storage.py", "cmd_volume_delete"))

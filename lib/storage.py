@@ -2489,6 +2489,12 @@ class VolumeGone(StorageError):
     """An S3 volume was deleted after a sync, or another delete, of it had begun."""
 
 
+def same_volume(rec):
+    """Whether the volume of this record is still there: not deleted, and no other made by its name since."""
+    cur = reg_load("volume", rec["name"])
+    return bool(cur) and all(cur.get(k) == rec.get(k) for k in ("kind", "path", "created", "s3"))
+
+
 def take_turn(rec, wait=True):
     """An S3 volume's syncs and its delete go one at a time: the sync.lock in its private folder, open and locked (closing it ends
     the turn), or None when wait is False and another has it. A volume that never synced gets the folder here. A delete takes the
@@ -2498,8 +2504,7 @@ def take_turn(rec, wait=True):
     name, d = rec["name"], s3_dir(rec["name"])
     gone = VolumeGone(f"volume '{name}' was deleted meanwhile")
     with GlobalLock():
-        cur = reg_load("volume", name)
-        if not cur or any(cur.get(k) != rec.get(k) for k in ("path", "created")):
+        if not same_volume(rec):
             raise gone
         try:
             os.makedirs(d, mode=0o700, exist_ok=True)
@@ -2581,11 +2586,12 @@ def cmd_volume_delete(a):
                 # What its syncs go by goes first: with the rest gone in part, and that still there, the next one would
                 # take the files that are missing in the sync copy for deleted, and delete them everywhere. The folder and
                 # the volume's record go last, in one step for a sync that comes now (take_turn).
+                # (Someone may have put a link in the folder's place: the link goes, what it leads to isn't emptied.)
                 try:
-                    safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),
-                                      *(os.path.join(d, n) for n in os.listdir(d) if n != "sync.lock"))
+                    rest = [] if os.path.islink(d) else [n for n in os.listdir(d) if n != "sync.lock"]
+                    safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), *(os.path.join(d, n) for n in rest))
                     with GlobalLock():
-                        safedelete.rmtree(d)
+                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)
                         reg_delete("volume", a.name)
                 except safedelete.Refused as e:
                     raise StorageError(f"volume '{a.name}': its state folder was kept: {e}")
@@ -2595,7 +2601,8 @@ def cmd_volume_delete(a):
                                        f"nouchg {shlex.quote(d)}. Then run this again") from None
             finally:
                 os.close(turn)
-        reg_delete("volume", a.name)
+        else:
+            reg_delete("volume", a.name)
     if rec.get("kind") == "s3":
         print("  " + (f"! its keys couldn't be taken out of the Keychain (security exited {keys_kept}): delete the items named "
                       f"\"metacomputer S3 volume {a.name}\" in Keychain Access" if keys_kept else "its keys are gone from the Keychain")
@@ -4565,7 +4572,6 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
     d = s3_dir(name)
     out = {"ok": False, "at": now(), "reason": reason, "conflicts": [], "resynced": False, "forced": False}
     turn = root1 = root2 = stage1 = None
-    gone = False
     try:
         keys = None
         try:
@@ -4696,7 +4702,6 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             out["error"] = str(e)
             out["refused"] = isinstance(e, HoldersUnknown)
             out["summary"] = f"not synced: {e}"
-            gone = isinstance(e, VolumeGone)
         except OSError as e:
             out["ok"] = False
             out["error"] = f"{e.strerror or e}"
@@ -4707,7 +4712,7 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             except OSError:
                 pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
-            if not gone and os.path.isdir(d):       # (what's there then is a new volume's)
+            if (turn is not None or same_volume(rec)) and os.path.isdir(d):     # (else it's a new volume's)
                 atomic_json(os.path.join(d, "last-sync.json"), out)
         except OSError:
             pass

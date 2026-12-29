@@ -3623,6 +3623,60 @@ def test_s3_sync_meets_delete():
           and r2["ok"] is False and "was deleted meanwhile" in r2["summary"]
           and (open(mine).read(), storage.reg_load("volume", "sdagain")) == before, (r.get("summary"), r2.get("summary")))
 
+    def cannot(v, wait=True):
+        raise storage.StorageError("its lock can't be opened")
+    storage.take_turn = cannot
+    try:
+        r3 = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0])
+        kept = (open(mine).read(), storage.reg_load("volume", "sdagain")) == before
+        r4 = storage.s3_sync(rec, rclone=rcl, security=FAKE_SEC_PATH[0])
+    finally:
+        back()
+    check("...also by one that couldn't take its turn at all; such a sync of the volume itself is in its record of the last one",
+          kept and r3["ok"] is r4["ok"] is False and json.load(open(mine))["summary"] == r4["summary"]
+          == "not synced: its lock can't be opened", (kept, r3.get("summary"), r4.get("summary")))
+
+    # A folder shared by the name and at the path of an S3 volume that was deleted in the same second.
+    old, _, _ = s3_stage("sdkind")
+    rcl, log = fake_rclone("sdkind", "exit 0\n")
+    deleted("sdkind")
+    storage.reg_save("volume", {"name": "sdkind", "kind": "folder", "path": old["path"], "created": old["created"]})
+    r = storage.s3_sync(old, rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
+    check("...and so is one of another kind, though it was made in the same second", r["ok"] is False
+          and "was deleted meanwhile" in r["summary"] and left(old) == [True, False, False], (r.get("summary"), left(old)))
+
+    # A new volume made as soon as the old one is gone.
+    rec, _, _ = s3_stage("sdnext")
+    new = {"name": "sdnext", "kind": "folder", "path": rec["path"], "created": storage.now()}
+    times = []
+
+    def then_new(kind, name):
+        forget(kind, name)
+        if not times:
+            storage.reg_save(kind, new)
+        times.append(name)
+    storage.reg_delete = then_new
+    try:
+        e = refusal(storage.cmd_volume_delete, Args(name="sdnext", yes=True))
+    finally:
+        back()
+    check("a volume's delete takes its record away once: a new one made right after it stays", e is None
+          and storage.reg_load("volume", "sdnext") == new, (e, times, storage.reg_load("volume", "sdnext")))
+
+    # The private folder moved away, with a link in its place.
+    rec, _, _ = s3_stage("sdlink")
+    r, _ = sync_with(rec, "exit 0\n")
+    d, there = storage.s3_dir("sdlink"), os.path.join(TMP, "sdlink-moved")
+    os.rename(d, there)
+    os.symlink(there, d)
+    with open(os.path.join(there, "mine.txt"), "w") as f:
+        f.write("mine\n")
+    e = refusal(storage.cmd_volume_delete, Args(name="sdlink", yes=True))
+    check("a private folder that is a link: the link goes, and what it leads to isn't emptied; a sync that waited at the lock "
+          "in there finds it gone", r["ok"] and e is None and left(rec) == [False] * 3
+          and os.path.exists(os.path.join(there, "mine.txt")) and os.path.isdir(os.path.join(there, "sync"))
+          and not os.path.lexists(os.path.join(there, "sync.lock")), (e, left(rec), sorted(os.listdir(there))))
+
 
 def test_s3_backups_unread():
     """The folder of the older versions that an S3 volume's syncs keep can't be read, so they can't be kept to their limit: a sync
