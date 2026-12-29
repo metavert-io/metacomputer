@@ -521,6 +521,25 @@ def offline_rows(td, cardmask, M):
         with open(os.path.join(where, "purchases-active.json"), "w") as f:
             json.dump({"purchases": [{"exp": True, "cvc_len": 3, "until": until}]}, f)
         check(f"an open purchase whose time is {json.dumps(until)} counts as one that can't be read", len(cardmask.active_purchases(where)) == 2)
+    # A message can be 64 MB: what's kept while a text is looked through doesn't grow with its digits.
+    import tracemalloc
+    rnd, held = random.Random(8), {}
+    singles = " ".join(rnd.choice("0123456789") for _ in range(400_000))
+    for what, text, a in (("one long number", "9" * 250_000 + " 123", ()), ("single digits", singles, ()), ("single digits, a purchase open", singles, act)):
+        tracemalloc.start()
+        cardmask.mask(text, a)
+        held[what] = round(tracemalloc.get_traced_memory()[1] / len(text), 1)
+        tracemalloc.stop()
+    check("a long text of digits takes no more than 40 bytes of memory for each of its characters while it's looked through", max(held.values()) < 40, held)
+    texts = [" ".join("%0*d" % (n, rnd.randrange(10 ** n)) + rnd.choice(("", "", " x", ",")) for n in rnd.choices((1, 2, 3, 4, 4, 4, 16, 25), k=900)) for _ in range(12)]
+    whole = [cardmask.mask(t, a) for t in texts for a in ((), act)]
+    old = cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN
+    try:
+        cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN = 400, 300
+        parted = [cardmask.mask(t, a) for t in texts for a in ((), act)]
+    finally:
+        cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN = old
+    check("...and finds the same in it, a part of the text at a time", parted == whole and all(n for _t, n in whole))
 
 
 def offline_masks(td, cardmask, M):
@@ -919,7 +938,7 @@ def offline_masks(td, cardmask, M):
         g = [(*m.span(), m.group()) for m in re.finditer("[0-9]+", text)]
         return [(g[a][0], g[b][1]) for a in range(len(g)) for b in range(a, min(a + 19, len(g))) if cardmask.is_card("".join(x[2] for x in g[a:b + 1]))]
     texts = [" ".join("".join(rnd.choice("0123456789") for _ in range(rnd.choice((1, 2, 4, 5)))) for _ in range(40)) for _ in range(300)]
-    other = [t for t in texts if cardmask._card_spans(t, cardmask._groups(t)) != checked(t)]
+    other = [t for t in texts if cardmask._card_spans(t, list(cardmask._groups(t))) != checked(t)]
     check("...and it finds what the card check finds", sum(len(checked(t)) for t in texts) > 1000 and not other, other[:2])
     icons = {"a": "\ue003 menu \ue009", "rows": ["Security code", "123"]}      # (an icon font's characters)
     got = cardmask.mask_value({"text": json.dumps(icons, ensure_ascii=False)}, act)[0]["text"]

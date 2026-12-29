@@ -120,15 +120,32 @@ def _in_data(text, s, e):
 
 
 def _groups(text):
-    """[(start, end, digits, whether it's in encoded data)] of the runs of digits in text; in encoded data only those of
+    """(start, end, digits, whether it's in encoded data) of the runs of digits in text; in encoded data only those of
     three or more (a quiet sound's bytes are one digit after another, with slashes between them)."""
-    out, at = [], 0
+    at = 0
     for run in _DATA.finditer(text) if len(text) >= DATA_RUN else ():
         s, e = run.span()
-        out += [(*m.span(), m.group(), False) for m in _GROUP.finditer(text, at, s)]
-        out += [(*m.span(), m.group(), True) for m in _DATA_GROUP.finditer(text, s, e)]
+        yield from ((*m.span(), m.group(), False) for m in _GROUP.finditer(text, at, s))
+        yield from ((*m.span(), m.group(), True) for m in _DATA_GROUP.finditer(text, s, e))
         at = e
-    return out + [(*m.span(), m.group(), False) for m in _GROUP.finditer(text, at)]
+    yield from ((*m.span(), m.group(), False) for m in _GROUP.finditer(text, at))
+
+
+GROUPS_AT_ONCE = 50_000                 # how many runs of digits are kept at a time: a message can have millions
+GROUPS_AGAIN = 2_000                    # ...and how many of them the next ones start with: more than a card number's parts span
+
+
+def _in_groups(text, find, groups=()):
+    """What find (text, its runs of digits) finds, the runs taken so many at a time (groups: all of them, when it's known)."""
+    if groups:
+        return find(text, groups)
+    spans, some = [], []
+    for g in _groups(text):
+        some.append(g)
+        if len(some) >= GROUPS_AT_ONCE:
+            spans += map(tuple, _merged(find(text, some)))
+            some = some[-GROUPS_AGAIN:]
+    return spans + find(text, some)
 
 
 def _joinable(gap):
@@ -161,11 +178,11 @@ _TWICE = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)                 # what the card check co
 def _card_spans(text, groups, alone=True):
     """[start, end) spans of card numbers: digit groups joined by separators, any run of whole groups of card length,
     standing on its own (alone False: whatever is around it). The card check is taken from sums made once for the run, so a
-    text of single digits doesn't take it anew at each of them."""
+    text of single digits doesn't take it anew at each of them (but not over a number too long to be part of one)."""
     spans = []
-    for run in _runs(text, groups):
+    for run in (list(gs) for r in _runs(text, groups) for long, gs in itertools.groupby(r, lambda g: len(g[2]) > 19) if not long):
         digits = "".join(g[2] for g in run)
-        if len(digits) < 12 or (len(run) == 1 and len(digits) > 19):
+        if len(digits) < 12:
             continue
         starts = list(itertools.accumulate((len(g[2]) for g in run), initial=0))
         ends = {at: b for b, at in enumerate(starts[1:])}
@@ -396,10 +413,6 @@ def _shapes(active):
     return active if isinstance(active, _Shapes) else _Shapes(active) if active else ()
 
 
-def _in_groups(text, find):
-    return find(text, _groups(text))
-
-
 def mask(text, active=(), as_json=False):
     """(text with card details masked, how many). Looked for with the letters of its codes (a line break in JSON text, a
     colour) set apart: a detail can start right after one. In what JSON wrote (as_json) no mask cuts one in two; in other
@@ -416,9 +429,9 @@ def mask(text, active=(), as_json=False):
         return [s for look in looks for s in find(look, *how)]
 
     def cards(find, look):
-        if look not in groups:                  # (once for the text as it is now: a mask in it makes another)
-            groups[look] = _groups(look)
-        return find(look, groups[look])
+        if look not in groups and digits <= GROUPS_AT_ONCE:     # (once for the text as it is now: a mask in it makes another)
+            groups[look] = list(_groups(look))
+        return _in_groups(look, find, groups.get(look, ()))
 
     def hide(spans, as_what):
         nonlocal text, looks, total
