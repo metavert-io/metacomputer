@@ -390,6 +390,22 @@ def page_checks(k):
           and all(fields[n]["value"] == "" for n in codes) and all("one-time-code field" in w for w in no)
           and [fields[n]["value"] for n in ("Order", "Note", "", "2fa", "One-time code by")] == ["A-17", "Ring twice", "Send it again", "sms", "Text"],
           (out["elements"][-11:], no))
+    # An editable element that's no input has no value: its text is what's typed in it.
+    fresh()
+    k.evaluate("void document.body.insertAdjacentHTML('beforeend', %s)" % json.dumps(
+        "<main><p>Enter the code we sent.</p><div contenteditable=true id=otp><span>248</span><span>163</span></div>"
+        "<div contenteditable=true aria-label='Security code'>248163</div><h2 contenteditable=true aria-label=Passcode>248163</h2>"
+        "<table><tr><td>Your code</td><td contenteditable=true id=otp-cell>248163</td></tr></table>"
+        "<div contenteditable=true id=memo>Dear Ada</div><button id=resend-otp>Send it again</button></main>"))
+    out = attempt("page-read", name="t", text=True)
+    said = out if isinstance(out, dict) else {"elements": [], "readable": {}}
+    boxes = [e for e in said["elements"] if e["tag"] in ("div", "h2", "td")]
+    no = [str(attempt("page-fill", name="t", ref=e["ref"], value="1")) for e in boxes]
+    check("...nor is what's typed in an editable element for a code, that's no input, in its name or in the page's text; another "
+          "one's text is, and so are the words of a button to send a code",
+          [e["name"] for e in boxes] == ["", "Security code", "Passcode", "", "Dear Ada"] and "163" not in json.dumps(out)
+          and ["one-time-code field" in w for w in no] == [True] * 4 + [False] and said["elements"][-1]["name"] == "Send it again"
+          and said["readable"].get("text", "").endswith("Enter the code we sent.\n\n| Your code |  |\n\nDear Ada"), (boxes, said["readable"], no))
     fresh()
     rec = json.load(open(pg.state_path("t")))
     old = {x: rec[x] for x in ("name", "engine", "port", "pid", "profile", "ctx", "started")}
