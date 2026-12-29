@@ -38,6 +38,8 @@
 #   - DHCP, whichever network stack runs it (systemd-networkd as its own account, NetworkManager as root): matched by
 #     its ports, which only a privileged process can bind (68 -> 67, 546 -> 547), and its destinations (broadcast, the
 #     local network's private and link-local addresses, ff02::1:2).
+# What the computer only passes on isn't filtered (no forward chain): the packets of containers and VMs, which on your own
+# server are yours. A rule here couldn't tell their way out from what they say to each other. The docs say so.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.

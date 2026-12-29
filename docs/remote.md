@@ -31,6 +31,9 @@ Give metacomputer a server of its own for this, one that does nothing else: its 
 - **What comes in:** SSH only. Every other port closes, for your home network and your tailnet too.
 - **What goes out:** nothing to private addresses any more (your home network, a cloud's private network, your
   tailnet), and nothing to the internet either with `--egress off`. (Only the server's own DNS, DHCP and clock still do.)
+- **Not your containers and virtual machines:** both rules are about the server itself. A port that a container of yours
+  publishes there can be reached from outside, and nothing limits where the container connects to. Give those a server
+  of their own.
 - **Who signs in over SSH:** the account you set it up with and metacomputer's own, with a key. No other account, no
   root, no passwords, and no forwarding.
 - **Accounts:** it makes `cua` (the desktop), `cuaadmin` (maintenance), `mcfill` and `mcproxy` (the vault's).

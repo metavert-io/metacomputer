@@ -4709,6 +4709,11 @@ CLAIMS = [
     ("docs/sprites.md", r"but for the locks of the programs that ran \(the X server's, LibreOffice's, every browser profile's\), "
                         r"cleared so they open again", lambda m: stop_cleared()),
     # Your own server: what its setup changes, leaves alone and looks for first.
+    ("docs/remote.md", r"both rules are about the server itself\. A port that a container of yours\s+publishes there can be reached from "
+                       r"outside, and nothing limits where the container connects to", lambda m: passes_on()),
+    ("SECURITY.md", r"It filters what the computer itself takes in and sends, not what it\s+passes on: on your own server, a container or "
+                    r"virtual machine that you run has its own way in \(a port it publishes\) and\s+out, past this firewall\. The agent can't "
+                    r"start one like that \(`cua` has no `sudo` and isn't in Docker's group\)", lambda m: passes_on()),
     ("docs/remote.md", r"While something else there is using\s+`apt` \(automatic updates, say\), it waits, (\d+) minutes at most",
      lambda m: apt_waits(int(m.group(1)))),
     ("docs/remote.md", r"every package that's there \(it takes none off\), snaps and their data, your services", lambda m: owner_keeps()),
@@ -8965,6 +8970,13 @@ def apt_waits(minutes):
     return (len(re.findall(r"\bapt-get\b", code)) == len(re.findall(r"\bapt-get\b", fn)) > 0 and "\nAPT=(apt_get -y " in code
             and f"\nAPT_TRIES={minutes * 6}\n" in code and "APT_TRIES=$((APT_TRIES - 1)); sleep 10\n" in fn
             and 'grep "Could not get lock" "$said"' in fn)
+
+
+def passes_on():
+    """guest-firewall's rules are for what the computer takes in and sends, none for what it passes on (a container's packets);
+    the desktop's account is in no group that could start such a thing."""
+    return (re.findall(r"type filter hook (\w+) ", raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")) == ["input", "output", "output"]
+            and 'for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done' in raw("guests/ubuntu/remote/bootstrap.sh"))
 
 
 def owner_cut_off():

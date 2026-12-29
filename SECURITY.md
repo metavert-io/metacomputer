@@ -2811,7 +2811,10 @@ provider's rules outside it where the provider enforces them, and no more than t
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
-  has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
+  has no allowlist of names (`net allow` is refused). It filters what the computer itself takes in and sends, not what it
+  passes on: on your own server, a container or virtual machine that you run has its own way in (a port it publishes) and
+  out, past this firewall. The agent can't start one like that (`cua` has no `sudo` and isn't in Docker's group).
+  A tightened rule applies to connections already open (only replies to connections made to the computer
   pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
