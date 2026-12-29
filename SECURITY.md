@@ -4753,7 +4753,9 @@ screenshot and the refusals name each window still to read and why its last read
 - **the driver's own recording** (`start_recording`), which lives in the VM where nothing on the Mac can blank it, is
   stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
   folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and
-  `recordings --sync` leave it out (you can copy it at your own terminal). A picture or a video those copy that was
+  `recordings --sync` leave it out (you can copy it at your own terminal). When the hub can't learn its folder (it was
+  started past the hub, say), it can be anywhere in `~/metacomputer-runs`: nothing from there is copied except at your own
+  terminal, in later tasks too, until you delete that record. A picture or a video those copy that was
   made while a window was on display is left out too (`get` refuses), each named with why. A picture goes by its time in
   the computer; a video by the whole time it was being recorded, from that time back by its length (read with a time
   limit), and one whose length can't be read is left out when a window went on display at any time before it ended. Each

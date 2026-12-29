@@ -10247,6 +10247,10 @@ def capture_claims():
          lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
          and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
          and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
+        ("SECURITY.md", r"When the hub can't learn its folder \(it was\s+started past the hub, say\), it can be anywhere in `~/metacomputer-runs`: nothing from there is copied except at your own\s+terminal, in later tasks too, until you delete that record",
+         lambda m: 'dirs + (["~/metacomputer-runs"] if unknown else [])' in gate and gate.count("quarantine_places(home, env)") == 2
+         and 'elif not placed and (known or sc.get("was_recording") is True):\n                self.capture.quarantine([None])' in hub
+         and "  user_tty && return 0\n  local ex e; ex=\"$(capture_gate excludes" in cli and 'if [ "$owner" = 0 ] && ! capture_gate in-quarantine' in cli),
         ("SECURITY.md", r"Each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),

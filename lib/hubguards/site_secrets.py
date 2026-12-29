@@ -641,6 +641,7 @@ class SiteSecrets:
         copies from the computer takes them without the owner. True when the hub knew of one running."""
         known = bool(self.recordings)
         dirs = [d for d in self.recording_dirs.values() if d]
+        placed = known and all(self.recording_dirs.get(label) for label in self.recordings)     # (every folder known)
         self.recordings.clear()
         self.recording_dirs.clear()
         if dirs:
@@ -649,14 +650,14 @@ class SiteSecrets:
         def stopped(m):
             res = (m or {}).get("result") if isinstance(m, dict) else None
             if not isinstance(res, dict) or res.get("isError"):
-                if known and not dirs:
+                if known and not placed:
                     self.capture.quarantine([None])
                 return
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             said = [sc.get(k) for k in ("output_dir", "dir", "path") if isinstance(sc.get(k), str)]
             if said:
                 self.capture.quarantine(said)
-            elif known and not dirs or sc.get("was_recording") is True:
+            elif not placed and (known or sc.get("was_recording") is True):
                 self.capture.quarantine([None])
         self.ask_up_async("tools/call", {"name": "stop_recording", "arguments": {}}, stopped)
         if known:

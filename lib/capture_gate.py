@@ -504,14 +504,17 @@ def guest_norm(path, home):
     return posixpath.normpath(p)
 
 
-def in_quarantine(path, home, env=None):
-    """Whether a path in the computer is a quarantined driver recording's folder, inside one, or holds one (a folder
-    the hub couldn't name counts as the run folder, home/metacomputer-runs)."""
+def quarantine_places(home, env=None):
+    """The folders in the computer that no copy takes, normalised: each quarantined driver recording's, and the whole run
+    folder (home/metacomputer-runs) once one's folder isn't known: it can be anywhere there, by any name."""
     dirs, unknown = secretmask.quarantined(run_dir(env))
-    if unknown:
-        dirs = dirs + [posixpath.join(home, "metacomputer-runs")]
+    return [guest_norm(x, home) for x in dirs + (["~/metacomputer-runs"] if unknown else [])]
+
+
+def in_quarantine(path, home, env=None):
+    """Whether a path in the computer is in one of those folders, is one, or holds one."""
     p = guest_norm(path, home)
-    for q in (guest_norm(x, home) for x in dirs):
+    for q in quarantine_places(home, env):
         if p == q or p.startswith(q.rstrip("/") + "/") or q.startswith(p.rstrip("/") + "/") or p == "/":
             return True
     return False
@@ -522,11 +525,10 @@ SAFE_PATH = re.compile(r"[A-Za-z0-9._/@+,:=-]{1,1024}")
 
 def excludes(base, home, env=None):
     """What a copy of the folder base (in the computer, archived as ".") leaves out: [tar --exclude= argument], or None
-    when nothing of it may be copied (it's inside a quarantined folder, or one can't be named safely)."""
-    dirs, unknown = secretmask.quarantined(run_dir(env))
+    when nothing of it may be copied (it's in one of those folders, or one can't be named safely)."""
     b = guest_norm(base, home)
     out = []
-    for q in (guest_norm(x, home) for x in dirs):
+    for q in quarantine_places(home, env):
         if b == q or b.startswith(q.rstrip("/") + "/") or q == "/":
             return None
         if q.startswith(b.rstrip("/") + "/"):
@@ -534,10 +536,14 @@ def excludes(base, home, env=None):
             if not SAFE_PATH.fullmatch(rel):
                 return None
             out.append(f"--exclude={rel}")
-    if unknown:
-        # A recording whose folder the hub couldn't name: the driver's recordings, where they're kept by convention.
-        out += ["--exclude=./recording", "--exclude=./*/recording"]
     return out
+
+
+def say_unknown():
+    """Why a copy is refused when it isn't known where a quarantined recording is (stderr), once."""
+    if secretmask.quarantined(run_dir())[1]:
+        print("a secret a site made stopped one of the driver's recordings, and its folder isn't known: nothing of "
+              "~/metacomputer-runs is copied, except at your own terminal", file=sys.stderr)
 
 
 def main(argv):
@@ -596,10 +602,15 @@ def main(argv):
             return 0 if st.record_ok else UNKNOWN
         if a.cmd == "excludes":
             ex = excludes(a.base, a.home)
+            if ex is None:
+                say_unknown()
             print("ALL" if ex is None else "\n".join(ex))
             return 0
         if a.cmd == "in-quarantine":
-            return REFUSED if in_quarantine(a.path, a.home) else 0
+            if not in_quarantine(a.path, a.home):
+                return 0
+            say_unknown()
+            return REFUSED
         if a.cmd == "media-sweep":
             unknown, why, untold = None, {}, {}
             try:

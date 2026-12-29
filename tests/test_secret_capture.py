@@ -283,9 +283,10 @@ for line in sys.stdin:
         open(os.path.join(STATE, "recording"), "w").write("on")
         ok(mid, "recording", {"recording": True})
     elif name == "stop_recording":
-        if os.path.exists(os.path.join(STATE, "recording")):
+        was = os.path.exists(os.path.join(STATE, "recording"))
+        if was:
             os.remove(os.path.join(STATE, "recording"))
-        ok(mid, "stopped", {"recording": False})
+        ok(mid, "stopped", {"recording": False, "was_recording": was})
     elif name == "get_recording_state":
         r = os.path.exists(os.path.join(STATE, "recording"))
         ok(mid, "state", {"recording": r, "video_active": r})
@@ -7480,6 +7481,30 @@ def unit_fix_checks():
                   capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x", "/home/u") == ["--exclude=./recording"]
                   and capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x/recording", "/home/u") is None,
                   capture_gate.excludes("/home/u/metacomputer-runs/mcomp-x", "/home/u"))
+            # One whose folder the hub couldn't learn: it can be anywhere in the run folder, by any name.
+            qu = os.path.join(TD, "run-q-unknown")
+            os.makedirs(qu, exist_ok=True)
+            secretmask.CaptureState("t", qu, None).quarantine([None])
+            os.environ["MCOMP_RUN_DIR"] = qu
+            runs = "/home/u/metacomputer-runs"
+            places = [runs, runs + "/mcomp-x", runs + "/mcomp-x/recording", runs + "/mcomp-x/files/rec", runs + "/mine/a/trajectory"]
+            got = {p: capture_gate.excludes(p, "/home/u") for p in places}
+            check("a recording whose folder isn't known: nothing of the run folder is copied, whichever part of it is asked "
+                  "for (the folder of a recording by any name included), as `get` refuses it",
+                  all(v is None for v in got.values()) and all(capture_gate.in_quarantine(p, "/home/u") for p in places), got)
+            check("...a copy of what's around it leaves the run folder out, and anything else is free",
+                  capture_gate.excludes("/home/u", "/home/u") == ["--exclude=./metacomputer-runs"]
+                  and capture_gate.excludes("/home/u/Downloads", "/home/u") == []
+                  and not capture_gate.in_quarantine("/home/u/Downloads/a.txt", "/home/u"),
+                  (capture_gate.excludes("/home/u", "/home/u"), capture_gate.excludes("/home/u/Downloads", "/home/u")))
+            r = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "excludes", runs + "/mcomp-x", "--home", "/home/u"],
+                               env=dict(os.environ), capture_output=True, text=True)
+            r2 = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "in-quarantine", runs + "/mcomp-x/files", "--home",
+                                 "/home/u"], env=dict(os.environ), capture_output=True, text=True)
+            check("...and the commands that copy are told that, and say why",
+                  r.stdout.strip() == "ALL" and "isn't known" in r.stderr and r2.returncode == 3 and "isn't known" in r2.stderr,
+                  (r.stdout, r.stderr, r2.returncode, r2.stderr))
+            os.environ["MCOMP_RUN_DIR"] = qd
             md = os.path.join(TD, "copied")
             os.makedirs(md, exist_ok=True)
             pic = os.path.join(md, "shot.png")
@@ -7985,6 +8010,7 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             read(h, "get_window_state", {"pid": 55, "window_id": W_PLAIN})       # (nothing shown there)
             r.hub.recordings["q"] = time.time()
             r.hub.recording_dirs["q"] = "/home/u/metacomputer-runs/mcomp-q/recording"
+            open(os.path.join(STATE, "recording"), "w").write("on")      # (the driver says one was running, not where)
             w = json.load(open(os.path.join(STATE, "world.json")))
             w["windows"][str(W_PLAIN)]["rows"] = [("text", "Token", FIXKEY)]
             world(windows=w["windows"])
@@ -7993,6 +8019,16 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             dirs, unknown = secretmask.quarantined(RUN)
             check("a driver recording a shield stopped is quarantined (its folder recorded: never copied without the owner)",
                   "/home/u/metacomputer-runs/mcomp-q/recording" in dirs and len(calls("stop_recording")) > n0, (dirs, unknown))
+            check("...and only that folder: the hub knew it, whatever the driver's answer leaves out", unknown is False, (dirs, unknown))
+            for rows in ([("text", "Status", "ready")], [("text", "Token", FIXKEY2)]):       # (off display, then a key again)
+                open(os.path.join(STATE, "recording"), "w").write("on")
+                w["windows"][str(W_PLAIN)]["rows"] = rows
+                world(windows=w["windows"])
+                read(h, "get_window_state", {"pid": 55, "window_id": W_PLAIN, "include_screenshot": False})
+            time.sleep(0.5)
+            dirs, unknown = secretmask.quarantined(RUN)
+            check("...one that the driver had running and this hub didn't know of: where it is isn't known, and that's recorded",
+                  unknown is True, (dirs, unknown))
             base_world()
             fix_world()
         safe("owner-only removal, the gate, quarantine", f9)
