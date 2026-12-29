@@ -230,12 +230,14 @@ let rebindHint = "if you moved the checkout or rebuilt the gateway, run `metacom
 /// built by an earlier version (scripts/lib.sh netgw_render). The program listening there must have that name, be
 /// the gateway binary pinned at bind (its path, as the kernel reports it), and that file
 /// must still have the contents pinned at bind (sha256).
-/// Returns nil when it is, else why not (and whether it's a refusal).
-func checkListener(port: Int, gatewayPath: String?, gatewaySHA256: String?, allowedNames: [String]) -> (reason: String, denied: Bool)? {
+/// Returns nil when it is, else why not (and whether it's a refusal); it stops looking at `deadline`.
+func checkListener(port: Int, gatewayPath: String?, gatewaySHA256: String?, allowedNames: [String],
+                   deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
     guard let want = gatewayPath, !want.isEmpty, let wantHash = gatewaySHA256, !wantHash.isEmpty else {
         return ("this VM was bound by an earlier version without its gateway: run `metacomputer secrets bind` again", false)
     }
-    let r = runProcess("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 15)
+    let r = runProcess("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 15,
+                       deadline: deadline)
     var procs: [(pid: Int32, name: String)] = []
     var pid: Int32 = -1
     for line in String(decoding: r.stdout, as: UTF8.self).split(separator: "\n") {
@@ -324,7 +326,7 @@ final class GuestRunner {
             return nil
         }
         return checkListener(port: t.binding.ssh_port, gatewayPath: t.binding.gateway_path, gatewaySHA256: t.binding.gateway_sha256,
-                      allowedNames: listenerNames)
+                             allowedNames: listenerNames, deadline: deadline)
     }
 
     /// ssh to the pinned endpoint as user with key, running `remote`, with `input` on its stdin. `release`, when given, is

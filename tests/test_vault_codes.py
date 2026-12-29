@@ -662,8 +662,8 @@ def run(td, procs):
         outputs.append(p.text())
         return rc, p.text()
 
-    def start_unlock(extra=None):
-        p = ts.Pty([BIN, "unlock", "--for", "30m", *allow], dict(env, **(extra or {})))
+    def start_unlock(extra=None, life="30m"):
+        p = ts.Pty([BIN, "unlock", "--for", life, *allow], dict(env, **(extra or {})))
         procs.append(p)
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
@@ -1273,6 +1273,28 @@ def run(td, procs):
     outputs.extend([o + e, u.text()])
     check("...and when the vault locks then: it says so (exit 3), and nothing is sent", there and r.returncode == 0 and p.returncode == 3
           and js(o).get("status") == "locked" and not value_calls(n, CODE), (there, r.returncode, p.returncode, o[-300:], e[-200:]))
+
+    def in_its_last_second(*argv, given=""):
+        """A command to farvm whose provider first answers in the unlock's last second: its exit code and status, and what the log has on
+        its request. (The unlock lasts longer when a busy Mac hadn't asked the provider by then.)"""
+        for life in (5, 15, 40):
+            u = start_unlock(life=f"{life}s")
+            end = time.time() + life                                # (or a little before)
+            p, there = held_at(1, *argv, given=given)
+            time.sleep(max(0, end - 0.9 - time.time()))
+            there = there and p.poll() is None and time.time() < end - 0.5
+            os.remove(hold)
+            o, e = p.communicate(timeout=90)
+            u.wait(20)
+            outputs.extend([o + e, u.text()])
+            if there:
+                rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request" and "request_id" in x][-1]
+                return p.returncode, js(o).get("status"), [x["op"] for x in audit_recs() if x.get("request_id") == rid]
+        return None, None, None
+    ends = [in_its_last_second("code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n"),
+            in_its_last_second("relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3)]
+    check("...and in the unlock's last second: it says that the vault locked, not that the request expired",
+          ends == [(3, "locked", ["code_request", "code_give"]), (3, "locked", ["code_request"])], ends)
     slow_hook = os.path.join(td, "slow-hook")
     u = start_unlock(extra={"MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_SLOW_HOOK": slow_hook})
     connections = os.path.join(stubdir, "connections")

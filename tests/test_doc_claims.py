@@ -1579,7 +1579,7 @@ def nothing_after_lock():
             and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
             and sv.count("guard !stopping else {") >= 3 and "() < expires, receivedSignal == 0" not in sv + ps + cd
             and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
-            and "guard !stopping else {" in cd
+            and 'if stopping || remaining() < 1 { return lockedResult("the vault locked before the value was sent") }' in cd
             and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
 
 
@@ -5169,17 +5169,25 @@ CLAIMS = [
      and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
      and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
-     lambda m: raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 2
+     lambda m: raw(CODES).count("requesterGone() {\n                // Withdrawn: it ends, and its value goes, whatever it was waiting for.\n"
+                                '                codeFinish(cr, state: "refused", reason: requesterLeftReason)\n') == 1
+     and raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 1
      and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
      and "return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason))" in raw(CODES)
      and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
-     lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
+     lambda m: "} else if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)
+     and all(f"if let out = over() {{ return out }}\n{' ' * n}{s}\n" in raw(CODES) for n, s in ((12, "let c = step(chk, nil)"), (8, "var r = step(rq, cr.value)")))
+     and len(re.findall(r"= step\(", raw(CODES))) == 2),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
                     r"the\s+request expires\)",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)
+     lambda m: '} else if cr.expires.timeIntervalSinceNow < 1 {\n                codeFinish(cr, state: "expired"' in raw(CODES)
+     and 'if !cr.final, cr.expires.timeIntervalSinceNow < 1 { codeFinish(cr, state: "expired"' in raw(CODES)
+     and "let end = min(deadline ?? .distantFuture, " in raw("vault/Guest.swift")
      and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
      and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
+     and "allowedNames: listenerNames, deadline: deadline)" in raw("vault/Guest.swift")
+     and "stdin: [], timeout: 15,\n                       deadline: deadline)" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
      and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
