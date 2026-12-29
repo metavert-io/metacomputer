@@ -1765,6 +1765,18 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - 50 action-log records with `events.json` unchanged parse it zero times, and once after it changes (the redaction
     list's own refresh, every 30 s and when `events.json` changes, made due in both halves, isn't the cache's parse);
   - the state lock: a second holder gets `Busy` after its wait, with no file left open; leaving unlocks it.
+- what can go wrong around it:
+  - a disk that fills in the middle of a line: nothing of it stays in the local log or in a backlog, the next event is
+    whole, and a line that can't be read back is counted as dropped and said;
+  - blocked connections, health, spool files and the counts of held-back events, when they can't be recorded: each told at
+    the next look, once; a sink whose backlog can't be written holds up no other; a hand-over nobody was told of says so;
+  - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
+    deleted, and a link or a pipe in its place: each announced once;
+  - entries of `events.json` that aren't a sink (13 shapes, and names no file can have): named, left as they are, what they
+    hold hidden, and the sinks beside them go on;
+- a flood of what a VM sets off by itself holds back no other `security` event; a sink's secret written with `%XX` is
+  hidden; why a delivery failed is said without quoting the URL, a header or the answer; the version sent is this
+  checkout's while `GIT_DIR` names another repository.
 
 Sink changes in these tests run on a pseudo-terminal with `--yes`, since they refuse without a terminal.
 
@@ -1799,6 +1811,10 @@ clock was set back; six processes' at once) get a file each: each verifies, and
 `list`, `show`, `verify --all`, a recording's key moments, learn's report and a
 task's evidence have them all, in the order they were made. A log begun as the day
 ends is in the folder of that moment's day.
+When the disk fills in the middle of a record, whoever makes it hears of it and the
+connection ends, and the log verifies: nothing of that record stays, what comes after
+it follows the one before, a signature is made once there's room, and a follower that
+finishes such a log says a record is missing.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -2666,7 +2682,8 @@ results, window titles, app names, typed text, errors and the model's own text.
   `add` need one (refused through a pipe or a file; done through a pseudo-terminal);
   reject, re-approve, remove; `security` and `security --json` count the lessons.
 - Store: 0700 and 0600; a group-writable file, a world-writable folder, a link and
-  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson.
+  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson; a
+  change's record that doesn't fit on the disk is an error, and no part of it stays.
 - Events (`security.lesson_*`, reserved, without the text), terminal escaping, the
   benchmark's `--lessons` switch (MCP env, `run.json`, the summary header), `learn
   bench`'s refusals (no terminal or `--yes`, no test VM, the main VM), and
