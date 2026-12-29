@@ -211,6 +211,8 @@ class FakeDO:
             if not sid:
                 return 404, {"error": "no checkpoint"}
             if self.fail_restore:
+                if self.fail_restore.startswith("the container didn't start"):      # its latest by then
+                    r.update(latest=sid, running=False, state="stopped", force=None)
                 return 502, {"error": self.fail_restore}
             r["snaps"][sid]["fresh"] = self.now()
             r.update(latest=sid, running=True, state="running", lost=None)
@@ -888,6 +890,7 @@ def adapter():
             except AdapterError as e:
                 gone[said.split(" (")[0]] = said in str(e) and e.replaced
         do.fail_restore = None
+        a.wake("box")
         try:
             a.restore("box", "nope")
         except AdapterError as e:
@@ -1813,6 +1816,19 @@ def _older_worker_start():
     a.wake("box")
     check("...a restored checkpoint whose name was deleted since: that one stays too, and nothing is said of another",
           do.rec["latest"] == base and "restore ck" not in said, (do.rec["latest"], said))
+    a, do, base = computer_with("baseline")
+    do.skew += 86400000
+    a.sleep("box")
+    a.wake("box")
+    do.skew += 86400000
+    a.snapshot("box", "ck")
+    ended(do)
+    do.fail_restore = "the container didn't start (no answer)"
+    e = raises(a.restore, "box", "baseline")
+    do.fail_restore, said = None, a.status("box")["note"]
+    a.wake("box")
+    check("...an older checkpoint restored since the stop, whose container didn't start: the next start goes on with that one",
+          e and "didn't start" in e and do.rec["latest"] == base and do.rec["running"], (e, said, do.rec["latest"]))
     # With today's Worker the latest snapshot is always the newest state: no date is looked at.
     a, do, base = computer_with("baseline")
     do.older = False

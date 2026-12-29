@@ -220,8 +220,9 @@ def days(ms):
 def newer_checkpoint(s):
     """(name, when, restored) of the checkpoint to go back to after a stop by Cloudflare, from the Worker's status: the
     newest, when it was made after the snapshot the Worker would start from was last in use; else None. Only the Worker of
-    a computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there. A checkpoint
-    restored since was in use later than any made before it was, so a restore is never undone.
+    a computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there.
+    A restore is never undone: a checkpoint restored since was in use later than any made before it was. If its container
+    didn't start, it's the latest snapshot all the same, and at the stop that was another one (`since`).
     Such a Worker writes a renewal down as a use too. Where its date can be a renewal's, a stop's snapshot counts from when
     it was made: whatever was checkpointed later began from it. For a restored checkpoint it can't be told then: `restored`
     is its name (else None), and the Worker's own start, which goes back to it, is left as it is."""
@@ -229,7 +230,8 @@ def newer_checkpoint(s):
     made, used = latest.get("made") or 0, latest.get("fresh") or 0
     when, name = max([((c or {}).get("made") or 0, n) for n, c in kept.items()
                       if ((c or {}).get("expires") or 0) > (s.get("now") or 0)], default=(0, None))
-    if not s.get("lost") or (s.get("v") or 1) > 1 or when <= made:
+    lost = s.get("lost")
+    if not lost or (s.get("v") or 1) > 1 or when <= made or made != (lost.get("since") or 0):
         return None
     if when > used:
         return name, when, None
