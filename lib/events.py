@@ -855,7 +855,7 @@ def _queue(ev, cfg, only_sinks):
     """Queue an event for each sink it matches (or exactly `only_sinks`). Phone sinks get everything too:
     their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A sink whose
     backlog can't be written is noted and holds up no other; when none could take the event, that's raised, so it can
-    be tried again without any sink getting it twice. Hold the global lock."""
+    be tried again. Hold the global lock."""
     queued, failed = 0, []
     for name, sink in cfg.get("sinks", {}).items():
         if (only_sinks is not None and name not in only_sinks) or (only_sinks is None and not matches(sink, ev)):

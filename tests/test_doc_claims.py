@@ -3306,8 +3306,9 @@ CLAIMS = [
     ("docs/events.md", r"What the watcher found \(blocked connections, the VM's health\), the files in the spool and the counts of what "
                        r"a limit held back are kept then, and told at a later look\.", lambda m: untold_is_kept()),
     ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all; one that couldn't be recorded is "
-                       r"noted in `events-state/errors\.log`\. [^.]* If a backlog holds an event that can't be read back [^.]*, the "
-                       r"others are sent, and that one is counted as dropped and noted there too\.",
+                       r"noted in `events-state/errors\.log`, when there's room for that line\. [^.]*\. If a backlog holds an event "
+                       r"that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
+                       r"there too\.",
      lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
      and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
      and "couldn't be read back" in function_src("lib/events.py", "compact")),

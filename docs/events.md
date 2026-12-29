@@ -134,7 +134,7 @@ you about changes:
 | `security` | `blocked_connections` | warn | New lines in the gateway's `netgw-blocked.jsonl`. The first blocked connection after 5 minutes with none goes out at once (the watcher looks every 2 seconds), at most 6 times in any hour. What follows it is batched: at most one event a minute, and when the same destinations come back each time, the wait doubles (2, 4, 8 minutes, up to an hour); a different set starts over | count; per destination: host, port, protocol, reason, count, first and last time; `same_as_before`; `first` (true for the one sent at once). Never payloads. |
 | `security` | `net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted` | info (a change someone made that lets out more: warn) | `metacomputer net allow` started or widened a network allowlist, `net remove` narrowed it, `net clear` lifted it, or it ended (SECURITY.md, "Network allowlists"). A list that a computer elsewhere has at its provider sends the same events (`net egress` ends it too), once each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command that reads the list. A command that leaves the list as it was sends none of its own | `names` (how many patterns), `added`, `removed`, `why` (`cleared`, `ended`), and for a list on this Mac `minutes` and `longer`. Never the names |
 | `security` | `sink_added`, `sink_removed` | warn | `events sink add`, `--replace` or `remove`, sent to the sinks that existed before the change, kept until each has it (outside the family limit; a phone gets them under its cap, several at once as one `sink_changes` message) | the sink's name, kind, masked URL, families, minimum severity, `replaced` |
-| `security` | `sink_config_changed` | warn | `events.json` was changed other than through `events sink` (or can't be read any more); sent to the sinks of the last configuration `events sink` wrote, kept until each has it | `added`, `removed`, `changed` (name, kind, masked URL, families each), `unusable` (the names of entries that aren't a sink), `readable` |
+| `security` | `sink_config_changed` | warn | `events.json` was changed other than through `events sink` (or can't be read any more); sent to the sinks of the last known configuration, kept until each has it | `added`, `removed`, `changed` (name, kind, masked URL, families each), `unusable` (the names of entries that aren't a sink), `readable` |
 | `security` | `chrome_input_refused` | warn | The bridge's Chrome guard refused `set_value` or `run_script` aimed at Chrome; once per session and tool per 5 min | tool (never the value) |
 | `security` | `actions_verify_failed` | error | `metacomputer actions verify` found a changed log | files that failed, how many were checked |
 | `security` | `lesson_approved`, `lesson_edited`, `lesson_removed`, `lessons_resealed` | warn | `metacomputer learn approve`, `add`, `edit`, `remove` or `reseal` changed what every new session gets in its MCP instructions (docs/learn.md) | the lesson's id, a short title (at most 60 characters), its source (built-in, claude-draft, edited, you), how many are active, `text_hash` (the lesson's text), `store_hash` (the whole store after the change), `store_id` (which store) and `change_id` (the matching entry in `approvals.jsonl`; lessons are sent only while the record's last entry has its event). Never the lesson's text. Outside the family limit: queued to every matching sink and delayed, never held back, while a sink is down (lost only past the backlog's 10,000 events, or if the sink is removed first). The id and hashes also go to `lesson-events.jsonl` beside the local log, which isn't rotated. |
@@ -480,12 +480,12 @@ every sink whose filters it passes.
   422) three times is dropped so the rest can move. OTLP sends up to 50 events
   per request, syslog up to 100 per connection, webhook and ntfy one.
 - **A full disk.** An event is added to the local log and to a backlog whole, or not
-  at all; one that couldn't be recorded is noted in `events-state/errors.log`. What the
-  watcher found (blocked connections, the VM's health), the files in the spool and the
-  counts of what a limit held back are kept then, and told at a later look. If a
-  backlog holds an event that can't be read back (the Mac went down while it was
-  written, say), the others are sent, and that one is counted as dropped and
-  noted there too.
+  at all; one that couldn't be recorded is noted in `events-state/errors.log`, when
+  there's room for that line. What the watcher found (blocked connections, the VM's
+  health), the files in the spool and the counts of what a limit held back are kept
+  then, and told at a later look. If a backlog holds an event that can't be read back
+  (the Mac went down while it was written, say), the others are sent, and that one is
+  counted as dropped and noted there too.
 - **OTLP partial success.** A collector that answers 2xx with
   `partialSuccess.rejectedLogRecords` above 0 stored only part of the batch:
   the rejected events are counted as dropped (not delivered), its

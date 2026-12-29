@@ -681,7 +681,7 @@ def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
             return None
         ev = done["needs_you"]
         if ev is False:
-            return "Nobody was notified (metacomputer events status says why): say it in your reply."
+            return f"Nobody was notified ({cli_words()} events status says why): say it in your reply."
         if ev is None:
             return (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
                     "Say it in your reply.")

@@ -1084,7 +1084,7 @@ def odd_entries():
         for name in ("a\0b", "\ud800", "x" * 300):
             by_hand(**{name: x, "web": w})
             ev = events.emit("actions", "call", "beside an odd name", only_sinks={"web"}, exempt=True)
-            if not ev or web.events()[-1]["id"] != ev["id"] or events.status_info()["unusable"] != [name]:
+            if not ev or web.events()[-1]["id"] != ev["id"] or events.status_info().get("unusable") != [name]:
                 lost.append(name)
         by_hand(web=dict(w, headers=[["X-Number", 5]], families=[], min_severity=None))
         events.emit("task", "finished", "with a number in a header")

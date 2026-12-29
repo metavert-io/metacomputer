@@ -253,9 +253,10 @@ code".
 sinks (a strict sliding window); what a VM can set off by itself (blocked
 connections, marked page text, what the folder watcher undoes) counts apart, with
 the same limit for each VM, so a flood of it holds back no other alert. The rest
-are in the local log and summed up in one `suppressed` event. Each phone (ntfy) sink gets at most 10 messages in any
-10 minutes and 30 in any hour, whatever they are (tests, summaries, retries and
-sink-change announcements included), checked right before each send; what has
+are in the local log and summed up in one `suppressed` event. Each phone (ntfy)
+sink gets at most 10 messages in any 10 minutes and 30 in any hour, whatever they
+are (tests, summaries, retries and sink-change announcements included), checked
+right before each send; what has
 to wait isn't dropped, it goes as slots free up. Only metacomputer's own code
 paths can put an event outside the family limit; `events emit` and spool files
 can't. The first blocked connection after 5 quiet minutes is reported at once (within a few
