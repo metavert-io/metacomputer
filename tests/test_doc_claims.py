@@ -4839,6 +4839,12 @@ CLAIMS = [
      lambda m: 'left = a.end_launched(made["instance"], s["VM_NAME"], op)' in py_top_fn("lib/remote.py", "cmd_create")
      and "It may be running, and billing. Look for it: " in py_top_fn("lib/remote.py", "cmd_create")
      and launched_checked()),
+    ("SECURITY.md", r"`net egress` writes the setting only once each layer has taken the change and reads back\s+so: when one hasn't, it fails",
+     lambda m: in_order(fn_src("bin/metacomputer", "remote_net_egress"), 'got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die',
+                        "rules read back as '$got', not $want", 'metacomputer-admin egress $want" >/dev/null || die',
+                        'got="$(remote_egress_guest)"', "its firewall reads back as '$got', not $want", 'browser_set EGRESS "$want"')),
+    ("docs/remote.md", r"A provider's answer can be lost after it took the new rules: the\s+command fails then, and `net status` says what's in force",
+     lambda m: "weren't changed; what's in force: metacomputer --vm $VM_NAME net status" in fn_src("bin/metacomputer", "remote_net_egress")),
     ("docs/remote.md", r"So on Vultr `stop`\s+asks the guest itself over SSH \(it must answer: one that doesn't is refused\) and then waits up to 2 minutes for Vultr's\s+own state to say stopped. SSH going quiet proves nothing",
      lambda m: 'SOFT_STOP = "guest"' in raw("providers/vultr/adapter.py") and "SEES_GUEST_POWEROFF = False" in raw("providers/vultr/adapter.py")
      and "STOP_WAIT_S = 120" in raw("providers/vultr/adapter.py")

@@ -2813,7 +2813,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
   has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
-  pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
+  pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
+  so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that

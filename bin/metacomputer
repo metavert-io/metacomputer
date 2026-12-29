@@ -1115,7 +1115,7 @@ remote_net_egress() { # internet|off: the provider's rules (where it has them), 
     ok "outside the computer ($(remote_where)): nothing to set (its firewall filters only what comes in)"
   elif remote_made; then
     remote_can_ask || die "changing $VM_NAME's egress needs $(remote_where)'s credentials in this command's environment (its rules outside the computer change too); nothing was changed"
-    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "$(remote_where) didn't take the new rules (above); nothing else was changed"
+    got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed at $(remote_where) (above). The computer's own firewall and EGRESS in $MC_SETTINGS_LABEL weren't changed; what's in force: metacomputer --vm $VM_NAME net status"
     [ "$got" = "$want" ] || die "$(remote_where)'s rules read back as '$got', not $want; the guest's firewall wasn't changed"
     ok "outside the computer ($(remote_where)): EGRESS=$want"
   fi

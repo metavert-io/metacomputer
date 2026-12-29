@@ -474,7 +474,8 @@ nothing that's already right:
     neither), `none` (nothing outside holds it) or `unknown` (it can't be told), with why where it can say.
     **`net egress internet|off`** changes it on a computer that's set up: the provider's rules first
     (read back), then the guest's firewall (read back), then the setting; if the computer doesn't answer or the
-    provider can't be asked, nothing is changed.
+    provider can't be asked, nothing is changed. A provider's answer can be lost after it took the new rules: the
+    command fails then, and `net status` says what's in force.
 - **Your Mac's things stay on your Mac**: no file of yours, no secret and no key but the computer's own goes to it;
   ssh forwards nothing of the Mac's (no agent, no X11, no ports, no config file); the vault types a value into a page
   over its fill account's SSH connection and never stores it there; API keys stay on the Mac behind the vault's

@@ -2203,6 +2203,25 @@ PROVIDER=hetzner VM_NAME=box RUN_DIR=/nonexistent-run MC_SETTINGS_LABEL=x EGRESS
             check("(re-check 2, P2) stop when the plan can't be read: refused before anything is sent (never taken for a "
                   "provider that asks the guest itself)", rc != 0 and "remote_py sleep" not in log and "gssh" not in log
                   and "nothing was stopped" in err, res["stop"])
+            # The provider's answer can be lost after it took the new rules: that it didn't take them can't be said.
+            log = os.path.join(rd, "plan-lost.log")
+            open(log, "w").close()
+            lost = r'''
+mc_pv_has() { return 1; }
+remote_py() {
+  echo "remote_py $*" >> "$LOG"
+  [ "$1" != plan ] || { printf '%s\n' outside=yes billing_stopped=full soft_stop=api; return 0; }
+  echo "metacomputer: Hetzner Cloud: the read operation timed out" >&2; return 1
+}
+'''
+            r = subprocess.run(["bash", "-c", stubs + body + lost + "remote_net_egress off"], capture_output=True, text=True,
+                               env=dict(os.environ, LOG=log, CREDS="1"))
+            log, err = open(log).read(), r.stderr
+            check("net egress off when the provider's answer is lost: it doesn't say that the provider didn't take the rules, but "
+                  "that the computer's own firewall and the setting are as they were, and what shows what's in force",
+                  r.returncode != 0 and "egress --vm box --set off" in log and "gssh" not in log and "browser_set" not in log
+                  and "didn't take" not in err and "nothing" not in err and "weren't changed" in err
+                  and "metacomputer --vm box net status" in err, (r.returncode, log, err))
             rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
             got = {}
             if "plan_word() {" in rb:
