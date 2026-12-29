@@ -87,13 +87,16 @@ def main():
           and "expected shape" in r.stderr and "Traceback" not in r.stderr, r.stderr)
 
     # A key a site made is masked in inspect's answer on the Mac, so the VM's program leaves no piece of one at its cut.
-    spec = importlib.util.spec_from_file_location("guest_inspect", INSPECT)
-    guest = importlib.util.module_from_spec(spec)
-    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    try:
-        spec.loader.exec_module(guest)
-    finally:
-        sys.dont_write_bytecode = keep
+    guests = []
+    for path in (INSPECT, os.path.join(LAB, "guests", "macos", "guest_inspect.py")):
+        spec = importlib.util.spec_from_file_location("guest_inspect", path)
+        guests.append(importlib.util.module_from_spec(spec))
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guests[-1])
+        finally:
+            sys.dont_write_bytecode = keep
+    guest, mac = guests
     word, fill = "Zq9Xw2Lp7Mn4Bv8Cr3Ty", "run " * 47       # (a word its own masking leaves: the 200 end inside it)
     check("inspect: a command line cut at 200 characters ends before the word it's cut in; a shorter one is whole",
           guest.command_line(fill + word + " more") == fill + "…" and guest.command_line(fill + word[:12]) == fill + word[:12],
@@ -122,7 +125,7 @@ def main():
           == "mysql --password <masked> db" and shown["curl\0-H\0Authorization: Bearer hunter2"]
           == "curl -H Authorization: Bearer <masked>", shown)
     # A value goes on after a quote or a space in it: as an argument, and in one text with its quotes or without them.
-    q, longer = "'", {}
+    longer = {}
     for args in (("curl", "-H", 'Authorization: Digest username="bob", realm="x", response="hunter2"'), ("curl", "-H", 'Cookie: a="x"; s=hunter2'),
                  ("curl", "-H", "X-Api-Key: hunter2 two"), ("curl", "-H", 'Authorization: "a b" hunter2'), ("curl", "--user=bob:hunter2 two"),
                  ("curl", "-ubob:hunter2 two"), ("curl", "-u", "bob:hunter2 two"), ("curl", "-u", 'bob:a" hunter2'), ("x", "--password=a 'b' hunter2"),
@@ -141,9 +144,14 @@ def main():
           and guest.command_line("curl -H 'Cookie: a=b; c' u") == "curl -H 'Cookie: <masked> u"
           and guest.command_line('x --password "a b" db') == "x --password <masked> db",
           [guest.command_line(t) for t in ("sh -c 'curl -u \"bob:a b\" u' v", "curl -H 'Cookie: a=b; c' u", 'x --password "a b" db')])
+    # The macOS guest's program has a command line as one text (ps), and masks the same there.
+    texts = [k for k in [*shown, *longer] if isinstance(k, str) and "\0" not in k and k != "sh -c"]
+    apps = {t: mac.mask(t) for t in texts}
+    check("inspect: a macOS computer's masks the same", len(texts) > 60 and all(apps[t][:150] == guest.command_line(t)[:150] for t in texts)
+          and not any("hunter2" in v or "two" in v for v in apps.values()), {t: v for t, v in apps.items() if v != guest.command_line(t)})
     plain = ("ssh -p 22 -u https://example.com/a", "firefox --profile /home/u/x --author me", "python3 -m http.server 8000",
              "chrome --password-store=basic --type=renderer", "vim notes: a b")
-    check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p)
+    check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p) == mac.mask(p)
                                                           for p in plain), [guest.command_line(p) for p in plain])
 
     # web: the report, progress messages and errors

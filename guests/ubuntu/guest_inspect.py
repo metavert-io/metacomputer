@@ -33,7 +33,7 @@ _KEY = re.compile(rf"""(?i)(["']?)(?<![\w.-])(?:[\w.-]*{_NAME}(\\*["'])?\s*([=:]
                   rf"""|(?:-u|--(?:proxy-)?user)(?:\s+|=)?(?:\\*(["'])([^:]{{0,128}}?)|(?!\\*["'])([^\s:]{{0,128}})):(?!//))""")
 _SCHEME = re.compile(r"""(?i)["']?(?:bearer|basic|digest|negotiate)\s+(?=\S)""")
 _ADDRESS = re.compile(r"(://[^\s/?#@:]*:)[^\s/?#]*(?=@)|(https?://)[^\s/?#@:]+(?=@)")    # ACCOUNT:PASSWORD@host, TOKEN@host
-_CLOSED = {q: re.compile(rf"""[^"'\\]*{q}(?=\s|\Z)""") for q in "\"'"}                      # (no other quote or \\ in it)
+_CLOSED = {q: re.compile(rf"""[^"'\\]*{q}(?=\s|\Z)""") for q in "\"'"}                      # (no other quote or \ in it)
 
 
 def _value_end(s, m):
