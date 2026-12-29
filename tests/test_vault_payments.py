@@ -2533,6 +2533,8 @@ def run(td, procs):
               "(its store's site, its approved limit as the cap) and removes the file; nothing of the card in the output",
               r.returncode == 0 and j.get("single_use") is True and j.get("origin") == SITE and j.get("caps") == "at most USD 25.00 a purchase"
               and not glob.glob(os.path.join(vdir, "shop-run-*")) and SHOP_NUMBER not in r.stdout + r.stderr, r.stdout[-400:])
+        saved = [x.get("event") for x in audit_recs() if x.get("op") == "shop_card" and x.get("result") == "ok"]
+        check("...its record has an event of its own (payment.card)", saved == ["payment.card"], saved)
         rc, out = tty([BIN, "policy", "shopcard", "--pay", "agent"], [("Vault passphrase", PASS + "\n")])
         check("a single-use Shop card can't become an agent card", rc != 0 and "always asks" in out, out[-200:])
         sflag("read-text", "Total $30.00")
@@ -2850,6 +2852,14 @@ def run(td, procs):
               "(settlement names the reservation's own id): the entry stays blocked", saved16.strip() != ""
               and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", ""), (saved16[:120], r2.stdout[-300:]))
         tty([BIN, "spend-resolve", "r16shop", "--extra", "3.21"], [("Vault passphrase", PASS + "\n")])
+        ends = {}
+        for x in audit_recs():
+            if x.get("op") == "pay" and x.get("route") == "shop" and x.get("outcome"):
+                ends.setdefault(x["outcome"], set()).add(x.get("event"))
+        check("a Shop checkout ends with a payment.end record that has its outcome and its total, whatever came of it: completed, for more than "
+              "was approved, in another currency, unverified, not confirmed, failed", set(ends) == {
+                  "completed", "completed_with_a_higher_total", "completed_in_another_currency", "completed_unverified", "not_confirmed", "failed"}
+              and all(v == {"payment.end"} for v in ends.values()) and all(x.get("total") for x in audit_recs() if x.get("event") == "payment.end"), ends)
         with open(shop_cli, "a") as f:
             f.write("\n// changed after it was pinned\n")
         r = client("shop-card", "shopcard2", "--spend-request", "0198e63b-1234-7abd", "--wait", "1")

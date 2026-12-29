@@ -109,9 +109,10 @@ extension UnlockServer {
     // MARK: results
 
     /// Like finish(): the answer for the client and one audit record (op, result, the card's label, never a value), a line
-    /// on the unlock terminal, the sinks flushed.
+    /// on the unlock terminal, the sinks flushed. `event`: the record's audit event where the op and the result don't say it
+    /// (a rail's checkout that has ended is recorded as `pay`, like a purchase that has started).
     func payFinish(_ op: String, _ fields: [String: Any], _ res: [String: Any], _ who: Requester, approval: String,
-                   requestID: String? = nil) -> [String: Any] {
+                   requestID: String? = nil, event: String? = nil) -> [String: Any] {
         var out = fields
         for k in ["ok", "status", "reason", "route"] { if let v = res[k] { out[k] = v } }
         if let id = requestID { out["request_id"] = id }
@@ -133,7 +134,9 @@ extension UnlockServer {
         rec["result"] = status
         rec["approval"] = approval
         rec["requester"] = who.record
-        if status == "ok" {
+        if let event {
+            rec["event"] = event
+        } else if status == "ok" {
             rec["event"] = op == "pay_fill" ? "payment.fill" : railSuccessEvent(op)
         } else if status == "denied" || status == "locked" {
             rec["event"] = "payment.denied"

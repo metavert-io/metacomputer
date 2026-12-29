@@ -409,8 +409,11 @@ Each record's `event` field names it:
 | `payment.authorize` | you allowed it, or an agent card's policy did (`approval: policy:agent`) |
 | `payment.fill` | a part was typed (`field` names which part, never its value) |
 | `payment.denied` | refused, by you, a cap, the merchant's rules, or a locked vault |
-| `payment.end` | the purchase ended (`done`, `expired`, `locked`, `card_changed`, or a Shop checkout's outcome) |
+| `payment.end` | the purchase ended (`outcome`: `done`, `expired`, `locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`) |
+| `payment.card` | a Shop spend request's single-use card was saved in the vault |
 | `payment.mandate` | AP2 mandates were signed |
+| `payment.resolved` | you settled a Shop completion by hand (`secrets spend-resolve`) |
+| `payment.pending_rejected` | `spend-pending.jsonl` in the vault's folder holds records the vault can't verify: no purchase until you've checked |
 
 With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
 ahead until every required sink has acknowledged that step's record: a card purchase before it asks you and again before

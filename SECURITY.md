@@ -5588,8 +5588,8 @@ signs the vault's requests to merchants, and `wba sign` gives a request's header
 the VM's browsers don't sign. Its signatures cover the site and the agent's identity, not a purchase.
 
 **The audit log** records each step with the card's label, the site, the total, the purchase's short id and the outcome
-(events `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end`, `payment.mandate`), and
-its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
+(its `event`: `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in
+[docs/payments.md](docs/payments.md#the-audit-trail)), and its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
 the parts go to the VM only on ssh's standard input, like every value.
 
 ### Keys, the Secure Enclave and rotation
@@ -5659,7 +5659,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
 | `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
-| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
+| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in [docs/payments.md](docs/payments.md#the-audit-trail) |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
 | `totp_unlinked` | on `delete` or a `set --replace` of another kind: the 2FA codes no longer tied to that login |

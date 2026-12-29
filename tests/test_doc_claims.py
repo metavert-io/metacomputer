@@ -1775,6 +1775,17 @@ def shop_waits_for_required_sinks():
             < fill.index("if let why = reserveSpend(pu) {") and " (filled before: " in fill)
 
 
+def payment_events_listed():
+    """docs/payments.md's table names every audit event of a purchase the vault's code can record, and no other; a Shop checkout that was
+    completed, or may have been, ends with payment.end and its outcome."""
+    code = {e for d in ("vault", *(os.path.relpath(x, LAB) for x in glob.glob(os.path.join(LAB, "payments", "*", "vault"))))
+            for f in glob.glob(os.path.join(LAB, d, "*.swift")) for e in re.findall(r'"(payment\.[a-z_]+)"', raw(os.path.relpath(f, LAB)))}
+    s = raw("payments/shop/vault/ShopServer.swift")
+    done = 'return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID, event: "payment.end")'
+    return (code == set(re.findall(r"^\| `(payment\.[a-z_]+)` \|", raw("docs/payments.md"), re.M)) and s.count('"payment.end"') == 1
+            and 0 < s.find('fields["outcome"] = outcome') < s.find(done))
+
+
 def shop_ends_with_the_unlock():
     """Every run of Shop's CLI is refused once the vault is locking and ends with the unlock at the latest (an absolute
     deadline, the core's lockDeadline) and once the vault starts locking (the core's lockingProblem as the run's stop);
@@ -6904,6 +6915,9 @@ CLAIMS = [
      lambda m: shop_waits_for_required_sinks()
      and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
      and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
+    ("docs/payments.md", r"Each record's `event` field names it:\s+\| Event \| When \|.{0,800}?\| `payment\.end` \| the purchase ended \(`outcome`: `done`, `expired`, "
+                         r"`locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`\) \|",
+     lambda m: payment_events_listed()),
     ("docs/payments.md", r"When that happens between two parts of a card, the answer says which were filled already, and the purchase "
                          r"stays open until it expires: `pay --purchase KEY --field PART` goes on once the sink is back",
      lambda m: shop_waits_for_required_sinks()),
