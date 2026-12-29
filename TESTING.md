@@ -1776,7 +1776,8 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
     deleted, and a link or a pipe in its place: each announced once;
   - entries of `events.json` that aren't a sink (13 shapes, and names that its files can't have or that lead to another
-    folder): named, left as they are, what they hold hidden, and the sinks beside them go on;
+    folder): named, left as they are, what they hold hidden, and the sinks beside them go on; a name that may be an
+    address said to be there, and shown nowhere;
 - a flood of what a VM sets off by itself holds back no other `security` event; a sink's secret written with `%XX` is
   hidden; why a delivery failed is said without quoting the URL, a header or the answer; the version sent is this
   checkout's while `GIT_DIR` names another repository.

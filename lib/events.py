@@ -370,10 +370,19 @@ def known_config():
         return parse_config(None)
 
 
+def entry_names(names):
+    """What the entries that aren't a sink (parse_config) are called wherever they're shown: by their names, cleaned like an
+    event's text. A name with a / may be a sink's address, which can be a secret: that one is said to be there."""
+    said = set()
+    for n in names:
+        shown = clean_str(n, 60)
+        said.add("one with a / in its name" if "/" in n + shown else shown or "one without a name")
+    return sorted(said)
+
+
 def not_sinks(names):
-    """What a person reads about the entries that aren't a sink (parse_config)."""
-    names = ", ".join(clean_str(n, 60) for n in sorted(names))
-    return f"can't be used as a sink: {names} (fix it in events.json, or take it out)"
+    """What a person reads about those entries."""
+    return f"can't be used as a sink: {', '.join(entry_names(names))} (fix it in events.json, or take it out)"
 
 
 _config_cache = {"key": None, "cfg": None}
@@ -1842,7 +1851,7 @@ def _config_drift():
         diff["removed"] = [sink_brief(n, s) for n, s in good_sinks.items() if n not in new_sinks and n not in odd]
         diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks
                            and any(good_sinks[n].get(k) != new_sinks[n].get(k) for k in keys)]
-        diff["unusable"] = [n for n, s in odd.items() if n not in good_odd or good_odd[n] != s]
+        diff["unusable"] = entry_names(n for n, s in odd.items() if n not in good_odd or good_odd[n] != s)
     quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"] or diff["unusable"])
     # (journaled already, when the process that did it ended before the new file was taken as known)
     if not quiet and not any(r.get("config_hash") == cur and r.get("known_hash", known) == known for _, r in records):
@@ -3050,7 +3059,7 @@ def status_info():
         return out
     out["sinks"] = len(cfg["sinks"])
     out["names"] = sorted(cfg["sinks"])
-    out["unusable"] = sorted(odd)
+    out["unusable"] = entry_names(odd)
     for n, s in sorted(cfg["sinks"].items()):
         st = load_status(n, gen_of(s))
         b = backlog(n, gen_of(s), st)

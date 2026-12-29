@@ -1243,9 +1243,12 @@ def odd_entry_named():
     return (cfg["sinks"] == {"web": web} and sorted(odd) == ["", "../x", "y", "z"] and ": y, z (" in said
             and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
                                                 "failing": []}) for n in (0, 1))
+            and events.entry_names(["y", "https://h.example/x", "%2Fx", ""]) == ["one with a / in its name", "one without a name", "y"]
             and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
+            and 'out["unusable"] = entry_names(odd)' in function_src("lib/events.py", "status_info")
             and "**odd, **cfg[\"sinks\"]" in function_src("lib/events.py", "change_sink")
-            and "', '.join(diff['unusable'])" in function_src("lib/events.py", "_config_drift"))
+            and said_in_turn(function_src("lib/events.py", "_config_drift"), 'diff["unusable"] = entry_names(',
+                             "', '.join(diff['unusable'])"))
 
 
 def odd_entry_hidden():
@@ -3387,7 +3390,8 @@ CLAIMS = [
                        r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
     ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, its families aren't a list, or its name has "
                        r"a `/` in it\) is named in that announcement, by `events status` and by `events sink list`, and left alone: "
-                       r"the sinks go on getting their events\.", lambda m: odd_entry_named()),
+                       r"the sinks go on getting their events\. A name with a `/` may be a sink's address, so it's said to be there, "
+                       r"not shown\.", lambda m: odd_entry_named()),
     ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
      lambda m: odd_entry_named()),
     ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "

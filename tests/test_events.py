@@ -1105,6 +1105,16 @@ def odd_entries():
         check("a name is shown without what would act on a terminal, and a sink added by hand without a signing key is shown",
               ls.returncode == key.returncode == 0 and "\x1b" not in ls.stderr and "nokey" in ls.stderr
               and re.search(r"^hmac_key +None$", key.stdout, re.M), (ls, key))
+        n = len(web.changes)
+        by_hand(odd=7, web=w, **{"https://h.example/path-in-a-name": "webhook", "h.example%2Fpath-in-a-name": 5, "": x})
+        events.emit("task", "finished", "after the third edit", only_sinks=set())
+        change = [json.loads(b)["data"] for _, _, b in web.changes[n:]]
+        said = [c["message"] for c in change] + [cli("status").stdout, cli("sink", "list").stderr]
+        rest = [json.dumps(change), cli("status", "--json").stdout, *recorded(), noted()]
+        check("an entry whose name is a sink's address, or is empty, is said to be there, and the address shown nowhere",
+              [c["data"]["unusable"] for c in change] == [["odd", "one with a / in its name", "one without a name"]]
+              and all("odd, one with a / in its name, one without a name" in x for x in said)
+              and "path-in-a-name" not in "".join(said + rest), (said, rest))
         by_hand(odd={"url": "https://h.example/path-of-odd", "headers": {"X-Key": "Bearer key-of-odd-1"}}, web=w,
                 text="https://h.example/path-of-text", late=dict(x, headers=[["X-Key", "key-of-late-1"]]))
         secrets = ["path-of-odd", "key-of-odd-1", "path-of-text", "key-of-late-1"]
