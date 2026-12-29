@@ -2,15 +2,19 @@
 """The page helper and the commands around it, no VM: lib/page_guest.py's WebSocket client against a stand-in
 server (masking, long frames, ping, close, the handshake check), its cutting of page text and query strings, the
 Mac's reading of its answer through `metacomputer sh` (lib/browser_tools.py: refusals, a cut-short answer, a
-malformed one, screenshots only from the VM's own folder), and `metacomputer each` (lib/each.py). What its scripts
-do in a page (`web read`'s text, `web page`'s numbering, clicks and fills) is tried in a real headless Chromium when one
-is found (MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome, or Playwright's copy), on pages of its own; skipped
-otherwise. The VM's browsers are tried in tests/test_web_vm.py (a test VM)."""
+malformed one, screenshots only from the VM's own folder; a VM that prints without end or never answers), and
+`metacomputer each` (lib/each.py). What its scripts do in a page (`web read`'s text, `web page`'s numbering, clicks
+and fills) is tried in a real headless Chromium when one is found (MCOMP_TEST_CHROME=/path/to/chrome, Google Chrome,
+or Playwright's copy), on pages of its own; skipped otherwise. The VM's browsers are tried in tests/test_web_vm.py
+(a test VM)."""
 import base64
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -568,6 +572,86 @@ for p in ("/etc/passwd", GH + "/metacomputer-runs/web-shots/../../.ssh/id.png", 
           GH + "/metacomputer-runs/web-shots/x.txt", 12):
     check(f"a screenshot path outside the VM's web-shots folder isn't fetched: {p!r}",
           bt.fetch_shot(p, TD, "x.png") is None)
+
+# --- a command in the VM (guest(), lab()): how much of its answer is read, and for how long ------------------------
+vm = os.path.join(TD, "vm-cli")
+with open(vm, "w") as f:            # `metacomputer ssh ops CMD`, each CMD one thing a VM can do with it
+    f.write('#!/bin/sh\necho $$ >> "$0.pids"\ncase "$3" in\n'
+            "  prints) head -c 33554432 /dev/zero; echo all ;;\n"
+            "  complains) head -c 33554432 /dev/zero >&2; echo all ;;\n"
+            "  names) printf 'caf\\351.pdf\\n' ;;\n"
+            "  *) echo first; sleep 20; echo last ;;\nesac\n")
+os.chmod(vm, 0o755)
+bt.MCOMP_CLI = vm
+
+
+def in_vm(cmd):
+    """What guest() gives for it (its Fail's words), and how long that took."""
+    t = time.monotonic()
+    try:
+        out = bt.guest(cmd)
+    except (bt.Fail, UnicodeDecodeError) as e:
+        out = f"{type(e).__name__}: {e}"
+    return out, time.monotonic() - t
+
+
+def ended():
+    """Whether every program the stand-in ran is gone, its children too (each is a group of its own); waits up to 5 s."""
+    end = time.monotonic() + 5
+    while True:
+        left = []
+        for pid in open(vm + ".pids").read().split():
+            try:
+                os.killpg(int(pid), 0)
+                left.append(pid)
+            except OSError:
+                pass
+        if not left or time.monotonic() > end:
+            return not left
+        time.sleep(0.05)
+
+
+for cmd in ("prints", "complains"):
+    out, _took = in_vm(cmd)
+    check(f"a VM that {cmd} 32 MB: the command stops at 1 MB and says so",
+          out.startswith("Fail:") and "more than 1 MB" in out, out[:120])
+check("a file name in the VM that isn't UTF-8 is read all the same", in_vm("names")[0] == "caf\ufffd.pdf\n", in_vm("names"))
+bt.GUEST_S = 1
+out, took = in_vm("hangs")
+check("a VM that never finishes its answer: a Fail in the time a command there gets, and nothing of it is left running",
+      out.startswith("Fail:") and "didn't finish in 1 s" in out and took < 10 and ended(), (out, took))
+bt.owners.OWNERS_DIR, bt.CLOSE_S = os.path.join(TD, "owners"), 1
+closing, said, t0 = object.__new__(bt.Driver), io.StringIO(), time.monotonic()
+closing.windows = lambda **kw: []
+with contextlib.redirect_stderr(said):
+    left = closing.close_windows({"window_id": 5, "opened": [5, 6, 7]}, "Firefox", "firefox")
+took = time.monotonic() - t0
+try:
+    with bt.owners.dispatch(shared=False, timeout=1):
+        free = True
+except TimeoutError:
+    free = False
+check("closing a run's windows takes one short time for them all when the VM hangs, says so, and lets go of the lock a "
+      "handoff waits for", left is False and took < 10 and free and "may still be open" in said.getvalue() and ended(),
+      (left, took, free, said.getvalue()))
+seen = threading.Event()
+
+
+def interrupt():
+    while not os.path.exists(vm + ".pids") or not open(vm + ".pids").read().endswith("\n"):
+        time.sleep(0.02)
+    seen.set()
+    os.kill(os.getpid(), signal.SIGINT)
+
+
+os.unlink(vm + ".pids")
+threading.Thread(target=interrupt, daemon=True).start()
+try:
+    bt.lab("ssh", "ops", "hangs", check=False)
+    out = "went on"
+except KeyboardInterrupt:
+    out = "stopped"
+check("Ctrl-C while a command runs ends that command too", seen.is_set() and out == "stopped" and ended(), out)
 
 # --- metacomputer each ------------------------------------------------------------------------------------------
 import each  # noqa: E402

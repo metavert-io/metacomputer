@@ -2061,7 +2061,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   U+2028, backticks, `${}`, `*/`) stays inside escaped literals (the output parses with `node --check` when node is here).
 - `python3 tests/test_page_guest.py`: the page helper's WebSocket client against a stand-in server (masking, long
   frames, ping, close, a wrong handshake key, loopback only), its cutting of page text and query strings, the Mac's
-  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder), and
+  reading of its answer (refusals, a cut-short or malformed answer, screenshots only from the VM's own folder; a command
+  in the VM that prints without end or never finishes is ended, and a handoff can open), and
   `metacomputer each` (in parallel, the highest exit status, its refusals). What `web page` keeps of a read and acts on: an
   upload goes to the one element that has the ref, and to none when two or none have it, when the page's own look at it
   says it changed, or when the page was opened by an earlier version and not read since. With a real Chromium
