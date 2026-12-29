@@ -82,6 +82,10 @@ a fake `git`.
   `reset`, `restore`, `baseline`, a checkpoint and a delete there, and every stop in the scripts is followed by a look
   at the state. One look that gets no answer, whichever of a command's looks it is, changes nothing about what it does
   for a running VM, or ends it.
+- A checkpoint with volumes, with a stand-in for `lib/storage.py` too: where its list of volumes can't be read, its
+  snapshots can't be made, deleted or rolled back, or the runner gives no list of its VMs, doesn't delete or doesn't
+  copy, `checkpoint`, `--replace`, `--delete` and `restore` end there and say what's left and what to run. A delete takes
+  the snapshots before the VM's copy, and a save makes the new ones before the old copy goes.
 
 `python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
 the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a
@@ -2242,8 +2246,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `known_hosts` and features file are as they were. From the VM of a build that didn't finish it copies what it can and
   goes on, with no second question, and the first one says so; a finished VM behind the mark of such a build is saved like
   any other. A baseline that appears during the downloads, which nobody was
-  asked about, stops it. For a VM in `config/vms/`, every command it says to run names that VM. The build's end, with a
-  VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
+  asked about, stops it. While another session uses the VM it's refused, with `--yes` too, before it asks and once more
+  after the downloads; `--override` goes ahead. For a VM in `config/vms/`, every command it says to run names that VM.
+  The build's end, with a VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
   and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
@@ -2852,6 +2857,31 @@ And in the same suite:
   tell and that can't be read, a link in its place by the time the question is answered) leaves all of it
   there, the checkpoint's list as it was. An image its owner has no permission to read still
   goes, and one that's gone by then is no error.
+- **A drive that isn't connected** (an APFS disk image, detached): deleting a volume, a reference disk or a
+  checkpoint with a file on it is refused, saying so, and all of it is still there; a checkpoint saved again
+  goes on listing its old snapshot there; `--keep-image` gives the item up. Connected again, every file is
+  there, and what wasn't given up is deleted. A folder deleted from a drive that's there counts as gone.
+- **Checkpoints with volumes**: a list of volumes that can't be read, or isn't one, refuses each step that goes
+  by it, while none at all is a checkpoint without volumes; `--with-volumes` takes every disk volume that
+  `VOLUMES` lists, or nothing is saved; two computers' checkpoints whose names read the same once joined have
+  a snapshot each, and of two that an earlier version kept in one file only the later one is rolled back. A
+  save that's stopped, or killed at the second volume, leaves the checkpoint there was whole, and what it left
+  goes with the next save, the checkpoint's delete or the volume's. A restore that's stopped or killed there
+  rolls no volume back; after one killed just before or after an image was put in its place the volume can be
+  used, also on a drive that was connected again since. A delete takes the snapshots while a VM runs with
+  the volume.
+- **An S3 volume's delete** asks first and names the older versions of files that go with it. Where the keys,
+  the private folder or the volume's record can't go, it says so; while that folder is there the volume is
+  too, a sync after that takes no file for deleted, and a new volume by that name is refused.
+- **What an S3 sync takes for deleted or renamed**: a folder or a file that's swapped for another while it's
+  read isn't deleted; one renamed only by case, in the VM or in the bucket, is renamed on the other side, also
+  when it was changed as well; two names in the bucket that are one to this Mac's disk, or a bucket that can't be
+  listed, stop the sync before rclone changes anything; what can't go across is named. What asks for a resync
+  says what becomes of the older copies, with a prefix and without. The same with the pinned rclone and its own
+  S3 server on 127.0.0.1 (skipped until rclone is fetched): renames by case both ways, two such names, and a new
+  volume on an empty bucket that's filled first from the VM or from the bucket.
+- **A large volume at a start**: in the VM, nothing cuts off a check, a resize or a new filesystem; the Mac waits
+  longer for a larger volume, and says meanwhile what it's waiting for.
 - **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,
   with stand-ins for the VM's run process and for the guest. With all of its storage attached nothing
   changes. With only part of it, something else in its place, an answer that can't be used or none, or
