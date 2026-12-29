@@ -29,7 +29,8 @@ LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # config/defaults.env, then ONE settings file, never two layered:
 #   --vm NAME (bin/metacomputer) or MCOMP_VM=NAME   config/vms/NAME.env; config/local.env when that names NAME;
 #                                                   the defaults alone for the default name with no local.env
-#   MCOMP_CONFIG=FILE                               that file (as before); with a name too, both must be the same file
+#   MCOMP_CONFIG=FILE                               that file (as before); with a name too, both must be the same file.
+#                                                   One in config/ is this checkout's own, however its folder is spelled
 #   neither, and config/default-vm                  the VM it names, exactly as --vm NAME (the default computer:
 #                                                   `metacomputer default`); MCOMP_NO_DEFAULT_VM=1 leaves it out
 #   neither                                         config/local.env (this checkout's main VM), else the defaults
@@ -105,6 +106,21 @@ mc_guest_ok() {
 mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file itself as named)
   local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
+}
+# FILE (what MCOMP_CONFIG names) -> MC_GIVEN: this checkout's own name for it when it's in its config/, however the way
+# there is spelled (a folder in another case, which most Mac disks take for the same one, or through a link), so that a
+# VM's settings file is never taken for a second one beside it. Any other file, as it was given. (lib/labconfig.py
+# _given_config does the same, step for step.)
+mc_given_config() {
+  local p="$1" rest="" d
+  MC_GIVEN="$1"
+  case "$p" in ''|*/*) ;; *) p="./$p" ;; esac
+  while [ "${p%/*}" != "$p" ]; do
+    rest="/${p##*/}$rest"; p="${p%/*}"
+    for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do
+      [ ! "${p:-/}" -ef "$d" ] || { MC_GIVEN="$d$rest"; return 0; }
+    done
+  done
 }
 mc_tilde() { case "$1" in "$MC_SYS_HOME"/*) printf '~/%s' "${1#"$MC_SYS_HOME"/}" ;; *) printf '%s' "$1" ;; esac; }
 mc_file_vm_name() { # FILE -> the VM_NAME it ends with, after the defaults (sourced in a subshell)
@@ -247,7 +263,8 @@ mc_all_identity_records() {
   mc_identity_records "the main VM ($([ -f "$MC_MAIN_CONFIG" ] && echo config/local.env || echo the defaults))" main
   for n in $(mc_vm_files); do mc_identity_records "config/vms/$n.env" vm "$n"; done
   if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then
-    f="$(mc_realpath "$MCOMP_CONFIG")"; vms_real="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)"
+    mc_given_config "$MCOMP_CONFIG"
+    f="$(mc_realpath "$MC_GIVEN")"; vms_real="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)"
     case "$f" in
       "$(mc_realpath "$MC_MAIN_CONFIG")") ;;
       "${vms_real:-/nonexistent/none}"/*.env) ;;
@@ -352,6 +369,7 @@ mc_load_settings() {
     MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
     return 1
   fi
+  [ -z "$cfg" ] || { mc_given_config "$cfg"; cfg="$MC_GIVEN"; }
   if [ -n "$name" ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="'$name' isn't a VM name (letters, digits, '.', '-' and '_')"; return 1; }
     [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
@@ -601,7 +619,8 @@ if [ "$MC_FROM_OS" = 1 ] && [ "$MC_OS_HOW" = only ] && [ "${MC_SETTINGS_KIND:-}"
 # Everything this command starts (scripts, the hub, the Python helpers, metacomputer itself) gets the same settings:
 # a VM chosen by name (or as the default computer) is passed on as its settings file; the main VM, chosen because
 # no VM was named and there's no default computer, as MCOMP_NO_DEFAULT_VM, so a config/default-vm written meanwhile
-# can't send what it starts to another VM.
+# can't send what it starts to another VM. A file MCOMP_CONFIG names goes on by the name it was loaded by.
+[ -z "${MCOMP_CONFIG:-}" ] || { mc_given_config "$MCOMP_CONFIG"; export MCOMP_CONFIG="$MC_GIVEN"; }
 if [ -n "$mc_sel_name" ]; then
   if [ "$LOCAL_CONFIG" = "$MC_MAIN_CONFIG" ] && [ ! -f "$MC_MAIN_CONFIG" ]; then
     export MCOMP_VM="$VM_NAME"; unset MCOMP_CONFIG

@@ -313,7 +313,9 @@ call with its arguments, and fails where a check asks it to.
   ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
   before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
   stood in for), and the runner's command that a refusal gives for stopping a copy; a script run through a link to the
-  checkout: the folders, sockets and running gateway bin/metacomputer has; the build's create (its tools and downloads stood in for), and its baseline's clone line.
+  checkout: the folders, sockets and running gateway bin/metacomputer has; `MCOMP_CONFIG` naming `config/vms/demo.env`
+  or `config/local.env` with its folder in another case (where the disk takes both) or through a link: `vm list` has each
+  VM once, and `stop` stops that VM with its own gateway and nothing of the other's; the build's create (its tools and downloads stood in for), and its baseline's clone line.
 - Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
   drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
   features, a build marker), `start` saying so rather than "no VM", `status` saying why),
@@ -402,19 +404,22 @@ call with its arguments, and fails where a check asks it to.
   their defaults, so they hold when the suite runs as a background job (INT ignored).
 - The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
   it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
-  bash in the same temporary checkout) over a matrix of 659 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  bash in the same temporary checkout) over a matrix of 797 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
   (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
   `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`), with a `..` after a missing folder
-  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`;
+  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`, and three of these with their folder in
+  another case, where the disk takes both (138 of the cases: each gets the answer the file's own name gets);
   `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
   `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
   `config/default-vm` there or not; and every choice again with `config/vms/` there but impossible to enter (every
-  one of those 84 refused on both sides, in the same words, whichever file would have been chosen: never the
+  one of those 102 refused on both sides, in the same words, whichever file would have been chosen: never the
   defaults, nor every file taken for one in a folder under it). Both give the same file, the defaults,
   or a refusal in every case (an
   `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
   Also: scripts/lib.sh's `mc_realpath` and lib/labconfig.py's mirror of it give the same answer for links, `..`
-  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; and `computers()` (what the handoff gates read) refuses a file in a folder
+  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; `mc_given_config` and
+  its mirror give a path into the checkout's `config/` that file's own name (relative, with `..` or `//`, through a link,
+  in another case) and leave any other alone; and `computers()` (what the handoff gates read) refuses a file in a folder
   under `config/vms/`, and a link to a `config/vms/` file as `MCOMP_CONFIG` beside `MCOMP_VM`, as scripts/lib.sh does.
 
 ## Vercel Sandbox: `tests/test_vercel.py`

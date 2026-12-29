@@ -253,7 +253,7 @@ layered:
 | What picks the VM | Settings file |
 | --- | --- |
 | `--vm NAME` (before the command), or `MCOMP_VM=NAME`; `--vm` wins | `config/vms/NAME.env`; `config/local.env` when that is the VM it names; the defaults alone for `--vm metacomputer` in a checkout with no `config/local.env` |
-| `MCOMP_CONFIG=FILE` | that file, as before (with `--vm` too, both must name the same file) |
+| `MCOMP_CONFIG=FILE` | that file, as before (with `--vm` too, both must name the same file). One of this checkout's (`config/local.env`, `config/vms/NAME.env`) is that VM's own file, however its folder is spelled: in another case, or through a link |
 | `--os OS` (before the command) with none of the above | the computer that runs `OS`: `config/default-vm-OS` (your default computer of that OS: `metacomputer default --os OS NAME` writes it), else your default computer when it runs `OS`, else the one computer that does; chosen and passed on exactly as `--vm NAME` would be (with `--vm` too: that VM, which must run `OS`) |
 | neither, with `config/default-vm` (your default computer: `metacomputer default NAME` writes it) | the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies; passed on to what the command starts as its settings file |
 | none of these | `config/local.env`, this checkout's main VM |

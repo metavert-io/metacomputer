@@ -312,11 +312,30 @@ def default_settings_path(name, env=None):
     return resolve_default(name, env)[0]
 
 
+def _given_config(cfg, root=None):
+    """The settings file MCOMP_CONFIG names (CFG): by the checkout's own name for it when it's in its config/ (ROOT's, this
+    checkout's by default), however the way there is spelled (a folder in another case, which most Mac disks take for
+    the same one, or through a link), so that a VM's settings file is never taken for a second one beside it. Any other
+    file, as it was given. scripts/lib.sh's mc_given_config, step for step."""
+    config = os.path.join(root or LAB, "config")
+    p, rest = cfg if not cfg or "/" in cfg else "./" + cfg, ""
+    while "/" in p:
+        p, name = p.rsplit("/", 1)
+        rest = f"/{name}{rest}"
+        for d in (os.path.join(config, "vms"), config):
+            try:
+                if os.path.samefile(p or "/", d):
+                    return d + rest
+            except OSError:
+                pass            # one of the two isn't there
+    return cfg
+
+
 def _selection(env=None):
     """(the settings file, the settings scripts/lib.sh resolved for it or None to parse it here)."""
     env = os.environ if env is None else env
     if env.get("MCOMP_CONFIG"):
-        return env["MCOMP_CONFIG"], None
+        return _given_config(env["MCOMP_CONFIG"]), None
     name = env.get("MCOMP_VM") or ""
     if name:
         if _NAME.fullmatch(name):
@@ -507,7 +526,7 @@ def _selected_file(env, main, vms):
     MCOMP_VM set too, both must choose the same file (config/vms/NAME.env, else config/local.env when that's NAME's:
     MAIN, the main computer); Unclear when they don't, or when the file isn't there (scripts/lib.sh then acts on no
     computer)."""
-    cfg = env.get("MCOMP_CONFIG") or ""
+    cfg = _given_config(env.get("MCOMP_CONFIG") or "", os.path.dirname(os.path.dirname(vms)))
     if not cfg:
         return None
     if not os.path.isfile(cfg):
@@ -608,7 +627,7 @@ def strict_choice(env=None, home=None):
     def both(name):
         return Unclear(f"config/local.env and config/vms/{name}.env are both settings for the VM {name} "
                        "(scripts/lib.sh refuses it: keep one)")
-    cfg, name = env.get("MCOMP_CONFIG") or "", env.get("MCOMP_VM") or ""
+    cfg, name = _given_config(env.get("MCOMP_CONFIG") or ""), env.get("MCOMP_VM") or ""
     if name:
         if not _NAME.fullmatch(name):
             raise Unclear(f"MCOMP_VM ({name}) isn't a VM name")

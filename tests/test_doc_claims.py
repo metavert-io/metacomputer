@@ -3938,6 +3938,13 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however its folder is spelled: in another case, or through a link",
+     lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
+     and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
+     and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
+     and '"${p:-/}" -ef "$d"' in fn_src("scripts/lib.sh", "mc_given_config")
+     and 'os.path.samefile(p or "/", d)' in py_top_fn("lib/labconfig.py", "_given_config")
+     and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",
      lambda m: '[ -z "$MC_DEFAULT_PTR" ] || { mc_sel_name="$MC_DEFAULT_PTR"; MC_FROM_DEFAULT=1; }' in raw("scripts/lib.sh")
