@@ -3,12 +3,14 @@
 
 A live view whose server reads a viewer's input more slowly than the viewer sends it (pointer motion, update requests)
 falls behind: a viewer left connected for days leaves megabytes in its socket's receive queue, and each click or key
-then waits behind hours of old input, which still lands later in whatever window is in front. A guest whose live view
-can fall behind like that declares a program for it (its manifest's parts.live_view_reset), which this sends over the
-ops SSH command (`python3 -I -`, as `metacomputer inspect` sends its snapshot program): it isn't part of the image, so a
-VM built before it gets it too. In the guest it reads the largest receive queue on the live view's port and how the
-server runs, and restarts the server when the queue is over LIMIT_BYTES or (upgrade) the server lacks the setting that
-keeps it from falling behind. Restarting drops every viewer and the input queued for it.
+then waits behind hours of old input, which still lands later in whatever window is in front. One that reads it in lumps
+can turn a click's press and release into one instant, which some pages ignore. A guest whose live view can do either
+declares a program for it (its manifest's parts.live_view_reset), which this sends over the ops SSH command (`python3 -I
+-`, as `metacomputer inspect` sends its snapshot program): it isn't part of the image, so a VM built before it gets it
+too. In the guest it reads the largest receive queue on the live view's port, how the server runs, how many ended
+connections it still holds and whether it stands still (it no longer reads the screen, so nobody gets a new picture),
+and restarts the server when the queue is over LIMIT_BYTES, it stands still or (upgrade) it lacks the settings that pass
+a viewer's input on as it comes, or holds too many. Restarting drops every viewer and the input queued for it.
 
 Who runs it (each for a guest that declares it; failing to run it is a note, never a refusal):
   - opening a handoff (lib/handoff.py), with upgrade: once the announcement is out and the exclusive dispatch lock
@@ -39,7 +41,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LIMIT_BYTES = 64 * 1024       # a receive queue over this restarts the server (minutes of input at the rate seen)
-GUEST_WORST_S = 25.0          # the guest's program at its slowest: ss (5 s), stopping x11vnc (4 s), starting it (14 s)
+GUEST_WORST_S = 25.0          # the guest's program at its slowest: its lock (5 s), ss (2 s), whether x11vnc stands still
+                              # (2 s), the screen's size (2 s), stopping it (4 s), starting it (10 s)
 MARGIN_S = 5.0
 CONNECT_DEFAULT_S = 15        # SSH's ConnectTimeout when the transport doesn't say (a computer elsewhere's)
 LOCK_BUDGET_S = 35.0          # the most view --open or input-reset holds the dispatch lock for it (a handoff
@@ -47,8 +50,8 @@ LOCK_BUDGET_S = 35.0          # the most view --open or input-reset holds the di
 HANDOFF_S = CONNECT_DEFAULT_S + GUEST_WORST_S + MARGIN_S   # the most opening a handoff waits for the guest's answer
 OUT_MAX = 256                 # the guest prints one line
 PROGRAM_MAX = 64 * 1024       # the guest's program, sent on stdin
-PARSE = re.compile(rb"live-view backlog ([0-9]{1,12}|unknown) allinput (yes|no|none) "
-                   rb"result (ok|needed|restarted|started|failed|cannot)\n?")
+PARSE = re.compile(rb"live-view backlog ([0-9]{1,12}|unknown) settings (current|old|none) held ([0-9]{1,6}|unknown) "
+                   rb"still (yes|no) result (ok|needed|restarted|started|failed|cannot)\n?")
 RESULTS = ("ok", "needed", "restarted", "started", "failed", "cannot")
 TRY = "run `metacomputer input-reset` in your own terminal"
 LATE = "late"                 # run_guest's why when the answer didn't come in time after the program was sent
@@ -66,14 +69,14 @@ def guest_program(environ=None):
 
 
 def parse(out):
-    """The guest's answer (bytes) -> {"backlog": int or None, "allinput": word, "result": word}, or None when it isn't
-    exactly the one line the program prints."""
+    """The guest's answer (bytes) -> {"backlog": int or None, "settings": word, "held": int or None, "still": bool,
+    "result": word}, or None when it isn't exactly the one line the program prints."""
     m = PARSE.fullmatch(out or b"")
     if not m:
         return None
-    b = m.group(1)
-    return {"backlog": None if b == b"unknown" else int(b), "allinput": m.group(2).decode(),
-            "result": m.group(3).decode()}
+    b, held = (None if x == b"unknown" else int(x) for x in m.group(1, 3))
+    return {"backlog": b, "settings": m.group(2).decode(), "held": held, "still": m.group(4) == b"yes",
+            "result": m.group(5).decode()}
 
 
 def _kill(p):
@@ -182,32 +185,43 @@ def kb(n):
 
 def say(ans):
     """What happened, in one plain line for the person, or None when there's nothing to say."""
-    r, b = ans["result"], ans["backlog"]
-    behind = b is not None and b > LIMIT_BYTES
+    r, b, still = ans["result"], ans["backlog"], ans["still"]
+    behind, old = b is not None and b > LIMIT_BYTES, ans["settings"] == "old"
+    held = f"{ans['held']:,} connections" if ans["held"] else "connections"
     waiting = f"{kb(b):,} KB of old clicks and keys waiting" if b is not None else "old clicks and keys waiting"
     if r == "restarted" and behind:
         return (f"The live view's server had fallen behind ({waiting}), so it was restarted and that input dropped; "
                 "reconnect if your viewer was open.")
+    if r == "restarted" and still:
+        return ("The live view's server had stopped passing on the screen, so it was restarted; reconnect if your viewer "
+                "was open.")
+    if r == "restarted" and old:
+        return ("The live view's server was restarted with settings that pass your clicks and keys on as they come; "
+                "reconnect if your viewer was open.")
     if r == "restarted":
-        return ("The live view's server was restarted with a setting that keeps it from falling behind on your clicks "
-                "and keys; reconnect if your viewer was open.")
+        return (f"The live view's server still held {held} that had ended, so it was restarted; reconnect if your "
+                "viewer was open.")
     if r == "started":
         return "The live view's server wasn't running, so it was started."
-    if r == "failed" and ans["allinput"] == "none":
+    if r == "failed" and ans["settings"] == "none":
         return f"Note: the live view's server wasn't running, and it couldn't be started: {TRY} to try again."
     if r == "failed":
         return (f"Note: the live view's server was stopped to restart it{f' ({waiting})' if behind else ''}, but it "
                 f"didn't come back: {TRY} to try again.")
     if r == "cannot":
         why = (f"has fallen behind ({waiting})" if behind else
-               "runs without the setting that keeps it from falling behind on your clicks and keys")
+               "has stopped passing on the screen" if still else
+               "runs without the settings that pass your clicks and keys on as they come" if old else
+               f"still holds {held} that have ended")
         return (f"Note: the live view's server {why}, but it couldn't be restarted (its password file or the desktop "
                 "session isn't there); if the live view ignores your mouse or keyboard, restart the computer "
                 "(`metacomputer restart`).")
-    if r == "needed" and behind:
-        return (f"The live view's server has fallen behind ({waiting}): each click or key waits behind them. It's "
-                "restarted when a handoff opens, at `metacomputer view --open`, or when the user runs `metacomputer "
-                "input-reset` in their own terminal (restarting drops the live view's viewers).")
+    if r == "needed" and (behind or still):
+        what = (f"has fallen behind ({waiting}): each click or key waits behind them" if behind else
+                "has stopped passing on the screen: the picture stands still")
+        return (f"The live view's server {what}. It's restarted when a handoff opens, at `metacomputer view --open`, or "
+                "when the user runs `metacomputer input-reset` in their own terminal (restarting drops the live view's "
+                "viewers).")
     return None
 
 
@@ -228,12 +242,11 @@ def handoff_wait(transport):
 
 def at_handoff(transport, hid=None):
     """Opening a handoff (lib/handoff.py, once the announcement is out and the exclusive dispatch lock let go, before
-    the dialog, the panel and the instructions): restart the live view's server when it has fallen behind or lacks the
-    setting that keeps it from it. Under the dispatch lock held shared from its look until the guest has answered, as
-    view --open's (no other handoff can open meanwhile), and only while handoff hid is still the open one: once it has
-    ended, nothing is sent. Returns (status, line): ("skipped", None) for a guest that has none, without a transport or
-    once the handoff ended, ("said", line or None) after it ran, or ("failed", line). Never raises: the handoff is open
-    whatever this does."""
+    the dialog, the panel and the instructions): restart the live view's server when it needs it (upgrade). Under the
+    dispatch lock held shared from its look until the guest has answered, as view --open's (no other handoff can open
+    meanwhile), and only while handoff hid is still the open one: once it has ended, nothing is sent. Returns (status,
+    line): ("skipped", None) for a guest that has none, without a transport or once the handoff ended, ("said", line or
+    None) after it ran, or ("failed", line). Never raises: the handoff is open whatever this does."""
     try:
         if not transport or not guest_program():
             return "skipped", None
@@ -254,12 +267,12 @@ def at_handoff(transport, hid=None):
 
 def for_view(transport, user, out=print):
     """`metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py view_open calls it). At the user's
-    own terminal: checked and restarted when it has fallen behind or lacks the setting (upgrade), handoff or not.
-    Anyone else (an agent, the dialog's button), as view --open's input reset: under the dispatch lock held shared from
-    its look until the guest has answered (so a handoff can't open between them; LOCK_BUDGET_S at most), nothing while
-    a handoff is open (opening it saw to the server, and the person may be watching), only a read while another
-    controller is active (and what the person can run), else the same as the user's. Says what it did in one line
-    (nothing when there was nothing to do). Never raises."""
+    own terminal: checked and restarted when it needs it (upgrade), handoff or not. Anyone else (an agent, the dialog's
+    button), as view --open's input reset: under the dispatch lock held shared from its look until the guest has
+    answered (so a handoff can't open between them; LOCK_BUDGET_S at most), nothing while a handoff is open (opening it
+    saw to the server, and the person may be watching), only a read while another controller is active (and what the
+    person can run), else the same as the user's. Says what it did in one line (nothing when there was nothing to do).
+    Never raises."""
     try:
         if not transport or not guest_program():
             return
@@ -289,12 +302,12 @@ def for_view(transport, user, out=print):
 def for_cli(transport, check, user):
     """`metacomputer input-reset [--check]`'s part (lib/input_reset.py cli calls it once the devices' part or its
     handoff rule let it through, holding no lock): at the user's own terminal (and not --check) it restarts the server
-    when it has fallen behind or lacks the setting; anyone else, and --check, only read. It looks at the handoff again
-    itself, under the dispatch lock held shared from that look until the guest has answered (LOCK_BUDGET_S at most),
-    as at_handoff's and view --open's: while one is open only the user's own terminal (or a --check, which reads)
-    goes on. Returns (ok, answer or None, line or None): ok False when it couldn't be checked; NOT_NOW when the lock
-    wasn't let go in time and REFUSED while the user has the computer, nothing sent (the line says why); None for all
-    three when the computer's guest has none."""
+    when it needs it (upgrade); anyone else, and --check, only read. It looks at the handoff again itself, under the
+    dispatch lock held shared from that look until the guest has answered (LOCK_BUDGET_S at most), as at_handoff's and
+    view --open's: while one is open only the user's own terminal (or a --check, which reads) goes on. Returns (ok,
+    answer or None, line or None): ok False when it couldn't be checked; NOT_NOW when the lock wasn't let go in time and
+    REFUSED while the user has the computer, nothing sent (the line says why); None for all three when the computer's
+    guest has none."""
     if not guest_program():
         return None, None, None
     import owners

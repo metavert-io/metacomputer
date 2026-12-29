@@ -20,6 +20,31 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **Your clicks in the live view arrive as you made them** (session-init, `guests/ubuntu/live_view_reset.py`,
+  `lib/live_view_reset.py`; SECURITY.md "Handing the computer to you", docs/guide.md "When Claude needs you"). On an Ubuntu
+  computer, the live view's server read everything that a viewer had sent between two pictures. On a busy computer a click's
+  press and release could then reach a page in the same instant, which some pages ignore, and a viewer that had stopped reading
+  held up everyone's clicks for up to 20 seconds. Each viewer has threads of its own in the server now (`-threads -sb 0 -rfbwait
+  20000`): your clicks and keys go in as they come, and the picture answers a click sooner. A viewer that takes nothing for 20
+  seconds is dropped; until then the others' picture stands still, but not their clicks and keys.
+- **After a quiet minute, the live view's picture is there at once.** Once nothing had moved for a minute, the server used to
+  rest for about 2 seconds at a time, and whoever connected then, or was watching, waited for the end of that rest to see the
+  screen change. It doesn't rest that long any more. On a still screen that takes 2 to 3% of one processor while someone is
+  connected (0.1% before).
+- **The live view closes when the size of the computer's screen changes, and its server is looked after.** With threads, the
+  server would stand still for good after such a change, so it's started again: open the live view again. The desktop's session
+  also looks every 5 minutes, and starts the server again when it's gone, when it stands still, or when it still holds 100
+  connections that have ended (300 while someone is connected; each can leave a thread and two open files behind). A server
+  that's still there when the desktop logs in again is ended first.
+- **A computer built by an earlier version gets all of this without a rebuild.** Opening a handoff, `metacomputer view --open`
+  and `metacomputer input-reset` in your own terminal restart a server that runs with other settings, once after each start of
+  the computer, and say so in one line (reconnect if your viewer was open). They also restart one that has stopped passing on the
+  screen, or that still holds 100 connections that have ended. In `input-reset --json`, `live_view` has `settings` (`current`,
+  `old` or `none`), `held` (a number) and `still` (`true` or `false`) now, and no longer `allinput`. A build that sets the live
+  view's password again starts the new server once the old one has ended, and ends one that doesn't within 3 seconds. Tests:
+  `tests/test_guests.py` ("the live view's restart program"), `tests/test_handoff.py`, `tests/test_install.py`, and on a real
+  computer `tests/test_input_vm.py` L (30 clicks from a viewer that takes every picture while a film plays; the screen's size
+  changed while someone watches; the first picture after a minute with nobody connected).
 - **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
   `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
   15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a

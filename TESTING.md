@@ -1395,7 +1395,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (474 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (476 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -2212,9 +2212,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
   allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
   default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
-  `-allinput`, and the program starts it with exactly session-init's flags on either listen address; its backlog read
-  from `ss` (the live view's port only, with or without the State column; none, junk, `ss` failing) and its command line
-  refused before anything is read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
+  `-threads -sb 0 -rfbwait 20000`, and the program starts it with exactly session-init's flags on either listen address;
+  the two watch over the server with the same script, run with stand-ins for the desktop's programs (one that's still
+  there ended first, a failed start tried again, the server started again once for each change of the screen's size, and
+  every 5 minutes when it's gone, stands still or holds many ended connections, all under the program's lock); its
+  backlog read from `ss` (the live view's port only, with or
+  without the State column; none, junk, `ss` failing), what it takes for a server with these settings, for connections
+  that ended and for a server that stands still, when it restarts it, and its command line refused before anything is
+  read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
   them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 45 checks): its seccomp program
   decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (227 cases: another
   architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked) and protocol (no
@@ -2323,7 +2328,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (439 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (441 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -2501,11 +2506,16 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   way Screen Sharing does: `tests/vncuser.py`, a stdlib VNC client (its DES checked against FIPS 46's example) on this
   Mac, through the live view's port and the test VM's own password file (never printed), one calibration click per
   window and the page's own layout; the modal takes the typed name and OK, the banner and the iframe's Confirm take
-  the clicks, all trusted, in Chrome and Firefox; the user's done ends it. **K** (about 6 minutes, not by default):
+  the clicks, all trusted, in Chrome and Firefox; the user's done ends it; then, while a film plays, 30 clicks held for
+  60 ms from a viewer that takes every picture arrive with press and release apart, by the X server's own times; then
+  the screen's size is changed while someone watches, and changed back, and a new viewer gets a picture of the new size
+  each time; and after a minute with nobody connected the next viewer has its first picture within a second. **K** (about
+  6 minutes, not by default):
   page-mode Chrome is still open after 6 minutes of handoff, with a call before it that names no session (Cua Driver
   gives that browser a second owner, which such a call starts). Events go to a temporary folder; no panel on the Mac.
-  On a throwaway VM: T and L 16/16 (2026-11-23), K 3/3 (2026-12-28; the hub from before that day's fix: 2/3). Each run
-  counts its two setup checks.
+  On a throwaway VM: T and L 16/16 (2026-11-23), L 16/16 (2026-12-29; the check of
+  the clicks fails with the live view's settings of before that day, the one of the screen's size without the watch over it), K 3/3 (2026-12-28; the
+  hub from before that day's fix: 2/3). Each run counts its two setup checks.
 - `MCOMP_CONFIG=TEST_ENV python3 tests/test_handoff_vm.py` (28 checks, a test VM only; it starts the VM if
   it's off and stops it again): `metacomputer ssh` with the real OpenSSH holds the dispatch lock while it's
   connected, TERM to its pid ends ssh itself with the lock let go only after, and its exit status is ssh's (7); a
@@ -4238,7 +4248,7 @@ fixture pages and a cookie-echo page in the VM, then:
 
 It uses its own vault folder in /tmp and a TEST build, and never the installed vault.
 
-`python3 tests/test_vault_codes.py` (about 170 checks, about 3 minutes; no VM) covers one-time codes and sign-in
+`python3 tests/test_vault_codes.py` (about 190 checks, about 3 minutes; no VM) covers one-time codes and sign-in
 links and human-mode fills, with its own ssh stub (the fill account's check, fill, read and open, and the
 desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_TEST_OSASCRIPT`, test builds
 only), so no dialog is ever shown:
@@ -4282,7 +4292,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (890 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (889 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
