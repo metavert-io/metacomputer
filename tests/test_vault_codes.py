@@ -76,6 +76,8 @@ def flag(n):
 def val(n, default=None):
     p = os.path.join(d, n)
     return open(p).read() if os.path.exists(p) else default
+with open(os.path.join(d, "connections"), "a") as f:
+    f.write("1")                                # (one for each that began, whether or not it's given anything)
 raw = sys.stdin.buffer.read()
 rec = {{"argv": argv, "user": user, "stdin": raw.decode("utf-8", "replace")}}
 try:
@@ -1241,11 +1243,13 @@ def run(td, procs):
           and js(o).get("status") == "locked" and not value_calls(n, CODE), (there, r.returncode, p.returncode, o[-300:], e[-200:]))
     slow_hook = os.path.join(td, "slow-hook")
     u = start_unlock(extra={"MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_SLOW_HOOK": slow_hook})
+    connections = os.path.join(stubdir, "connections")
     for ttl in (4, 12, 40):                     # (longer when a busy Mac hadn't begun that connection by then)
         open(slow_hook, "w").write(str(ttl + 1))
-        n, t0 = len(calls()), time.time()
+        open(connections, "w").close()
+        n = len(calls())
         r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{ttl}s", "--json", stdin=CODE + "\n")
-        begun = time.time() - t0 > ttl + 0.9
+        begun = os.path.getsize(connections) == 2                   # (the check's, then the value's)
         os.remove(slow_hook)
         if begun:
             break
