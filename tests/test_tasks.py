@@ -405,6 +405,16 @@ def bench_checks():
 
 
 # --- task start --expect: freezing, refusals, the author --------------------------------------------------------
+# Made up, and joined from pieces.
+KEYS = [("a payment key", "sk" + "_live_" + "Q7w" * 8), ("a personal access token", "glpat" + "-" + "aB3" * 7),
+        ("a package registry's token", "npm" + "_" + "aB3d" * 9), ("a model hub's token", "hf" + "_" + "aB3d" * 9),
+        ("a mail key", "SG" + "." + "a" * 22 + "." + "b" * 43), ("a signing secret", "whsec" + "_" + "aB3" * 8),
+        ("a signed token", "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + "aB3d" * 8),
+        ("a connection string", "postgres" + "://app:hunter2pass@db.example.com/x"),
+        ("a key in a connection string", "Endpoint=x;Shared" + "Access" + "Key=" + "aB3dE5fG7h" + "J9kL1mN3pQ" + "5rS7tU9v" + "="),
+        ("a sign-in header", "Bearer " + "aB3d" * 9)]
+
+
 def freeze_checks():
     print("\ntask start --expect: the contract frozen by its sha256, refused before anything is made")
     b = TaskBox("freeze")
@@ -468,6 +478,7 @@ def freeze_checks():
             ("an id with capitals", 'goal = "g"\n[[check]]\nid = "Bad"\nsnippet = "x = 1"\n', "needs an id"),
             ("something shaped like a key", base + 'snippet = "k = \\"AKIA' + "QW" * 8 + '\\""\n', "shaped like a credential"),
             ("a private key in a script", base + 'script = "checks/key.sh"\n', "shaped like a credential"),
+            *((f"{what} in a snippet", base + f"snippet = '''k = {v!r}'''\n", "shaped like a credential") for what, v in KEYS),
             ("not TOML", "goal = \n", "isn't valid TOML"),
         ]
         os.symlink("/etc/hosts", os.path.join(b.proj, "checks", "out.sh"))
@@ -1576,7 +1587,7 @@ def f21_checks():
 
 
 def quoted_checks():
-    print("\nA contract's own words on the terminal")
+    print("\nA contract's own words on the terminal, and code that only names a credential")
     b = TaskBox("quoted")
     try:
         for label, text in (("a key at the top", 'goal = "g"\n"evil\\u001b]52;c;QQ==\\u0007" = 1\n'),
@@ -1585,8 +1596,24 @@ def quoted_checks():
             rc, out, err = b.cli("task", "start", "evil", "--expect", "contract.toml")
             check(f"{label} with an escape sequence: the refusal shows it escaped", rc == 6 and "\x1b" not in out + err
                   and "\x07" not in out + err and "evil\\x1b]52" in err, repr(err[-300:]))
+        code = ["token = os.environ", "secret = hashlib.sha256(data).hexdigest()", "password=$(cat ~/pw_file_2)",
+                "token = read_token_file_v2", 'url = f"postgres://{user}:{password}@localhost/db"',
+                "psql postgres://app:$DB_PASSWORD@localhost/db", "psql postgres://app:$(cat~/pw)@localhost/db",
+                "sha = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'"]
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        import tasks as tasksmod
+        got = [c for c in code if tasksmod.credential_in(c)]
+        check("code that reads a credential, or has a script fill one in, isn't taken for one", not got, got)
     finally:
         b.close()
+    tasksmod, tdir, rec = frozen_task("oldkey")
+    path = os.path.join(tdir, "contract", "contract.toml")
+    old = open(path).read() + f"# {KEYS[0][1]}\n"
+    write(path, old, 0o600)
+    files = dict(rec["contract"]["files"], **{"contract.toml": tasksmod.sha256_bytes(old.encode())})
+    rec["contract"].update(files=files, sha256=tasksmod.bundle_sha256(files))
+    checks, intact, problems = tasksmod.frozen_checks(tdir, rec)
+    check("a contract frozen before a format was known still gives its verdict", intact and not problems and checks, problems)
 
 
 def f22_f23_checks():
