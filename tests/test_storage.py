@@ -4097,7 +4097,9 @@ def test_checkpoint_list_damaged():
         for i, (what, text) in enumerate((
                 ("cut short", lambda whole: whole[:len(whole) // 2]), ("emptied", lambda whole: ""), ("null", lambda whole: "null"),
                 ("holding something else", lambda whole: "[]"), ("with no volumes in it", lambda whole: "{}"),
-                ("that doesn't say where a snapshot is", lambda whole: whole.replace('"snapshot"', '"was"')), ("nobody may read", None))):
+                ("that doesn't say where a snapshot is", lambda whole: whole.replace('"snapshot"', '"was"')),
+                ("with something else for what a save left", lambda whole: json.dumps(dict(json.loads(whole), unfinished=[3]))),
+                ("nobody may read", None))):
             name = f"ckdam{i}"
             rec, man_path, whole = saved(name)
             snap = json.loads(whole)["volumes"][0]["snapshot"]
@@ -4252,6 +4254,123 @@ def test_checkpoint_snapshots_apart():
     check("...and when the one saved last is deleted, its file goes: the other has none, and says so", e is None
           and not os.path.exists(shared) and after is not None and "CRASH" not in after and "missing" in after, (e, after))
     step("lab", "delete", "a-b")
+
+
+def test_checkpoint_save_whole():
+    """Saving a checkpoint with its volumes again: whatever stops it, the one that was there stays whole, its list and its
+    snapshots, and nothing is left that no list names. Its old snapshots go once the new ones are listed."""
+    a, b = make_volume("swa"), make_volume("swb")
+    man_path = storage.ckpt_manifest(storage.vm_name(), "whole")
+    real_copy, real_json = storage.clone_or_copy, storage.atomic_json
+
+    def write(text):
+        for r in (a, b):
+            with open(r["path"], "r+b") as f:
+                f.write(text)
+
+    def holds(paths):
+        return [open(p, "rb").read(4) if os.path.exists(p) else None for p in paths]
+
+    def step(op):
+        """One step of the checkpoint: None, or what it said (or what ended it) when it didn't go through."""
+        os.environ["MCOMP_VOLUMES"] = "swa swb"
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name="whole"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def listed():
+        """The snapshots the checkpoint's list names, and what its volumes go back to."""
+        return sorted(v["snapshot"] for v in json.load(open(man_path))["volumes"]) if os.path.exists(man_path) else []
+
+    def second(error):
+        """clone_or_copy, whose second copy ends with ERROR."""
+        n = [0]
+
+        def copy(*args, **kw):
+            n[0] += 1
+            if n[0] == 2:
+                raise error
+            return real_copy(*args, **kw)
+        return copy
+
+    def last_write(path, obj, *args, **kw):
+        """atomic_json on a disk that's full once the list is to name the new snapshots."""
+        if path == man_path and obj["volumes"] and holds([v["snapshot"] for v in obj["volumes"]]) == [b"now!", b"now!"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_json(path, obj, *args, **kw)
+    ways = (("there's no room for the second copy", storage.StorageError("not enough free space for a copy of 20 GB")),
+            ("the second copy fails on the disk", OSError(errno.EIO, "Input/output error")),
+            ("its user stops it at the second copy", KeyboardInterrupt()), ("its list can't be written", None))
+    for what, error in ways:
+        for there in (True, False):
+            if there:
+                write(b"then")
+                e = step("save")
+                whole = listed()
+            else:
+                whole = []
+            write(b"now!")
+            storage.clone_or_copy, storage.atomic_json = (second(error), real_json) if error else (real_copy, last_write)
+            try:
+                e = step("save")
+            finally:
+                storage.clone_or_copy, storage.atomic_json = real_copy, real_json
+            left = snapshots_beside(a, b)
+            back = (step("restore"), holds([a["path"], b["path"]])) if there else None
+            check(f"a save where {what}: " + ("the checkpoint there is stays whole, and goes back to its own moment" if there else
+                                              "no checkpoint, and none of its snapshots stays"),
+                  e is not None and "CRASH" not in e and left == whole and len(whole) == 2 * there
+                  and (back == (None, [b"then", b"then"]) if there else not os.path.exists(man_path)), (e, whole, left, back))
+            if os.path.exists(man_path):
+                step("delete")
+            for f in snapshots_beside(a, b):
+                os.remove(f)
+
+    killed = ("import os, signal, types\nreal, n = storage.clone_or_copy, [0]\ndef copy(*args, **kw):\n    n[0] += 1\n"
+              "    if n[0] == 2:\n        os.kill(os.getpid(), signal.SIGKILL)\n    return real(*args, **kw)\n"
+              "storage.clone_or_copy = copy\nstorage.cmd_checkpoint(types.SimpleNamespace(op='save', name='whole'))\nprint('SAVED')\n")
+    write(b"then")
+    step("save")
+    whole = listed()
+    write(b"now!")
+    said = elsewhere(killed, MCOMP_VOLUMES="swa swb")
+    left = [f for f in snapshots_beside(a, b) if f not in whole]
+    back = step("restore"), holds([a["path"], b["path"]])
+    check("a save killed at the second copy: the checkpoint there is stays whole", "SAVED" not in said and listed() == whole
+          and holds(whole) == [b"then", b"then"] and back == (None, [b"then", b"then"]), (said, whole, back))
+    check("...(it had made a snapshot)", len(left) == 1, left)
+    e = step("save")
+    check("...and the next save removes what it left", e is None and snapshots_beside(a, b) == listed() != whole
+          and len(listed()) == 2, (e, snapshots_beside(a, b), listed()))
+    step("delete")
+    for how in ("the checkpoint's delete", "the volume's delete"):
+        said = elsewhere(killed, MCOMP_VOLUMES="swa swb")
+        left = snapshots_beside(a, b)
+        e = step("delete") if how.startswith("the checkpoint") else refusal(storage.cmd_volume_delete, Args(name="swa", yes=True))
+        check(f"...what a first save left when it was killed goes with {how}", len(left) == 1 and e is None
+              and not os.path.exists(left[0]), (said, left, e, snapshots_beside(b)))
+    a = make_volume("swa")
+    step("delete")
+
+    write(b"then")
+    step("save")
+    whole = listed()
+    os.chflags(whole[0], stat.UF_IMMUTABLE)
+    write(b"now!")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        e = step("save")
+    new = listed()
+    check("an old snapshot that can't be deleted: the new checkpoint is saved all the same, and it says what's left", e is None
+          and len(new) == 2 and not set(new) & set(whole) and holds(new) == [b"now!", b"now!"] and whole[0] in err.getvalue()
+          and not os.path.exists(whole[1]), (e, whole, new, err.getvalue()))
+    os.chflags(whole[0], 0)
+    e = step("delete")
+    check("...and the checkpoint's delete takes it too, once it can", e is None and snapshots_beside(a, b) == [],
+          (e, snapshots_beside(a, b)))
 
 
 def test_space_pools():
@@ -4558,6 +4677,7 @@ def main():
         test_checkpoint_list_damaged()
         test_checkpoint_all_volumes()
         test_checkpoint_snapshots_apart()
+        test_checkpoint_save_whole()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

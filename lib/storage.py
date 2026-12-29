@@ -2396,7 +2396,8 @@ def snapshots_of(name):
     for d, _, fs in os.walk(root, onerror=unread):
         for f in fs:
             if f.endswith(".json"):
-                for v in ckpt_volumes(ckpt_read(os.path.join(d, f))):
+                man = ckpt_read(os.path.join(d, f))
+                for v in ckpt_volumes(man) + ckpt_unfinished(man):
                     if v["name"] == name:
                         out.append((os.path.join(d, f), v["snapshot"]))
     return out
@@ -2505,10 +2506,10 @@ def delete_disk(a, rec, snaps):
         confirm(f"Delete volume '{a.name}' ({rec['path']}){extra}? Its files are gone for good", a.yes)
         unlink_walked(rec["path"], rec)
     for m, man in mans.items():
-        for v in ckpt_volumes(man):
+        for v in ckpt_volumes(man) + ckpt_unfinished(man):
             if v["name"] == a.name:
                 unlink_walked(v["snapshot"])
-        atomic_json(m, dict(man, volumes=[v for v in ckpt_volumes(man) if v["name"] != a.name]))
+        atomic_json(m, dict(man, **{k: [v for v in man[k] if v["name"] != a.name] for k in CKPT_LISTS if k in man}))
     unlink_walked(sidecar_path(rec))
 
 
@@ -2896,8 +2897,16 @@ def ckpt_item_at(man):
     return {"kind": "checkpoint", "name": name, "path": man, "lock": lock_key("checkpoint", man)}
 
 
+CKPT_LISTS = ("volumes", "unfinished")      # what a manifest lists: each a volume (name, path) and a snapshot of it
+
+
 def ckpt_volumes(man):
     return man.get("volumes", [])
+
+
+def ckpt_unfinished(man):
+    """The snapshots that a save was making, or was about to remove, when it ended: part of no checkpoint, and still to go."""
+    return man.get("unfinished", [])
 
 
 def ckpt_unknown(path, why):
@@ -2917,9 +2926,10 @@ def ckpt_read(path):
         man, why = None, getattr(e, "strerror", None) or "it's damaged"
     if man is ABSENT:
         return {}
-    vols = man.get("volumes") if isinstance(man, dict) else None
-    if not isinstance(vols, list) or not all(isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k] for k in
-                                                                         ("name", "path", "snapshot")) for v in vols):
+    lists = [man.get("volumes"), man.get("unfinished", [])] if isinstance(man, dict) else [None]
+    if not all(isinstance(vols, list) and all(isinstance(v, dict) and all(isinstance(v.get(k), str) and v[k] for k in
+                                                                          ("name", "path", "snapshot")) for v in vols)
+               for vols in lists):
         raise ckpt_unknown(path, why)
     return man
 
@@ -2953,8 +2963,31 @@ def taken_over(man_path, man, v):
 
 
 def own_snapshots(man_path, man):
-    """The snapshots that go when a checkpoint is deleted or replaced: its volumes', but one that's another's (taken_over)."""
-    return [v["snapshot"] for v in ckpt_volumes(man) if not taken_over(man_path, man, v)]
+    """The snapshots that go when a checkpoint is deleted or replaced, as its manifest lists them: its volumes', but one
+    that's another's (taken_over), and what a save left."""
+    return [v for v in ckpt_volumes(man) if not taken_over(man_path, man, v)] + ckpt_unfinished(man)
+
+
+def settle(man_path, man, gone):
+    """The snapshots GONE (entries of a manifest) are removed, and MAN is the checkpoint's manifest from now on ({}: there's
+    none). One that can't be removed stays listed in it as unfinished. Returns what was said about those."""
+    said, left = [], []
+    for v in gone:
+        try:
+            unlink_walked(v["snapshot"])
+        except StorageError as e:
+            said.append(str(e))
+            left.append(v)
+    try:
+        if left:
+            atomic_json(man_path, {"volumes": [], **man, "unfinished": left})
+        elif man:
+            atomic_json(man_path, man)
+        else:
+            os.unlink(man_path)
+    except OSError:
+        pass            # (the manifest that's there goes on listing them, or there's none)
+    return said
 
 
 def cmd_checkpoint(a):
@@ -2969,8 +3002,8 @@ def cmd_checkpoint(a):
         with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):
             man = ckpt_read(man_path)
             with reserved(ckpt_volumes(man), "checkpoint-delete-volumes"):
-                for snap in own_snapshots(man_path, man):
-                    unlink_walked(snap)
+                for v in own_snapshots(man_path, man):
+                    unlink_walked(v["snapshot"])
                 try:
                     os.unlink(man_path)
                 except FileNotFoundError:
@@ -2995,7 +3028,7 @@ def cmd_checkpoint(a):
             old = ckpt_read(man_path)
             with reserved(vols + [v for v in ckpt_volumes(old) if v["name"] not in {r["name"] for r in vols}],
                           "checkpoint-volumes"):
-                return save_checkpoint(vols, vm, a.name, man_path)
+                return save_checkpoint(vols, vm, a.name, man_path, old)
     if a.op == "restore":
         with reserved([], "restore", [ckpt_item(vm, a.name)]):
             man = ckpt_read(man_path)
@@ -3006,19 +3039,32 @@ def cmd_checkpoint(a):
     raise StorageError("usage: storage.py checkpoint save|restore|delete|list NAME")
 
 
-def save_checkpoint(vols, vm, name, man_path):
-    """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done."""
+def save_checkpoint(vols, vm, name, man_path, old):
+    """With the checkpoint and its volumes (old and new) held: no VM can attach one until it's done. The new snapshots are
+    made beside the old ones, which go only once the new manifest is there, so whatever stops a save leaves the checkpoint
+    that was there whole. A snapshot is listed (unfinished) from before it's made until it's gone: what a save that was
+    killed left goes with the next save or delete of the checkpoint, or the volume's delete."""
     for rec in vols:                                # each reachable without links, and the image that was made
         os.close(open_image(rec, held=True))        # ...its record says which file that is now
-    for snap in own_snapshots(man_path, ckpt_read(man_path)):
-        unlink_walked(snap)
-    out = []
-    for rec in vols:
-        snap = snapshot_path(rec["path"], vm, name)
-        how = clone_or_copy(rec["path"], snap, expect=rec["ident"])
-        out.append({"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snap, "how": how})
-        print(f"  ✓ volume '{rec['name']}' {'cloned' if how == 'clone' else 'copied'} with the checkpoint")
-    atomic_json(man_path, {"vm": vm, "checkpoint": name, "saved": now(), "volumes": out})
+    new = [{"name": rec["name"], "uuid": rec["uuid"], "path": rec["path"], "snapshot": snapshot_path(rec["path"], vm, name)}
+           for rec in vols]
+    man = {"vm": vm, "checkpoint": name, "saved": now(), "volumes": new}
+    gone, left = own_snapshots(man_path, old), ckpt_unfinished(old)
+    try:
+        atomic_json(man_path, dict(old or dict(man, volumes=[]), unfinished=left + new))
+        for rec, v in zip(vols, new):
+            v["how"] = clone_or_copy(rec["path"], v["snapshot"], expect=rec["ident"])
+            print(f"  ✓ volume '{rec['name']}' {'cloned' if v['how'] == 'clone' else 'copied'} with the checkpoint")
+        atomic_json(man_path, dict(man, unfinished=gone))
+    except BaseException as e:
+        settle(man_path, {k: v for k, v in old.items() if k != "unfinished"}, left + new)
+        if isinstance(e, OSError):
+            raise StorageError(f"checkpoint '{name}': its volumes' snapshots couldn't be written ({e.strerror}); none was "
+                               "kept") from None
+        raise
+    for said in settle(man_path, man, gone):
+        print(f"  ! {esc(said)}. It's a snapshot that this save replaced, and goes with the checkpoint's next save or delete",
+              file=sys.stderr)
     return 0
 
 

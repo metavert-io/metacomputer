@@ -324,11 +324,13 @@ def lifecycle_cases(td):
     # A stand-in runner: its VMs (the working one, unless FAKE_GONE, its baseline and a checkpoint); the working one's status is
     # FAKE_STATUS until a stop changes it ($STATE), but FAKE_WRONG_SAYS (stopped) at the first FAKE_WRONG looks at it, or at
     # every one from look FAKE_WRONG_FROM on, and none at look FAKE_NO_ANSWER; its copies' is FAKE_SRC_STATUS, but "stopped"
-    # at the first FAKE_SRC_WRONG looks at them; clone, delete and stop written down.
+    # at the first FAKE_SRC_WRONG looks at them; clone, delete and stop written down. FAKE_NO_LIST: the list it's asked for that
+    # many times, and from then on, isn't given; FAKE_NO_CLONE: it copies nothing.
     write(os.path.join(home, ".local", "bin", "mcomp-vm"),
           "#!/bin/sh\n"
           "case \"$1\" in\n"
-          "  ls) [ -n \"${FAKE_GONE:-}\" ] || vm='{\"name\": \"life-vm\"}, '\n"
+          "  ls) echo ls >> \"$STATE.lists\"; [ $(wc -l < \"$STATE.lists\") -lt \"${FAKE_NO_LIST:-999}\" ] || exit 1\n"
+          "      [ -n \"${FAKE_GONE:-}\" ] || vm='{\"name\": \"life-vm\"}, '\n"
           "      echo \"[$vm{\\\"name\\\": \\\"life-vm-baseline\\\"}, {\\\"name\\\": \\\"life-vm-ckpt-c1\\\"}]\" ;;\n"
           "  get) case \"$2\" in\n"
           "       life-vm) st=\"$FAKE_STATUS\"; [ ! -s \"$STATE\" ] || st=$(cat \"$STATE\")\n"
@@ -339,7 +341,7 @@ def lifecycle_cases(td):
           "         [ $(wc -l < \"$STATE.copies\") -gt \"${FAKE_SRC_WRONG:-0}\" ] || st=stopped ;; esac\n"
           "       printf '[{\"name\": \"%s\", \"status\": \"%s\"}]\\n' \"$2\" \"$st\" ;;\n"
           "  run) echo '  --no-share-clipboard --no-share-audio --no-share-rosetta --no-host-sharing' ;;\n"
-          f"  clone|delete|stop) echo \"LUME $*\" >> '{calls}' ;;\n"
+          f"  clone|delete|stop) echo \"LUME $*\" >> '{calls}'; [ \"$1:${{FAKE_NO_CLONE:-}}\" != clone:1 ] ;;\n"
           "  *) exit 1 ;;\n"
           "esac\n", 0o755)
     run_dir = os.path.join(home, "run")
@@ -372,7 +374,7 @@ def lifecycle_cases(td):
                 os.remove(pidf)
         else:
             write(pidf, f"{pid}\n")
-        for f in (calls, state_file, state_file + ".looks", state_file + ".copies"):
+        for f in (calls, state_file, state_file + ".looks", state_file + ".copies", state_file + ".lists"):
             if os.path.exists(f):
                 os.remove(f)
         script = "\n".join(["set -Eeuo pipefail", f'. "{LIB}"', LIFECYCLE_STUBS, 'CKPT_PREFIX="$VM_NAME-ckpt-"',
@@ -499,6 +501,25 @@ def lifecycle_cases(td):
               and "LUME clone life-vm-baseline life-vm" in done, (r.returncode, done, r.stderr[-300:]))
         r, done = run("do_checkpoint c2", "stopped", None)
         check("...a stopped one's checkpoint is taken", "LUME clone life-vm life-vm-ckpt-c2" in done, (done, r.stderr[-300:]))
+        # One with volumes is saved again: their snapshots first, then the VM's copy. What stops it before that leaves the one
+        # there is as it was; what stops it after says what became of it, and leaves no snapshots without a VM. (+e as above.)
+        again = ('set +eE\nstorage_py() { note "STORAGE $*"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
+                 'runner_delete() { note "DELETE $1"; [ -z "${FAKE_NO_DELETE:-}" ]; }\ndo_checkpoint c1 --replace --with-volumes')
+        save, gone, copy = "STORAGE checkpoint save c1", "DELETE life-vm-ckpt-c1", "LUME clone life-vm life-vm-ckpt-c1"
+        for how, extra, steps, says in (
+                ("whose volumes can't be snapshotted", {"FAKE_NO_STORAGE": "save"}, [save], "The one there is as it was"),
+                ("that something runs", {"FAKE_SRC_STATUS": "running"}, [], "life-vm-ckpt-c1 is still running"),
+                ("that the runner's list may or may not have (it gives none)", {"FAKE_NO_LIST": "2"}, [],
+                 "can't tell whether there's a checkpoint 'c1'"),
+                ("that can't be deleted", {"FAKE_NO_DELETE": "1"}, [save, gone], "snapshots are the new ones already"),
+                ("whose VM can't be copied", {"FAKE_NO_CLONE": "1"}, [save, gone, copy, "STORAGE checkpoint delete c1"],
+                 "there's no checkpoint 'c1' now"),
+                ("with nothing in its way", {}, [save, gone, copy], "")):
+            r, done = run(again, "stopped", None, **extra)
+            check(f"checkpoint --replace --with-volumes of one {how}: " + (f"it ends there and says so ({says!r})" if says else
+                  "the snapshots, then the copy"), [d for d in done if d.startswith(changes)] == steps
+                  and (r.returncode != 0 and says in r.stderr and "saved with" not in r.stdout if says else
+                       r.returncode == 0 and "saved with its volumes" in r.stdout), (r.returncode, done, r.stdout, r.stderr[-400:]))
         r, done = run("do_stop", "stopped", None)
         check("...and stopping a stopped one lets its gateway go", "GATEWAY-STOP" in done, (done, r.stderr[-300:]))
         # Codex's check of aeb1488: a state the runner doesn't give (its query failed: no answer, or one it doesn't

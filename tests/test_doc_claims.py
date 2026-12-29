@@ -261,6 +261,17 @@ def checkpoint_lists_strict():
                 fn_src("bin/metacomputer", n) for n in ("do_checkpoint", "do_restore"))))
 
 
+def checkpoint_saved_first():
+    """A checkpoint saved again keeps the old one until the new snapshots are listed: lib/storage.py's save_checkpoint names what
+    it makes in the manifest that's there, copies, writes the new manifest and only then removes the old snapshots; and
+    bin/metacomputer deletes the old VM copy after that."""
+    save, cmd = py_top_fn("lib/storage.py", "save_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    return (0 < save.find("atomic_json(man_path, dict(old or ") < save.find("clone_or_copy(rec[") < save.find(
+                "atomic_json(man_path, dict(man, unfinished=gone))") < save.find("except BaseException") < save.find("settle(man_path, man, gone)")
+            and "unlink" not in save
+            and 0 < cmd.find("! storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -7038,6 +7049,9 @@ CLAIMS = [
      lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
                 and 0 < f.find("if not rec:\n                raise StorageError(") < f.find("return save_checkpoint("))(
          py_top_fn("lib/storage.py", "cmd_checkpoint"))),
+    ("docs/storage.md", r"Saved again \(`--replace`\), the new snapshots are made before the old ones go: when one can't be, the "
+                        r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
+     lambda m: checkpoint_saved_first()),
     ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
                         r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
      lambda m: checkpoint_lists_strict()),
