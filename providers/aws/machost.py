@@ -541,6 +541,27 @@ def reserved_live(R, rec, on):
     return out
 
 
+def idle_words(R, name, rec):
+    """What to say of a host here that may bill for nothing until someone acts: one whose end hasn't finished (cut off, or
+    still going on), or one that's ready with none of this checkout's computers on it and no create's place (the last
+    create failed, or was killed before its VM's settings were written). "" for any other, and when that can't be told."""
+    size = MAC_SIZES.get(rec.get("size"))
+    rate = f" (about USD {size[4]:.2f} an hour)" if size else ""
+    if rec.get("state") == "ending":
+        return (f"ending the EC2 Mac host {name} hasn't finished, and it may go on billing{rate}: unless that command still "
+                f"runs, metacomputer host remove {name} goes on with it")
+    if rec.get("state") != "ready":
+        return ""
+    try:
+        on = computers_on(R, name)
+    except Refused:
+        return ""
+    if on or reserved_live(R, rec, on):
+        return ""
+    return (f"the EC2 Mac host {name} keeps no VM of yours now, and Amazon EC2 goes on billing it{rate}: metacomputer host "
+            f"remove {name} ends it")
+
+
 def ready_hosts(R, region, size, vm=""):
     """This checkout's EC2 Mac hosts in REGION, ready, of SIZE: (name, record, the other VMs it keeps there, whether VM
     has a place there already). The VMs counted are its computers there and the places picks gave VMs whose settings
@@ -904,11 +925,13 @@ def agent_check(name):
 
 
 def git_bundle(R):
-    """This checkout's commit (HEAD) as a git bundle: what the host installs (the same code as this Mac's)."""
+    """This checkout's commit (HEAD) as a git bundle: what the host installs (the same code as this Mac's). Without the
+    caller's GIT_* variables: GIT_DIR alone would make it another repository's commit."""
+    env = {k: v for k, v in R.child_env().items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory(prefix="mcomp-bundle-") as td:
         p = os.path.join(td, "checkout.bundle")
         r = subprocess.run(["git", "-C", R.LAB, "bundle", "create", "--quiet", p, "HEAD"], capture_output=True,
-                           env=R.child_env(), timeout=300)
+                           env=env, timeout=300)
         if r.returncode != 0:
             raise Refused("couldn't bundle this checkout's commit (git bundle)")
         with open(p, "rb") as f:
@@ -1027,6 +1050,8 @@ def abandon(R, ad, name, rec, wait=True, cut_off=False):
     lost_alloc = "allocation" in unresolved(rec)
     if is_released(rec):
         words = f"its dedicated host {rec['host']} was released already"
+    elif rec.get("host") and rec.get("abandon_error"):
+        words = f"Its dedicated host {rec['host']} in {rec['region']} bills until that's done, and for its 24 hours at least"
     elif rec.get("host"):
         words = release_words({"id": rec["host"], "release_after": rec.get("release_after")}, rec["region"])
     elif lost_alloc:
@@ -1051,8 +1076,9 @@ def abandon(R, ad, name, rec, wait=True, cut_off=False):
 # --- end: the last VM gone ------------------------------------------------------------------------------------------
 def release(R, api, name, rec, out):
     """The record's dedicated host released if it's due (else kept and said, the record saying when); an allocation
-    that got no answer looked for by its tag first. The record goes once nothing of it is left to look after; one whose
-    host isn't found, nor anything else of it (known_here), stays: refused, with why."""
+    that got no answer looked for by its tag first. The record goes once nothing of it is left to look after (never while
+    its clean-up isn't done); one whose host isn't found, nor anything else of it (known_here), stays: refused, with
+    why."""
     if not rec.get("host") and "allocation" in unresolved(rec):
         hs = api.hosts_of_op(rec["op"])
         if not hs:
@@ -1063,7 +1089,8 @@ def release(R, api, name, rec, out):
         rec.update(host=hs[0]["id"], host_state="allocated", release_after=hs[0]["release_after"])
         write_rec(R, name, rec)
     if not rec.get("host"):
-        drop_rec(R, name)
+        if not rec.get("abandon_error"):
+            drop_rec(R, name)
         return
     ok, why = (True, "released already") if is_released(rec) else api.release_host(rec["host"], op=rec.get("op"))
     if not ok and api.host_shown(rec["host"]) is None:
@@ -1086,18 +1113,25 @@ def release(R, api, name, rec, out):
         rec["release_after"] = h.get("release_after") or rec.get("release_after")
         write_rec(R, name, rec)
         out.update(dedicated_host="kept", release_after=rec["release_after"], why=why)
-        say(f"{name}'s instance is ended; {release_words(h, api.region)}")
+        if not rec.get("abandon_error") and why.startswith(A.NOT_DUE):
+            say(f"{name}'s instance is ended; {release_words(h, api.region)}")
+        else:
+            say(f"{name}'s dedicated host {rec['host']} in {api.region} isn't released, and bills ({why}): the next "
+                "metacomputer command for Amazon EC2 (or metacomputer cloud teardown aws) tries again")
 
 
 def cmd_unreserve(R, a):
     """mac-host unreserve --host NAME --vm-name VM: VM's place on the host let go of (its create failed before its
-    settings were written); nothing else changes."""
+    settings were written); nothing else changes. A host that keeps no VM then is said (idle_words)."""
     vm = check_vm_name(getattr(a, "vm_name", ""))
     if not vm:
         raise Refused("mac-host unreserve needs --vm-name VM", 2)
     record_dir(R, a.host)
     with R.mac_lock(LOCK):
         had = unreserve(R, a.host, vm)
+        idle = idle_words(R, a.host, read_rec(R, a.host))
+    if idle:
+        say(idle)
     return {"host": a.host, "vm": vm, "unreserved": had}
 
 
@@ -1178,6 +1212,10 @@ def cmd_end(R, a):
     end_network(R, api, rec)            # after the record is saved and the host released or kept: never before
     swept(R, ad, ())
     tell(sweep_others(R, api.region))
+    if rec.get("abandon_error") and out["dedicated_host"] != "released":
+        raise Refused(f"the host {name} isn't all ended (above)"
+                      + (", and what's left of it may still run, and bill" if rec.get("host") else "")
+                      + ". Its record stays, so this can run again")
     return out
 
 
@@ -1220,10 +1258,10 @@ def sweep_others(R, here):
 def sweep_region(R, ad, again=False):
     """In the adapter's region: setups whose process is gone, ended (abandon); clean-ups that didn't finish tried again;
     an allocation or a launch that got no answer looked for by its tags (found: recorded, ended); every dedicated host
-    of metacomputer's with no instance, no live claim and past its 24 hours, released; then the records here of ended
-    hosts whose dedicated host is released (now, or before: is_released) or gone (and nothing unresolved) dropped. One
-    that isn't found, nor anything else of it (known_here), keeps its record: said the first time, and each time with
-    `again` (a teardown). [(id, released, why)]."""
+    of metacomputer's with no instance, no live claim and past its 24 hours, released; one here that may bill for nothing
+    until someone acts, said (idle_words); then the records here of ended hosts whose dedicated host is released (now, or
+    before: is_released) or gone (and nothing unresolved) dropped. One that isn't found, nor anything else of it
+    (known_here), keeps its record: said the first time, and each time with `again` (a teardown). [(id, released, why)]."""
     api = ad.api
     mine = {n: r for n, r in records(R).items() if r.get("region") == api.region and not r.get("unreadable")}
     try:
@@ -1232,6 +1270,9 @@ def sweep_region(R, ad, again=False):
                 end_cut_off(R, ad, name, rec, again)
                 rec = mine[name] = read_rec(R, name)
             if rec.get("state") != "ended":
+                idle = idle_words(R, name, rec)
+                if idle:
+                    say(idle)
                 continue
             if "allocation" in unresolved(rec):
                 hs = api.hosts_of_op(rec["op"])

@@ -29,13 +29,16 @@ The SDK (`pip install oci`, any Python the CLI runs as OCI_PYTHON) is imported o
 adapter takes another `api` (tests: a stand-in), so nothing here reaches the network on its own."""
 import base64
 import contextlib
+import functools
+import inspect
 import os
 import re
 import time
 import uuid
 
-from cloud.adapter import AdapterError, NotSupported, check_name
+from cloud.adapter import AdapterError, LeftAlone, NotSupported, check_name
 from cloud.ubuntu_vm import RemoteVM, check_egress, public_v4
+from cloud.vps import scrub_errors, static_scrub
 
 from .manifest import DEFAULT_SIZE, ENV_KEYS, MANIFEST, SIZES  # noqa: F401  (its manifest: providers/oci/manifest.py)
 
@@ -85,6 +88,80 @@ def credentials(env=None):
             "key_content": env["OCI_API_KEY_PEM"]}, env["OCI_COMPARTMENT"].strip()
 
 
+# --- what Oracle and its SDK say, in a message ----------------------------------------------------------------------
+OCID = re.compile(r"ocid1(?:\.[a-z0-9-]{0,80}){2,6}")
+SETTING = {"user": "OCI_USER", "tenancy": "OCI_TENANCY", "fingerprint": "OCI_FINGERPRINT", "region": "OCI_REGION",
+           "key_content": "OCI_API_KEY_PEM"}         # the SDK's name for each part of its config (credentials)
+
+
+def scrub(text, cap=300):
+    """Text of Oracle's, or of its SDK's, fit to print: control characters out, anything credential-shaped replaced,
+    capped (lib/cloud/vps.py static_scrub). An OCID stays: it's what a thing there is looked up by, not a secret."""
+    s, out, at = str(text or ""), "", 0
+    for m in OCID.finditer(s):
+        out += static_scrub(s[at:m.start()], len(s)) + m.group(0)
+        at = m.end()
+    return (out + static_scrub(s[at:], len(s)))[:cap]
+
+
+def kinds(e):
+    """The names of the error's classes: the SDK's own are told by them, so nothing here has to import it."""
+    return {c.__name__ for c in type(e).__mro__}
+
+
+def refusal(e, clean, what=""):
+    """Oracle's refusal of a call as an AdapterError, its `status` kept (a 4xx: it made nothing; a 5xx proves nothing).
+    `clean` (the facade's scrubber) takes this account's own names out of Oracle's words, then cuts them."""
+    err = AdapterError(f"Oracle Cloud refused{what}: {e.status} {clean(e.code, 80)}: {clean(e.message)}")
+    err.status = e.status
+    return err
+
+
+def in_words(e, clean):
+    """What Oracle's SDK raised as an AdapterError in words, or None for an error that isn't the SDK's."""
+    if "ServiceError" in kinds(e):
+        return refusal(e, clean)
+    if type(e).__module__.split(".")[0] != "oci":
+        return None
+    kind = type(e).__name__
+    if isinstance(e, OSError) or kinds(e) & {"RequestException", "ConnectTimeout"}:
+        return AdapterError(f"Oracle Cloud's API didn't answer ({kind}): check OCI_REGION and this Mac's connection, then "
+                            "try again")
+    if "MaximumWaitTimeExceeded" in kinds(e):
+        return AdapterError("Oracle Cloud didn't finish in time what it was asked to do; metacomputer cloud status oci "
+                            "shows what's there")
+    return AdapterError(f"Oracle's SDK couldn't do it ({kind})")
+
+
+def not_taken(e):
+    """Credentials Oracle's SDK doesn't take: which setting it is, never what's in it."""
+    errors = getattr(e, "errors", None)
+    names = [v for k, v in SETTING.items() if isinstance(errors, dict) and k in errors]
+    if "InvalidPrivateKey" in kinds(e):
+        return AdapterError("OCI_API_KEY_PEM isn't a private key Oracle's SDK can read: the API key's own PEM text, "
+                            "without a passphrase (docs/remote.md, Oracle Cloud)")
+    if names:
+        return AdapterError(f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} missing or not in the form Oracle "
+                            "gives (docs/remote.md, Oracle Cloud)")
+    return AdapterError(f"Oracle's SDK couldn't be set up with these credentials ({type(e).__name__})")
+
+
+def words_out(fn):
+    """A method of SDK, whose errors from Oracle's own SDK leave it in words (in_words)."""
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        try:
+            return fn(self, *a, **k)
+        except AdapterError:
+            raise
+        except Exception as e:      # noqa: BLE001  (one that isn't the SDK's is raised as it is)
+            said = in_words(e, SDK.scrubber(self))
+            if said is None:
+                raise
+            raise said from None
+    return run
+
+
 def size_of(size):
     s = size or DEFAULT_SIZE
     if s not in SIZES:
@@ -103,6 +180,17 @@ def egress_of(rules):
     return "other"
 
 
+def lists_let_out(rules):
+    """What a subnet's security lists let out (SDK.security_rules), in words with what to do about it; "" when it's
+    nothing, as metacomputer sets them."""
+    to = [r["destination"] for r in rules if r["direction"] == "EGRESS"]
+    if not to:
+        return ""
+    return (f"its subnet's security lists let out {', '.join(sorted(set(to))[:4])} ({len(to)} rule{'s'[:len(to) != 1]}) "
+            "whatever a computer's own group says: metacomputer cloud setup oci sets the network's own list right; take "
+            "any other list off the subnet in Oracle Cloud's console")
+
+
 class SDK:
     """The calls the adapter makes, on Oracle's Python SDK. Each takes and returns plain values (dicts, strings), so
     a stand-in can take its place in the tests. Nothing in it prints a credential."""
@@ -115,14 +203,29 @@ class SDK:
             raise AdapterError("Oracle's Python SDK isn't installed for this Python: pip install oci in a venv, then "
                                "set OCI_PYTHON to its python (docs/remote.md, Oracle Cloud)") from None
         self.oci = oci
-        oci.config.validate_config(cfg)
         self.cfg = cfg
-        # Oracle's own retry strategy: it waits and tries again on throttling (429, as after a stop and a start in a
-        # row) and on the service's passing errors, with backoff, then gives up. Never for a launch (below).
-        retry = oci.retry.DEFAULT_RETRY_STRATEGY
-        self.compute = oci.core.ComputeClient(cfg, retry_strategy=retry)
-        self.net = oci.core.VirtualNetworkClient(cfg, retry_strategy=retry)
-        self.identity = oci.identity.IdentityClient(cfg, retry_strategy=retry)
+        try:
+            oci.config.validate_config(cfg)
+            # Oracle's own retry strategy: it waits and tries again on throttling (429, as after a stop and a start in a
+            # row) and on the service's passing errors, with backoff, then gives up. Never for a launch (below).
+            retry = oci.retry.DEFAULT_RETRY_STRATEGY
+            self.compute = oci.core.ComputeClient(cfg, retry_strategy=retry)
+            self.net = oci.core.VirtualNetworkClient(cfg, retry_strategy=retry)
+            self.identity = oci.identity.IdentityClient(cfg, retry_strategy=retry)
+        except Exception as e:      # noqa: BLE001  (what the SDK says of a credential can quote it)
+            raise not_taken(e) from None
+
+    def scrub(self, text, cap=300):
+        """scrub(), and nothing that names this API user or its account, nor its key's fingerprint: each is known only
+        whole, so they go before anything is cut."""
+        out = str(text or "")
+        for v in (*(self.cfg.get(k) for k in ("user", "tenancy", "fingerprint")), self.compartment):
+            out = out.replace(v, "[redacted]") if len(v or "") >= 8 else out
+        return scrub(out, cap)
+
+    @staticmethod
+    def scrubber(sdk):
+        return sdk.scrub if hasattr(sdk, "cfg") else scrub
 
     def _all(self, fn, *a, **k):
         return self.oci.pagination.list_call_get_all_results(fn, *a, **k).data
@@ -164,12 +267,13 @@ class SDK:
                 return None
             raise
         if i.compartment_id != self.compartment:
-            raise AdapterError("that instance isn't in the configured compartment; metacomputer leaves it alone")
+            raise LeftAlone("that instance isn't in the configured compartment; metacomputer leaves it alone")
         return {"id": i.id, "state": i.lifecycle_state, "shape": i.shape, "name": (i.freeform_tags or {}).get(TAG),
                 "ad": i.availability_domain, "op": (i.freeform_tags or {}).get(OP_TAG)}
 
-    def instance_nsgs(self, iid):
-        """The security groups on the instance's network cards, as OCI applies them (what doctor reports)."""
+    def instance_nsgs(self, iid, known=()):
+        """The security groups on the instance's network cards, as OCI applies them (lib/cloud/vps.py says what `known`
+        is for: nothing lags here)."""
         out = []
         for att in self._all(self.compute.list_vnic_attachments, self.compartment, instance_id=iid):
             if att.lifecycle_state == "ATTACHED":
@@ -342,16 +446,35 @@ class SDK:
                 pass
         return [ln for ln in text.splitlines() if ln.strip()][-lines:]
 
-    def security_rules(self):
-        n = self.network()
-        if not n:
-            return None
-        sl = self.net.get_security_list(n["security_list"]).data
-        return [{"protocol": r.protocol, "source": r.source,
-                 "ports": (r.tcp_options.destination_port_range.min, r.tcp_options.destination_port_range.max)
-                 if r.tcp_options and r.tcp_options.destination_port_range else None,
-                 "icmp": (r.icmp_options.type, r.icmp_options.code) if r.icmp_options else None}
-                for r in sl.ingress_security_rules]
+    def security_rules(self, iid=None):
+        """Every rule, in and out, of the security lists on the subnet the instance's network card is in or, without an
+        instance, on metacomputer's own subnet (None: there's no network): OCI adds them up with the rules of the card's
+        groups, so what a list lets out is let out whatever the groups say."""
+        if iid is None:
+            n = self.network()
+            if not n:
+                return None
+            subnets = [n["subnet"]] if n["subnet"] else []
+            lists = [] if subnets else [n["security_list"]]     # (no subnet yet: the list its subnet will have)
+        else:
+            subnets = [self.net.get_vnic(a.vnic_id).data.subnet_id
+                       for a in self._all(self.compute.list_vnic_attachments, self.compartment, instance_id=iid)
+                       if a.lifecycle_state == "ATTACHED"]
+            lists = []
+        for s in dict.fromkeys(subnets):
+            lists += self.net.get_subnet(s).data.security_list_ids or []
+        out = []
+        for lid in dict.fromkeys(lists):
+            sl = self.net.get_security_list(lid).data
+            for direction, rules in (("INGRESS", sl.ingress_security_rules), ("EGRESS", sl.egress_security_rules)):
+                out += [{"direction": direction, "protocol": r.protocol,
+                         "source": r.source if direction == "INGRESS" else None,
+                         "destination": r.destination if direction == "EGRESS" else None,
+                         "ports": (r.tcp_options.destination_port_range.min, r.tcp_options.destination_port_range.max)
+                         if r.tcp_options and r.tcp_options.destination_port_range else None,
+                         "icmp": (r.icmp_options.type, r.icmp_options.code) if r.icmp_options else None}
+                        for r in rules or []]
+        return out
 
     def _gone(self, get, rid, timeout=600):
         """Wait until a deleted resource is TERMINATED or not found (it can be gone before the first look)."""
@@ -498,9 +621,7 @@ class SDK:
         except self.oci.exceptions.ServiceError as e:
             if "capacity" in (e.message or "").lower():
                 raise Capacity(f"Oracle Cloud is out of {shape} capacity in {ad.split(':')[-1]} now") from None
-            err = AdapterError(f"Oracle Cloud refused the instance: {e.status} {e.code}: {e.message}")
-            err.status = e.status          # a 4xx: Oracle made nothing; a 5xx proves nothing (lib/remote.py)
-            raise err from None
+            raise refusal(e, SDK.scrubber(self), " the instance") from None
         return i.id
 
     def wait_state(self, iid, want, timeout=600):
@@ -532,6 +653,13 @@ class SDK:
         return out
 
 
+# Every method of the facade: what Oracle's SDK raises leaves it in words, and everything it raises is scrubbed.
+for _name, _fn in list(vars(SDK).items()):
+    if inspect.isfunction(_fn) and not _name.startswith("__") and _name != "scrub":
+        setattr(SDK, _name, words_out(_fn))
+scrub_errors(SDK, SDK.scrubber)
+
+
 class OCI(RemoteVM):
     """VMs that metacomputer makes in Oracle Cloud. `api` is the SDK facade (default: SDK() from the environment's
     credentials, made at the first call that needs it)."""
@@ -540,10 +668,7 @@ class OCI(RemoteVM):
     STOP_WAIT_S = STOP_WAIT_S
     SOFT_STOP = "api"            # OCI's SOFTSTOP asks the guest to shut down (ACPI)
     takes_key = False            # OCI makes an instance without a key or a root password
-    # Its security groups are acted on only as the computer's record names them: by the ids recorded from their create
-    # answers, and by the marks of the operations recorded for it, each read by its id and checked (lib/remote.py)
-    groups_by_record = True
-    # ...and one no record names is deleted by hand, there (lib/remote.py cloud teardown says where)
+    # Where a security group that no computer's record names is deleted by hand (lib/remote.py cloud teardown says it)
     GROUPS_IN_CONSOLE = "Networking > Virtual cloud networks > metacomputer > Network security groups"
     # Its console shows a guest that powered itself off, which it still counts as running: start reads it, and
     # status says so (lib/remote.py)
@@ -571,6 +696,11 @@ class OCI(RemoteVM):
         # Held while the shared network (and a computer's group in it) is made: lib/remote.py passes a lock that one
         # process on this Mac holds at a time, so two creates at once don't each make a network.
         self._network_lock = network_lock or contextlib.nullcontext
+
+    @staticmethod
+    def scrubber(adapter):
+        """The adapter's own exceptions are scrubbed as its facade's are, once it has one."""
+        return SDK.scrubber(adapter._api) if isinstance(adapter._api, SDK) else scrub
 
     @property
     def api(self):
@@ -640,8 +770,7 @@ class OCI(RemoteVM):
                 if isinstance(getattr(e, "status", None), int) and 400 <= e.status < 500:
                     made("launch_state", "refused")
                 raise
-            made("made_instance", iid)       # journaled the moment the launch returns
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled the moment the launch returns: "sent" until a read shows it
             return {"instance": iid, "ad": ad, "shape": shape, "size": sz, "image": img["name"], "arch": arch,
                     "ocpus": ocpus, "memory_gb": mem, "nsg": nsg}
         raise Capacity("; ".join(tried) + ". Every availability domain was tried once; try again later, or another size")
@@ -774,8 +903,22 @@ class OCI(RemoteVM):
                 api = None
             gid = st.get("nsg")      # the recorded one, still tagged for it and its operation; else not known
             who = api.nsg_owner(gid) if api and gid else None
-            rules = api.nsg_rules(gid) if who and who[0] == name and who[1] and who[1] == st.get("op") else None
-            out["outside"] = None if rules is None else egress_of(rules)
+            if not (who and who[0] == name and who[1] and who[1] == st.get("op")):
+                return dict(out, outside=None)
+            # What holds it is what's on its network card, which OCI adds up: its own group (one taken off it holds
+            # nothing), any other put there, and its subnet's lists.
+            on = api.instance_nsgs(st["instance"])
+            if gid not in on:
+                return dict(out, outside=None, why="its own security group isn't on its network card at Oracle Cloud, so "
+                            "its rules hold nothing there. Put it back on it in Oracle Cloud's console, or delete it and "
+                            "make it again")
+            out["outside"] = egress_of([r for g in on for r in api.nsg_rules(g)])
+            if out["outside"] == "other" and len(on) > 1:
+                out["why"] = (f"{len(on)} security groups are on its network card at Oracle Cloud, which adds up their "
+                              "rules. Only its own should be")
+            more = lists_let_out(api.security_rules(st["instance"]))
+            if more:                 # neither off nor public addresses only, whatever its group says
+                out.update(outside="other", why=more)
         return out
 
     def status(self, name):
@@ -807,26 +950,32 @@ class OCI(RemoteVM):
         out = []
         try:
             api = self.api
+            ads = api.availability_domains()        # the first thing asked: credentials Oracle refuses show here
         except AdapterError as e:
             return [{"check": "credentials", "ok": False, "detail": str(e)}]
         out.append({"check": "credentials", "ok": True, "detail": "the API answered"})
-        ads = api.availability_domains()
         out.append({"check": "availability domains", "ok": bool(ads), "detail": str(len(ads))})
         rules = api.security_rules()
         if rules is None:
             out.append({"check": "network", "ok": True, "detail": "none yet (made with the first computer)"})
         else:
+            into = [r for r in rules if r["direction"] == "INGRESS"]
             ok = all((r["protocol"] == "6" and r["ports"] == (22, 22)) or (r["protocol"] == "1" and r["icmp"] == (3, 4))
-                     for r in rules)
-            out.append({"check": "network lets in SSH only", "ok": ok, "detail": str(rules)})
+                     for r in into)
+            out.append({"check": "network lets in SSH only", "ok": ok, "detail": str(into)})
+            more = lists_let_out(rules)
+            out.append({"check": "network lets nothing out (each computer's own security group says what goes out)",
+                        "ok": not more, "detail": more or "no rule"})
             for i in api.instances():
-                # The groups OCI applies to its network card (reported, never changed here).
+                # The groups OCI applies to its network card, and its own subnet's lists (reported, never changed here).
                 gids = api.instance_nsgs(i["id"])
                 rs = [r for g in gids for r in api.nsg_rules(g)]
                 bad = [r for r in rs if r["direction"] != "EGRESS" or r["destination"] not in public_v4()]
+                more = lists_let_out(api.security_rules(i["id"]))
                 out.append({"check": f"{i['name']}: its own security group lets out public addresses only",
-                            "ok": len(gids) == 1 and not bad,
-                            "detail": f"{len(rs)} rules" if len(gids) == 1 else f"{len(gids)} groups"})
+                            "ok": len(gids) == 1 and not bad and not more,
+                            "detail": (f"{len(rs)} rules" if len(gids) == 1 else f"{len(gids)} groups")
+                            + (f"; {more}" if more else "")})
         out.append({"check": "instances", "ok": True, "detail": str(len(api.instances()))})
         return out
 
@@ -845,4 +994,5 @@ class OCI(RemoteVM):
                 "currency": "USD", "note": note}
 
 
+scrub_errors(OCI, OCI.scrubber)
 ADAPTER = OCI

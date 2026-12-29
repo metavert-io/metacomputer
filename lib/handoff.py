@@ -304,7 +304,7 @@ def err(text):
 
 def clean_text(s):
     """One line of at most TEXT_MAX characters, without control characters or bidi overrides."""
-    s = termsafe.UNSAFE.sub(" ", str(s or ""))
+    s = termsafe.CONTROLS.sub(" ", str(s or ""))
     s = SPACES.sub(" ", s).strip()
     return s if len(s) <= TEXT_MAX else s[:TEXT_MAX - 1] + "\N{HORIZONTAL ELLIPSIS}"
 

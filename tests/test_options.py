@@ -441,9 +441,9 @@ def test_f():
               (p.returncode, r2.stdout))
         r, j = sh(BASE, "--json", "-c", "head -c 200000 /dev/zero | tr '\\0' a; printf '\\nEND'")
         whole = b"a" * 200000 + b"\nEND"
-        check("output over the cap: start and end kept, size and hash of the whole stream",
+        check("output over the cap: start and end kept, the size of the whole stream, and no hash (its middle isn't looked at)",
               j.get("stdout_truncated") and j.get("stdout_bytes") == len(whole)
-              and j.get("stdout_sha256") == hashlib.sha256(whole).hexdigest() and j.get("stdout", "").endswith("\nEND")
+              and "stdout_sha256" not in j and j.get("stdout", "").endswith("\nEND")
               and len(j.get("stdout", "")) < 70000, {k: j.get(k) for k in ("stdout_bytes", "stdout_truncated")})
 
         # settings

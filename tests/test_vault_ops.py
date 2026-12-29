@@ -145,19 +145,37 @@ class Receiver(http.server.BaseHTTPRequestHandler):
     """Webhook, OTLP and ntfy endpoints: records each POST; paths in server.down answer 503, paths in
     server.slow wait 4 s first, paths in server.partial answer 200 with an OTLP partial success, paths in
     server.counts (path: JSON text) answer 200 with a partial success whose rejectedLogRecords is that text, paths in
-    server.bodies (path: bytes) answer 200 with those bytes."""
+    server.bodies (path: bytes) answer 200 with those bytes, paths in server.long (path: megabytes) answer 200 with that
+    much, as far as it's taken (server.took: how much was), paths in server.refuse (path: text) answer 503 to a body with
+    that text (server.refused: those paths, as they came)."""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         if any(self.path.startswith(p) for p in self.server.slow):
             time.sleep(4)
-        if any(self.path.startswith(p) for p in self.server.down):
+        refused = any(self.path.startswith(p) and t in body for p, t in list(self.server.refuse.items()))
+        if refused:
+            self.server.refused.append(self.path)
+        if refused or any(self.path.startswith(p) for p in self.server.down):
             self.send_response(503)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
         self.server.got.append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                                 "signature": self.headers.get("X-Metacomputer-Signature"), "body": body})
+        long = next((n for p, n in self.server.long.items() if self.path.startswith(p)), None)
+        if long is not None:
+            self.send_response(200)
+            self.end_headers()           # HTTP/1.0: the body ends when the connection does
+            took = 0
+            try:
+                while took < long:
+                    self.wfile.write(b" " * (1 << 20))
+                    took += 1
+            except OSError:
+                pass
+            self.server.took[self.path] = took
+            return
         answer = b""
         if any(self.path.startswith(p) for p in self.server.partial):
             answer = json.dumps({"partialSuccess": {"rejectedLogRecords": "1", "errorMessage": "dummy rejection"}}).encode()
@@ -249,6 +267,7 @@ class ThreadingHTTPServer6(http.server.ThreadingHTTPServer):
 def http_server(handler, host="127.0.0.1"):
     srv = (ThreadingHTTPServer6 if ":" in host else http.server.ThreadingHTTPServer)((host, 0), handler)
     srv.got, srv.down, srv.slow, srv.partial, srv.counts, srv.bodies = [], set(), set(), set(), {}, {}
+    srv.long, srv.took, srv.refuse, srv.refused = {}, {}, {}, []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -364,11 +383,303 @@ def wait_for(fn, timeout=20, step=0.1):
     return fn()
 
 
+def sealed_whole(td):
+    """session save --replace and session delete: a session's file and the vault's record of it change together."""
+    with ts.OwnVault(td, "whole") as v:
+        archives = [ts.tarball([("prof1", "dir", None), ("prof1/Default", "dir", None), ("prof1/Default/Cookies", "file", x * 80)]) for x in (b"old jar", b"new jar")]
+        allow = ("Type work to allow", "work")
+
+        def save(archive, *more):
+            with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+                f.write(archive)
+            r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", *more, says=allow)
+            return r.returncode, r.stdout + r.stderr
+
+        def loaded():
+            """Which of the two a load puts in the VM."""
+            r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+            return archives.index(open(os.path.join(v.stubdir, "loaded.tgz"), "rb").read()) if r.returncode == 0 else r.stdout
+        files = lambda: sorted(os.listdir(os.path.join(v.dir, "sessions")))  # noqa: E731
+        v.unlock()
+        rc, out = save(archives[0])
+        check("a sealed session, to replace", rc == 0 and loaded() == 0, out)
+        saved = v.payload()["sessions"]["work"]["saved_at"]
+        os.chmod(v.dir, 0o500)              # no new file fits there, as on a full disk; the sessions' folder still takes one
+        rc, out = save(archives[1], "--replace")
+        os.chmod(v.dir, 0o700)
+        got = loaded()
+        check("session save --replace that can't save the vault: it fails, and the saved login is the one it was", rc == 4 and "cannot write" in out
+              and got == 0 and v.payload()["sessions"]["work"]["saved_at"] == saved and files() == ["work.sealed"], (rc, got, files(), out))
+        rc, out = save(archives[1], "--replace")
+        got = loaded()
+        check("...and with room, it's replaced", rc == 0 and got == 1 and files() == ["work.sealed"], (rc, got, files(), out))
+        os.chmod(os.path.join(v.dir, "sessions"), 0o500)
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(os.path.join(v.dir, "sessions"), 0o700)
+        check("session delete says when the session's file is still there, and which it is", rc == 1 and "couldn't be deleted" in out
+              and os.path.join(v.dir, "sessions", "work.sealed") in out.replace("\r\n", "") and "work" not in v.payload()["sessions"], (rc, out))
+        save(archives[0])
+        rc, out = v.own("session", "delete", "work")
+        check("...and otherwise deletes both", rc == 0 and files() == [] and "work" not in v.payload()["sessions"], (rc, out, files()))
+
+
+def cut_short(td):
+    """A session's save or load that's stopped, or runs out of time, is an error, whatever its ssh had ended with by then (a program that ssh
+    started can hold its output open for longer)."""
+    def held(v, *argv, asks=None):
+        """The command, once its ssh has ended that way with its stderr still open."""
+        open(os.path.join(v.stubdir, "held-open-next"), "w").close()
+        c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        if asks:
+            v.unlocked.expect(f"Type {asks} to allow")
+            v.unlocked.send(asks + "\n")
+        end, state = time.time() + 60, ""
+        while not state.startswith("Z") and time.time() < end:
+            time.sleep(0.05)
+            pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout if pid else ""
+        return c
+
+    def ended(v, c, op):
+        out = c.communicate(timeout=120)[0]
+        rec = [x for x in v.audit() if x["op"] == op][-1]
+        return c.returncode, json.loads(out or "{}").get("reason"), rec["result"], rec.get("reason")
+    with ts.OwnVault(td, "late") as late, ts.OwnVault(td, "cut") as v:
+        p = late.payload()
+        p["sessions"]["ck"] = {"vm": "vm", "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                               "sites": ["localhost"], "approval": "session"}
+        late.put_payload(p)
+        late.unlock()
+        look = held(late, "load", "ck")                         # (the look at the profile's cookies has 30 s; the rest goes on meanwhile)
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        got, used = [], []
+        for argv, asks, op in ((["save", "new", "--profile", "prof1"], "new", "session_save"), (["load", "work"], "work", "session_load")):
+            if not v.unlocked:
+                v.unlock()
+            open(os.path.join(v.stubdir, "in-use-next"), "w").close()
+            r = v.run("session", *argv, "--vm", "vm", says=(f"Type {asks} to allow", asks))
+            used.append((r.returncode, "Chrome is using profile prof1" in r.stdout, [x["result"] for x in v.audit() if x["op"] == op][-1]))
+            c = held(v, *argv, asks=asks)
+            v.unlocked.send("\x03")
+            got.append(ended(v, c, op))
+            v.lock()
+        check("a session's save and its load while a Chrome is using the profile: refused (exit 2)", used == [(2, True, "denied")] * 2, used)
+        check("a session's save and its load, stopped at the unlock terminal after ssh had ended: an error (exit 4), not a refusal",
+              saved.returncode == 0 and got == [(4, "interrupted", "error", "interrupted")] * 2, (saved.stderr, got))
+        got = ended(late, look, "session_load")
+        check("...and one that ran out of time", got == (4, "the VM didn't finish in time", "error", "the VM didn't finish in time"), got)
+
+
+def requester_left(td):
+    """A session's save or load whose requester goes away after ssh has ended well, with more of its output still to come: what came by then
+    is never saved. A load that the VM had finished is recorded as one, marked. A load with more output than an answer may have is an error, whatever ssh ended with."""
+    with ts.OwnVault(td, "left") as v:
+        whole = ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")])
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(whole)
+        v.unlock()
+        allow = ("Type work to allow", "work")
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=allow)
+
+        def left(op, *argv):
+            """The command, killed once its ssh has ended: what the audit log says of it."""
+            before = len([x for x in v.audit() if x["op"] == op])
+            open(os.path.join(v.stubdir, "half-next"), "w").close()
+            c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            v.unlocked.expect(allow[0])
+            v.unlocked.send(allow[1] + "\n")
+
+            def ended():
+                pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+                return pid and subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.startswith("Z")
+            held = wait_for(ended, 60)
+            c.kill()
+            c.wait()
+            wait_for(lambda: len([x for x in v.audit() if x["op"] == op]) > before, 60)
+            return held, [x["result"] for x in v.audit() if x["op"] == op][before:]
+        was = v.payload()["sessions"]["work"]
+        got = left("session_save", "save", "work", "--profile", "prof1", "--replace")
+        now = v.payload()["sessions"]["work"]
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        loaded = os.path.join(v.stubdir, "loaded.tgz")
+        check("session save --replace whose requester went away before all of the profile had come: the saved login stays as it was",
+              saved.returncode == 0 and got == (True, ["cancelled"]) and now == was and r.returncode == 0
+              and open(loaded, "rb").read() == whole, (saved.stderr, got, was, now, r.stdout))
+        loads = v.payload()["sessions"]["work"]["loads"]
+        got = left("session_load", "load", "work")
+        check("...and a load that the VM had finished by then is recorded and counted as one, and the record says that its requester left",
+              got == (True, ["ok"]) and loads == 1 and v.payload()["sessions"]["work"]["loads"] == 2 and v.audit()[-1].get("requester_left") is True,
+              (got, loads, v.audit()[-1]))
+        open(os.path.join(v.stubdir, "long-answer-next"), "w").close()
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        check("a load with more output than an answer may have: an error (exit 4), not a refusal", r.returncode == 4
+              and [x["result"] for x in v.audit() if x["op"] == "session_load"][-1] == "error", (r.returncode, r.stdout))
+
+
+def who_listens(td):
+    """What a look at who listens on the VM's port has said counts only when it ran to its end: one that was cut short, or couldn't be started,
+    can't tell (an error that says so). A busy Mac's look gets the time it needs."""
+    real, slow = "/usr/sbin/lsof \"$@\"", os.path.join(td, "slow")
+    stand_ins = [os.path.join(td, n) for n in ("who-lsof", "busy-lsof")]
+
+    def look(path, body):
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\n{body}\n")
+        os.chmod(path, 0o755)
+
+    def save(v):
+        r = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=("Type work to allow", "work"))
+        return r.returncode, r.stdout + r.stderr
+    with ts.OwnVault(td, "who", MCOMP_VAULT_TEST_LSOF=stand_ins[0]) as v, ts.OwnVault(td, "busy", MCOMP_VAULT_TEST_LSOF=stand_ins[1]) as busy:
+        for x in (v, busy):
+            with open(os.path.join(x.stubdir, "archive.tgz"), "wb") as f:
+                f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+            x.unlock()
+        open(slow, "w").close()
+        look(stand_ins[1], f"if [ -e {slow} ]; then rm {slow}; sleep 17; fi\nexec {real}")
+        late = []
+        waited = threading.Thread(target=lambda: late.append(save(busy)))
+        waited.start()                                          # (the rest goes on meanwhile)
+        got = []
+        for body in ("kill -9 $$", f"{real}\nkill -9 $$", None, "exit 1", f"exec {real}"):
+            if body:
+                look(stand_ins[0], body)
+            else:
+                os.unlink(stand_ins[0])
+            got.append((*save(v), len(v.calls())))
+        told = [(rc, "couldn't tell which program listens on 127.0.0.1:" in out, "nothing listens" in out, n) for rc, out, n in got]
+        check("a look at who listens on the VM's port that's ended early (whether or not it had named the gateway by then), or that can't be started: "
+              "nothing goes on, and it says that it couldn't tell", told[:3] == [(4, True, False, 0)] * 3, got[:3])
+        check("...one that finds nothing says so, and one that finds the gateway lets it go on", told[3] == (4, False, True, 0) and got[4][0] == 0
+              and told[4][3] > 0, got[3:])
+        started = os.path.join(td, "started")
+        look(stand_ins[0], f"touch {started}\nexec sleep 60")
+        c = subprocess.Popen([v.bin, "session", "load", "work", "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        wait_for(lambda: os.path.exists(started), 60)
+        v.unlocked.send("\x03")
+        out = c.communicate(timeout=60)[0]
+        check("...one that a lock ends says that", c.returncode == 4 and "the vault is locking" in out and "listens" not in out, (c.returncode, out))
+        waited.join()
+        check("...and one that takes 17 seconds is waited for", late[0][0] == 0 and not os.path.exists(slow), late)
+
+
+def told_waiting(td):
+    """The event for a session's load that waits for an answer names it in plain words, whatever computer it's for and however many of its
+    sites."""
+    spool = os.path.join(td, "told-spool")
+    with ts.OwnVault(td, "told", MCOMP_EVENTS_SPOOL=spool) as v:
+        p = v.payload()
+        p["sessions"] = {n: {"vm": vm, "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                             "sites": ["a.example", "b.example"], "approval": "each"} for n, vm in (("here", "vm"), ("away", "vm2"))}
+        v.put_payload(p)
+        v.unlock()
+        for args in (["here"], ["here", "--site", "a.example"], ["away"], ["away", "--site", "a.example", "--site", "b.example"]):
+            v.run("session", "load", *args, "--vm", "vm", says=(" to allow", "no"))
+        got = [json.load(open(os.path.join(spool, n))) for n in sorted(os.listdir(spool))]
+        told = [(e["message"].split(", asked by ")[0], e["data"]["op"]) for e in got if e["type"] == "approval_waiting"]
+        check("the event for a session's load that waits says so in plain words, for some of its sites and on another VM too",
+              told == [(f"Vault approval waiting: session load of {n} on VM vm", "session_load") for n in ("here", "here", "away", "away")], told)
+
+
+def later_fields(td):
+    """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
+    an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
+    records.)"""
+    with ts.OwnVault(td, "later") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username", "jane"]
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")]))
+        v.unlock()
+        for name in ("id", "other"):
+            v.own("set", name, *login, says=typed)
+        for name in ("created", "s2"):
+            v.run("session", "save", name, "--vm", "vm", "--profile", "prof1", says=(f"Type {name} to allow", name))
+        for name in ("id", "other"):
+            v.own("rule", "add", "--secret", name, "--project", td, "--for", "1h", "--passphrase")
+        p = v.payload()
+        value = {"list": [1, 2.5, True, None, "\u00e9"], "text": "/later"}
+        places = [(), ("secrets", "id"), ("secrets", "other"), ("vms", "vm"), ("sessions", "created"), ("sessions", "s2"), ("rules", 0), ("rules", 1)]
+
+        def at(p, place):
+            for k in place:
+                p = p[k]
+            return p
+        for i, place in enumerate(places):
+            at(p, place)["new_field"] = dict(value, n=i)
+        p["later_too"] = 12345678901234567
+        v.put_payload(p)
+
+        def held():
+            """The places that still have what was put there, each its own, and the vault without any of it."""
+            p = v.payload()
+            for where in ([("rules", i) for i in range(len(p.get("rules", [])))] + [(k, n) for k in ("secrets", "vms", "sessions") for n in p[k]] + [()]):
+                got = at(p, where).pop("new_field", None)
+                if got:
+                    assert got == dict(value, n=got["n"]), got
+                    yield got["n"]
+            assert p.pop("later_too") == 12345678901234567
+            assert "new_field" not in json.dumps(p)
+
+        def after(what, gone, *argv, rc=0, **kw):
+            left = sorted(set(range(len(places))) - set(gone))
+            r = v.run(*argv, **kw) if what == "use" else v.own(*argv, **kw)
+            r = (r.returncode, r.stdout) if what == "use" else r
+            try:
+                got = sorted(held())
+            except (AssertionError, KeyError) as e:
+                got = repr(e)[:300]
+            return [] if r[0] == rc and got == left else [(argv[:3], r[0], r[1][-200:], got, left)]
+        wrong = after("use", [], "fill", "id", "--vm", "vm", "--field", "password")
+        used = v.payload()["secrets"]["id"].get("uses")
+        wrong += after("use", [], "session", "load", "created", "--vm", "vm", says=("Type created to allow", "created"))
+        wrong += after("own", [], "policy", "id", "--approval", "each")
+        wrong += after("own", [], "session", "policy", "s2", "--approval", "each")
+        wrong += after("own", [], "rule", "add", "--secret", "id", "--project", os.path.dirname(td), "--for", "1h", "--passphrase")
+        wrong += after("own", [], "rotate-session-key")
+        wrong += after("own", [], "rekey", says=[("Vault passphrase", PASS), ("New vault passphrase", PASS), ("same passphrase again", PASS)])
+        check("a field a later version added stays in the vault, in the record it's in, when this one uses a secret or a session, changes one, adds a "
+              "rule, or changes the keys; and what this version saves is saved", not wrong and used == 1, (used, wrong))
+        v.lock()
+        wrong = after("own", [6], "rule", "remove", v.payload()["rules"][0]["id"])
+        wrong += after("own", [1, 6], "set", "id", *login[:-1], "kim", "--replace", says=typed)
+        wrong += after("own", [1, 2, 6, 7], "delete", "other")
+        wrong += after("own", [1, 2, 4, 6, 7], "session", "delete", "created")
+        check("...and goes with that record: another account's secret under the name starts without it, and so does what comes after a deletion",
+              not wrong, wrong)
+
+
+def later_fields_early(td):
+    """The same for a secret that an early version stored, which has no id: what replaces it gets one, for the same account and for another."""
+    with ts.OwnVault(td, "early") as v:
+        typed = [("Vault passphrase", PASS), ("Password for", "Dummy-later-1"), ("The same password again", "Dummy-later-1")]
+        login = ["--kind", "password", "--origin", ts.SITE, "--username"]
+        for name in ("same", "other"):
+            v.own("set", name, *login, "jane", says=typed)
+        p = v.payload()
+        for name in ("same", "other"):
+            p["secrets"][name].pop("id")
+            p["secrets"][name]["new_field"] = "/later"
+        v.put_payload(p)
+        got = [v.own("set", name, *login, user, "--replace", says=typed) for name, user in (("same", "jane"), ("other", "kim"))]
+        now = v.payload()["secrets"]
+        check("a later version's field in a secret without an id: it stays with the same account's new value, and never goes to another account's",
+              [rc for rc, _ in got] == [0, 0] and all(now[n].get("id") for n in now) and now["same"].get("new_field") == "/later"
+              and "new_field" not in now["other"], (got, {n: sorted(now[n]) for n in now}))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvo-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
+        for checks in (sealed_whole, cut_short, requester_left, who_listens, told_waiting, later_fields, later_fields_early):
+            checks(td)
     finally:
         for p in procs:
             try:
@@ -1037,8 +1348,8 @@ def run(td, procs):
         if x.get("op") == "audit_sink_add":
             starts[x["name"]] = x["seq"] - 1
     r = client("audit-sink", "list")
-    check("audit-sink list while locked: no settings shown", r.returncode == 0 and "unlock to see" in r.stdout
-          and "127.0.0.1" not in r.stdout, r.stdout)
+    check("audit-sink list while locked: each sink and how far it got, no settings shown", r.returncode == 0 and "unlock it to see" in r.stdout
+          and all(f"  {n_}  delivered through #" in r.stdout for n_ in ("hook", "otel")) and "127.0.0.1" not in r.stdout, r.stdout)
 
     # The proxy's limits made small, so the tests needn't wait long: 6 connections per VM (one more waits 1.5 s,
     # then gets 503), the head within 3 s, the answer within 3 s.
@@ -1630,14 +1941,17 @@ def run(td, procs):
     r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     first = [x for x in audit_recs() if x.get("op") == "begin"][-1]
     acked_by_req2 = any(json.loads(g["body"])["data"].get("id") == first["id"] for g in rx.got if g["path"] == "/second")
-    keep = [l for l in open(alog).read().splitlines() if json.loads(l)["seq"] < first["seq"]]
+    whole_ = open(alog).read().splitlines()
+    keep = [l for l in whole_ if json.loads(l)["seq"] < first["seq"]]
+    cut_out = [json.loads(l)["seq"] for l in whole_[len(keep):]]
     open(alog, "w").write("".join(l + "\n" for l in keep))           # cut the log back before that begin
     rx.down.discard("/req")
     rx.down.add("/second")
     r2 = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+    began = [x["seq"] for x in audit_recs() if x.get("op") == "begin" and x["seq"] >= first["seq"]]
     check("a stale acknowledgement can't authorize another use: with req down, req2 acked begin seq N; the log is cut back; "
-          "with req2 down, a new use at the same seq N is refused", r.returncode == 2 and acked_by_req2 and r2.returncode == 2
-          and len(calls()) == n, (r.stdout[:120], r2.stdout[:200]))
+          "with req2 down, a new use is refused, and none is numbered N again", r.returncode == 2 and acked_by_req2 and r2.returncode == 2
+          and len(calls()) == n and first["seq"] not in began, (r.stdout[:120], r2.stdout[:200], first["seq"], began))
     check("...and the terminal says the log was cut back", "the log was cut back" in u.text(), u.text()[-300:])
     rx.down.discard("/second")
     for _ in range(3):
@@ -1653,6 +1967,313 @@ def run(td, procs):
                 f.write(json.dumps({"signature": g["signature"], "body": g["body"]}) + "\n")
     r = subprocess.run([sys.executable, "-I", verify, "--key", keys["hook"], tcap], capture_output=True, text=True)
     check("verify-audit.py reports the tamper notice in a capture", r.returncode == 1 and "tamper notice" in r.stdout, r.stdout)
+
+    # --- 6b. a log that something else wrote in while the vault was locked (a vault of its own, and its sinks) ----------
+    sdir = os.path.join(td, "vsinks")
+    senv, slog = {"MCOMP_VAULT_DIR": sdir}, os.path.join(sdir, "audit.jsonl")
+    os.makedirs(os.path.join(sdir, "sinks"), mode=0o700)
+    os.chmod(sdir, 0o700)
+    with open(os.path.join(sdir, "sinks", "earlier.state"), "w") as f:       # of an earlier vault's sink
+        json.dump({"delivered": 77, "failures": 0, "sink": "2026-01-01T00:00:00Z|0", "mac": "0" * 64}, f)
+    tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")], extra=senv)
+    rx2 = http_server(Receiver)
+    hp2 = rx2.server_address[1]
+    sl2 = SyslogTLS(srv_cert, srv_key) if certs else None
+
+    def add_sink(name, kind, url, *more, **as_env):
+        rc_, out_ = tty([BIN, "audit-sink", "add", name, "--kind", kind, "--url", url, *more], [("Vault passphrase", PASS + "\n")], extra={**senv, **as_env})
+        return rc_ == 0 or out_
+
+    def slines():
+        return open(slog).read().splitlines()
+
+    def made_record(**fields):
+        """A whole record at that log's end, linked and hashed right, without the vault's key: what any program running as you can write."""
+        last_ = json.loads(slines()[-1])
+        e_ = rehash({"op": "fill", "result": "locked", "seq": last_["seq"] + 1, "prev": last_["hash"], "ts": "2026-01-01T00:00:00.000000Z",
+                     "id": "00000000-0000-4000-8000-%012d" % (last_["seq"] + 1), **fields})
+        with open(slog, "a") as f:
+            f.write(canon(e_) + "\n")
+        return e_
+
+    def sunlock():
+        p_ = ts.Pty([BIN, "unlock", *allow], dict(env, **senv))
+        procs.append(p_)
+        p_.expect("Vault passphrase: ")
+        p_.send(PASS + "\n")
+        p_.expect("unlocked until")
+        wait_for(lambda: os.path.exists(os.path.join(sdir, "vault.sock")), 5, 0.05)
+        return p_
+
+    def slock(p_):
+        client("lock", extra=senv)
+        p_.wait(20)
+
+    def hooked():
+        """What the webhook got: (its CloudEvents, their events)."""
+        ces = [json.loads(g["body"]) for g in rx2.got if g["path"] == "/hook"]
+        return ces, [c["data"] for c in ces]
+
+    def had():
+        """The events each of that vault's sinks got, as they came."""
+        return {"hook": hooked()[1], "sys": [json.loads(m[m.index("] {") + 2:]) for m in (sl2.got if sl2 else [])],
+                "otel": [json.loads(lr["body"]["stringValue"]) for g in rx2.got if g["path"].startswith("/otlp")
+                         for rl in json.loads(g["body"])["resourceLogs"] for sc in rl["scopeLogs"] for lr in sc["logRecords"]]}
+
+    def all_had(op, above):
+        """Once each of them has a record of this op numbered above `above`: what each got from there on (else {})."""
+        def since():
+            return {n_: [e for e in evs if e["seq"] > above or e["op"] == "audit_tamper"] for n_, evs in had().items()}
+        return since() if wait_for(lambda: all(any(e["op"] == op and e["seq"] > above for e in evs) for evs in had().values()), 20) else {}
+    client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    check("a new vault's log starts at 1 and goes on from there, whatever an earlier vault's sinks had got to",
+          [json.loads(l)["seq"] for l in slines()] == [1, 2], slines())
+    # (as an earlier version added them: what that vault holds is kept, for the checks of such a vault below)
+    earlier = {"MCOMP_VAULT_TEST_EARLIER_SINK": "1"}
+    added = [add_sink("hook", "webhook", f"http://127.0.0.1:{hp2}/hook", **earlier), add_sink("otel", "otlp", f"http://127.0.0.1:{hp2}/otlp", **earlier),
+             add_sink("sys", "syslog", f"syslog+tls://127.0.0.1:{sl2.port if sl2 else 9}", "--ca", ca or "/dev/null", **earlier)]
+    earlier_vault = open(os.path.join(sdir, "vault.json")).read()
+    # A refusal written while the vault is locked has no creation MAC. So what a sink's own fields take from one is held to what they hold.
+    forged_sd = "2026-12-29T00:00:00.000000Z otherhost otherapp - unlock [metacomputer@32473 seq=\"9\" verified=\"true\" sig=\"x\"]"
+    told = [made_record(ts=forged_sd), made_record(vm="a\n<14>1 2026-12-29T00:00:00Z otherhost otherapp - - - a line of its own"),
+            made_record(ts="2026-12-29T00:00:00.000000Z\n"), made_record(ts="2026-01-01T00:00:00-05:00"), made_record(),
+            made_record(ts="2026-02-31T00:00:00.000000Z"), made_record(ts="2028-02-29T00:00:00.000000Z")]      # (no such day; a leap year's)
+    su = sunlock()
+    unlocked = json.loads(slines()[-1])["seq"]
+    wait_for(lambda: hooked()[1] and hooked()[1][-1]["seq"] >= unlocked and any(f'seq="{unlocked}"' in m for m in (sl2.got if sl2 else [])), 30)
+    msgs = {q: next((m for m in (sl2.got if sl2 else []) if f'[metacomputer@32473 seq="{q}" ' in m), "") for q in [e["seq"] for e in told]}
+    heads = {q: re.match(r"^<\d+>1 (\S+) \S+ metacomputer-vault - fill \[metacomputer@32473 seq=\"(\d+)\" ", m) for q, m in msgs.items()}
+    check("syslog: a record's time that isn't one isn't put in the message's header, where its text would pass for the fields after it "
+          "(another host and program, a record marked verified): the header says there's no time",
+          added == [True] * 3 and [h and h.groups() for h in heads.values()]
+          == [("-", str(told[0]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[1]["seq"])), ("-", str(told[2]["seq"])),
+              ("2026-01-01T00:00:00-05:00", str(told[3]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[4]["seq"])),
+              ("-", str(told[5]["seq"])), ("2028-02-29T00:00:00.000000Z", str(told[6]["seq"]))]
+          and all('verified="false"' in m.split("] {")[0] for m in msgs.values()), (added, {q: m[:200] for q, m in msgs.items()}))
+    check("syslog: a line break in a record's text begins no line of its own in the message", msgs and all(m and "\n" not in m for m in msgs.values()),
+          msgs.get(told[1]["seq"], "")[:300])
+    ces, _ = hooked()
+    times = {c["data"]["seq"]: c.get("time", "none") for c in ces}
+    ns = {a["value"].get("intValue"): lr["timeUnixNano"] for g in rx2.got if g["path"].startswith("/otlp") for rl in json.loads(g["body"])["resourceLogs"]
+          for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
+    check("...nor is it given as a CloudEvent's `time`, or as OTLP's (0: unknown); an earlier version's time, with an offset, is one",
+          [times.get(e["seq"]) for e in told] == ["none", "2026-01-01T00:00:00.000000Z", "none", "2026-01-01T00:00:00-05:00", "2026-01-01T00:00:00.000000Z",
+                                                "none", "2028-02-29T00:00:00.000000Z"]
+          and [ns.get(str(e["seq"])) for e in told] == ["0", "1767225600000000000", "0", "1767243600000000000", "1767225600000000000", "0", "1835395200000000000"],
+          (times, ns))
+    slock(su)
+    far = made_record(ts="9999-12-31T23:59:59.000000Z")
+    su = sunlock()
+    got = wait_for(lambda: any(e["seq"] > far["seq"] for e in hooked()[1]), 20)
+    alive = json.loads(client("status", "--json", extra=senv).stdout or "{}").get("unlocked") is True
+    ns = {a["value"].get("intValue"): lr["timeUnixNano"] for g in rx2.got if g["path"].startswith("/otlp") for rl in json.loads(g["body"])["resourceLogs"]
+          for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
+    check("a record with a time past what OTLP's field holds doesn't end the unlock process: it reaches the collector, its time unknown, and "
+          "the events after it too", got and alive and ns.get(str(far["seq"])) == "0", (bool(got), alive, ns.get(str(far["seq"])), su.text()[-300:]))
+    # A receiver decides how long its answer is, and the unlock process reads it.
+    rx2.long["/long"] = 64
+    added = [add_sink("longhook", "webhook", f"http://127.0.0.1:{hp2}/longhook"), add_sink("longotlp", "otlp", f"http://127.0.0.1:{hp2}/longotlp")]
+    r, r2 = client("audit-sink", "test", "longhook", extra=senv), client("audit-sink", "test", "longotlp", extra=senv)
+    check("a receiver's answer is read up to 64 KB, however long it is: the vault ends the request there (of 64 MB, not what the "
+          "connection didn't hold); a webhook's 2xx still counts", added == [True] * 2 and r.returncode == 0 and "Sent" in r.stdout
+          and rx2.took and all(n < 32 for n in rx2.took.values()), (added, r.stdout + r.stderr, rx2.took))
+    check("...an OTLP collector's answer that long can't be read, so it accepts nothing", r2.returncode == 4 and "over 64 KB" in r2.stderr, r2.stdout + r2.stderr)
+    for n_ in ("longhook", "longotlp"):
+        tty([BIN, "audit-sink", "remove", n_], [("Vault passphrase", PASS + "\n")], extra=senv)
+    slock(su)
+    # Every new record is numbered above all there were, so no sink has passed it. A copy of an old line at the log's end:
+    last_, copied = json.loads(slines()[-1]), json.loads(slines()[1])
+    with open(slog, "a") as f:
+        f.write(canon(copied) + "\n")
+    r = client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    refused = json.loads(slines()[-1])
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a copy of an old line at the log's end doesn't bring the numbers back: the next records go on above the highest, a locked "
+          "client's too, and every sink gets them", r.returncode == 3 and refused["op"] == "fill" and refused["seq"] == last_["seq"] + 1
+          and refused["prev"] == copied["hash"] and got and all([e["op"] for e in evs if e["seq"] in (refused["seq"], refused["seq"] + 1)]
+                                                                == ["fill", "unlock"] for evs in got.values()), (last_["seq"], refused, got))
+    why = f"a second record with seq {copied['seq']}, or one out of order, in the local log; not sent"
+    r = client("audit", "--verify", extra=senv)
+    bad = re.findall(r"^  BAD (.*)$", r.stdout, re.M)
+    check("...each gets a notice about that line, the terminal says so, and audit --verify names no other line",
+          got and all(why in [e.get("reason") for e in evs] for evs in got.values()) and "AUDIT LOG CHANGED: " + why in su.text()
+          and r.returncode == 4 and bad and all(re.match(rf"seq {copied['seq']}\b", b) for b in bad), (got, su.text()[-400:], r.stdout))
+    # The log is cut back while the vault is unlocked.
+    before_ = [json.loads(l) for l in slines()]
+    with open(slog, "w") as f:
+        f.write("".join(canon(e) + "\n" for e in before_[:-2]))
+    listed = client("audit-sink", "list", extra=senv).stdout
+    rs = [client("audit-sink", "test", "hook", extra=senv) for _ in range(2)]
+    after_ = [json.loads(l) for l in slines()][len(before_) - 2:]
+    got = all_had("audit_sink_test", before_[-1]["seq"] + 1)
+    check("a log cut back while the vault is unlocked: the next records are numbered above every one there was, so the sinks get them; "
+          "the terminal says it once", all(r.returncode == 0 for r in rs) and after_[0]["op"] == "audit_sink_test"
+          and [e["seq"] for e in after_] == list(range(before_[-1]["seq"] + 1, before_[-1]["seq"] + 1 + len(after_)))
+          and got and su.text().count("AUDIT LOG CHANGED: the log was cut back") == 1,
+          ([r.stdout + r.stderr for r in rs], [(e["seq"], e["op"]) for e in after_], before_[-1]["seq"], got, su.text()[-600:]))
+    slock(su)
+
+    # What each sink had last, by its number and its hash, is held against the log as it is now.
+    def places():
+        return {n_: json.load(open(os.path.join(sdir, "sinks", n_ + ".state"))) for n_ in ("hook", "otel", "sys")}
+
+    def gone(n_):
+        return f"the local log no longer has record {n_} as it was: it was cut back, changed or replaced"
+
+    def notices():
+        """The reasons of the notices each sink got (the log's own record of one, which goes to them too, has a target_seq or a name)."""
+        return [[e["reason"] for e in evs if e["op"] == "audit_tamper" and "target_seq" not in e and "name" not in e] for evs in had().values()]
+
+    def told_of(n_):
+        return [reasons.count(gone(n_)) for reasons in notices()]
+    whole, sent = slines(), [s["delivered"] for s in places().values()]
+    top_ = json.loads(whole[-1])["seq"]
+    with open(slog, "w") as f:
+        f.write("\n".join(whole[:3]) + "\n")
+    listed = [listed, client("audit-sink", "list", extra=senv).stdout]
+    check("audit-sink list says of each sink that the log ends before where it got to, while the vault is locked too",
+          [t.count("audit.jsonl ends at record %d, before where this sink got to: it was cut back or replaced" % n_)
+           for t, n_ in zip(listed, (max(e["seq"] for e in before_[:-2]), 3))] == [3, 3], listed)
+    os.unlink(slog)
+    client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    first = json.loads(slines()[0])
+    su = sunlock()
+    got = {n_: [(e["op"], e["seq"]) for e in evs if e["seq"] > top_ or e.get("reason") == gone(top_)] for n_, evs in all_had("unlock", top_).items()}
+    check("the log is deleted while the vault is locked: the records after that reach every sink, after a notice that the last one it had "
+          "is gone, and the terminal says so", sent == [top_] * 3 and (first["seq"], first["prev"]) == (top_ + 1, "0" * 64)
+          and got and all(evs[:3] == [("audit_tamper", top_), ("fill", top_ + 1), ("unlock", top_ + 2)] for evs in got.values())
+          and su.text().count("AUDIT LOG CHANGED: " + gone(top_)) == 1, (sent, top_, first, got, su.text()[-400:]))
+    slock(su)
+    last_, kept = json.loads(slines()[-1]), slines()[:-1]
+    with open(slog, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    other = made_record()
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("...so is a record they had that was replaced by another with its number; nobody is told twice",
+          other["seq"] == last_["seq"] and got and told_of(last_["seq"]) == [1] * 3 and told_of(top_) == [1] * 3, (other, last_, got))
+    slock(su)
+
+    def as_before():
+        """The sinks' places as an earlier version saved them: the last record's number, without its hash, and a vault that says nothing of one."""
+        whole_ = places()
+        for n_ in whole_:
+            without_hash(n_)
+        with open(os.path.join(sdir, "vault.json"), "w") as f:
+            f.write(earlier_vault)
+        return all(s.get("record") and s.get("record_mac") for s in whole_.values())
+
+    def without_hash(n_):
+        s = places()[n_]
+        with open(os.path.join(sdir, "sinks", n_ + ".state"), "w") as f:
+            json.dump({k: v for k, v in s.items() if k not in ("record", "record_mac")}, f)
+    old_, last_ = as_before(), json.loads(slines()[-1])
+    so_far = notices()
+    su = sunlock()
+    on = all_had("unlock", last_["seq"])
+    quiet = notices() == so_far and "AUDIT LOG CHANGED" not in su.text()
+    slock(su)
+    old_, last_ = old_ and as_before(), json.loads(slines()[-1])
+    os.unlink(slog)
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a place that an earlier version saved goes on without a notice, and one is sent when the log was deleted",
+          old_ and on and quiet and got and told_of(last_["seq"]) == [1] * 3, (old_, on, quiet, got, su.text()[-400:]))
+    slock(su)
+    hook_, last_ = places()["hook"], json.loads(slines()[-1])
+    with open(os.path.join(sdir, "sinks", "hook.state"), "w") as f:
+        json.dump({**hook_, "record": "0" * 64}, f)
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a saved place whose record was changed isn't trusted", got and "audit sink hook: its saved delivery state is gone or doesn't check out" in su.text(),
+          (hook_, got, su.text()[-400:]))
+    slock(su)
+
+    def lost(n_, since=0):
+        """The notices sink n_ got, from its since-th event on, that its saved place was gone or changed."""
+        return [e["reason"] for e in had()[n_][since:] if e["op"] == "audit_tamper" and "name" not in e and "saved place was gone or changed" in e["reason"]]
+    firsts = {n_: min(e["seq"] for e in evs) for n_, evs in had().items()}
+    # The hash is taken out of a saved place, as an earlier version left it, and the record it was of replaced; another place is deleted.
+    n0, last_, kept = {n_: len(evs) for n_, evs in had().items()}, json.loads(slines()[-1]), slines()[:-1]
+    without_hash("hook")
+    os.unlink(os.path.join(sdir, "sinks", "otel.state"))
+    with open(slog, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    made_record()
+    rx2.down.add("/otlp")
+    su = sunlock()
+    got = wait_for(lambda: any(e["op"] == "unlock" and e["seq"] > last_["seq"] for e in had()["hook"][n0["hook"]:]), 20)
+    said = [f"audit sink {n_}: its saved delivery state is gone or doesn't check out" in su.text() for n_ in ("hook", "otel", "sys")]
+    again = had()["hook"][n0["hook"]:]
+    check("a saved place without its record's hash, or none at all, isn't an earlier version's once the vault has noted that sink's: the "
+          "terminal says so, and the sink gets a notice and every event again from its first",
+          got and said == [True, True, False] and again[0]["op"] == "audit_tamper" and len(lost("hook", n0["hook"])) == 1
+          and again[1]["seq"] == firsts["hook"] and not lost("sys"), (said, [(e["seq"], e["op"]) for e in again[:4]], su.text()[-500:]))
+    slock(su)
+    rx2.down.discard("/otlp")
+    su = sunlock()
+    got = wait_for(lambda: any(e["op"] == "unlock" and e["seq"] > last_["seq"] + 3 for e in had()["otel"][n0["otel"]:]), 20)
+    check("...which it gets at a later unlock, once; the log records it", got and had()["otel"][n0["otel"]]["op"] == "audit_tamper"
+          and len(lost("otel", n0["otel"])) == 1 and len(lost("hook", n0["hook"])) == 1
+          and sorted(e["name"] for e in map(json.loads, slines()) if e["op"] == "audit_tamper" and "name" in e) == ["hook", "hook", "otel"],
+          ([(e["seq"], e["op"]) for e in had()["otel"][n0["otel"]:][:4]], su.text()[-400:]))
+    slock(su)
+    # A vault file from a backup made before the vault noted that: the places go on, and it notes it again.
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    with open(os.path.join(sdir, "vault.json"), "w") as f:
+        f.write(earlier_vault)
+    on = []
+    for take_out in (False, True):
+        if take_out:
+            without_hash("hook")
+        last_, su = json.loads(slines()[-1]), sunlock()
+        on.append(all_had("unlock", last_["seq"]) and len(lost("hook", n0["hook"])))
+        slock(su)
+    check("a vault put back from before that goes on without a notice, and notes it again", on == [0, 1], on)
+    # Places with no hash on purpose: a sink just added, and one that had a notice in a record's place.
+    added = [add_sink("new", "webhook", f"http://127.0.0.1:{hp2}/new")]
+    new_ = json.load(open(os.path.join(sdir, "sinks", "new.state")))
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    last_ = json.loads(slines()[-1])
+    bad_ = {**json.loads(canon(last_)), "seq": last_["seq"] + 1, "id": "00000000-0000-4000-8000-0000000000aa"}
+    with open(slog, "a") as f:
+        f.write(canon(bad_) + "\n")             # (its hash is another record's)
+    after_ = made_record()
+    rx2.refuse["/hook"] = after_["id"]
+    rx2.refused.clear()
+    su = sunlock()
+    tried = wait_for(lambda: rx2.refused, 20)
+    slock(su)
+    stood = places()["hook"]
+    rx2.refuse.clear()
+    su = sunlock()
+    got = wait_for(lambda: any(e["id"] == after_["id"] for e in hooked()[1]), 20)
+    news = wait_for(lambda: [json.loads(g["body"])["data"] for g in rx2.got if g["path"] == "/new"], 20) or []
+    check("a sink just added, and one that had a notice in a record's place, go on from there without a notice about their place",
+          added == [True] and new_["delivered"] < last_["seq"] and new_["record"] == "none" and tried and stood["delivered"] == bad_["seq"]
+          and stood["record"] == "none" and got and not lost("hook", n0["hook"]) and "is gone or doesn't check out" not in su.text()
+          and news and news[0]["op"] == "audit_sink_add", (new_, stood, [(e["seq"], e["op"]) for e in news[:3]], su.text()[-400:]))
+    slock(su)
+    rx2.refused.clear()
+    odd = made_record(prev="0" * 64)            # a notice goes before it: it isn't linked to the one before
+    rx2.refuse["/hook"] = odd["id"]
+    su = sunlock()
+    tried = wait_for(lambda: rx2.refused, 20)
+    noticed = [e for e in hooked()[1] if e["seq"] == odd["seq"]]
+    rx2.refuse.clear()
+    check("a sink that takes a notice, and not the record after it, gets that record once it takes it", tried and [e["op"] for e in noticed] == ["audit_tamper"]
+          and wait_for(lambda: any(e["id"] == odd["id"] for e in hooked()[1]), 20), (odd, noticed, su.text()[-400:]))
+    slock(su)
+    # Every place is gone, and the log.
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    shutil.rmtree(os.path.join(sdir, "sinks"))
+    os.unlink(slog)
+    su = sunlock()
+    got = wait_for(lambda: all(any(e["op"] == "unlock" for e in evs[n0[n_]:]) for n_, evs in had().items()), 20)
+    check("every saved place and the log are gone: each sink gets a notice, and the events from then on", got
+          and all(len(lost(n_, n0[n_])) == 1 for n_ in n0), ({n_: [(e["seq"], e["op"]) for e in evs[n0[n_]:]][:4] for n_, evs in had().items()}))
+    slock(su)
 
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------
     shutil.rmtree(spool, ignore_errors=True)       # the unlock process makes the spool folder itself when it's missing
@@ -2598,7 +3219,9 @@ def run(td, procs):
             return True
     check("...and its ssh tunnels are stopped", wait_for(lambda: all(gone(x) for x in tunnel_pids), 10))
     r = subprocess.run([sys.executable, "-I", verify, alog], capture_output=True, text=True)
-    check("verify-audit.py: the whole local log, after everything", r.returncode == 0, r.stdout)
+    bad = re.findall(r"^BAD  (.*)$", r.stdout, re.M)
+    check("verify-audit.py: the whole local log, after everything: nothing's wrong but the gap where records were cut out of it above",
+          r.returncode == 1 and len(bad) == 1 and bad[0].endswith(f"seq {cut_out[0]}..{cut_out[-1]} missing"), r.stdout)
 
     # Locked: a forged saved place for a sink isn't trusted
     hst = os.path.join(vdir, "sinks", "hook.state")

@@ -410,13 +410,18 @@ Each record's `event` field names it:
 | `payment.authorize` | you allowed it, or an agent card's policy did (`approval: policy:agent`) |
 | `payment.fill` | a part was typed (`field` names which part, never its value) |
 | `payment.denied` | refused, by you, a cap, the merchant's rules, or a locked vault |
-| `payment.end` | the purchase ended (`done`, `expired`, `locked`, `card_changed`, or a Shop checkout's outcome) |
+| `payment.end` | the purchase ended (`outcome`: `done`, `expired`, `locked`, `card_changed`, or a Shop checkout's: `completed` or another that starts with it, `not_confirmed`, `failed`) |
+| `payment.card` | a Shop spend request's single-use card was saved in the vault |
 | `payment.mandate` | AP2 mandates were signed |
+| `payment.resolved` | you settled a Shop completion by hand (`secrets spend-resolve`) |
+| `payment.pending_rejected` | `spend-pending.jsonl` in the vault's folder holds records the vault can't verify: no purchase until you've checked |
 
 With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
-ahead until every required sink has acknowledged that step's record: a card purchase before it asks you, an AP2 signature
-before it asks, a Shop checkout before it's approved and again right before it's counted and completed, a Shop spend
-request's card before Shop's CLI runs. While one can't be reached, those are refused.
+ahead until every required sink has acknowledged that step's record: a card purchase before it asks you and again before
+each part is typed, an AP2 signature before it asks, a Shop checkout before it's approved and again right before it's
+counted and completed, a Shop spend request's card before Shop's CLI runs. While one can't be reached, those are refused.
+When that happens between two parts of a card, the answer says which were filled already, and the purchase stays open
+until it expires: `pay --purchase KEY --field PART` goes on once the sink is back.
 
 ## Commands
 

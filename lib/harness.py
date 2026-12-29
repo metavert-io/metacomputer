@@ -162,7 +162,7 @@ class TestRun:
         if not claim.get("claimed"):
             raise Step("the virtual computer is in use by another controller (metacomputer who): "
                        + "; ".join(claim.get("others") or [claim.get("message") or "?"]))
-        guest(f"rm -rf {self.guest_dir}; mkdir -p {self.guest_dir}")
+        guest(f"rm -rf {shlex.quote(self.guest_dir)}; mkdir -p {shlex.quote(self.guest_dir)}")
         init = self.c.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                              "clientInfo": {"name": "mcomp-harness", "version": "1.0"}}) or {}
         self.server_info, self.protocol = init.get("serverInfo") or {}, init.get("protocolVersion")
@@ -190,7 +190,7 @@ class TestRun:
         # Plain files and folders only: links and special files from the VM are left out and
         # nothing is written through a link (guest_import.py).
         dest = os.path.join(self.res_dir, "guest")
-        complete, problems = collect_guest(SSH + [f"cd {self.guest_dir} && tar -cf - ."], dest)
+        complete, problems = collect_guest(SSH + [f"cd {shlex.quote(self.guest_dir)} && tar -cf - ."], dest)
         self.errors.extend(problems)
         self.evidence["collection_complete"] = complete
         if not complete:

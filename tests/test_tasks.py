@@ -405,6 +405,16 @@ def bench_checks():
 
 
 # --- task start --expect: freezing, refusals, the author --------------------------------------------------------
+# Made up, and joined from pieces.
+KEYS = [("a payment key", "sk" + "_live_" + "Q7w" * 8), ("a personal access token", "glpat" + "-" + "aB3" * 7),
+        ("a package registry's token", "npm" + "_" + "aB3d" * 9), ("a model hub's token", "hf" + "_" + "aB3d" * 9),
+        ("a mail key", "SG" + "." + "a" * 22 + "." + "b" * 43), ("a signing secret", "whsec" + "_" + "aB3" * 8),
+        ("a signed token", "eyJ" + "hbGciOiJIUzI1NiJ9" + ".eyJ" + "zdWIiOiIxMjM0In0" + "." + "aB3d" * 8),
+        ("a connection string", "postgres" + "://app:hunter2pass@db.example.com/x"),
+        ("a key in a connection string", "Endpoint=x;Shared" + "Access" + "Key=" + "aB3dE5fG7h" + "J9kL1mN3pQ" + "5rS7tU9v" + "="),
+        ("a sign-in header", "Bearer " + "aB3d" * 9)]
+
+
 def freeze_checks():
     print("\ntask start --expect: the contract frozen by its sha256, refused before anything is made")
     b = TaskBox("freeze")
@@ -468,6 +478,7 @@ def freeze_checks():
             ("an id with capitals", 'goal = "g"\n[[check]]\nid = "Bad"\nsnippet = "x = 1"\n', "needs an id"),
             ("something shaped like a key", base + 'snippet = "k = \\"AKIA' + "QW" * 8 + '\\""\n', "shaped like a credential"),
             ("a private key in a script", base + 'script = "checks/key.sh"\n', "shaped like a credential"),
+            *((f"{what} in a snippet", base + f"snippet = '''k = {v!r}'''\n", "shaped like a credential") for what, v in KEYS),
             ("not TOML", "goal = \n", "isn't valid TOML"),
         ]
         os.symlink("/etc/hosts", os.path.join(b.proj, "checks", "out.sh"))
@@ -1575,6 +1586,58 @@ def f21_checks():
         check(f"script {('checks/' + name)!r}: refused", got.startswith("refused: check a: script is a path"), got)
 
 
+def quoted_checks():
+    print("\nA contract's own words on the terminal, and code that only names a credential")
+    b = TaskBox("quoted")
+    try:
+        for label, text in (("a key at the top", 'goal = "g"\n"evil\\u001b]52;c;QQ==\\u0007" = 1\n'),
+                            ("a check's key", 'goal = "g"\n[[check]]\nid = "a"\n"evil\\u001b]52;c;QQ==\\u0007" = 1\n')):
+            b.contract(text)
+            rc, out, err = b.cli("task", "start", "evil", "--expect", "contract.toml")
+            check(f"{label} with an escape sequence: the refusal shows it escaped", rc == 6 and "\x1b" not in out + err
+                  and "\x07" not in out + err and "evil\\x1b]52" in err, repr(err[-300:]))
+        code = ["token = os.environ", "secret = hashlib.sha256(data).hexdigest()", "password=$(cat ~/pw_file_2)",
+                "f(token=read_token_file_v2), 1", "token = tokens[index_of_first],", "secret=os.environ['A'],",
+                "token = read_token_file_v2", 'url = f"postgres://{user}:{password}@localhost/db"',
+                "psql postgres://app:$DB_PASSWORD@localhost/db", "psql postgres://app:$(cat~/pw)@localhost/db",
+                "psql postgres://app:${PW:-x}@db.example.com/db", "psql postgres://${U:-app}:${PW}@db.example.com/db",
+                "psql postgres://app:${PW?unset}@db.example.com/db", "url = 'postgres://%(user)s:%(password)s@db/x' % env",
+                "psql postgres://postgres:postgres@localhost/db", "postgres://app:pass4tests@127.0.0.1:5432/db",
+                "redis://app:pass4tests@[::1]:6379/0", "(see http://app:pass4tests@localhost).",
+                "mongodb://app:pass4tests@localhost:1,localhost:2/x", "psql postgres://postgres:postgres@db/app",
+                "sha = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'"]
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        import tasks as tasksmod
+        got = [c for c in code if tasksmod.credential_in(c)]
+        check("code that reads a credential, or has a script fill one in, isn't taken for one", not got, got)
+        named = "API_" + "TOKEN=" + "aB3dE5fG7h" + "J9kL1mN3pQ" + "5rS7tU9v"
+        got = [end for end in (",", ", x", ".", ")", "),", "`", "]", "}", ":", "!", " x", "==,") if not tasksmod.credential_in(named + end)]
+        check("a key given by name is found whatever punctuation follows it", not got, got)
+        held = ["postgres://app:pass4tests" + at for at in ("@db.example.com/x", "@localhost.example.com/x", "@localhost,db.example.com/x",
+                                                            "@localhost@db.example.com/x", "@127.0.0.1.example.com/x", "@,/?host=db.example.com")]
+        held += ["postgres://app:" + "aB3dE5fG7h" + "@db.example.com/x", "postgres://$USER:pass4tests@db.example.com/x"]
+        got = [h for h in held if not tasksmod.credential_in(h)]
+        check("a password for another machine is, whatever its address starts with", not got, got)
+        text = "postgres://" + "${}" * 42 + ":pass4tests@db.example.com/x"
+        try:
+            r = subprocess.run([sys.executable, "-c", "import sys, tasks; print(tasks.credential_in(sys.argv[1]))", text], timeout=30,
+                               cwd=os.path.join(LAB, "lib"), capture_output=True, text=True)
+            got = r.stdout.strip() or r.stderr[-300:]
+        except subprocess.TimeoutExpired:
+            got = "no answer in 30 seconds"
+        check("an address with many parts for a script to fill in is judged at once", got == "True", got)
+    finally:
+        b.close()
+    tasksmod, tdir, rec = frozen_task("oldkey")
+    path = os.path.join(tdir, "contract", "contract.toml")
+    old = open(path).read() + f"# {KEYS[0][1]}\n"
+    write(path, old, 0o600)
+    files = dict(rec["contract"]["files"], **{"contract.toml": tasksmod.sha256_bytes(old.encode())})
+    rec["contract"].update(files=files, sha256=tasksmod.bundle_sha256(files))
+    checks, intact, problems = tasksmod.frozen_checks(tdir, rec)
+    check("a contract frozen before a format was known still gives its verdict", intact and not problems and checks, problems)
+
+
 def f22_f23_checks():
     print("\nF22, F23: task list reads any verdict file it finds, and prints a verdict's words escaped")
     b = TaskBox("f2223")
@@ -2107,7 +2170,7 @@ def reused_pid_checks():
 
 
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks, one_controller_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, quoted_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
             reused_pid_checks, masked_checks, own_computer_checks]
 
 

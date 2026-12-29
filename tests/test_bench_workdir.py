@@ -27,9 +27,13 @@ of its own): never this checkout's main VM or a default computer, nor any while 
 of copy, with stand-ins for the agents and for metacomputer's command: a benchmark that's stopped (Ctrl-C, a kill, a closed
 terminal), or whose task ends in any other way, leaves no process of the agent's session behind.
 """
+import contextlib
+import gzip
+import io
 import json
 import os
 import pty
+import resource
 import shutil
 import signal
 import stat
@@ -988,6 +992,136 @@ def test_stopped_runs():
         shutil.rmtree(td, ignore_errors=True)
 
 
+def test_run_folders():
+    """What `bench.py run` deletes on this Mac: a run's own task folders, never through a run id that leads elsewhere, and
+    never a folder that one of this checkout's computers keeps its files in."""
+    td = os.path.realpath(tempfile.mkdtemp(prefix="mcomp-bench-runid-"))
+    try:
+        co = bench_checkout(td)
+        spare, keep, results = os.path.join(co, "config", "vms", "spare.env"), os.path.join(td, "calc-arith", "keep"), os.path.join(td, "results")
+        logs = os.path.join(results, "r", "calc-arith", "logs")
+        for d in (os.path.dirname(keep), logs, os.path.join(td, "codex"), os.path.join(td, "own"), os.path.join(co, "bin")):
+            os.makedirs(d)
+        for path, text in ((keep, "kept"), (os.path.join(td, "how"), "ends"), (os.path.join(td, "own", "codex"), AGENT.format(td=td)),
+                           (os.path.join(co, "bin", "metacomputer"), COMMAND.format(td=td)),
+                           (spare, "SSH_PORT=2401\nVNC_PORT=6101\n"),
+                           (os.path.join(co, "config", "local.env"), f"VM_NAME=main\nLOG_DIR={logs}\n")):
+            with open(path, "w") as f:
+                f.write(text)
+        for path in (os.path.join(td, "own", "codex"), os.path.join(co, "bin", "metacomputer")):
+            os.chmod(path, 0o755)
+        env = checkout_env(td, MCOMP_CONFIG=spare, CODEX_HOME=os.path.join(td, "codex"))
+        env["PATH"] = os.path.join(td, "own") + os.pathsep + env["PATH"]
+
+        def go(run_id):
+            r = subprocess.run([sys.executable, "-B", os.path.join(co, "bench", "bench.py"), "run", "--agent", "codex",
+                                "--tasks", "calc-arith", "--run-id", run_id], env=env, cwd=td, capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL)
+            asked = os.path.join(td, "asked")
+            return r.returncode, r.stdout + r.stderr, "reset" in (open(asked).read() if os.path.exists(asked) else "")
+        for run_id in ("..", ".", "../x", os.path.join(td, "x"), "a/b", "a\nb"):
+            rc, out, reset = go(run_id)
+            check(f"--run-id {run_id.replace(td, '/PATH')!r} is refused: nothing deleted, no VM reset", rc not in (0, None)
+                  and "--run-id is the name of a folder" in out and os.path.exists(keep) and not reset
+                  and not os.path.exists(os.path.join(td, "x")), (rc, out[-300:]))
+        rc, out, reset = go("r")
+        check("a task's folder that holds a computer's own files isn't deleted, and nothing is run", rc != 0
+              and "nothing was run" in out and os.path.isdir(logs) and not reset and "Traceback" not in out, (rc, out[-400:]))
+        got = [bench.check_run_id(i) for i in ("baseline-2026-11-17", "my run", "r.1_x", "..x")]
+        check("a run id that worked before is still one", got == ["baseline-2026-11-17", "my run", "r.1_x", "..x"], got)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_remetric():
+    """`bench.py remetric` on a disk with no room left: the run's results are as they were."""
+    td = tempfile.mkdtemp(prefix="mcomp-bench-remetric-")
+    try:
+        os.makedirs(os.path.join(td, "r", "a"))
+        path = os.path.join(td, "r", "results.jsonl")
+        recs = [{"task": t, "check": {"pass": True, "score": 1.0}, "session": {"wall_s": 1}, "metrics": {"cost_usd": 0.5},
+                 "note": "x" * 3000} for t in "abcdef"]
+        text = "".join(json.dumps(r) + "\n" for r in recs)
+        with open(path, "w") as f:
+            f.write(text)
+        with open(os.path.join(td, "r", "run.json"), "w") as f:
+            json.dump({"run_id": "r", "switches": {}}, f)
+        with gzip.open(os.path.join(td, "r", "a", "transcript.jsonl.gz"), "wt") as f:
+            f.write('{"type": "system", "t": 0.1}\n')
+        go = [sys.executable, "-B", os.path.join(LAB, "bench", "bench.py"), "remetric", "r"]
+        env = dict(os.environ, BENCH_RESULTS=td)
+        # (a file of this process can't grow past 8 KB: what a full disk does to a write, as an error)
+        r = subprocess.run(go, env=env, capture_output=True, text=True, timeout=60, preexec_fn=lambda: (
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN), resource.setrlimit(resource.RLIMIT_FSIZE, (8192, 8192))))
+        check("remetric that can't write all of the results leaves them as they were, and nothing of its own beside them",
+              r.returncode != 0 and open(path).read() == text and sorted(os.listdir(os.path.join(td, "r"))) == ["a", "results.jsonl", "run.json"],
+              (r.returncode, os.path.getsize(path), os.listdir(os.path.join(td, "r")), r.stderr[-200:]))
+        r = subprocess.run(go, env=env, capture_output=True, text=True, timeout=60)
+        got = [json.loads(ln) for ln in open(path)]
+        check("...and one that can writes every record", r.returncode == 0 and [x["task"] for x in got] == list("abcdef")
+              and got[1:] == recs[1:] and "turns" in got[0]["metrics"], (r.returncode, r.stderr[-300:]))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_printed_words():
+    """What the VM's programs said, on the terminal of whoever runs the benchmark or reads its report."""
+    evil, td = "a\x1b]52;c;QQ==\x07b\x9b2J|c", tempfile.mkdtemp(prefix="mcomp-bench-words-")
+    try:
+        for run_id in ("r", "s"):
+            os.makedirs(os.path.join(td, run_id))
+            with open(os.path.join(td, run_id, "run.json"), "w") as f:
+                json.dump({"run_id": run_id, "switches": {}, "agent_version": evil}, f)
+            with open(os.path.join(td, run_id, "results.jsonl"), "w") as f:
+                f.write(json.dumps({"task": evil, "check": {"pass": False, "score": 0}, "session": {"wall_s": 1}, "setup": {"ok": True},
+                                    "metrics": {"cost_usd": 0.5, "error_samples": [{"tool": "mcp:click", "kind": "errors_other",
+                                                                                     "text": evil}]}}) + "\n")
+        for argv in (["report", "r"], ["compare", "r", "s"]):
+            r = subprocess.run([sys.executable, "-B", os.path.join(LAB, "bench", "bench.py"), *argv], capture_output=True,
+                               text=True, timeout=60, env=dict(os.environ, BENCH_RESULTS=td))
+            files = "".join(open(os.path.join(d, f)).read() for d, _s, fs in os.walk(td) for f in fs if f.endswith(".md"))
+            check(f"bench.py {argv[0]}: the VM's words come out with their control characters written out, in the file too",
+                  r.returncode == 0 and not [c for c in "\x1b\x07\x9b" if c in r.stdout + files]
+                  and "a\\x1b]52;c;QQ==\\x07b" in r.stdout, (r.returncode, r.stderr[-300:], ascii(r.stdout[-400:])))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bench.log(f"  infrastructure problem ({evil})")
+        check("...and in the lines a run prints (a setup's error, a check's score)", "\x1b" not in out.getvalue()
+              and "\x07" not in out.getvalue() and "\\x1b]52" in out.getvalue(), ascii(out.getvalue()))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def test_which_commit():
+    """The commit a run records is this checkout's, whatever GIT_* the caller has (a git hook's GIT_DIR)."""
+    td = tempfile.mkdtemp(prefix="mcomp-bench-git-")
+    lab, env = bench.LAB, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    shas = {}
+    try:
+        for name in ("ours", "other"):
+            d = os.path.join(td, name)
+            for args in (["init", "-q", d], ["-C", d, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                                             "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", name]):
+                subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+            shas[name] = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+                                        env=env).stdout.strip()
+        bench.LAB = os.path.join(td, "ours")
+        before = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(td, "other", ".git")
+        try:
+            got = bench.git_info()
+        finally:
+            if before is None:
+                del os.environ["GIT_DIR"]
+            else:
+                os.environ["GIT_DIR"] = before
+        check("a run records this checkout's commit also when GIT_DIR names another repository",
+              got["sha"] == shas["ours"] != shas["other"], (shas, got))
+    finally:
+        bench.LAB = lab
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def test_session_launchers_env():
     """Every agent's session, Claude Code's and Codex's (which keep your environment) included: its metacomputer commands
     (metacomputer and mcomp on its PATH, the launcher its skill copy names) and its MCP server, as the agent starts them
@@ -1264,6 +1398,10 @@ def main():
     test_own_commands_env()
     test_session_launchers_env()
     test_which_vm()
+    test_run_folders()
+    test_remetric()
+    test_printed_words()
+    test_which_commit()
     test_stopped_runs()
     test_hermes_gateway_identity()
     test_cli_counting()

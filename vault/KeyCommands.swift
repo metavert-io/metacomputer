@@ -36,7 +36,7 @@ func cmdInit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var pass = try readPassphrase(confirm: true)
     defer { wipe(&pass) }
     let (key, recovery) = try newVaultKey(passphrase: pass, enclave: enclave)
-    var fresh = Payload.fresh(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
+    var fresh = Payload.fresh(boundary: lastAuditEvent(paths.audit, macKey: nil).seq)
     let oldVault = testOldVault()
     if oldVault {
         fresh.audit_key = nil
@@ -44,7 +44,9 @@ func cmdInit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     try withFileLock(paths.lock) {
         guard !vaultExists(paths) else { throw VaultError("a vault already exists at \(paths.vault)") }
-        try savePayload(paths, key, fresh)
+        try savePayload(paths, key, fresh, keeping: nil)
+        // How far an earlier vault's sinks got: a locked client would number its records above that (highestSent).
+        for (name, _) in savedSinkStates(paths) { unlink(sinkDir(paths) + "/\(name).state") }
     }
     audit(paths, ["op": "init", "result": "ok", "enclave": enclave, "recovery_key": recovery != nil],
           macKey: oldVault ? nil : vaultAuditKey(paths, key))
@@ -61,9 +63,9 @@ func rewrite(_ paths: Paths, from old: VaultKey, passphrase: [UInt8], enclave: B
     let (key, recovery) = try newVaultKey(passphrase: passphrase, enclave: enclave)
     testPause("rekey")
     try withFileLock(paths.lock) {
-        var current = try loadPayload(paths, old)
-        let made = current.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
-        try savePayload(paths, key, current)
+        var (current, later) = try loadToSave(paths, old)
+        let made = current.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).seq)
+        try savePayload(paths, key, current, keeping: later)
         if made, let k = current.auditKeyBytes { adoptSinkStates(paths, current, key: k) }
     }
     return (key, recovery)
@@ -125,20 +127,20 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var n = 0
     var resumed = false
     try withFileLock(paths.lock) {
-        var p = try loadPayload(paths, key)
-        if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
+        var (p, later) = try loadToSave(paths, key)
+        settleSealed(paths, p)
+        if p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).seq), let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
         resumed = !(p.session_keys_old ?? []).isEmpty || p.session_key_prev != nil
         let ring = p.sessionKeyring
         guard !ring.isEmpty else { throw VaultError("the vault's session key is damaged") }
         var plains: [(String, [UInt8])] = []
         defer { for i in plains.indices { wipe(&plains[i].1) } }
         for name in p.sessions.keys.sorted() {
-            let path = paths.sessions + "/\(name).sealed"
+            let path = sealedFile(paths, p, name)
             guard let sealed = try? readFileBytes(path) else {
                 throw VaultError("the sealed session \(name) can't be read (\(path)); nothing changed. Fix it, or remove it with `metacomputer secrets session delete \(name)`")
             }
-            let aad = Array("mcomp-session|1|\(name)".utf8)
-            guard let plain = ring.lazy.compactMap({ try? openGCM(key: $0, combined: sealed, aad: aad) }).first else {
+            guard let plain = ring.lazy.compactMap({ try? openGCM(key: $0, combined: sealed, aad: sessionAAD(name)) }).first else {
                 throw VaultError("the sealed session \(name) doesn't open with any key the vault holds (changed or damaged); nothing changed. Remove it with `metacomputer secrets session delete \(name)`")
             }
             plains.append((name, plain))
@@ -149,24 +151,22 @@ func cmdRotateSessionKey(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         p.session_keys_old = ring.map { Data($0).base64EncodedString() }
         p.session_key_prev = nil
         p.session_key = Data(newKey).base64EncodedString()
-        try savePayload(paths, key, p)
+        try savePayload(paths, key, p, keeping: later)
         testPause("rotate-saved")
         // 2. Each file under the new key, one at a time.
         for (i, (name, plain)) in plains.enumerated() {
-            let path = paths.sessions + "/\(name).sealed"
-            try writeFileAtomic(path, try sealGCM(key: newKey, plaintext: plain, aad: Array("mcomp-session|1|\(name)".utf8)))
+            try writeFileAtomic(sealedFile(paths, p, name), try sealGCM(key: newKey, plaintext: plain, aad: sessionAAD(name)))
             testStopAfter("rotate", i + 1)
         }
         // 3. Every file opens with the new key: the older ones go.
         for (name, _) in plains {
-            guard let sealed = try? readFileBytes(paths.sessions + "/\(name).sealed"),
-                  (try? openGCM(key: newKey, combined: sealed, aad: Array("mcomp-session|1|\(name)".utf8))) != nil else {
+            guard let sealed = try? readFileBytes(sealedFile(paths, p, name)), (try? openGCM(key: newKey, combined: sealed, aad: sessionAAD(name))) != nil else {
                 throw VaultError("the sealed session \(name) didn't check out under the new key; the older keys stay in the vault, so nothing is lost. Run rotate-session-key again")
             }
         }
         p.session_keys_old = nil
         p.session_key_rotated = isoTime()
-        try savePayload(paths, key, p)
+        try savePayload(paths, key, p, keeping: later)
         n = plains.count
     }
     audit(paths, ["op": "rotate_session_key", "result": "ok", "sessions": n, "resumed": resumed], macKey: vaultAuditKey(paths, key))

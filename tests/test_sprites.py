@@ -133,7 +133,10 @@ if cmd == "api":
         print("Error: the connection was reset", file=sys.stderr); sys.exit(1)
     if sub == "/policy/network" and method == "GET": out({"rules": s["policy"]}, 200)
     if sub == "/policy/network" and method == "POST":
-        s["policy"] = body["rules"]; save(); out("", 204)
+        lost = st.pop("lose_policy", None)
+        s["policy"] = body["rules"]; save()
+        if not lost: out("", 204)
+        print("Error: the connection was reset", file=sys.stderr); sys.exit(1)      # done, its answer lost
     if sub == "/checkpoints" and method == "GET":
         out([{"id": "Current"}] + [dict(c) for c in reversed(s["checkpoints"])], 200)
     if sub == "/checkpoint" and method == "POST":
@@ -300,6 +303,27 @@ def manifest():
     rt = sprites.Sprites().rates()
     check("rates: awake a few cents an hour driven now and then, asleep its disk only", 0 < rt["awake_per_hour"] < 0.1
           and 0 < rt["asleep_per_hour"] < 0.001 and "8 CPUs" in rt["note"], rt)
+
+
+def cut_words():
+    """The last characters of what Fly's command printed, where the cut would fall inside a credential: it's taken out
+    of the whole text, and the cut comes last."""
+    print("\nwhat's said is cut after its credentials are taken out")
+    key = "q7Zk" * 12
+    for cap in (160, 200):
+        for after in (cap - 25, cap - 10, cap - 1):
+            words = ("the connection was reset " + "w " * 100)[:after]
+            got = spritecli.said(f"signed in with {key} {words}".encode(), cap)
+            check(f"the last {cap} characters, the key {after} from the end: no part of it, the words after it there",
+                  "q7Zk" not in got and "the connection was reset" in got and len(got) <= cap, got)
+
+    class CLI:
+        def exec(self, org, sprite, argv, timeout=None):
+            return 1, b"", f"signed in with {key} {('no answer from the Sprite ' + 'w ' * 100)[:150]}".encode()
+    a = sprites.Sprites(computers={"box": {"VM_NAME": "box"}}, states={"box": {}}, cli=CLI())
+    a._live = lambda name: ("my-org", "box", {})
+    why = raises(a.wake, "box", kind=AdapterError) or ""
+    check("a Sprite that didn't answer: the same", "no answer from the Sprite" in why and "q7Zk" not in why, why)
 
 
 def adapter(td):
@@ -755,6 +779,9 @@ def allowlist_events(td):
                 "EGRESS": "internet", "SPRITE_CLI": make_standin(td), "RUN_DIR": rd}
         hooks.create(remote, comp, remote.adapter_for(comp), rd, {}, "a" * 32)
         list_events.changes(check, remote, hooks, comp, sprites.widens, functools.partial(sprites.rules_for, exact=True))
+        rc, said = list_events.hook("sprites", "net_list remove --exact example.com")
+        check("net remove --exact: said to the adapter too", "ASKED allow --vm box --remove --exact example.com\n" in said, said)
+        list_events.hints(check, "sprites")
     finally:
         if old_home is not None:
             os.environ["HOME"] = old_home
@@ -906,6 +933,7 @@ def cli(td):
             shutil.copy2(standin, odd)
             os.symlink(odd, link)
             for how, given, named in (("named by SPRITE_CLI", dict(SPRITE_CLI=odd), odd),
+                                      ("named by SPRITE_CLI, by a link", dict(SPRITE_CLI=link), os.path.realpath(odd)),
                                       ("found on PATH, by a link", dict(SPRITE_CLI=None, PATH=plain + ":/usr/bin:/bin"), os.path.realpath(odd))):
                 asked = len(standin_log(b.home))
                 r = b.run(*make9, env=b.env(**given))
@@ -1045,6 +1073,14 @@ def cli(td):
               and standin_state(b.home)["sprites"]["sp1"]["policy"] == [{"domain": "*", "action": "deny"}], r.stderr)
         sp_ = standin_state(b.home)["sprites"]
         sp_["sp1"]["policy"] = [{"domain": "*", "action": "allow"}]        # the user, at their terminal, opened it again
+        set_state(b.home, sprites=sp_, lose_policy=True)
+        r = b.run("--vm", "sp1", "net", "egress", "off", "--override", env=env)
+        now = standin_state(b.home)["sprites"]["sp1"]["policy"]
+        r2 = b.run("--vm", "sp1", "net", "status", env=env)
+        check("net egress off that Fly takes, its answer lost: it fails, says nothing of the policy but where to see it, and "
+              "net status shows it", r.returncode == 1 and now == [{"domain": "*", "action": "deny"}]
+              and "net egress off failed (above). EGRESS in " in r.stderr and "wasn't changed; what's in force: metacomputer --vm sp1 net status" in r.stderr
+              and "nothing else" not in r.stderr and "off: no name" in r2.stdout, (r.stderr, now, r2.stdout))
         set_state(b.home, sprites=sp_)
         r = b.run("--vm", "sp1", "checkpoint", "ck1", env=env)
         r2 = b.run("--vm", "sp1", "checkpoints", env=env)
@@ -1125,6 +1161,13 @@ def cli(td):
                      f"printf '%s\\n' \"$@\" > {blog}\n")
         os.chmod(bvault, 0o755)
         env_b = dict(env, MCOMP_VAULT_BIN=bvault)
+        r = b.run("--vm", "sp1", "_runinfo", env=env_b)
+        try:
+            info = json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            info = {}
+        check("what an update is told connects to the Sprite: Fly's command, which the vault pins below (lib/update.py)",
+              r.returncode == 0 and info.get("elsewhere") is True and info.get("tunnel") == standin, (r.stderr[-300:], info))
         n0 = standin_state(b.home).get("api_n", 0)
         r = b.run("--vm", "sp1", "secrets", "bind", env=env_b)
         got = open(blog).read().splitlines() if os.path.exists(blog) else []
@@ -1220,6 +1263,7 @@ def main():
     manifest()
     td = tempfile.mkdtemp(prefix="mcsprites-")
     try:
+        cut_words()
         adapter(td)
         journal(td)
         whose_account(td)

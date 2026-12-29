@@ -62,28 +62,55 @@ struct APIToken {
     }
 }
 
+/// What a tunnel's ssh says on its stderr. It's read for as long as anything holds that end, since ssh waits on a full pipe, and
+/// goes on saying things for each connection the VM makes. Only the start is kept (its first MiB), until the forward is up.
+final class TunnelLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var said: [UInt8] = []
+    private var keeping = true
+    private let ended = DispatchSemaphore(value: 0)
+
+    init(_ fd: Int32) {
+        Thread.detachNewThread { [self] in
+            var buf = [UInt8](repeating: 0, count: 1 << 14)
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { break }
+                lock.withLock { if keeping && said.count < 1 << 20 { said += buf[..<n] } }
+            }
+            close(fd)
+            ended.signal()
+        }
+    }
+
+    var text: String { lock.withLock { String(decoding: said, as: UTF8.self) } }
+
+    /// The whole of it, once ssh has ended (a provider's tunnel wrapper may hold the end a little longer).
+    func rest() -> String {
+        _ = ended.wait(timeout: .now() + 1)
+        return text
+    }
+
+    func drop() { lock.withLock { (keeping, said) = (false, []) } }
+}
+
 final class Tunnel: @unchecked Sendable {
     let pid: pid_t
-    let dir: String
-    init(pid: pid_t, dir: String) {
-        self.pid = pid
-        self.dir = dir
-    }
+    init(pid: pid_t) { self.pid = pid }
     var alive: Bool {
         var st: Int32 = 0
         return waitpid(pid, &st, WNOHANG) == 0
     }
     func stop() {
         // ssh's process group (ssh alone: a provider's tunnel wrapper leaves it, and ends its tunnel when ssh goes),
-        // only while ssh is unreaped, so the group's id is still its own.
-        var st0: Int32 = 0
-        if waitpid(pid, &st0, WNOHANG) == 0 { kill(-pid, SIGTERM) }
-        kill(pid, SIGTERM)
+        // only while ssh is unreaped, so its id and the group's are still its own.
         var st: Int32 = 0
+        guard waitpid(pid, &st, WNOHANG) == 0 else { return }
+        kill(-pid, SIGTERM)
+        kill(pid, SIGTERM)
         for _ in 0..<20 where waitpid(pid, &st, WNOHANG) == 0 { usleep(50_000) }
         if waitpid(pid, &st, WNOHANG) == 0 { kill(pid, SIGKILL); waitpid(pid, &st, 0) }
-        for f in ["known_hosts", "ssh.err"] { unlink(dir + "/" + f) }
-        rmdir(dir)
     }
 }
 
@@ -324,7 +351,7 @@ final class ProxyHub: @unchecked Sendable {
     /// nil while the provider still names the bound computer (checked at most once a minute per VM), else why not.
     func providerStill(_ vm: String, _ b: VMBinding) -> String? {
         if let at = withLock({ providerChecked[vm] }), Moment().timeIntervalSince(at) < 60 { return nil }
-        if let (why, denied) = providerProblem(b) {
+        if let (why, denied) = providerProblem(GuestTarget(vm: vm, binding: b)) {
             return denied ? why : "the provider couldn't be asked about VM \(vm) (\(why)): nothing was sent"
         }
         withLock { providerChecked[vm] = Moment() }
@@ -337,7 +364,7 @@ final class ProxyHub: @unchecked Sendable {
     func ensure(_ target: GuestTarget) throws -> ProxyListener {
         let b = target.binding
         guard let user = b.proxy_user, let keyPath = b.proxy_key_path, let guestPort = b.proxy_port else {
-            throw VaultError("VM \(target.vm) has no proxy account bound: VMs built before api tokens need a rebuild; then run `metacomputer secrets bind` again", code: Exit.error)
+            throw VaultError("VM \(target.vm) has no proxy account bound: VMs built before api tokens need a rebuild; then run \(bindCommand(target.vm)) again", code: Exit.error)
         }
         let l: ProxyListener
         if let have = withLock({ listeners[target.vm] }) {
@@ -397,36 +424,34 @@ final class ProxyHub: @unchecked Sendable {
     /// ssh -N -R 127.0.0.1:<guest port>:127.0.0.1:<mac port> as the proxy account, with the
     /// pinned port, host key and key. Waits until the forward is up, or says why not.
     func startTunnel(_ t: GuestTarget, user: String, keyPath: String, guestPort: Int, macPort: Int) throws -> Tunnel {
-        let dir = userTempDir() + "/mcomp-tunnel-\(getpid())-\(UInt32.random(in: 0...UInt32.max))"
-        guard mkdir(dir, 0o700) == 0 else { throw VaultError("cannot make a temporary folder", code: Exit.error) }
-        let errPath = dir + "/ssh.err"
         // The pinned host key goes to ssh as KnownHostsCommand arguments, never through a file.
         guard let pin = pinnedHostKeyOptions(binding: t.binding) else {
-            rmdir(dir)
-            throw VaultError("the pinned host key for VM \(t.vm) is damaged: bind it again", code: Exit.error)
+            throw VaultError("the pinned host key for VM \(t.vm) is damaged: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
-        guard let proxy = proxyCommand(t.binding) else {
-            rmdir(dir)
-            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: bind it again", code: Exit.error)
+        guard let proxy = proxyCommand(t) else {
+            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
         // Every tunnel it opens, as every connection GuestRunner.ssh makes: the provider asked first (never the minute's
         // answer providerStill keeps for requests).
-        if let problem = providerProblem(t.binding) {
-            rmdir(dir)
+        if let problem = providerProblem(t) {
             throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)
         }
         let args = sshBaseOptions(key: keyPath, port: t.binding.ssh_port, remote: t.binding.isRemote, proxy: proxy) + pin
             + ["-N", "-T", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
                "-o", "LogLevel=DEBUG1", "-R", "127.0.0.1:\(guestPort):127.0.0.1:\(macPort)", "\(user)@\(t.binding.sshDestination)"]
-        let errFD = open(errPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        var errPipe: [Int32] = [-1, -1]
         let nullFD = open("/dev/null", O_RDWR | O_CLOEXEC)
-        guard errFD >= 0, nullFD >= 0 else { throw VaultError("cannot start the tunnel", code: Exit.error) }
+        guard nullFD >= 0, pipe(&errPipe) == 0 else {
+            if nullFD >= 0 { close(nullFD) }
+            throw VaultError("cannot start the tunnel", code: Exit.error)
+        }
+        for f in errPipe { _ = fcntl(f, F_SETFD, FD_CLOEXEC) }
         var fa: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&fa)
         defer { posix_spawn_file_actions_destroy(&fa) }
         posix_spawn_file_actions_adddup2(&fa, nullFD, 0)
         posix_spawn_file_actions_adddup2(&fa, nullFD, 1)
-        posix_spawn_file_actions_adddup2(&fa, errFD, 2)
+        posix_spawn_file_actions_adddup2(&fa, errPipe[1], 2)
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
@@ -447,14 +472,20 @@ final class ProxyHub: @unchecked Sendable {
         }
         var pid: pid_t = 0
         let rc = posix_spawn(&pid, sshPath, &fa, &attr, argv, envp)
-        close(errFD)
+        close(errPipe[1])
         close(nullFD)
-        guard rc == 0 else { throw VaultError("cannot run ssh for the tunnel", code: Exit.error) }
-        let tunnel = Tunnel(pid: pid, dir: dir)
+        guard rc == 0 else {
+            close(errPipe[0])
+            throw VaultError("cannot run ssh for the tunnel", code: Exit.error)
+        }
+        let tunnel = Tunnel(pid: pid), log = TunnelLog(errPipe[0])
         for _ in 0..<100 {
-            let err = String(decoding: (try? readFileBytes(errPath, max: 1 << 20)) ?? [], as: UTF8.self)
-            if err.contains("remote forward success") { return tunnel }
+            if log.text.contains("remote forward success") {
+                log.drop()
+                return tunnel
+            }
             if !tunnel.alive {
+                let err = log.rest()
                 tunnel.stop()
                 if err.contains("Permission denied") {
                     throw VaultError("the VM refused the proxy account (\(user)): VMs built before api tokens have none; rebuild the VM to use them", code: Exit.error)

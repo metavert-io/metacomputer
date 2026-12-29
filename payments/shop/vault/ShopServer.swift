@@ -407,7 +407,7 @@ extension UnlockServer {
             : (why3 != nil && unsent3 ? ["ok": false, "status": "error",
                                           "reason": "\(why3 ?? ""): nothing reached Shop's CLI, so the checkout wasn't completed (start it again)"]
                : ["ok": false, "status": "error", "reason": "Shop's checkout outcome: \(outcome); never complete it again: read it with `shop checkout get` and tell the user"])
-        return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID)
+        return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID, event: "payment.end")
     }
 
     /// Shop's CLI said plainly that nothing was done: its own refusal before sending (a usage or input error) or Shop's

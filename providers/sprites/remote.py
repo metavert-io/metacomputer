@@ -345,6 +345,7 @@ def cmd_allow(R, s, a, st, args):
     if not st.get("instance"):
         raise R.Refused(f"{s['VM_NAME']} has no Sprite that this Mac knows of")
     import netpolicy
+    import netremove
     name, setting = s["VM_NAME"], (s.get("EGRESS") or "internet")
     net = netpolicy.Elsewhere(R.run_dir(s), name, st["instance"], a)     # what's in force, and its list's events
     cur = net.read(clear=args.clear)
@@ -363,13 +364,17 @@ def cmd_allow(R, s, a, st, args):
             raise R.Refused(str(e)) from None
         if args.remove:
             if kind != "allowlist":
-                raise R.Refused("no allowlist is in force to take names off (metacomputer net status)")
-            left = [d for d in have if d not in want]
+                raise R.Refused(f"no allowlist is in force to take names off (metacomputer --vm {name} net status)")
+            named = [[r["domain"] for r in cloud_sprites.rules_for(allow=[n], exact=args.exact)] for n in args.names]
+            left, why = netremove.left(have, named, f"metacomputer --vm {name}")
+            if why:
+                raise R.Refused(why)
             new_rules = cloud_sprites.rules_for(allow=left, exact=True) if left else cloud_sprites.rules_for("off")
         else:
             new = list(dict.fromkeys((have if kind == "allowlist" else []) + want))
             new_rules = cloud_sprites.rules_for(allow=new, exact=True)
-        require_narrowing(R, s, a, st, new_rules, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
+        require_narrowing(R, s, a, st, new_rules, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}"
+                                                       + (" --exact" if args.exact else ""))
         kind_new, names_new = cloud_sprites.policy_kind(new_rules)
         out = net.change(lambda: a.set_egress(name, names_new, exact=True) if kind_new == "allowlist"
                          else a.apply_egress(name, "off"))
