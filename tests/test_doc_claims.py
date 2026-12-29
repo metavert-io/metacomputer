@@ -7111,6 +7111,14 @@ CLAIMS = [
      and '"--fix-case"' in py_top_fn("lib/storage.py", "s3_sync")
      and 'out["skipped"] = after["skipped"]' in py_top_fn("lib/storage.py", "s3_sync")
      and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
+    ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
+                        r"64 MB/s takes\. `start` says when it's still at it",
+     lambda m: (lambda f: f.count("timeout=None)") == 4 == sum(f.count(f'run(["{p}"') for p in ("mkfs.ext4", "e2fsck", "resize2fs"))
+                == f.count("run(["))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "attach_disk"))
+     and 'return 900 + sum(d["size"] for d in disks) // ATTACH_RATE' in py_top_fn("lib/storage.py", "attach_seconds")
+     and re.search(r"^ATTACH_RATE = 64 << 20\b", raw("lib/storage.py"), re.M) is not None
+     and (lambda f: "timeout=attach_seconds(disks))" in f and "slow.start()" in f)(py_top_fn("lib/storage.py", "cmd_attach"))),
     ("docs/storage.md", r"a sync lists the bucket's names first and, when two of them are one here, stops before rclone changes anything "
                         r"and says which two",
      lambda m: (lambda f: 0 < f.find('run_rclone(["lsf", "-R", "--files-only"') < f.find('twice = one_name_twice(text.split("\\n"), sync)')

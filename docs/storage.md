@@ -50,7 +50,11 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   (chosen on the Mac when it was created). A disk with any other filesystem, or ext4
   with another UUID, is refused: never formatted, never mounted.
 - **Mounted** `nodev,nosuid,noatime`, owned by the desktop user. Before each mount
-  the VM runs `e2fsck -p`; a filesystem it can't repair is refused.
+  the VM runs `e2fsck -p`; a filesystem it can't repair is refused. Checking or enlarging
+  a large volume on a slow drive can take hours. Nothing in the VM cuts that off, and the
+  Mac waits 15 minutes and, on top, as long as reading the volumes once at 64 MB/s takes.
+  `start` says when it's still at it: let it finish, because stopped half way it can leave
+  the volume damaged.
 - **One VM at a time.** A lock, held by the VM's own process while it runs, keeps
   another VM (from this checkout or any other on this Mac) from attaching the same
   image; that VM's `start` refuses and names the holder. A lock counts until its process

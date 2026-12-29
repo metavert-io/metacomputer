@@ -88,6 +88,8 @@ def sys_umount(target, flags):
 
 
 def run(cmd, timeout=600):
+    """timeout=None for what writes to a volume's filesystem (a check, a resize, a new one): on a large volume and a slow
+    drive that can take hours, and killed half way it can leave the filesystem damaged."""
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
 
@@ -385,7 +387,7 @@ def attach_disk(dev, it, pw, done):
             raise Refused(f"{name}: /dev/{dev} isn't blank but has no filesystem blkid recognizes; not formatting it")
         label = ("mc-" + name)[:16]
         r = run(["mkfs.ext4", "-q", "-U", it["uuid"], "-L", label, "-m", "0",
-                 "-E", f"root_owner={pw.pw_uid}:{pw.pw_gid}", path])
+                 "-E", f"root_owner={pw.pw_uid}:{pw.pw_gid}", path], timeout=None)
         if r.returncode != 0:
             raise Refused(f"{name}: mkfs.ext4 failed: {r.stderr.strip()[:300]}")
         formatted = True
@@ -395,15 +397,15 @@ def attach_disk(dev, it, pw, done):
                       f"(UUID {info.get('UUID', '-')}, expected {it['uuid']}); not mounting, not formatting")
     if not formatted:
         if dev_size(dev) - fs_bytes(dev) >= (1 << 20) and it.get("grow", True):
-            r = run(["e2fsck", "-f", "-p", path])
+            r = run(["e2fsck", "-f", "-p", path], timeout=None)
             if r.returncode >= 4:
                 raise Refused(f"{name}: e2fsck found problems it couldn't fix (exit {r.returncode}); not mounting")
-            r = run(["resize2fs", path])
+            r = run(["resize2fs", path], timeout=None)
             if r.returncode != 0:
                 raise Refused(f"{name}: resize2fs failed: {r.stderr.strip()[:300]}")
             grown = True
         else:
-            r = run(["e2fsck", "-p", path])
+            r = run(["e2fsck", "-p", path], timeout=None)
             if r.returncode >= 4:
                 raise Refused(f"{name}: e2fsck found problems it couldn't fix (exit {r.returncode}); not mounting")
     fd = open_mountpoint(it["mount"], pw)

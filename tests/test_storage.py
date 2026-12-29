@@ -1341,6 +1341,58 @@ def test_bounded_replies():
                   rc != 0 and why and time.time() - t0 < 15, (rc, len(out), why))
 
 
+def test_attach_takes_its_time():
+    """Checking, growing or formatting a large volume's filesystem can take hours on a slow drive, and cut off half way it can be left
+    damaged. In the VM nothing cuts it off; the Mac, which powers the VM off once it gives up, waits longer the larger the volumes are,
+    and says what it's waiting for."""
+    h, ran, uuid_ = helper(), [], "11111111-2222-3333-4444-555555555555"
+
+    def program(cmd, timeout=0, **k):
+        ran.append((cmd[0], timeout))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    h.subprocess = types.SimpleNamespace(run=program, DEVNULL=subprocess.DEVNULL)
+    h.blank, h.put_mount = (lambda dev: True), (lambda fd, mount: None)
+    h.open_mountpoint = lambda path, pw: os.open(os.devnull, os.O_RDONLY)
+    for what, size, fs, want in (("a new volume is formatted", 1 << 30, None, ["mkfs.ext4"]),
+                                 ("a volume is checked before it's mounted", 1 << 30, 1 << 30, ["e2fsck"]),
+                                 ("a resized one is checked and grown", 2 << 30, 1 << 30, ["e2fsck", "resize2fs"])):
+        ran.clear()
+        h.dev_size, h.fs_bytes = (lambda dev: size), (lambda dev: fs)
+        h.probe = lambda dev: {"TYPE": "ext4", "UUID": uuid_} if fs or ran else {}
+        h.attach_disk("vdb", {"name": "big", "uuid": uuid_, "size": size, "mount": "/volume"},
+                      types.SimpleNamespace(pw_uid=1000, pw_gid=1000), [])
+        check(f"in the VM, {what}, with no limit on how long it takes", [c for c, _ in ran] == want and all(t is None for _, t in ran), ran)
+
+    import boundedrun
+    real, limits, err = boundedrun.run, {}, io.StringIO()
+    say, storage.ATTACH_SAY = getattr(storage, "ATTACH_SAY", None), 0.01
+
+    def guest(cmd, timeout=None, **k):
+        verb = cmd[-1].split()[-1]
+        limits[verb] = timeout
+        if verb == "version":
+            return 0, b"1\n", b""
+        until(lambda: "volume" in err.getvalue(), 5)
+        return 0, b'{"ok": false, "error": "that will do"}', b""
+    boundedrun.run = guest
+    try:
+        for size in (1 << 30, 4 << 40):
+            storage.atomic_json(storage.state_files()["plan"], {"version": 1, "refdisks": [], "folders": [], "disks": [
+                {"name": "big", "uuid": uuid_, "size": size, "mount": "/volume"}]})
+            err.seek(0)
+            err.truncate()
+            with contextlib.redirect_stderr(err):
+                storage.cmd_attach(Args(transport=1, rest=["ssh"], running=False))
+            limits[size] = limits["attach"]
+    finally:
+        boundedrun.run, storage.ATTACH_SAY = real, say
+        os.unlink(storage.state_files()["plan"])
+    check("the Mac waits longer for a larger volume (4 TB: hours), and gives up on a small one's VM in minutes",
+          limits[4 << 40] >= 4 * 3600 and 600 < limits[1 << 30] <= 1200, limits)
+    check("...and says meanwhile what it waits for, and not to cut it off", "still" in err.getvalue() and "Let it finish" in err.getvalue()
+          and "damage" in err.getvalue(), err.getvalue())
+
+
 def test_reservations():
     """Audit F12: checkpoint, restore, resize and delete hold the volume while they work."""
     os.environ["MCOMP_VOLUMES"] = "rv"
@@ -5451,6 +5503,7 @@ def main():
         test_case_aliases()
         test_refdisk_swap()
         test_bounded_replies()
+        test_attach_takes_its_time()
         test_reservations()
         test_manifest_parsing()
         test_folders()

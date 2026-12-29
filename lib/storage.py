@@ -2098,6 +2098,17 @@ def guest_call(ssh, verb, stdin=b"", timeout=900, max_out=GUEST_REPLY_MAX):
     return rc, out.decode("utf-8", "replace"), ""
 
 
+ATTACH_RATE = 64 << 20         # bytes a second: what a slow drive reads
+ATTACH_SAY = 60                # seconds until a start says what it's waiting for
+
+
+def attach_seconds(disks):
+    """How long the VM gets to mount its storage: 15 minutes, and as long as a slow drive takes to read all of these volumes.
+    The VM checks a volume first, and enlarges a resized one's filesystem. When its time is up it's powered off, and in
+    the middle of that a volume can be left damaged."""
+    return 900 + sum(d["size"] for d in disks) // ATTACH_RATE
+
+
 def cmd_attach(a):
     """Mount this start's storage in the VM (bin/metacomputer gives the admin ssh command). Exit 3 when the VM
     can't (built before storage support), 1 when it didn't mount it all. --running: the VM was running already, so
@@ -2116,7 +2127,17 @@ def cmd_attach(a):
         rc = mounted_already(ssh)
         if rc is not None:
             return rc
-    rc, out, why = guest_call(ssh, "attach", stdin=open(plan, "rb").read())
+    disks = (read_json(plan) or {}).get("disks", [])
+    slow = threading.Timer(ATTACH_SAY, print, ["metacomputer: the VM is still checking a volume, or enlarging one. That can take "
+                                               "hours for a large volume on a slow drive. Let it finish: stopped half way, it "
+                                               "can leave the volume damaged."], {"file": sys.stderr, "flush": True})
+    slow.daemon = True
+    if disks:
+        slow.start()
+    try:
+        rc, out, why = guest_call(ssh, "attach", stdin=open(plan, "rb").read(), timeout=attach_seconds(disks))
+    finally:
+        slow.cancel()
     if why:
         print(f"metacomputer: the VM didn't mount its storage: {why}", file=sys.stderr)
         return 1
