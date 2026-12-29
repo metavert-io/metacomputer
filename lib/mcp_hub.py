@@ -68,7 +68,7 @@ import hub_notes  # noqa: E402
 import hubguards  # noqa: E402  (the guards as a pipeline: lib/hubguards/registry.py says the order)
 from hubguards import CLI, MCOMP_CLI, Refusal, clean, key_guard, registry as pipeline  # noqa: E402
 from hubguards.bounded import BOUNDED_END  # noqa: E402
-from hubguards.controller import HANDOFF_REFUSED, READ_ONLY  # noqa: E402
+from hubguards.controller import HANDOFF_REFUSED, READ_ONLY, held_by_owner  # noqa: E402
 from hubguards.human_checks import BOT_CHECK_HINT  # noqa: E402
 from hubguards.replay import MAX_REPLAY_RECORDS  # noqa: E402
 from hubguards.targets import labels_of, steps_of  # noqa: E402
@@ -973,6 +973,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # What the hub learns from results is capped (the driver could send endless ids): oldest out first.
         self.app_of = collections.OrderedDict()      # guest pid -> app name (results, list_windows)
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
+        self.window_seen = collections.OrderedDict()  # window id -> when an answer last showed it (targets saw_window)
         self.target_pid = collections.OrderedDict()  # browser target id (a bind read's) -> its browser's guest pid
         self.target_win = collections.OrderedDict()  # ... its window id, while that window's pid isn't known yet
         self.listed_apps = collections.OrderedDict()  # window id -> (request number, its record or None): own lists
@@ -1777,10 +1778,12 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def _reset_runtime(self):
         self.app_of.clear()
         self.window_pid.clear()
+        self.window_seen.clear()
         with self.desk_lock:            # (an old connection's reader may still be in mask_secrets: same_gen)
             self.target_pid.clear()     # (a new runtime's target ids are new)
             self.target_win.clear()
             self.listed_apps.clear()
+            self.closed_windows = {}
         self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None
@@ -2006,11 +2009,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 except ValueError:
                     msg, bad = None, "not JSON"
                 usable = False
-                if isinstance(msg, dict) and msg.get("method") == "notifications/metacomputer/closing":
+                # The action log's relay says why it closes, and passes on none of the VM's messages in this name. With
+                # no relay there the VM wrote it: a notification like any other of the driver's.
+                if self.action_log and isinstance(msg, dict) and msg.get("method") == "notifications/metacomputer/closing":
                     p = msg.get("params")
                     t = hubguards.Text(str((p.get("reason") if isinstance(p, dict) else None) or "closed")[:200])
                     hubguards.run(pipeline.TEXT, self, t)     # masked as results are
-                    why = t.text[:40]                        # the relay's
+                    why = hubguards.clean(t.text, 40)
                     continue
                 if isinstance(msg, dict):
                     try:
@@ -2473,8 +2478,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return
         if method == "initialize":
             want = (msg.get("params") or {}).get("protocolVersion")
-            if not self.cache.get("initialize") and not self.live_init and self.connect() is None:
-                pass
+            if not self.cache.get("initialize") and not self.live_init and not held_by_owner():
+                self.connect()
             self.reply(client, msg, initialize_result(self.cache, want, self.live_init, client.lessons_env,
                                                     self.host_of(client), self.replay_mode))
         elif method == "notifications/initialized":
@@ -2493,7 +2498,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             cached = self.cache.get(key) if method != "resources/templates/list" else None
             empty = {"resources": []} if method == "resources/list" else (
                 {"resourceTemplates": []} if method == "resources/templates/list" else {"prompts": []})
-            if self.connected():
+            if self.connected() and not held_by_owner():
                 self.forward(client, msg)
             else:
                 self.reply(client, msg, cached or empty)
@@ -2512,11 +2517,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 self.reply(client, msg, {"claimed": False, "others": [],
                                          "message": "a status connection to the metacomputer hub can only read"})
                 return
-            busy = self.check_and_claim(client, tool) if not client.expired else None
+            why = BOUNDED_END if client.expired else held_by_owner()
+            busy = self.check_and_claim(client, tool) if not why else None
             if busy is None:
                 self.reply(client, msg, {"claimed": False, "others": [],
-                                         "message": BOUNDED_END if client.expired else
-                                         f"couldn't record the claim; check `{CLI} who`"})
+                                         "message": why or f"couldn't record the claim; check `{CLI} who`"})
             elif busy:
                 self.reply(client, msg, {"claimed": False, "others": [owners.describe(o) for o in busy]})
             else:
@@ -2531,7 +2536,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         elif mid is None:                        # other notifications from a client aren't the driver's business
             pass
         else:                                    # anything else needs the live driver
-            err = self.connect()
+            err = held_by_owner() or self.connect() or held_by_owner()      # (connecting can take a while)
             if err:
                 client.send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32603,
                                                                     "message": self.words(client, err)}})
@@ -2695,8 +2700,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # an input reset means for this call is decided there too, in the same critical section (before_send).
         try:
             with owners.acting(), self.send_gate:
-                # Ownership again, then what an input reset means for this call (the SEND point), in the same
-                # critical section as the send.
+                # Ownership again (the owner's sitting first), then what an input reset means for this call (the SEND
+                # point), in the same critical section as the send.
                 if self.run_point(pipeline.SEND, call):
                     return
                 extra = self.pending_of(call)       # after the point: what its steps added goes too

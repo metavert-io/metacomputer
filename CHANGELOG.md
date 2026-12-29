@@ -6,6 +6,240 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A weaker promise: not every program that metacomputer installs is pinned** (PRIVACY.md, the README, the plugin's
+  page). These are the current version when they're installed, which the pages didn't all say: the VM's packages from
+  Ubuntu, Mozilla and Google, Homebrew's own installer and the packages it installs, and, if you ask for them, browser
+  extensions and Claude Code in the VM. What is installed, and how it's checked, is as before.
+- **`volume delete` asks before it deletes an S3 volume**, and says how many older versions of files go with it: the
+  ones that its syncs kept, which may be nowhere else. A script needs `--yes`.
+- **`build --replace` refuses while another session is using the computer**, with `--yes` too, as `reset` does, and
+  also while you have the computer yourself (a handoff). Ask before you take over; `--override` goes ahead.
+  `./install.sh --replace-vm` stops there as well, and names the command to go on with.
+
+### Fixed
+
+- **The suites that need a real computer pass on a busy Mac too** (`tests/test_input_vm.py`, `tests/test_options.py`,
+  `tests/test_hidden_text_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_web_vm.py`). They ask a read of a window for up to
+  15 seconds, click a field once it's in the window's list, count an app as launched once its window is there, and count a
+  page's events once all have arrived. The stand-in computers of `tests/test_recording.py` no longer take the settings file of the
+  run they're part of.
+- **The agents' settings files are written whole or not at all.** With no room left on the disk, a settings file that the
+  install was changing (Cursor's, Antigravity CLI's, Codex's) stays as it was.
+- **Codex's `config.toml` stays a link when it is one**, and what's saved in it while the install or a benchmark runs isn't
+  lost. For a link, the install says which two lines to add to the file yourself. After a session, a benchmark puts the file
+  back exactly as it was; one with Windows line ends (CRLF) lost them.
+- **An empty `settings.json` of Antigravity CLI's counts as one that isn't there**: the install puts metacomputer's rule in
+  it, instead of asking you to add the line yourself.
+- **Your own link or folder at `~/.claude/skills/metacomputer` stays** when metacomputer is installed without the plugin.
+  The run says to move it away if you want metacomputer's skill there, and ends with exit 1. A link into another checkout
+  of metacomputer moves to this one with `--switch`, or when you say yes. Until metacomputer's own link is there,
+  `--no-plugin` leaves the plugin where it is.
+- **Uninstalling a spare checkout leaves what the installed one uses**: the secrets vault's program, and the Claude Code
+  plugin from GitHub.
+- **A settings file of this checkout that `MCOMP_CONFIG` names is that VM's own, however it's spelled**: the file or its
+  folder in another case, or the folder through a link. It could be taken for a separate file: `vm list` showed the VM
+  twice, and `stop` ended the main VM's network instead of its own.
+- **The commands for the VM's runner that `install.sh --uninstall` and a VM that won't stop tell you to run name the VM's
+  storage location**, when it has one (`VM_STORAGE`), so they reach that VM.
+- **`setup` from the plugin takes a checkout that has a default computer or Mac hosts.** It refused one as holding files it
+  didn't know.
+- **`get.sh`'s lines and errors no longer end in the name of an option**, and its colours end where they should.
+- **A script run through a link to the checkout (`scripts/build-vm.sh`, say) finds the VM's running gateway.** It left it
+  running, on the VM's ports.
+- **`metacomputer update` stops your main computer's idle hub from any agent session.** From one whose tools act on another
+  computer it was refused, and the hub went on with the older code until it ended by itself. What an update couldn't do,
+  it now says why in one whole line.
+- **`restore` rolls back all of a checkpoint's volumes, or none.** Every snapshot is copied before one takes the place
+  of a volume's image. While one can't be copied, no volume changes, the computer isn't replaced, and the message says
+  so. One that's stopped in the last step says which volumes are rolled back already: run it again. On a drive that
+  isn't APFS there has to be room for all the copies at once.
+- **A checkpoint saved again keeps its old volumes until the new ones are there**
+  (`checkpoint NAME --replace --with-volumes`). When one can't be copied, the checkpoint there was stays as it was, and
+  nothing of the new one is left behind. On a drive that isn't APFS there has to be room for both; where there isn't,
+  delete the old checkpoint first.
+- **A checkpoint that isn't whole can't be restored.** When a save over an old one (`--replace`) or a delete is stopped
+  or fails half way, the computer and the volumes in it may not belong together. `checkpoints` marks it and `restore`
+  refuses it: save it again, or delete it.
+- **`checkpoint --with-volumes` holds every disk volume that `VOLUMES` lists, or isn't saved.** One that can't be
+  found, or whose record can't be read, used to be left out; now it's named.
+- **Each checkpoint has its own snapshots of its volumes.** Two computers whose names and checkpoints read the same
+  once joined (`lab` with `a-b`, `lab-a` with `b`) shared one file. Where an earlier version did that, the file belongs
+  to the checkpoint that was saved last. Restoring the other one is refused, and the message says how to go back to it
+  without its volumes.
+- **`checkpoint --delete` deletes the snapshots of volumes while the computer runs, too.** Earlier versions left them
+  there, and a checkpoint saved later by the same name, without volumes, brought them back when it was restored. What's
+  left of such a checkpoint, or of a save that was killed, is now shown by `metacomputer checkpoints`, and
+  `metacomputer checkpoint --delete NAME` removes it.
+- **A checkpoint whose list of volumes can't be read isn't taken for one without volumes.** `restore`,
+  `checkpoint --delete` and `volume delete` stop, name the file and say what to do.
+- **A volume can be used after a restore, however that ended**: one that was stopped or killed, or that ran out of
+  room, could leave a volume that everything refused.
+- **`volume delete`, `refdisk delete` and `checkpoint --delete` stop while the drive isn't connected.** They used to
+  say "deleted", with the files still on the drive. Connect it and run the command again. If the drive is gone for
+  good, `--keep-image` gives the item up (new for `refdisk delete`).
+- **Deleting an S3 volume deletes its private folder on this Mac, or the volume stays** and the message says why: run it
+  again. Where the folder is locked, it says what unlocks it; a sync says so too, and no longer ends a `stop` half way.
+  A sync that was waiting meanwhile ends, and no longer brings the volume back. Keys that can't be taken out of the
+  Keychain are named. `volume create --s3` refuses a name whose earlier private folder is still there: with what's in
+  it, the new volume could have deleted files.
+- **A folder or a file that a program replaces while an S3 sync reads it is no longer deleted in the bucket.**
+- **A file or folder renamed only by case (`report.txt` to `Report.txt`) goes across an S3 sync**, from the VM and from
+  the bucket. It used to be deleted on the other side. A volume whose syncs have failed since such a rename goes on
+  after `metacomputer volume sync NAME --resync`. One that's locked on the other side can't be renamed there: it stays
+  as it is, and every sync tries again.
+- **An S3 sync says how many files it left for the next one, and `volume sync` names them**: one that's being written
+  just then, that can't be read, or that couldn't be renamed on the other side. It used to say only that it was done.
+- **An S3 bucket with two names that are one to a Mac's disk (`README.txt` beside `readme.txt`) is no longer synced**,
+  because one of the files would be written over the other. The sync stops and names the two: rename one in the bucket,
+  then sync again.
+- **A new S3 volume on an empty bucket goes on syncing.** Once a first sync had found no file on either side, every
+  later one failed. A volume that's stuck this way goes on by itself, or asks for `--resync` when both sides hold files
+  by now. One whose local copy holds files no longer waits for `--resync` when the bucket is empty.
+- **The message that asks for `volume sync NAME --resync` says what becomes of the older copies.** For a volume on a
+  whole bucket (no `--prefix`), older copies in the bucket are lost, unless versioning is on there;
+  `metacomputer volume test NAME` says whether it is.
+- **Checking or enlarging a large volume is no longer cut off after 10 minutes**, which could leave it damaged. `start`
+  waits longer for larger volumes, and says after a minute that it's still at it: let it finish. A computer built by an
+  earlier version still cuts it off, until you rebuild it (`metacomputer build --replace`; volumes stay). Until then,
+  don't enlarge a large volume on a slow drive.
+- **An event goes into the local log and a sink's backlog whole or not at all**, so a disk that fills up in the middle of
+  one no longer spoils the next one too. One that an earlier version left half written is counted as dropped, and the
+  backlog's count gets back to 0. The records that `metacomputer learn` keeps of its changes are written the same way.
+- **What couldn't be recorded is told later.** When an event couldn't be recorded (the disk was full, or another program
+  had the event state for too long), the blocked connections, the VM's health, the files in the spool, the count of what a
+  limit held back, and a change of a network allowlist that a computer elsewhere has at its provider are kept for a later
+  look. The end of such a list is told as its end then, with `EGRESS=off` too.
+- **A sink whose backlog can't be written holds up nothing else.** It doesn't get the events that come meanwhile, later
+  either: each is in the local log and noted, and `metacomputer events status` shows the last of these notes. When an event
+  could be queued for no sink, `metacomputer notify`, `events emit` (not with `--quiet`) and `events sink test` say so and
+  fail, and a hand-over says that nobody was notified.
+- **A spool folder that can't be written, or can't be closed to other users, no longer keeps other events from being
+  recorded.** Its files wait there until it can be. One that you closed for writing stays so.
+- **A pipe in the place of `events.json` no longer holds up commands**, nor those that keep an action log.
+- **A full disk no longer makes an honest action log read as changed.** A record goes in whole or not at all; a call whose
+  record has no room isn't sent, and its connection ends there. A log that a full disk damaged under an earlier version
+  still reads as changed.
+- **`metacomputer sh` says so when its action log has no room**: the run is refused (exit 125) before anything runs, or,
+  when only its result can't be logged, the output is shown and the run is said to be unlogged (exit 255).
+- **The version that a collector gets is your metacomputer's**, also when it runs in a git hook or in a shell with
+  `GIT_DIR` set.
+- **A VM that doesn't answer `metacomputer web` no longer keeps you from taking over.** The command waits at most 35
+  seconds for the VM, 20 for closing its windows, and reads at most 1 MB of an answer; then it ends and says so, and
+  `metacomputer handoff` opens. A file name in the VM that isn't UTF-8 no longer stops `web open-untrusted`.
+- **Input for a program that has only just started waits until the hub knows which program it is** (`app_unknown`): sent
+  too early, it could go to Chrome in a way that stops its keyboard. The refusal says what to do: list the windows, then
+  send it again.
+- **A `run_script` that names Chrome's window by its id, or an element in it, is refused like one that names Chrome**, for
+  the same reason. A number below 65,536 counts as an id only beside `window_id`: a pause of 500 stays a pause. Chrome is
+  driven with single calls or `run_steps`.
+- `approve ID --passphrase` works for a request whose text is over 300 characters.
+- **A one-time code that was never sent isn't used up**, when the computer's provider refused or couldn't be asked, say:
+  `metacomputer secrets fill --request ID` can try again until the request expires. The answer names the request, and the
+  audit log has the refusal, also when the computer isn't running (exit 2 now, as for other refusals; it was 4).
+- **When a provider names another computer than the bound one as a use connects**, that's a refusal: exit 2 and `denied` in
+  the audit log, where it was an error (4). `session save` and `session load` say why, and so does a purchase in a
+  human-mode browser.
+- **A load of cookies you imported ends before you're asked to approve it** when the computer's provider names another
+  computer or can't be asked, or the computer doesn't answer.
+- **`metacomputer secrets approve ID` says when the code it approved wasn't filled**, or its link not opened, and why. The
+  request stays approved until it expires: `metacomputer secrets fill --request ID` can try again.
+- A one-time code that runs out of the unlock's time says that the vault locked (exit 3), not that its request expired.
+
+### Security
+
+- **Only `--yes` on the command itself answers for you** in `reset`, `restore`, `checkpoint --delete`, `baseline` and the
+  other commands that ask first. Nothing in the environment does any more. If a script of yours counted on that, give the
+  command `--yes`.
+- **A question that gets no answer counts as a no**: Ctrl-D, or a terminal that's gone, in `get.sh`, in `install.sh` and
+  after an update. `get.sh --confirm` then ends with nothing changed.
+- **An uninstall that can't take back an approval of metacomputer's tools says so** (Cursor's CLI and allowlist,
+  Antigravity CLI). It names the line to take out, and the file, and ends with exit 1 instead of saying that it's done.
+- **Uninstalling takes the rule for Cursor's CLI out of the file it was added to**, also when Cursor's settings folder
+  (`CURSOR_CONFIG_DIR`, `XDG_CONFIG_HOME`) is another one by now.
+- **`scripts/check-public.sh`, the check before a push, looks at every tracked file**, whatever its name, links and files
+  that aren't text included, and fails when there's a file, a deny-list or a part of the history that it couldn't read.
+  `-a` also takes in the commit that's checked out when it's on no branch, and needs gitleaks now: `brew install gitleaks`.
+- **`scripts/release.sh VERSION --tag` runs that check on the commit it tags**, not on the checkout it's started from.
+- **What a VM sets off by itself has a limit of its own in the event stream**: blocked connections, marked page text and
+  what the folder watcher undoes. Every other security event keeps its places in the family's limit (10 in 10 minutes).
+  So up to 10 more security events for each VM can reach a sink in 10 minutes. A phone's own limit (10 in 10 minutes, 30
+  an hour) is as it was, so there they can still make other events late.
+- **A secret in a sink's URL or header that's written with `%XX` is hidden from events in its decoded form too.** While
+  `events.json` can't be read, the last known sinks' secrets stay hidden as well.
+- **`metacomputer events status` and `events sink list` say why a delivery failed in metacomputer's own words, or the
+  system's.** They don't quote the sink's URL, a header or what its server sent (a collector's message about records it
+  refused is still shown, cleaned like an event). `events sink add` refuses a URL with a space, or a character that isn't
+  ASCII, in its path or query: no request can be made with one. Write it as `%XX`.
+- **A change of your sinks that was interrupted is announced too, and so is an edit of `events.json` made after it.** The
+  interrupted change is finished, or dropped if it was never written, before anything else is done with the sinks. A link
+  in place of `events.json` was never read; it's announced now, like any other file that can't be.
+- **An entry in `events.json` that isn't a sink (one without a kind or a URL, or with a `/` in its name, say) keeps no event
+  from the others.** It's left as it is, and named in the announcement of the edit, by `metacomputer events status` and by
+  `events sink list`: correct it or take it out. A name with a `/` may be a sink's address, so it's said to be there, not
+  shown. If you added a sink by hand under such a name, give it another one: it gets no events until then.
+- **A window that shows a CAPTCHA is off limits for every tool that acts in it** (`BOT_CHECK=on`, the default): its
+  program's menus, replayed recordings and tools a newer driver adds too, until you've done the check. Showing or
+  moving the window, opening or ending a program and reading a page still work.
+- **Keys, typing and dragging that name no window wait while a window shows a CAPTCHA**, since they go wherever the focus
+  is. An agent that works in another window meanwhile names that window (`window_id`); the refusal says so. A mouse button
+  that's down can still be let go where it is. A program or a title counts as the window with the CAPTCHA while the window
+  list can't tell which window it is.
+- **A CAPTCHA counts as gone only when a read shows all of the window without it, or the window has gone on to another
+  page.** "Error: Sign up" is still the page "Sign up", and "Step 3 of 3" the page "Step 2 of 3". When the driver left a
+  part out, the hub's note says to read the window again with a larger `max_elements`. A window read as a list of elements
+  is looked at for CAPTCHAs too.
+- **An element's description is checked for hidden instructions as closely as its label and its value.**
+- **Keys a site makes: a random string of any length is hidden**, a credentials file in base64 say. One of more than
+  8,192 characters gets no handle, since the vault stores nothing that long: copy it out of the window yourself. An answer
+  of many megabytes with dozens of such strings in it isn't passed on, since hiding them all would hold everything up: ask
+  for less of it at a time. Where two hidden values run into each other, the second one's handle says how much of it is
+  left there (`the last 14 of 57 chars`); it still stands for all of that value.
+- **Keys a site makes: a label such as "Secret key" counts for the next two rows' own words too**, not only for their
+  values: a cell of a table, say. What reads as a name stays: a button, a link or a file called `open-settings-page-2`.
+- **`metacomputer web page read` leaves out what's typed in every field that `web page fill` refuses**: a one-time code's
+  by its name or label too, and one typed in a part of the page that can be edited without being a field, also where that
+  part stands in a heading, a link or a label. `web page fill` refuses a field inside such a part as well.
+- **`metacomputer web --task NAME` takes the name of a folder in `results/` only.** If a script of yours gave it a path
+  somewhere else, give it a name and copy the report from there.
+- **With `ACTION_LOG=on`, a message that the VM sends in metacomputer's own name goes nowhere**; the first on a connection
+  is noted in the log (`protocol_error`).
+- **While you approve a computer (`metacomputer macos approve`), everything an agent asks of it waits**, not only its
+  calls, and a call that was on its way when you began isn't sent. With `ACTION_LOG=on` the agent is no longer told to wait
+  for a handoff then.
+- **An agent's or a program's `metacomputer task verify` waits its turn.** It's refused (exit 6, no verdict) while another
+  session is using the computer, and holds the computer while its checks run. Verify when that session is done, or run
+  `metacomputer release` first. The session that did the work goes ahead as before, and so do you at your own terminal.
+- **Saving a sealed browser session asks every time.** What you allow covers that save alone, and its question no longer
+  offers `NAME session` or `NAME unlock`. Nor does the question for an identity provider's page, where they never reached
+  further than that one use.
+- **A question shows all of what you'd allow, or isn't asked.** A use whose sites and computer don't fit in macOS's dialog
+  is refused, and says so: ask for fewer sites at a time (`session load NAME --site HOST`). Loading a session into another
+  computer names both computers in every place you can approve it. The questions for a one-time code and for a capture
+  outside your rules name the computer and who asks, and a mint's names who asks. Inside tmux or screen a long question is
+  no longer cut short.
+- **An unattended rule can't be for `/`, your home folder or a folder above it**, whichever program asks for the rule:
+  name the project's own folder.
+- **`rule add` stopped with Ctrl-C makes no rule**, and takes macOS's dialog with it. A yes that comes just as the vault
+  locks makes none either. Nor is one made for a secret or a session that you replaced, deleted or changed before the rule
+  was written, whether you confirm it with Touch ID or with the passphrase: ask again.
+- **A capture outside your rules is checked again after your answer**, as a mint already was: a destination you removed or
+  replaced, a name you stored or `--outside-rules refuse` set while the question waited counts. While a capture or a mint
+  for a new name is under way, a secret that you store in the vault by that name is never replaced. If you store it before
+  anything was sent, nothing is captured or made.
+- **A one-time code isn't sent once its request has expired, or the rule behind it has ended**, also when that happens
+  while a computer's provider is being asked about it. When only the rule has ended, the request waits for you. A step
+  that's still running when its request expires ends then, also while `metacomputer secrets relay` reads the page that a
+  code comes from. Stopping the command (Ctrl-C) while a code is checked or sent ends its request and drops the code,
+  whatever that step is waiting for.
+- **Unattended rules from before their secret or session was deleted or replaced are removed** when you first type the
+  passphrase after the update, which names each one. v0.10.0 and earlier kept them until they expired. The vault doesn't
+  say whose account a rule was made for, so a rule also goes when you only gave the same account a new password. If you
+  still want it, make it again with `metacomputer secrets rule add`.
+
+## [0.11.0] - 2026-12-28
+
 ### Added
 
 - **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
@@ -61,6 +295,11 @@ All notable changes to metacomputer are recorded here. The format follows
   its baseline, with everything in them, as soon as it was run. Now it names them, says what's lost and asks, as `reset`
   does. `--yes` skips the question; without a terminal it refuses unless given `--yes`, so a script that runs it needs
   that now. `./install.sh --replace-vm` works as before.
+- **A release's test suites run side by side** (`scripts/release.sh`, `tests/test_release.py`): a third of the processors
+  at once, between two and six. One after the other, they had grown to more than three hours. A suite that fails runs once
+  more on its own at the end; that run decides, and the pull request names a suite that passed only then. When one fails,
+  the logs of both runs are kept. And where a version's list of changes is longer than GitHub takes in a pull request's or a
+  release's text, that text says where to read it; the last step failed there before.
 
 ### Fixed
 

@@ -10,6 +10,7 @@ Everything lives in a temporary folder: CLAUDE_CONFIG_DIR, the lessons store (MC
 events and benchmark results. The real store (~/.local/share/metacomputer/lessons) is never touched;
 the test checks that. A stand-in `claude` answers --draft-with-claude.
 """
+import errno
 import hashlib
 import json
 import os
@@ -645,6 +646,34 @@ def test_store_permissions():
           and "\nSYSTEM" not in text, text[:300])
     check("the block says lessons never override a guard, a refusal or the user",
           "never override a guard or a refusal" in good and "user's own instructions" in good)
+
+
+def test_full_disk():
+    """A change's records on a disk with no room for them: whoever makes the change hears of it, and nothing of one stays
+    for the next to be glued to."""
+    env, real, took = dict(os.environ, MCOMP_LESSONS_DIR=os.path.join(TD, "full")), os.write, []
+    rec, folder = {"store_hash": "a" * 64}, learn_store.store_dir(env)
+
+    def full(fd, data):                     # it takes the first 20 bytes
+        if took:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        took.append(real(fd, bytes(data)[:20]))
+        return took[0]
+    got = []
+    for add, name in ((lambda: learn_store.append_entry(rec, env), learn_store.LEDGER),
+                      (lambda: learn_store.append_lesson_event(folder, rec), learn_store.LESSON_RECORD)):
+        os.write, said = full, "no error"
+        try:
+            add()
+        except OSError as e:
+            said = e.errno
+        finally:
+            os.write = real
+            took.clear()
+        add()
+        got.append((said, open(os.path.join(folder, name)).read()))
+    check("a change's record that doesn't fit on the disk is an error, and leaves nothing for the next to be glued to",
+          got == [(errno.ENOSPC, json.dumps(rec) + "\n")] * 2, got)
 
 
 def test_escaping():
@@ -2071,6 +2100,7 @@ def main():
         test_terminal_rules()
         test_approval_flow(shot)
         test_store_permissions()
+        test_full_disk()
         test_escaping()
         test_bench_switch()
         lessons_set_checks()

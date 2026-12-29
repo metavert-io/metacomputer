@@ -12,8 +12,9 @@ fails when it changes.
                the replay of an uncertain outcome
     EVERY      every call, after ACTING: what a screenshot or a read needs before it goes
     SEND       acting calls, right before the send: under the dispatch lock (owners.acting: a handoff that opened
-               meanwhile refuses the call) and the hub's send gate, in the same critical section as the send
-    SEND_READ  reads, right before the send, under the send gate
+               meanwhile refuses the call) and the hub's send gate, in the same critical section as the send; the
+               owner's sitting is looked at again first
+    SEND_READ  reads, right before the send, under the send gate: the owner's sitting again too
     MESSAGE    every message from the driver, before anything else sees it (the hub's own reads, the guards, traces,
                notes, events and every client): the card masks first, the secret masks second
     RESULT     a call's answer, as the hub learns from it, under the settle lock (also for a call whose client is gone;

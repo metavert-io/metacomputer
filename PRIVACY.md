@@ -48,7 +48,12 @@ plain sight, and then a screenshot or a recording holds it too.
   repositories as the VM on your Mac.
 
 The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature.
-Ubuntu, Firefox and Chrome packages come signed from their own repositories, current when the VM is built.
+These aren't pinned: they're the ones current when they're installed.
+- Homebrew's own installer, which get.sh downloads whole from Homebrew's repository on GitHub and runs only if you
+  agree, and the packages Homebrew installs, which it checks itself.
+- Ubuntu, Firefox and Chrome packages in the VM, signed by their own repositories, and browser extensions you ask for
+  (`BROWSER_EXTENSIONS`), from the browsers' stores.
+- Claude Code in the VM, from Anthropic's own installer, when you start it there (`metacomputer claude`).
 
 **To check for updates:** `metacomputer status` asks GitHub for this repository's release tags at most once a day
 (`UPDATE_CHECK=off` turns it off), and `metacomputer update` downloads the release from GitHub.

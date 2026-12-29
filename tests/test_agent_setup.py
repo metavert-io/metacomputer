@@ -49,6 +49,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1709,6 +1710,36 @@ def cursor_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def cursor_elsewhere_cases():
+    """Cursor's CLI keeps its settings where CURSOR_CONFIG_DIR or XDG_CONFIG_HOME says. The rule an install added there is taken
+    out there, however those are set when you uninstall; the same rule of yours, where the settings are by then, stays."""
+    print("Cursor: its CLI's settings in another folder when it was set up")
+    rule = "Mcp(metacomputer:*)"
+    for var, below in (("XDG_CONFIG_HOME", "cursor"), ("CURSOR_CONFIG_DIR", "")):
+        b = Box(agents=("cursor",))
+        try:
+            f, usual = os.path.join(b.t, "cfg", below, "cli-config.json"), cursor_files(b)["cli"]
+            b.install("--only-cursor", **{var: os.path.join(b.t, "cfg")})
+            made = open(f).read() if os.path.exists(f) else ""
+            write(usual, json.dumps({"permissions": {"allow": [rule]}}) + "\n")
+            write(f, "// mine\n" + made)
+            p = b.install("--uninstall")
+            said = [x for x in p.stdout.splitlines() if f'take "{rule}" out of permissions.allow in {f} yourself' in x]
+            check(f"set up with {var}, uninstalled without it: a file there it can't rewrite is named, and the uninstall isn't finished",
+                  rule in made and p.returncode == 1 and open(f).read() == "// mine\n" + made and len(said) == 1
+                  and said[0].startswith("  !"), (made, p.returncode, p.stdout[-900:]))
+            write(f, made)
+            p = b.install("--uninstall")
+            check("...once it can be, the rule goes from there, and the note of it; the same rule of yours, where the settings are "
+                  "now, stays (said)", p.returncode == 0 and jload(f)["permissions"]["allow"] == []
+                  and jload(usual) == {"permissions": {"allow": [rule]}} and not os.path.exists(cursor_files(b)["record"])
+                  and f'took "{rule}" out of {f} (' in p.stdout
+                  and f'"{rule}" in ~/.cursor/cli-config.json stays: metacomputer\'s install didn\'t add it' in p.stdout,
+                  (p.returncode, open(f).read(), p.stdout[-900:]))
+        finally:
+            b.close()
+
+
 def cursor_record_cases():
     """The note of what Cursor's install added (cursor-rules.json) is written to a new file put in its place: one whose
     write or replace fails leaves nothing behind, so the next run's note isn't stopped by it."""
@@ -1733,10 +1764,202 @@ def cursor_record_cases():
               first is False and not left and second is True and json.load(open(rec)).get("cli", {}).get("rule") == ag.allow
               and os.listdir(os.path.dirname(rec)) == ["cursor-rules.json"], (first, left, second, os.listdir(os.path.dirname(rec))))
         write(rec + ".metacomputer-new", "{}")          # what an earlier version left after a failed note
+        os.utime(rec + ".metacomputer-new", (time.time() - 7200,) * 2)
         third = ag._remember(env, "allowlist", {"entry": ag.listed, "file": ag.permissions(env)})
         check("...and one an earlier run left behind doesn't stop the next note (it's taken away first)",
               third is True and set(json.load(open(rec))) == {"cli", "allowlist"}
               and os.listdir(os.path.dirname(rec)) == ["cursor-rules.json"], (third, os.listdir(os.path.dirname(rec))))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+# What an install adds to an agent's approvals: (agent, whose file it is, the file, what's in it before, what's added).
+APPROVALS = (("antigravity", "Antigravity CLI", ".gemini/antigravity-cli/settings.json", None, "mcp(metacomputer/*)"),
+             ("cursor", "Cursor", ".cursor/cli-config.json", None, "Mcp(metacomputer:*)"),
+             ("cursor", "Cursor's app", ".cursor/permissions.json", '{"mcpAllowlist": ["github:*"]}\n', "metacomputer:*"))
+
+
+def rule_left_cases():
+    """An uninstall that can't take what the install added to an agent's approvals out again isn't finished: it says which line
+    to take out yourself, and ends with exit 1 until that's gone. The command links go all the same: no server runs them."""
+    print("uninstall: an approval of metacomputer's tools that can't be taken out")
+    for name, label, rel, before, what in APPROVALS:
+        b = Box(agents=(name,))
+        try:
+            f = os.path.join(b.home, rel)
+            if before:
+                write(f, before)
+            p = b.install(f"--only-{name}")
+            was = open(f).read()
+            text = "// mine\n" + was                     # a comment since: a rewrite would lose it
+            write(f, text)
+            for how in ("with the server there", "with the server gone already"):
+                p = b.install("--uninstall")
+                lines = [x for x in p.stdout.splitlines() if f'take "{what}" out of' in x and "yourself" in x]
+                check(f"{label}, {how}: a file with comments stays as it is, the line to take out is said, marked !, exit 1, and "
+                      "the command links are gone", f'"{what}"' in was and p.returncode == 1 and open(f).read() == text and len(lines) == 1
+                      and lines[0].startswith("  !") and "the lines marked ! above say what's left" in p.stderr
+                      and not os.path.lexists(b.link) and "kept " not in p.stdout, (p.returncode, p.stdout[-900:], p.stderr[-300:]))
+            write(f, text.replace(f'"{what}"', ""))
+            mine = open(f).read()
+            for how in ("once you took it out, the comment still there, the uninstall finishes", "...and so does the next one"):
+                p = b.install("--uninstall")
+                check(f"{label}, {how}", p.returncode == 0 and open(f).read() == mine and "yourself" not in p.stdout,
+                      (p.returncode, mine, p.stdout[-600:], p.stderr[-300:]))
+        finally:
+            b.close()
+
+
+def empty_file_cases():
+    """A settings file with nothing in it, or nothing but comments, approves nothing: an uninstall is finished with it, and an
+    install writes into an empty one as into one that isn't there."""
+    print("settings files with nothing in them")
+
+    def read(text, commas):
+        try:
+            return agent_setup.jsonc_loads(text, trailing_commas=commas)
+        except ValueError as e:
+            return str(e)
+    got = {(t, c): read(t, c) for t in ("", " \n", "// x\n", "/* x */ // y", "\ufeff\n") for c in (False, True)}
+    check("text with nothing in it but blanks and comments is an empty document", all(v == {} for v in got.values()), got)
+    for name, label, rel, before, what in APPROVALS:
+        b = Box(agents=(name,))
+        try:
+            f, note = os.path.join(b.home, rel), agent_setup.AGENTS[name].record({"HOME": b.home})
+            for how, text in (("nothing", ""), ("blanks", " \n"), ("a comment", "// mine\n")):
+                write(f, before or "{}\n")
+                b.install(f"--only-{name}")
+                was, noted = open(f).read(), os.path.exists(note)
+                write(f, text)
+                p = b.install("--uninstall")
+                check(f"{label}: what the install added to its settings is gone with {how} left in them: the uninstall is finished",
+                      f'"{what}"' in was and noted and p.returncode == 0 and "yourself" not in p.stdout and open(f).read() == text
+                      and not os.path.exists(note), (was, noted, p.returncode, p.stdout[-600:], p.stderr[-300:]))
+            for how, text in (("empty", ""), ("blank", " \n")):
+                write(f, text)
+                p = b.install(f"--only-{name}")
+                got = open(f).read()
+                if before:          # (a list of the app's own is never made)
+                    check(f"{label}: a settings file that's {how} stays as it is", got == text and p.returncode == 0, (got, p.stdout[-600:]))
+                else:
+                    check(f"{label}: a settings file that's {how} gets its tools' approval as a missing one does",
+                          p.returncode == 0 and got.strip() != "" and json.loads(got) == {"permissions": {"allow": [what]}}
+                          and "left as it is" not in p.stdout, (got, p.returncode, p.stdout[-600:]))
+                b.install("--uninstall")
+        finally:
+            b.close()
+
+
+FULL_DISK = r'''
+import json, os, resource, sys
+sys.path.insert(0, sys.argv[1])
+import agent_setup
+env, path = {"HOME": sys.argv[2]}, sys.argv[3]
+cursor, agy = agent_setup.AGENTS["cursor"], agent_setup.AGENTS["antigravity"]
+old = open(path, "rb").read()
+resource.setrlimit(resource.RLIMIT_FSIZE, (24, resource.RLIM_INFINITY))     # 24 bytes of each file fit: the write that goes past them is cut short
+print(json.dumps([agent_setup.replace_if_unchanged(path, old, old.replace(b"echo", b"true")),
+                  cursor._remember(env, "cli", {"rule": cursor.allow, "file": cursor.cli_config(env)}), agy._remember(env, True)]))
+'''
+
+
+KILLED = r'''
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import agent_setup
+agent_setup.put_whole(sys.argv[2], b"half", still=lambda: os.kill(os.getpid(), signal.SIGKILL))
+'''
+
+
+def whole_file_cases():
+    """An agent's settings file, or metacomputer's note of what it added there, is replaced only by a whole new one: when that
+    can't be written, the old one stays and nothing is left beside it. Two that write one file at once don't share theirs, and
+    what a run that was ended left there is no hindrance: it goes when it's an hour old."""
+    print("settings files and notes: written whole or not at all")
+    t = tempfile.mkdtemp(prefix="mcomp-agents-whole-")
+    try:
+        home, f = os.path.join(t, "home"), os.path.join(t, "x", "mcp.json")
+        old = json.dumps({"mcpServers": {"other": {"command": "/bin/echo", "args": ["a", "b"]}}}) + "\n"
+        write(f, old)
+        p = subprocess.run([sys.executable, "-I", "-c", FULL_DISK, os.path.join(LAB, "lib"), home, f], capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        notes = os.path.join(home, ".local", "share", "metacomputer")
+        check("a disk that's full before the new file is whole: the settings file stays byte for byte, no note is made, neither leaves "
+              "a part of one behind, and each says it wasn't written", p.stdout.strip() == '["error", false, false]'
+              and open(f).read() == old and os.listdir(os.path.dirname(f)) == ["mcp.json"] and os.listdir(notes) == [],
+              (p.stdout, p.stderr[-300:], open(f).read(), os.listdir(os.path.dirname(f)), os.listdir(notes) if os.path.isdir(notes) else None))
+        env, agy = {"HOME": home}, agent_setup.AGENTS["antigravity"]
+        new, beside, ago = old.replace("echo", "true"), os.path.dirname(f), (time.time() - 7200,) * 2
+        write(f, old)
+        for at in (f, agy.record(env)):
+            write(at + ".metacomputer-new", old[:24])           # (the one name earlier versions gave it)
+            os.utime(at + ".metacomputer-new", ago)
+        got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode()), agy._remember(env, True)
+        check("the part of one that an earlier version left when it was ended is taken away, and the file and the note are written",
+              got == ("ok", True) and open(f).read() == new and os.listdir(beside) == ["mcp.json"] and agy._recorded(env)
+              and os.listdir(notes) == ["antigravity-rule.json"], (got, open(f).read(), os.listdir(beside), os.listdir(notes)))
+        write(f, old)
+        subprocess.run([sys.executable, "-I", "-c", KILLED, os.path.join(LAB, "lib"), f], timeout=60, stdin=subprocess.DEVNULL)
+        left = [n for n in os.listdir(beside) if n != "mcp.json"]
+        got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode())
+        check("a file that a run made here a moment ago may still be written by it: it stays, and is in nobody's way", len(left) == 1
+              and got == "ok" and open(f).read() == new and sorted(os.listdir(beside)) == sorted(["mcp.json", *left]),
+              (left, got, open(f).read(), os.listdir(beside)))
+        theirs = ["mcp.json.metacomputer-new-notes.txt", "mcp.json.metacomputer-new.bak", "other.json.metacomputer-new"]
+        for n in theirs:
+            write(os.path.join(beside, n), "mine\n")
+        os.makedirs(os.path.join(beside, "mcp.json.metacomputer-new"))
+        for n in os.listdir(beside):
+            os.utime(os.path.join(beside, n), ago)
+        got = agent_setup.replace_if_unchanged(f, new.encode(), old.encode())
+        check("...once it's an hour old, that run is over, and it's taken away; another file's, a file with a longer name and a folder stay",
+              got == "ok" and sorted(os.listdir(beside)) == sorted(["mcp.json", "mcp.json.metacomputer-new", *theirs]),
+              (got, os.listdir(beside)))
+        os.rmdir(os.path.join(beside, "mcp.json.metacomputer-new"))
+        for n in theirs:
+            os.remove(os.path.join(beside, n))
+        write(f, old)
+        os.chmod(beside, 0o300)
+        try:
+            got = agent_setup.replace_if_unchanged(f, old.encode(), new.encode())
+        finally:
+            os.chmod(beside, 0o755)
+        check("a folder that can't be listed doesn't stop the write", got == "ok" and open(f).read() == new, (got, open(f).read()))
+        # Two at once, an install and a benchmark's clean-up, say: the second has just made its file, with nothing in it yet,
+        # when the first puts its own in place.
+        write(f, old)
+        real, made, go, said = os.open, threading.Event(), threading.Event(), []
+        second = threading.Thread(target=lambda: said.append(agent_setup.replace_if_unchanged(f, old.encode(), b"the second's\n")))
+
+        def held(p, flags, *a, **k):
+            fd = real(p, flags, *a, **k)
+            if flags & os.O_EXCL and threading.current_thread() is second:
+                made.set()
+                go.wait(30)
+            return fd
+
+        def meanwhile():
+            second.start()
+            return made.wait(30)
+        os.open = held
+        try:
+            first, now = agent_setup.put_whole(f, new.encode(), 0o600, meanwhile), open(f).read()
+        finally:
+            go.set()
+            second.join(30)
+            os.open = real
+        check("two that write one file at once: what's put in place is the first's whole file, and the second, which finds it "
+              "changed, leaves it so, with nothing beside it", first is True and now == new and said == ["changed"]
+              and open(f).read() == new and os.listdir(beside) == ["mcp.json"], (first, now, said, open(f).read(), os.listdir(beside)))
+        write(f, new)
+        os.chmod(f, 0o664)
+        was = os.umask(0o077)
+        try:
+            got = agent_setup.replace_if_unchanged(f, new.encode(), old.encode())
+        finally:
+            os.umask(was)
+        check("the file keeps its mode, whatever the umask", got == "ok" and stat.S_IMODE(os.stat(f).st_mode) == 0o664,
+              (got, oct(os.stat(f).st_mode)))
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
@@ -1795,7 +2018,11 @@ def main():
         agent_cases(name)
     antigravity_cases()
     cursor_cases()
+    cursor_elsewhere_cases()
     cursor_record_cases()
+    whole_file_cases()
+    rule_left_cases()
+    empty_file_cases()
     cursor_check_cases()
     skill_budget_cases()
     link_cases()

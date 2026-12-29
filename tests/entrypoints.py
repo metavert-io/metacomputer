@@ -63,7 +63,7 @@ PROGRAMS = {
     "install.sh": P("bash", [["--yes"], ["--no-build"], ["--lume=standard", "--no-claude"], ["--uninstall"]]),
     "scripts/build-tools.sh": P("bash", [[], ["--check"]]),
     "scripts/build-vault.sh": P("bash", [[], ["--force"], ["--test", "x"], ["--out", "x"]]),
-    "scripts/build-vm.sh": P("bash", [[], ["--replace"], ["--replace", "--yes", "--discard-unsynced"]]),
+    "scripts/build-vm.sh": P("bash", [[], ["--replace"], ["--replace", "--yes", "--discard-unsynced"], ["--replace", "--override"]]),
     "scripts/check-public.sh": P("bash", [["-a"], ["-r", ".", "list.txt"]], by="person"),
     "scripts/fetch-artifacts.sh": P("bash", [[], ["rclone"], ["remote", "arm64"], ["remote", "x86_64"]]),
     "scripts/lib.sh": P("bash", [], by="sourced"),
@@ -161,6 +161,7 @@ PROGRAMS = {
     "lib/mcp_relay.py": P("py", [["ssh", "-T", "h", "req"]]),
     "lib/netpolicy.py": P("py", [["status", "--json"], ["allow", "x.com", "--for", "1h"], ["render"]], synth=True),
     "lib/owners.py": P("py", [["check"], ["who", "--json"], ["release"], ["at-terminal", "--stderr"], ["sitting"],
+                              ["check", "--besides-handoff"],        # build --replace's
                               # _vnc-install's, _build-save's and _vnc-push's checks (bin/metacomputer)
                               ["internal-caller", "--user", "script:build-vm.sh", "script:remote-build.sh"],
                               ["internal-caller", "--user", "script:build-vm.sh"],
@@ -214,6 +215,7 @@ PROGRAMS = {
                                # the forms that change a computer, as bin/metacomputer and scripts/lib.sh pass them
                                ["volume", "sync", "v", "--force"], ["kill-vm", "--grace", "10"], ["release", "--quiet"],
                                ["checkpoint", "save", "ck"], ["checkpoint", "restore", "ck"], ["checkpoint", "delete", "ck"],
+                               ["checkpoint", "clear", "ck"], ["checkpoint", "saved", "ck"], ["checkpoints"],
                                ["prepare", "--pid", "1", "--no-volumes"]], synth=True),
     # bin/metacomputer do_task: its forms as it passes them (verify with the ops SSH command, which names the
     # computer's SSH folder: its known-hosts file)

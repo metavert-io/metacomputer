@@ -513,6 +513,51 @@
      }
     },
     "step": "A: a coordinate refusal (logged)"
+   },
+   {
+    "driver": [
+     {
+      "jsonrpc": "2.0",
+      "method": "notifications/metacomputer/client",
+      "params": {
+       "client": {
+        "agent": null,
+        "claude_pid": null,
+        "client": 10,
+        "cwd": "<TD>",
+        "kind": "call",
+        "pid": "<PID>",
+        "session": "logged"
+       },
+       "id": "c10.9"
+      }
+     },
+     {
+      "id": "c10.9",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "key": "closing",
+        "session": "logged"
+       },
+       "name": "closing"
+      }
+     }
+    ],
+    "events": [],
+    "log": [
+     "driver connection closed (generation 1, relay closing after card [card number hi)"
+    ],
+    "out": {
+     "error": {
+      "code": -32603,
+      "message": "The connection to the virtual computer closed during this call (the VM was stopped or restarted). Check `<CLI> status`; after a restart, element tokens from earlier reads are stale."
+     },
+     "id": "A-4",
+     "jsonrpc": "2.0"
+    },
+    "step": "A: the relay closes, its reason holding a card number"
    }
   ],
   "approvals": [
@@ -6987,6 +7032,7 @@
         "include_screenshot": false,
         "pid": 50,
         "session": "pa",
+        "tree_format": "both",
         "window_id": 11
        },
        "name": "get_window_state"
@@ -7009,9 +7055,20 @@
       ],
       "structuredContent": {
        "app_name": "Mousepad",
+       "elements": [
+        {
+         "element_index": 0,
+         "element_token": "<S17>:0",
+         "label": "- [0] document \"Inbox\" [actions=[]]",
+         "role": "text"
+        }
+       ],
        "pid": 50,
+       "returned_element_count": 1,
        "snapshot_id": "<S17>",
+       "total_element_count": 1,
        "tree_markdown": "- [0] document \"Inbox\" [actions=[]]",
+       "truncated": false,
        "window_bounds": {
         "height": 600,
         "width": 800,
@@ -7023,7 +7080,7 @@
       }
      }
     },
-    "step": "A: get_window_state {\"include_screenshot\": false, \"pid\": 50, \"window_id\": 11}"
+    "step": "A: get_window_state {\"include_screenshot\": false, \"pid\": 50, \"tree_format\": \"both\", \"window_id\": 11}"
    },
    {
     "driver": [
@@ -10234,7 +10291,8 @@
     ],
     "events": [],
     "log": [
-     "driver connection closed (generation 7, relay closing after card [card number hi)"
+     "hid 1 card detail(s) in a message from the driver",
+     "driver connection closed (generation 7)"
     ],
     "out": {
      "error": {
@@ -10244,7 +10302,7 @@
      "id": "A-148",
      "jsonrpc": "2.0"
     },
-    "step": "A: the relay closes, its reason holding a card number"
+    "step": "A: the driver ends, with a closing notice in the relay's name"
    },
    {
     "driver": [
@@ -10305,6 +10363,54 @@
      }
     },
     "step": "A: a fresh connection after it"
+   },
+   {
+    "driver": [
+     {
+      "id": "mcomp-hub-181",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {},
+       "name": "list_windows"
+      }
+     }
+    ],
+    "events": [],
+    "log": [],
+    "out": {
+     "id": "A-150",
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "metacomputer hub: the computer's owner is approving it at their own terminal (`metacomputer macos approve`): nothing of an agent's reaches it until they're done, reads included. It ends with their command; wait, then call again. Nothing was sent.",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    },
+    "step": "A: press_key when the owner's sitting begins while the guards run (refused at the send)"
+   },
+   {
+    "driver": [],
+    "events": [],
+    "log": [],
+    "out": {
+     "id": "A-151",
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "metacomputer hub: the computer's owner is approving it at their own terminal (`metacomputer macos approve`): nothing of an agent's reaches it until they're done, reads included. It ends with their command; wait, then call again. Nothing was sent.",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    },
+    "step": "A: get_screen_size when the owner's sitting begins while the guards run (refused at the send)"
    }
   ],
   "off": [
