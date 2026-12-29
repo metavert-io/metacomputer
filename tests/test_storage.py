@@ -5679,6 +5679,7 @@ def main():
         test_s3_exchange()
         test_s3_replaced_while_read()
         test_s3_renamed_by_case()
+        test_s3_rename_not_made()
         test_s3_two_names_in_bucket()
         test_s3_nothing_yet()
         test_s3_names_apart()
