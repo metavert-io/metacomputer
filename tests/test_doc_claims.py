@@ -4551,6 +4551,11 @@ CLAIMS = [
      and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")
      and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
+    ("SECURITY.md", r"That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and\s+when the computer can't be reached; the build's log says how it went",
+     lambda m: 'exec >&6 2>&6 6>&-; trap "" HUP INT; trap : TERM; cleanup_failed $rc' in raw("scripts/remote-build.sh")
+     and """exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1""" in raw("scripts/remote-build.sh")
+     and not re.search(r"(?<!\( )gssh ", fn_src("scripts/remote-build.sh", "close_guest_setup_egress").split("\n  if ", 1)[1]
+                       + fn_src("scripts/remote-build.sh", "stop_again"))),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
      and "reboot: Power down" in raw("providers/oci/adapter.py") and "opc-bytes-remaining" in raw("providers/oci/adapter.py")

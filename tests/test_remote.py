@@ -24,6 +24,7 @@
   provider credentials kept from everything but lib/remote.py, and vm delete of your own server.
 """
 import base64
+import glob
 import gzip
 import ipaddress
 import json
@@ -4937,6 +4938,8 @@ def review_build_cleanup(c):
     b, td, real, tmv = c["b"], c["td"], c["real"], c["tmv"]
     fakepy = os.path.join(td, "fake-oci-python")
     oplog = os.path.join(td, "ops.log")
+    no_answer = os.path.join(td, "launch-got-no-answer")
+    slow, go = os.path.join(td, "abort-is-slow"), os.path.join(td, "abort-goes-on")
     with open(fakepy, "w") as f:
         f.write("\n".join([
             "#!" + tmv.PY,
@@ -4949,7 +4952,16 @@ def review_build_cleanup(c):
             "elif cmd == 'create':",
             "    rd = os.path.join(%r, '.run-vms', 'arm1')" % b.co,
             "    os.makedirs(rd, exist_ok=True)",
-            "    json.dump({'instance': 'i-fake', 'host': '192.0.2.1', 'provider': 'oci'}, open(os.path.join(rd, 'remote.json'), 'w'))",
+            "    lost = os.path.exists(%r)" % no_answer,
+            "    json.dump({'launching': sys.argv[-1], 'launch_state': 'sent', 'provider': 'oci'} if lost else",
+            "              {'instance': 'i-fake', 'host': '192.0.2.1', 'provider': 'oci'}, open(os.path.join(rd, 'remote.json'), 'w'))",
+            "    sys.exit(1 if lost else 0)",
+            "elif cmd == 'abort' and os.path.exists(%r):" % slow,
+            "    import time",
+            "    end = time.monotonic() + 60",
+            "    while not os.path.exists(%r) and time.monotonic() < end:" % go,
+            "        time.sleep(0.05)",
+            "    open(%r, 'a').write('abort finished' + chr(10))" % oplog,
             ""]))
     os.chmod(fakepy, 0o755)
     for keep, want in (([], "abort --vm arm1 --op"), (["--keep-on-failure"], "abort --vm arm1 --op")):
@@ -4976,12 +4988,75 @@ def review_build_cleanup(c):
               and ("--keep" in ab) == bool(keep) and not any(o.startswith("delete ") for o in ops)
               and ("nothing this build made is left billing" in r.stdout or "bills its disk" in r.stdout + r.stderr),
               (ops, r.stdout[-400:], r.stderr[-300:]))
+    # With --keep-on-failure the computer's own firewall is asked to close first. Whatever comes of that, the clean-up goes on
+    # to its end: a server that nothing has stopped or recorded would run, and bill, with nobody told.
+    fakessh = os.path.join(td, "fakessh-gone")
+    os.makedirs(fakessh)
+    with open(os.path.join(fakessh, "ssh"), "w") as f:
+        f.write("#!/bin/sh\nexit 255\n")
+    os.chmod(os.path.join(fakessh, "ssh"), 0o755)
+    path = f"{fakessh}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    def fresh():
+        for f in (oplog, os.path.join(b.co, ".run-vms", "arm1", "remote.json")):
+            if os.path.exists(f):
+                os.remove(f)
+
+    def to_its_end(ops, said):
+        kept = [i for i, o in enumerate(ops) if o.startswith("abort --vm arm1 --op ") and o.endswith(" --keep")]
+        closed = [i for i, o in enumerate(ops) if o == "egress --vm arm1 --set internet"]
+        return kept and closed and kept[0] < closed[0] and "an instance this build made is stopped" in said
+    fresh()
+    open(no_answer, "w").close()
+    r = subprocess.run([b.mc, "--vm", "arm1", "build", "--keep-on-failure"], capture_output=True, text=True, timeout=300,
+                       stdin=subprocess.DEVNULL, env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", PATH=path))
+    os.remove(no_answer)
+    ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+    check("build --keep-on-failure whose launch got no answer, so that there's no address to reach it at: what the launch made is "
+          "looked for and stopped all the same, its provider's rules are set back, and it says what bills",
+          r.returncode != 0 and to_its_end(ops, r.stdout + r.stderr), (ops, (r.stdout + r.stderr)[-500:]))
+    fresh()
+    said = os.path.join(td, "closed-terminal.out")
+    with open(said, "w") as f:
+        pr = subprocess.Popen([b.mc, "--vm", "arm1", "build", "--keep-on-failure"], stdin=subprocess.DEVNULL, stdout=f,
+                              stderr=subprocess.STDOUT, start_new_session=True,
+                              env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600", PATH=path))
+    until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
+    os.killpg(pr.pid, signal.SIGHUP)        # as the system does it: to every program of the build, its log's too
+    pr.wait(timeout=120)
+    ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+
+    def log():
+        logs = glob.glob(os.path.join(b.co, "logs-vms", "arm1", "build-*.log"))
+        return open(max(logs, key=os.path.getmtime)).read() if logs else ""
+    until(lambda: "is stopped" in log(), 10)        # (what writes it ends after the build)
+    check("a build whose terminal is closed: its clean-up runs to its end, and the build's log says how that went",
+          pr.returncode == 129 and to_its_end(ops, log()), (pr.returncode, ops, log()[-500:]))
+    # Another one while the clean-up is at the provider: a terminal that's closed can send two, and Ctrl-C is easily pressed
+    # again.
+    for sig, what in ((signal.SIGHUP, "a second hangup"), (signal.SIGINT, "a second Ctrl-C")):
+        fresh()
+        open(slow, "w").close()
+        said = os.path.join(td, f"twice-{int(sig)}.out")
+        with open(said, "w") as f:
+            pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                  start_new_session=True, env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k",
+                                                                    MCOMP_REMOTE_SSH_WAIT="600", PATH=path))
+        until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
+        os.killpg(pr.pid, sig)
+        until(lambda: any(o.startswith("abort ") for o in open(oplog).read().splitlines()) or pr.poll() is not None)
+        os.killpg(pr.pid, sig)
+        open(go, "w").close()
+        pr.wait(timeout=120)
+        os.remove(slow)
+        os.remove(go)
+        ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+        until(lambda: "nothing this build made is left" in log(), 10)
+        check(f"a build's clean-up and {what}: what it made is deleted all the same, and the log says so",
+              pr.returncode == 128 + sig and "abort finished" in ops and "nothing this build made is left billing" in log(),
+              (pr.returncode, ops, log()[-500:]))
     # Interrupted (found live: bash runs the EXIT trap with the last command's status, often 0): still cleaned up.
-    if os.path.exists(oplog):
-        os.remove(oplog)
-    rec = os.path.join(b.co, ".run-vms", "arm1", "remote.json")
-    if os.path.exists(rec):
-        os.remove(rec)
+    fresh()
     said = os.path.join(td, "killed-build.out")
     with open(said, "w") as f:
         pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,

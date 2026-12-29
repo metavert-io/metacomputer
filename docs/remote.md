@@ -201,7 +201,8 @@ clean-up (`lib/remote.py abort --op`) deletes the instances tagged with it, then
 only if that operation made them (their OCIDs, recorded under the network lock as it makes them: never whichever
 network exists by then) and nothing else uses them. The journal is on the disk before the launch (`F_FULLFSYNC`, or
 `fsync` on a file system without it), so a crash of this Mac never loses a launch it started; an error making it so
-refuses the launch.
+refuses the launch. The clean-up takes a minute or two at most providers, and runs to its end: pressing Ctrl-C again or
+closing the terminal doesn't stop it, and the build's log says how it went.
 With `--keep-on-failure`, the instance is recorded as this computer's, kept, with its security group, before it's stopped
 (a later build sets it up again instead of taking it for a lost launch, and records the computer's identity, without
 which its setup won't finish). An instance it found (say, one of the same name whose

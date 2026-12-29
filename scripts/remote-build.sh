@@ -88,8 +88,9 @@ wanted_egress() { local w; w="$(plan egress 2>/dev/null)"; printf '%s' "${w:-${E
 close_guest_setup_egress() {
   [ "$SETUP_OPEN" = 1 ] && [ "$ROLLED_BACK" != 1 ] && [ "$GUEST_FIREWALL" = yes ] || return 0
   # sync: on the disk before anything stops it (a stop through the provider is a power-off; found live: the marker
-  # came back after one)
-  if gssh admin 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync' >/dev/null 2>&1; then
+  # came back after one). In a shell of its own, like every connection made here after a failure: gssh ends the shell
+  # it's in when there's no address yet, and what follows is what stops the bill.
+  if ( gssh admin 'sudo rm -f /etc/metacomputer/setup-egress && sudo /opt/metacomputer/bin/guest-firewall apply && sync' ) >/dev/null 2>&1; then
     ok "its own firewall: the setup's downloads ended (EGRESS=$(wanted_egress))"
   else
     warn "couldn't reach $VM_NAME to end the setup's downloads in its own firewall: they end by themselves within 3 hours of the setup's start"
@@ -146,7 +147,7 @@ stop_again() {
     how=""; hint=""
     if [ "$(plan soft_stop)" = guest ]; then
       how=--asked
-      gssh admin true >/dev/null 2>&1 && { gssh admin 'sudo /usr/local/sbin/metacomputer-admin poweroff' >/dev/null 2>&1 || true; } \
+      ( gssh admin true ) >/dev/null 2>&1 && { ( gssh admin 'sudo /usr/local/sbin/metacomputer-admin poweroff' ) >/dev/null 2>&1 || true; } \
         || how=""         # (it can't be asked: without --asked nothing is stopped, and the reason is said)
     fi
   fi
@@ -160,11 +161,15 @@ KEEP_PID=""
 keep_awake_start() {
   [ "$KEEP_AWAKE" = yes ] && [ -z "$KEEP_PID" ] || return 0
   ssh_base admin
-  ssh -T "${SSH_ARGS[@]}" 'exec sleep 21600' </dev/null >/dev/null 2>&1 &
+  ssh -T "${SSH_ARGS[@]}" 'exec sleep 21600' </dev/null >/dev/null 2>&1 6>&- &
   KEEP_PID=$!
 }
 keep_awake_stop() { [ -z "$KEEP_PID" ] || { kill "$KEEP_PID" 2>/dev/null; wait "$KEEP_PID" 2>/dev/null; KEEP_PID=""; }; }
-trap 'rc=$?; trap - ERR; set +e; cleanup_failed $rc; keep_awake_stop
+# The clean-up runs to its end and what it says is seen, or a server could go on billing with nobody told: a closed
+# terminal can say so twice, Ctrl-C is easily pressed again, and a signal that comes while a command's words go nowhere
+# leaves this shell's going there too.
+exec 6>&1          # where this build says things
+trap 'rc=$?; trap - ERR; set +e; exec >&6 2>&6 6>&-; trap "" HUP INT; trap : TERM; cleanup_failed $rc; keep_awake_stop
       if [ $rc = 0 ]; then emit_event lifecycle build_done info "The computer $VM_NAME was set up" "$(mc_cmd) start";
       elif [ "$BUILD_QUIET_EXIT" = 0 ]; then emit_event lifecycle build_failed error "Setting up the computer $VM_NAME failed (exit $rc)" "see ${BUILD_LOG:-the newest logs build-*.log}" "exit=$rc"; fi' EXIT
 # Interrupted (Ctrl-C, the terminal closed, killed): a failure like any other, so what it made is cleaned up (bash
@@ -172,7 +177,9 @@ trap 'rc=$?; trap - ERR; set +e; cleanup_failed $rc; keep_awake_stop
 trap 'exit 130' INT; trap 'exit 129' HUP; trap 'exit 143' TERM
 TS="$(date +%Y%m%d-%H%M%S)"
 BUILD_LOG="$LOG_DIR/build-$TS.log"
-exec > >(tee -a "$BUILD_LOG") 2>&1
+# (tee stays until the last program that writes to it is done, whatever ends the others: with nobody left to read what
+# it says, this shell would end in the middle of its clean-up)
+exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1
 say "setting up $VM_NAME (log: $(mc_tilde "$BUILD_LOG"))"
 T0=$(date +%s)
 
