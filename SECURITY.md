@@ -1198,7 +1198,7 @@ notice (`--say` cleaned like every event) and writes a record,
   `metacomputer` and our scripts run them, or by hand with their own settings: `lib/remote.py` (`exec`, `create`,
   `wake`, `sleep`, `delete`, `abort`, `checkpoint create|restore|delete`, `allow` but `--show`, `egress --set`,
   `resolvers`), `lib/storage.py` (`kill-vm`, `volume sync`, `attach`, `prepare`, `started`, `release`, `checkpoint
-  save|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
+  save|clear|saved|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
   `lib/guest_put.py` and `lib/recording.py save` (the recorder's stream); so do `start`, a checkpoint on this Mac
   (`checkpoint NAME`, `checkpoint --delete`), `net allow|remove|clear` and `vm delete` (`--force` or not). Each looks
   right after its command line, before it asks a provider anything, runs anything in the guest or writes anything
@@ -2384,7 +2384,7 @@ Common to every kind:
   (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
-  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
+  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore,
   resize, delete, an S3 sync) hold it until every change is made, so no VM can attach it, or
   a read-write folder around it, halfway through. Whether something is held is read strictly: a lock record, the
   locks folder or an image's lock file that's there but can't be read or parsed refuses a start, an operation or a

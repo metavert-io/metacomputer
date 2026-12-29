@@ -12,6 +12,11 @@ All notable changes to metacomputer are recorded here. The format follows
   page). These are the current version when they're installed, which the pages didn't all say: the VM's packages from
   Ubuntu, Mozilla and Google, Homebrew's own installer and the packages it installs, and, if you ask for them, browser
   extensions and Claude Code in the VM. What is installed, and how it's checked, is as before.
+- **`volume delete` asks before it deletes an S3 volume**, and says how many older versions of files go with it: the
+  ones that its syncs kept, which may be nowhere else. A script needs `--yes`.
+- **`build --replace` refuses while another session is using the computer**, with `--yes` too, as `reset` does, and
+  also while you have the computer yourself (a handoff). Ask before you take over; `--override` goes ahead.
+  `./install.sh --replace-vm` stops there as well, and names the command to go on with.
 
 ### Fixed
 
@@ -46,6 +51,59 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`metacomputer update` stops your main computer's idle hub from any agent session.** From one whose tools act on another
   computer it was refused, and the hub went on with the older code until it ended by itself. What an update couldn't do,
   it now says why in one whole line.
+- **`restore` rolls back all of a checkpoint's volumes, or none.** Every snapshot is copied before one takes the place
+  of a volume's image. While one can't be copied, no volume changes, the computer isn't replaced, and the message says
+  so. One that's stopped in the last step says which volumes are rolled back already: run it again. On a drive that
+  isn't APFS there has to be room for all the copies at once.
+- **A checkpoint saved again keeps its old volumes until the new ones are there**
+  (`checkpoint NAME --replace --with-volumes`). When one can't be copied, the checkpoint there was stays as it was, and
+  nothing of the new one is left behind. On a drive that isn't APFS there has to be room for both; where there isn't,
+  delete the old checkpoint first.
+- **A checkpoint that isn't whole can't be restored.** When a save over an old one (`--replace`) or a delete is stopped
+  or fails half way, the computer and the volumes in it may not belong together. `checkpoints` marks it and `restore`
+  refuses it: save it again, or delete it.
+- **`checkpoint --with-volumes` holds every disk volume that `VOLUMES` lists, or isn't saved.** One that can't be
+  found, or whose record can't be read, used to be left out; now it's named.
+- **Each checkpoint has its own snapshots of its volumes.** Two computers whose names and checkpoints read the same
+  once joined (`lab` with `a-b`, `lab-a` with `b`) shared one file. Where an earlier version did that, the file belongs
+  to the checkpoint that was saved last. Restoring the other one is refused, and the message says how to go back to it
+  without its volumes.
+- **`checkpoint --delete` deletes the snapshots of volumes while the computer runs, too.** Earlier versions left them
+  there, and a checkpoint saved later by the same name, without volumes, brought them back when it was restored. What's
+  left of such a checkpoint, or of a save that was killed, is now shown by `metacomputer checkpoints`, and
+  `metacomputer checkpoint --delete NAME` removes it.
+- **A checkpoint whose list of volumes can't be read isn't taken for one without volumes.** `restore`,
+  `checkpoint --delete` and `volume delete` stop, name the file and say what to do.
+- **A volume can be used after a restore, however that ended**: one that was stopped or killed, or that ran out of
+  room, could leave a volume that everything refused.
+- **`volume delete`, `refdisk delete` and `checkpoint --delete` stop while the drive isn't connected.** They used to
+  say "deleted", with the files still on the drive. Connect it and run the command again. If the drive is gone for
+  good, `--keep-image` gives the item up (new for `refdisk delete`).
+- **Deleting an S3 volume deletes its private folder on this Mac, or the volume stays** and the message says why: run it
+  again. Where the folder is locked, it says what unlocks it; a sync says so too, and no longer ends a `stop` half way.
+  A sync that waits or begins meanwhile ends, and no longer brings the volume back. Keys that can't be taken out of the
+  Keychain are named. `volume create --s3` refuses a name whose earlier private folder is still there: with what's in
+  it, the new volume could have deleted files.
+- **A folder or a file that a program replaces while an S3 sync reads it is no longer deleted in the bucket.**
+- **A file or folder renamed only by case (`report.txt` to `Report.txt`) goes across an S3 sync**, from the VM and from
+  the bucket. It used to be deleted on the other side. A volume whose syncs have failed since such a rename goes on
+  after `metacomputer volume sync NAME --resync`. One that's locked on the other side can't be renamed there: it stays
+  as it is, and every sync tries again.
+- **An S3 sync says how many files it left for the next one, and `volume sync` names them**: one that's being written
+  just then, that can't be read, or that couldn't be renamed on the other side. It used to say only that it was done.
+- **An S3 bucket with two names that are one to a Mac's disk (`README.txt` beside `readme.txt`) is no longer synced**,
+  because one of the files would be written over the other. The sync stops and names the two: rename one in the bucket,
+  then sync again.
+- **A new S3 volume on an empty bucket goes on syncing.** Once a first sync had found no file on either side, every
+  later one failed. A volume that's stuck this way goes on by itself, or asks for `--resync` when both sides hold files
+  by now. One whose local copy holds files no longer waits for `--resync` when the bucket is empty.
+- **The message that asks for `volume sync NAME --resync` says what becomes of the older copies.** For a volume on a
+  whole bucket (no `--prefix`), older copies in the bucket are lost, unless versioning is on there;
+  `metacomputer volume test NAME` says whether it is.
+- **Checking or enlarging a large volume is no longer cut off after 10 minutes**, which could leave it damaged. `start`
+  waits longer for larger volumes, and says after a minute that it's still at it: let it finish. A computer built by an
+  earlier version still cuts it off, until you rebuild it (`metacomputer build --replace`; volumes stay). Until then,
+  don't enlarge a large volume on a slow drive.
 
 ### Security
 
