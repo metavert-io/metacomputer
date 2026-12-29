@@ -795,11 +795,14 @@ def encoded_secrets():
         topic, key = "tok%2Fen123%3Frest%3Bmore", "key%2Bwith%3Dsigns"
         sink = {"kind": "webhook", "url": rx.url("/" + topic), "generation": "g1", "headers": [["X-Key", key]],
                 "hmac_key": base64.b64encode(b"k" * 32).decode()}
-        events.save_config({"version": 1, "sinks": {"web": sink}})
+        mid = "tok%3Bmid%3Ftail"
+        events.save_config({"version": 1, "sinks": {
+            "web": sink, "mid": dict(sink, url="https://h.example/" + mid, headers=[], families=["security"])}})
         hidden = rx.url("/[redacted]")
         said = {f"posting to {rx.url('/' + topic)} failed": f"posting to {hidden} failed",
                 f"posting to {rx.url('/' + topic.lower())} failed": f"posting to {hidden} failed",
                 f"posting to {rx.url('/' + unquote(topic))}&x=1 failed": f"posting to {hidden} failed",
+                f"posting to https://h.example/{mid}&next=/private/path token=secret": "posting to https://h.example/[redacted]",
                 f"the topic is {topic}, or {unquote(topic)}": "the topic is [redacted], or [redacted]",
                 f"the key is {key}, or {unquote(key)}": "the key is [redacted], or [redacted]"}
         for m in said:
@@ -807,7 +810,8 @@ def encoded_secrets():
         got = [(e["message"], e["data"]["note"]) for e in rx.events()]
         kept = [(e["message"], e["data"]["note"]) for e in map(json.loads, recorded())]
         check("a sink's secret written with %XX is hidden from events and from the local log: as it's written, decoded, "
-              "and one a link would be cut in", got == kept == [(m, m) for m in said.values()], (got, kept))
+              "and one a link would be cut in, with all that follows it there", got == kept == [(m, m) for m in said.values()],
+              (got, kept))
     rx.close()
 
 

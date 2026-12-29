@@ -460,8 +460,7 @@ URL_START_RE = re.compile(
 USERINFO_RE = re.compile(rf"(?<![\w.%+-])([A-Za-z0-9._~%+!$'()*,;-]+):([^\s/?#@]*)@(?={HOST_RE})", re.I)
 QUERY_LIKE_RE = re.compile(r"\?[^?]*[=&]")
 PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}")
-CUT_RE = re.compile(r"[?#;]")           # where clean_urls() cuts a link
-HIDDEN = "xredactedx"                    # what stands for a known secret with one of those in it, until the links are cut
+HIDDEN = "xredactedx"                    # what stands for a known secret that a link would be cut in, until the links are cut
 SECRET_KEY_RE = re.compile(
     r"pass(word|wd|phrase|code)?s?$|passcode|pwd|secret|token|cookie|header|credential|api_?key|private_?key|"
     r"session|jwt|bearer|(^|_)key$|(^|_)sig(nature)?($|_)|(^|_)auth(orization)?($|_)|_code$|"
@@ -608,9 +607,9 @@ def clean_str(s, limit):
     s = decode_words(CTRL_RE.sub(" ", ANSI_RE.sub("", s)))
     known = known_secrets()
     for v in known:                         # a link cut inside one would keep its first part: hidden before, and cut there
-        cut = CUT_RE.search(v)
+        cut = next((c for c in "?#;" if c in v), None)      # (where clean_urls() takes most away, first)
         if cut and v in s:
-            s = s.replace(v, HIDDEN + cut.group(0))
+            s = s.replace(v, HIDDEN + cut)
     s = clean_urls(s)
     for v in known:
         if v in s:
