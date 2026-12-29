@@ -215,7 +215,7 @@ PROGRAMS = {
                                # the forms that change a computer, as bin/metacomputer and scripts/lib.sh pass them
                                ["volume", "sync", "v", "--force"], ["kill-vm", "--grace", "10"], ["release", "--quiet"],
                                ["checkpoint", "save", "ck"], ["checkpoint", "restore", "ck"], ["checkpoint", "delete", "ck"],
-                               ["checkpoint", "clear", "ck"], ["checkpoint", "saved", "ck"],
+                               ["checkpoint", "clear", "ck"], ["checkpoint", "saved", "ck"], ["checkpoints"],
                                ["prepare", "--pid", "1", "--no-volumes"]], synth=True),
     # bin/metacomputer do_task: its forms as it passes them (verify with the ops SSH command, which names the
     # computer's SSH folder: its known-hosts file)

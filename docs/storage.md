@@ -115,6 +115,8 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
   `checkpoints` says so, and `restore` refuses it until it's saved again or deleted. (To go back to its VM alone, first save
   the computer as it is under another name, since that copy may be only part of one; then move the checkpoint's list,
   `~/.local/share/metacomputer/storage/checkpoints/VM/NAME.json`, away and restore it.)
+  What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in `checkpoints` too,
+  and goes with `checkpoint --delete NAME` or the next save by that name.
   Saving, restoring and deleting a checkpoint each take the
   checkpoint's lock first, then read its manifest (which nothing else can change now).
   Saving and restoring then hold exactly the volumes they copy or roll back until every

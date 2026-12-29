@@ -487,7 +487,7 @@ def lifecycle_cases(td):
         # A checkpoint whose volumes can't be told (their list can't be read): nothing is deleted or replaced. (+e, as the
         # command itself runs.)
         unread = ("set +eE; mc_storage_need() { :; }\n"
-                  'storage_py() { note "STORAGE $*"; [ "$2" != list ] || { echo "metacomputer: its list is damaged" >&2; return 1; }; }\n')
+                  'storage_py() { note "STORAGE $*"; [ "${2:-}" != list ] || { echo "metacomputer: its list is damaged" >&2; return 1; }; }\n')
         for what, body in (("restore", "do_restore c1 --yes"), ("checkpoint --delete", "do_checkpoint --delete c1 --yes")):
             r, done = run(unread + body, "stopped", None)
             check(f"{what} of a checkpoint whose list of volumes can't be read: refused, saying so, with nothing changed",
@@ -499,7 +499,7 @@ def lifecycle_cases(td):
         # One that isn't whole (`checkpoint list` ends with 3, and says why): not restored, whatever volumes it names. checkpoints
         # says it, and its delete goes ahead.
         half = ("set +eE; mc_storage_need() { :; }\n"
-                'storage_py() { note "STORAGE $*"; [ "$2" != list ] || { echo "${FAKE_VOLUMES:-}"; echo "metacomputer: HALF" >&2; return 3; }; }\n')
+                'storage_py() { note "STORAGE $*"; [ "${2:-}" != list ] || { echo "${FAKE_VOLUMES:-}"; echo "metacomputer: HALF" >&2; return 3; }; }\n')
         for vols in ("work", ""):
             r, done = run(half + "do_restore c1 --yes", "stopped", None, FAKE_VOLUMES=vols)
             check(f"restore of a checkpoint that isn't whole{', and names a volume' if vols else ''}: refused, saying so, with nothing "
@@ -523,9 +523,11 @@ def lifecycle_cases(td):
                   [d for d in done if d.startswith(changes) and " list " not in d] == steps and r.returncode != 0
                   and says in r.stderr and "restored" not in r.stdout, (r.returncode, done, r.stdout, r.stderr[-400:]))
         # A checkpoint's delete: its volumes' snapshots first, and nothing goes while they can't; its list last, which says that it
-        # isn't whole meanwhile. What an earlier version left of one (its list of volumes, with no VM) goes the same way. (+e as
-        # above.)
-        drop = ('set +eE\nstorage_py() { note "STORAGE $*"; [ "$2" != list ] || echo "${FAKE_VOLUMES:-}"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
+        # isn't whole meanwhile. What a save that was killed, or an earlier version, left of one (its list, FAKE_LISTS, with no VM)
+        # goes the same way, and checkpoints shows it. (+e as above.)
+        drop = ('set +eE; mc_storage_need() { :; }\nstorage_py() {\n  note "STORAGE $*"\n'
+                '  if [ "$1" = checkpoints ]; then echo "${FAKE_LISTS:-}"; [ -z "${FAKE_NO_LISTS:-}" ]; return; fi\n'
+                '  [ "$2" != list ] || echo "${FAKE_VOLUMES:-}"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
                 'runner_delete() { note "DELETE $1"; [ -z "${FAKE_NO_DELETE:-}" ]; }\n')
         snaps, gone, last, whole = ("STORAGE checkpoint clear c%d", "DELETE life-vm-ckpt-c%d", "STORAGE checkpoint delete c%d",
                                     "STORAGE checkpoint saved c%d")
@@ -539,9 +541,13 @@ def lifecycle_cases(td):
                  [snaps % 1, gone % 1], "but the snapshots of its volumes are gone already"),
                 ("--delete of one that something runs", "do_checkpoint --delete c1 --yes", {"FAKE_SRC_STATUS": "running", "FAKE_VOLUMES": "work"},
                  [], "life-vm-ckpt-c1 is still running"),
-                ("--delete of one with volumes' snapshots and no VM", "do_checkpoint --delete c2 --yes", {"FAKE_VOLUMES": "work"},
+                ("--delete of one with volumes' snapshots and no VM", "do_checkpoint --delete c2 --yes",
+                 {"FAKE_VOLUMES": "work", "FAKE_LISTS": "c2"}, [snaps % 2, last % 2], ""),
+                ("--delete of one with a list that names no volume, and no VM", "do_checkpoint --delete c2 --yes", {"FAKE_LISTS": "c1 c2"},
                  [snaps % 2, last % 2], ""),
-                ("--delete of one there's nothing of", "do_checkpoint --delete c2 --yes", {}, [], "no checkpoint 'c2'"),
+                ("--delete of one there's nothing of", "do_checkpoint --delete c2 --yes", {"FAKE_LISTS": "c1 c22"}, [], "no checkpoint 'c2'"),
+                ("--delete of one that there may be a list of", "do_checkpoint --delete c2 --yes", {"FAKE_NO_LISTS": "1"}, [],
+                 "can't tell whether there's a checkpoint 'c2'"),
                 ("--delete, the runner giving no list of its VMs", "do_checkpoint --delete c1 --yes",
                  {"FAKE_NO_LIST": "1", "FAKE_VOLUMES": "work"}, [], "can't tell whether there's a checkpoint 'c1'"),
                 ("without volumes, by a name whose old snapshots are still there", "do_checkpoint c2", {},
@@ -557,8 +563,17 @@ def lifecycle_cases(td):
             r, done = run(drop + body, "stopped", None, **extra)
             check(f"checkpoint {what}: " + (f"it ends there and says so ({says!r})" if says else
                                             "the snapshots, then the VM's copy, and its list last"),
-                  [d for d in done if d.startswith(changes) and " list " not in d] == steps
+                  [d for d in done if d.startswith(changes) and " list " not in d and d != "STORAGE checkpoints"] == steps
                   and (says in r.stderr and r.returncode != 0 and "✓" not in r.stdout if says else r.returncode == 0 and "✓ checkpoint" in r.stdout), (r.returncode, done, r.stdout, r.stderr[-400:]))
+        for how, extra, lines in (("", {}, 1), (" and what's left of another", {"FAKE_LISTS": "c1 c2"}, 2)):
+            r, done = run(drop + "do_checkpoints", "stopped", None, **extra)
+            shown = r.stdout.splitlines()
+            check(f"checkpoints with one that's whole{how}: a line for each, saying which has no VM and what to do", r.returncode == 0
+                  and len(shown) == lines and shown[0] == "c1" and all(s.startswith("c2 ") and "no VM" in s and "checkpoint --delete c2" in s
+                                                                       for s in shown[1:]), (r.returncode, shown, r.stderr[-300:]))
+        r, done = run(drop + "do_checkpoints", "stopped", None, FAKE_NO_LISTS="1")
+        check("...and when what's left can't be told, it says so and calls nothing the whole list", r.returncode != 0
+              and "checkpoints can't be listed" in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
         r, done = run("do_reset --yes", "running", vm.pid)
         check("...and a running one is synced and stopped first, then replaced",
               done[:3] == ["SYNC reset", "WATCHER-STOP", "VM-STOP life-vm"] and "DELETE life-vm" in done
@@ -778,6 +793,16 @@ def checkpoint_cases(td):
             check("...and run again it goes through" + (", and is whole" if args[1] == "c1" else ""), again[0] == 0
                   and left() == ((True, 1) if "--with-volumes" in args else (True, 0) if args[1] == "c1" else (False, 0))
                   and "not whole" not in step("checkpoints")[1], (again, left()))
+        # A first save that's killed once it has made a snapshot: no VM's copy yet, and a list that names no volume of it.
+        killed = ("import os, signal, sys, types\nsys.path.insert(0, sys.argv[1])\nimport storage\nreal = storage.clone_or_copy\n"
+                  "def copy(*a, **kw):\n    real(*a, **kw)\n    os.kill(os.getpid(), signal.SIGKILL)\nstorage.clone_or_copy = copy\n"
+                  "storage.cmd_checkpoint(types.SimpleNamespace(op='save', name='c2'))\n")
+        subprocess.run([sys.executable, "-c", killed, os.path.join(b.co, "lib")], capture_output=True, stdin=subprocess.DEVNULL,
+                       env=b.env(MCOMP_VM_NAME="ckptvm", MCOMP_VOLUMES="work"))
+        was, shown, gone, after = left(), step("checkpoints"), step("checkpoint", "--delete", "c2", "--yes"), step("checkpoints")
+        check("what a first save that was killed left: checkpoints shows it, and its delete removes it", was == (False, 1)
+              and shown[1].startswith("c2 ") and "no VM" in shown[1] and gone[0] == 0 and left() == (False, 0)
+              and after[1].startswith("no checkpoints"), (was, shown, gone, after, left()))
         now("mon.")
         ok = step("checkpoint", "c1", "--with-volumes", FAKE_NO_CLONE="1")
         check("one whose VM can't be copied leaves nothing", ok[0] != 0 and left() == (False, 0)

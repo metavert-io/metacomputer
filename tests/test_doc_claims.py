@@ -312,6 +312,18 @@ def checkpoint_not_whole():
             and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
 
 
+def checkpoint_left_shown():
+    """What there is of a checkpoint without a VM is found by its list of volumes alone (lib/storage.py checkpoints: the names of the
+    lists, whatever they hold): bin/metacomputer's `checkpoint --delete` goes ahead on it, and `checkpoints` has a line for it."""
+    names, delete, shown = (py_top_fn("lib/storage.py", "cmd_checkpoints"), fn_src("bin/metacomputer", "do_checkpoint"),
+                            fn_src("bin/metacomputer", "do_checkpoints"))
+    return ("for f in os.listdir(d) if f.endswith(" in names and "ckpt_read(" not in names and "raise ckpt_unknown(d" in names
+            and 0 < delete.find('left="$(storage_py checkpoints)" || die ') < delete.find('[[ " $left " == *" $2 "* ]] || die "no checkpoint')
+            < delete.find("confirm ") and delete.count('die "no checkpoint') == 1
+            and 0 < shown.find('left="$(storage_py checkpoints)" || die ') < shown.find('[ -n "$names$left" ] || { echo "no checkpoints')
+            < shown.find("for n in $left; do") < shown.find('echo "$n   (no VM: '))
+
+
 def checkpoint_restored_whole():
     """A restore makes the copy of every snapshot (lib/storage.py restore_checkpoint) before the first goes in an image's place
     (swap_image, which alone renames one), and bin/metacomputer rolls the volumes back before it deletes the VM."""
@@ -7220,6 +7232,9 @@ CLAIMS = [
                         r"checkpoint's list, `~/\.local/share/metacomputer/storage/checkpoints/VM/NAME\.json`, away",
      lambda m: checkpoint_not_whole()
      and 'os.path.join(state_home(), "checkpoints", vm, name + ".json")' in py_top_fn("lib/storage.py", "ckpt_manifest")),
+    ("docs/storage.md", r"What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in "
+                        r"`checkpoints` too, and goes with `checkpoint --delete NAME` or the next save by that name",
+     lambda m: checkpoint_left_shown()),
     ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
                         r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
      lambda m: checkpoint_restored_whole()),

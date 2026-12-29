@@ -1955,12 +1955,16 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
   vm_change_lock "metacomputer checkpoint"
   if [ "${1:-}" = "--delete" ]; then
     ckpt_name "${2:-}"
-    local there vols rc=0; there="$(vm_lookup "$CKPT_PREFIX$2")" \
+    local there vols left rc=0; there="$(vm_lookup "$CKPT_PREFIX$2")" \
       || die "can't tell whether there's a checkpoint '$2': the VM runner's list of its VMs couldn't be had or read. Nothing was changed; try again in a moment"
     vols="$(storage_py checkpoint list "$2")" || rc=$?      # (3: one that isn't whole, which goes all the same)
     [ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint '$2' wasn't deleted: which volumes it holds can't be told (above)"
-    # (Volumes and no VM: an earlier version deleted the VM and left the snapshots when the computer was running.)
-    [ "$there" = present ] || [ -n "$vols" ] || [ $rc = 3 ] || die "no checkpoint '$2' (metacomputer checkpoints)"
+    # With no VM, its list of volumes is enough, whatever is in it: a save that was killed leaves one, with the snapshots it had
+    # made. (An earlier version deleted the VM and left the snapshots when the computer was running.)
+    if [ "$there" = absent ]; then
+      left="$(storage_py checkpoints)" || die "can't tell whether there's a checkpoint '$2' (above). Nothing was changed"
+      [[ " $left " == *" $2 "* ]] || die "no checkpoint '$2' (metacomputer checkpoints)"
+    fi
     [ "$there" = absent ] || vm_stopped_or_die "$CKPT_PREFIX$2" "deleting it"
     confirm "Delete checkpoint '$2'${vols:+ (and its snapshot of volumes: $vols)}?"
     handoff_hold_unless_override     # a checkpoint of the computer the user has: not meanwhile, held until it's gone
@@ -2024,7 +2028,7 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
 }
 
 do_checkpoints() {
-  local names n vols out
+  local names n vols out left
   # Its storage location (VM_STORAGE): a drive that isn't there says so, never "no checkpoints"; and a list the runner
   # doesn't give is never an empty one.
   mc_storage_need "can't list $VM_NAME's checkpoints"
@@ -2035,8 +2039,10 @@ do_checkpoints() {
   names="$(printf '%s' "$out" | "$PY" -I -c 'import json, sys
 pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")" \
     || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
-  [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
+  left="$(storage_py checkpoints)" || die "$VM_NAME's checkpoints can't be listed: what there is of them on this Mac can't be told (above)"
+  [ -n "$names$left" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
   while IFS= read -r n; do
+    [ -n "$n" ] || continue
     vols="$(storage_py checkpoint list "$n")"
     case $? in
       0) echo "$n${vols:+   (with volumes: $vols)}" ;;
@@ -2044,6 +2050,11 @@ pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.loa
       *) echo "$n   (its volumes can't be told: above)" ;;
     esac
   done <<< "$names"
+  # The ones with no VM, which a save that was killed leaves: nothing else shows them, or the snapshots they may hold.
+  for n in $left; do
+    case $'\n'"$names"$'\n' in *$'\n'"$n"$'\n'*) continue ;; esac
+    echo "$n   (no VM: only its list of volumes is left; save it again, or delete it: $(mc_cmd) checkpoint --delete $n)"
+  done
 }
 
 do_restore() { # NAME [--yes] [--override]

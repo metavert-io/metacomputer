@@ -35,6 +35,7 @@ drive, a NAS mount, anything this user can reach.
   storage.py watch                              the folder watcher, with its supervisor (started by `started`)
   storage.py kill-vm [--grace S]                power this VM off from the Mac now (storage_abort)
   storage.py checkpoint save|clear|saved|restore|delete|list NAME   volume snapshots for --with-volumes
+  storage.py checkpoints                        the checkpoints that have a list of volumes, with a VM or not
   storage.py status [--json]
 Settings come from bin/metacomputer's environment (MCOMP_*), else the config files.
 """
@@ -3129,6 +3130,19 @@ def settle(man_path, man, gone):
     return said
 
 
+def cmd_checkpoints(a):
+    """The names of this VM's checkpoints that have a manifest here, whatever is in it and whether the runner has their VM or not."""
+    d = os.path.dirname(ckpt_manifest(vm_name(), "x"))
+    try:
+        names = [f[:-len(".json")] for f in os.listdir(d) if f.endswith(".json")]
+    except FileNotFoundError:
+        names = []
+    except OSError as e:
+        raise ckpt_unknown(d, e.strerror)
+    print(" ".join(sorted(n for n in names if NAME_RE.fullmatch(n))))
+    return 0
+
+
 def cmd_checkpoint(a):
     vm = vm_name()
     man_path = ckpt_manifest(vm, a.name)
@@ -5919,6 +5933,7 @@ def main(argv):
     p.add_argument("op", choices=["save", "clear", "saved", "restore", "delete", "list"])
     p.add_argument("name")
     p.set_defaults(fn=cmd_checkpoint)
+    sub.add_parser("checkpoints").set_defaults(fn=cmd_checkpoints)
     p = sub.add_parser("status")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_status)

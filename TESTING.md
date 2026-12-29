@@ -87,7 +87,8 @@ a fake `git`.
   copy, `checkpoint`, `--replace`, `--delete` and `restore` end there and say what's left and what to run. A delete takes
   the snapshots before the VM's copy, and a save makes the new ones before the old copy goes. With `lib/storage.py` itself
   and a runner that keeps the old copy, what a save or delete leaves isn't whole: `checkpoints` says so, and `restore`
-  refuses it with the computer and the volume as they were.
+  refuses it with the computer and the volume as they were. What a first save leaves when it's killed is in `checkpoints`
+  with no VM, and its delete removes it.
 
 `python3 tests/test_vm_stop.py` (81 checks) runs `vm_stop`, `vm_force_stop` and `vm_kill` alone, with stand-ins for
 the runner and the guest, under the build's strict shell settings: a helper that has already ended or fails isn't a

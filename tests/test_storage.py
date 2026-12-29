@@ -5233,12 +5233,20 @@ def test_checkpoint_save_whole():
     check("...and the next save removes what it left", e is None and snapshots_beside(a, b) == listed() != whole
           and len(listed()) == 2, (e, snapshots_beside(a, b), listed()))
     step("delete")
+    def names():
+        """`storage.py checkpoints`: the checkpoints that something is listed of."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            storage.cmd_checkpoints(Args())
+        return out.getvalue().split()
+    none = names()
     for how in ("the checkpoint's delete", "the volume's delete"):
         said = elsewhere(killed, MCOMP_VOLUMES="swa swb")
-        left = snapshots_beside(a, b)
+        left, told = snapshots_beside(a, b), names()
         e = step("delete") if how.startswith("the checkpoint") else refusal(storage.cmd_volume_delete, Args(name="swa", yes=True))
-        check(f"...what a first save left when it was killed goes with {how}", len(left) == 1 and e is None
-              and not os.path.exists(left[0]), (said, left, e, snapshots_beside(b)))
+        check(f"...what a first save left when it was killed is listed as something of that checkpoint, and goes with {how}",
+              len(left) == 1 and set(told) - set(none) == {"whole"} and e is None and not os.path.exists(left[0]),
+              (said, left, told, e, snapshots_beside(b)))
     a = make_volume("swa")
     step("delete")
 
