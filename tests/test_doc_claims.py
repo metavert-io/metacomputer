@@ -4217,7 +4217,7 @@ CLAIMS = [
      and "        delete_inventory(td)\n" in raw("tests/test_multi_vm.py")
      and all(f in raw(p) for p, f in (("scripts/fetch-artifacts.sh", 'safe-rmtree.sh" "$R/x"'),
                                       ("guests/ubuntu/build.sh", 'safe-rmtree.sh" "$SEED"'),
-                                      ("lib/storage.py", 'safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)'),
+                                      ("lib/storage.py", 'safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),'),
                                       ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
@@ -7476,8 +7476,10 @@ CLAIMS = [
     ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
                         r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
                         r"volume isn't made while the private folder of an earlier one by that name is still there",
-     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)')
-                < f.find("except OSError as e:\n                    raise StorageError(") < f.rfind('reg_delete("volume", a.name)'))(
+     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),')
+                < f.find('with GlobalLock():\n                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)\n'
+                         '                        reg_delete("volume", a.name)\n')
+                < f.find("except OSError as e:\n                    raise StorageError("))(
          py_top_fn("lib/storage.py", "cmd_volume_delete"))
      and (lambda f: 0 < f.find("kept = s3_dir(a.name)\n    if os.path.lexists(kept):\n        raise StorageError(") < f.find("with reserved("))(
          py_top_fn("lib/storage.py", "create_s3"))),

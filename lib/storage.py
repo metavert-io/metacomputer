@@ -59,7 +59,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
@@ -2485,14 +2485,43 @@ def kept_versions(name):
     return f"{n} older version{'' if n == 1 else 's'} of files that its syncs kept ({human(size)})" if n else ""
 
 
-def open_sync_lock(name):
-    """The file in an S3 volume's private folder that its syncs and its delete take turns by, open; the caller locks it."""
-    d = s3_dir(name)
+class VolumeGone(StorageError):
+    """An S3 volume was deleted after a sync, or another delete, of it had begun."""
+
+
+def same_volume(rec):
+    """Whether the volume of this record is still there: not deleted, and no other made by its name since."""
+    cur = reg_load("volume", rec["name"])
+    return bool(cur) and all(cur.get(k) == rec.get(k) for k in ("kind", "path", "created", "s3"))
+
+
+def take_turn(rec, wait=True):
+    """An S3 volume's syncs and its delete go one at a time: the sync.lock in its private folder, open and locked (closing it ends
+    the turn), or None when wait is False and another has it. A volume that never synced gets the folder here. A delete takes the
+    folder and the volume's record away in one step, under the GlobalLock that this looks and opens under. So one that waited
+    here finds the file deleted, and one that comes later no record, or that of a new volume by the name: VolumeGone, and
+    nothing is made."""
+    name, d = rec["name"], s3_dir(rec["name"])
+    gone = VolumeGone(f"volume '{name}' was deleted meanwhile")
+    with GlobalLock():
+        if not same_volume(rec):
+            raise gone
+        try:
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            fd = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except OSError as e:
+            raise StorageError(f"the sync.lock in its private folder {d} can't be opened ({e.strerror}). If that file or the folder "
+                               f"is locked, this unlocks them: chflags -R nouchg {shlex.quote(d)}. Then try again") from None
     try:
-        return os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except OSError as e:
-        raise StorageError(f"the sync.lock in its private folder {d} can't be opened ({e.strerror}). If that file or the folder is "
-                           f"locked, this unlocks them: chflags -R nouchg {shlex.quote(d)}. Then try again") from None
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        if os.fstat(fd).st_nlink == 0:
+            raise gone
+    except BaseException as e:
+        os.close(fd)
+        if isinstance(e, BlockingIOError):
+            return None
+        raise
+    return fd
 
 
 def cmd_volume_delete(a):
@@ -2534,17 +2563,15 @@ def cmd_volume_delete(a):
                     safedelete.check(d, safedelete.protected())
                 except safedelete.Refused as e:
                     raise StorageError(f"not deleting volume '{a.name}': {e}")
-            lockf, keys_kept = None, 0
-            if os.path.isdir(d):
-                try:
-                    lockf = open_sync_lock(a.name)
-                except StorageError as e:
-                    raise StorageError(f"not deleting volume '{a.name}': {e}") from None
-                try:
-                    fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    os.close(lockf)
-                    raise StorageError(f"volume '{a.name}' is syncing right now; try again when it's done")
+            keys_kept = 0
+            try:
+                turn = take_turn(rec, wait=False)
+            except (VolumeGone, HoldersUnknown):
+                raise
+            except StorageError as e:
+                raise StorageError(f"not deleting volume '{a.name}': {e}") from None
+            if turn is None:
+                raise StorageError(f"volume '{a.name}' is syncing right now; try again when it's done")
             try:
                 kept = kept_versions(a.name)
                 confirm(f"Remove volume '{a.name}'? "
@@ -2557,9 +2584,16 @@ def cmd_volume_delete(a):
                     if rc not in (0, NO_SUCH_ITEM):
                         keys_kept = rc
                 # What its syncs go by goes first: with the rest gone in part, and that still there, the next one would
-                # take the files that are missing in the sync copy for deleted, and delete them everywhere.
+                # take the files that are missing in the sync copy for deleted, and delete them everywhere. The folder and
+                # the volume's record go last, in one step for a sync that comes now (take_turn).
+                # (Someone may have put a link in the folder's place: the link goes, and nothing that it leads to but the lock.)
                 try:
-                    safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)
+                    if not os.path.islink(d):
+                        safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"),
+                                          *(os.path.join(d, n) for n in os.listdir(d) if n != "sync.lock"))
+                    with GlobalLock():
+                        safedelete.rmtree(os.path.join(d, "sync.lock"), d)
+                        reg_delete("volume", a.name)
                 except safedelete.Refused as e:
                     raise StorageError(f"volume '{a.name}': its state folder was kept: {e}")
                 except OSError as e:
@@ -2567,9 +2601,9 @@ def cmd_volume_delete(a):
                                        f"({e.strerror}), or only in part. If something in it is locked, this unlocks it: chflags -R "
                                        f"nouchg {shlex.quote(d)}. Then run this again") from None
             finally:
-                if lockf is not None:
-                    os.close(lockf)
-        reg_delete("volume", a.name)
+                os.close(turn)
+        else:
+            reg_delete("volume", a.name)
     if rec.get("kind") == "s3":
         print("  " + (f"! its keys couldn't be taken out of the Keychain (security exited {keys_kept}): delete the items named "
                       f"\"metacomputer S3 volume {a.name}\" in Keychain Access" if keys_kept else "its keys are gone from the Keychain")
@@ -4538,17 +4572,11 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
     name, b = rec["name"], rec.get("s3") or {}
     d = s3_dir(name)
     out = {"ok": False, "at": now(), "reason": reason, "conflicts": [], "resynced": False, "forced": False}
-    lockf = root1 = root2 = stage1 = None
-    locked = False
+    turn = root1 = root2 = stage1 = None
     try:
         keys = None
         try:
-            os.makedirs(d, mode=0o700, exist_ok=True)
-            lockf = open_sync_lock(name)
-            fcntl.flock(lockf, fcntl.LOCK_EX)
-            if os.fstat(lockf).st_nlink == 0:        # (a delete had its turn first: this file went with the private folder)
-                raise StorageError(f"volume '{name}' was deleted meanwhile")
-            locked = True
+            turn = take_turn(rec)
             os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
             base = read_json(stage_base_path(name)) or {}
             if not isinstance(base, dict) or not all(isinstance(base.get(k, {}), dict) for k in ("one", "two")):
@@ -4679,15 +4707,17 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             out["ok"] = False
             out["error"] = f"{e.strerror or e}"
             out["summary"] = f"not synced: {out['error']}"
-        if locked:                        # (without it, another sync or the volume's delete may be at work there)
+        if turn is not None:              # (without it, another sync or the volume's delete may be at work there)
             try:
                 prune_backups(os.path.join(d, "backup"), backup_budget())
             except OSError:
                 pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
-            if os.path.isdir(d):          # (not made again for a volume that was deleted meanwhile)
-                atomic_json(os.path.join(d, "last-sync.json"), out)
-        except OSError:
+            # (without its turn, only while the volume is still this one, and can't be deleted: see take_turn)
+            with nullcontext() if turn is not None else GlobalLock():
+                if (turn is not None or same_volume(rec)) and os.path.isdir(d):
+                    atomic_json(os.path.join(d, "last-sync.json"), out)
+        except (OSError, HoldersUnknown):
             pass
         if out["conflicts"]:
             emit("task", "s3_conflict", f"S3 volume '{name}': {len(out['conflicts'])} file(s) changed on both sides; both "
@@ -4709,9 +4739,9 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
         for fd in (root1, root2, stage1):
             if fd is not None:
                 os.close(fd)
-        if lockf is not None:
-            fcntl.flock(lockf, fcntl.LOCK_UN)
-            os.close(lockf)
+        if turn is not None:
+            fcntl.flock(turn, fcntl.LOCK_UN)
+            os.close(turn)
 
 
 def conflicts_in(text):
