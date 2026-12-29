@@ -186,6 +186,9 @@ for line in sys.stdin:
         if w.get("tree"):                     # a window whose tree the test set (bot checks)
             sc["tree_markdown"] = tree
             sc["window_title"] = w.get("title")
+            n = len(w["tree"].split("\n"))
+            sc.update(truncated=False, elements_complete=True, total_element_count=n,
+                      returned_element_count=len(tree.split("\n")) if tree else 0)
             if not a.get("query"):
                 trees[w["window_id"]] = (sid, tree.split("\n"))
         ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + tree if tree else ""), sc,

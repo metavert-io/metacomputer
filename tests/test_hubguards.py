@@ -1787,6 +1787,14 @@ def result_checks():
         hub.shutdown()
 
 
+def read7(content, md):
+    """A read of window 7 with this tree, all of the window, as the driver answers one."""
+    n = len(md.split("\n"))
+    return {"content": content, "structuredContent": {
+        "window_id": 7, "pid": 50, "tree_markdown": md, "truncated": False, "elements_complete": True,
+        "returned_element_count": n, "total_element_count": n}}
+
+
 def bot_unchecked_checks():
     print("human_checks.py on lib/mcp_hub.py's Hub: a read the bot check couldn't look at keeps the window's mark")
     rh = RealHub("run-bot")
@@ -1794,9 +1802,6 @@ def bot_unchecked_checks():
     tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
     clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
     whole = {"pid": 50, "window_id": 7}
-
-    def read7(content, tree_md):
-        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": tree_md}}
     try:
         rh.answer("get_window_state", read7([{"type": "text", "text": tree}], tree), whole)
         check("a read of window 7 showing reCAPTCHA marks it", hub.bot_marks.get(7, ("",))[0] == "recaptcha",
@@ -1858,6 +1863,63 @@ def bot_unchecked_checks():
         rh.answer("get_window_state", listed(plain), asked)
         check("…one without the check doesn't lift the mark (it lacks rows the tree has); after a handoff it does, and one "
               "that shows the check still doesn't", kept and still and 7 not in hub.bot_marks, (kept, still, hub.bot_marks))
+    finally:
+        hub.shutdown()
+
+
+def bot_cut_checks():
+    print("human_checks.py on lib/mcp_hub.py's Hub: a read that stops short of the whole window doesn't show that a check is gone")
+    rh = RealHub("run-bot-cut")
+    hub = rh.hub
+    form, plain = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot"', '- [0] document web "Sign in"'
+    asked = {"pid": 50, "window_id": 7}
+
+    def read(tree, args=None, title="Sign in", got=2, total=2, **sc):
+        rh.answer("get_window_state", res := {"content": [{"type": "text", "text": tree}], "structuredContent": dict({
+            "window_id": 7, "pid": 50, "window_title": title, "tree_markdown": tree, "truncated": False,
+            "elements_complete": True, "returned_element_count": got, "total_element_count": total}, **sc)},
+            dict(asked, **(args or {})))
+        return first(res)
+
+    def after(*reads, seen=True, handed=False, cleared=False):
+        """The window's state ("marked", "cleared", None) after a whole read that shows the check (seen; else a query's), a
+        handoff opened since (handed) or the person's hand-back (cleared), and then these reads; and the last one's text."""
+        for table in (hub.bot_marks, hub.bot_seen, hub.bot_cleared):
+            table.clear()
+        hub.handoff_seen = 0.0
+        read(form, None if seen else {"query": "robot"})
+        if handed:
+            hub.handoff_seen = time.time()
+        if cleared:
+            seen, now = hub.bot_seen[7], time.time()
+            hub.drop_mark(7)
+            hub.bot_cleared[7] = dict(seen, pid=50, at=now, mode="on", since=now)
+        said = ""
+        for args, kw in reads:
+            said = read(plain, args, **kw)
+        return "marked" if 7 in hub.bot_marks else "cleared" if 7 in hub.bot_cleared else None, said
+    whole = ({}, {})
+    cut = {"the driver cut it": ({}, {"truncated": True, "elements_complete": False}),
+           "fewer rows than the window has": ({}, {"total": 300}), "a cap of one row": ({"max_elements": 1}, {"got": 1, "total": 1}),
+           "a depth cap": ({"max_depth": 2}, {}), "it doesn't say": ({}, {"truncated": None})}
+    try:
+        got = {k: after(r) for k, r in cut.items()}
+        note = getattr(botcheck, "cut_note", lambda *a: "?")(7, "recaptcha")
+        check("a read that shows no check but isn't all of the window leaves its mark, and says so and to read the rest",
+              set(got.values()) == {("marked", note)} and "max_elements" in note and "stay refused" in note, got)
+        got = [after(cut["the driver cut it"], whole), after(whole)]
+        check("…a read of all of it lifts the mark, with no note", got == [(None, plain)] * 2, got)
+        moved = {"truncated": True, "title": "Garden news"}
+        got = [after(({}, moved)), after(({}, dict(moved, title="(2) Sign in"))), after(({}, dict(moved, title=None))),
+               after(({}, moved), seen=False)]
+        check("a window that has gone on to another page since (its title isn't the check's) loses the mark on a cut read "
+              "too; a count in front of the same title, no title, or a check no whole read showed isn't that",
+              [g[0] for g in got] == [None, "marked", "marked", "marked"], got)
+        got = after(cut["the driver cut it"], handed=True)
+        check("after a handoff any read without the check lifts it, a cut one too", got == (None, plain), got)
+        got = [after(r, cleared=True)[0] for r in (cut["the driver cut it"], whole, ({}, moved))]
+        check("a check the person handled: a cut read doesn't end that; one of all of the window without the check, or of "
+              "another page, does", got == ["cleared", None, None], got)
     finally:
         hub.shutdown()
 
@@ -2208,9 +2270,6 @@ def decided_checks():
     tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
     clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
     whole = {"pid": 50, "window_id": 7}
-
-    def read7(content, md):
-        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": md}}
 
     def failing_log(prefix):
         def note(text, kind=None):
@@ -3966,6 +4025,7 @@ def main():
     dispatch_checks()
     result_checks()
     bot_unchecked_checks()
+    bot_cut_checks()
     batch_read_checks()
     bool_window_checks()
     decided_checks()

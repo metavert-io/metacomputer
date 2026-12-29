@@ -5488,12 +5488,13 @@ CLAIMS = [
      lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
      and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
      and "self.resolve_named(spec, every=True, rec=rec)" in hub_fn("bot_target") and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any "
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`, nothing cut short\) no longer shows the check, or any "
                     r"`get_window_state` of it does after a handoff opened \(one a call met while it was open, or a "
                     r"`--why captcha` handoff you handed back\)",
      lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
-     and "res, whole_read(args, res), not res.get(\"isError\"))]" in hc_fn("window_reads")
+     and "res, whole_read(args, res), not res.get(\"isError\"),\n" in hc_fn("window_reads")
      and "whole = read.whole and not r.withheld" in hub_fn("mark_bot_check")
+     and "gone = whole and (read.full or self.moved_on(read, clear))" in hub_fn("mark_bot_check")
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
      and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
      and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
@@ -5581,6 +5582,16 @@ CLAIMS = [
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
                     r"\(it doesn't look past those\), no text at all, or the check failing",
      lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"A read that stops short of the window \(the driver's limit of elements or of time, or a cap the call "
+                    r"set\) can show a check, but not that one is gone: it ends a mark, or what you cleared, only when the "
+                    r"window's title shows another page than the check's\. Else the hub's note says that the window stays "
+                    r"marked, and to read it with a larger `max_elements`",
+     lambda m: "secretmask.read_problem(args, res) is None" in hc_fn("full_read")
+     and "full=full_read(args, res))]" in hc_fn("window_reads")
+     and all(x in hub_fn("mark_bot_check") for x in ("if gone or (self.handoff_seen", "elif clear is not None and gone:",
+                                                     "elif gone and checked:"))
+     and "unmarked(now) != unmarked(was)" in hub_fn("moved_on")
+     and "larger max_elements" in botcheck_mod().cut_note(7, "recaptcha")),
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
@@ -7740,11 +7751,11 @@ def handed_back_only_by_the_person():
 
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
-    ended), the hidden-text check after apply() and after its failure note."""
+    check in each of its six branches (unchecked, a check the person handled, a check, a mark lifted, a mark that stays
+    after a read cut short, a clearance ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 6 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))

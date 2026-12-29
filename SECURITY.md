@@ -1471,7 +1471,8 @@ page), the result gets a note telling Claude to hand it to you with `metacompute
 handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minutes,
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
-`bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
+`bot_check` until a whole read of it (no `query`, no `since`, nothing cut short) no longer
+shows the check,
 or any `get_window_state` of it does after a handoff opened (one a call met while it was open,
 or a `--why captcha` handoff you handed back). That goes for every tool that isn't a read, a
 menu (`invoke_menu`) and a tool the hub doesn't know included, except the ones that press, type
@@ -1503,7 +1504,10 @@ at in full lifts no mark: a part of it that isn't in a read's shape (content tha
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that
 it couldn't check all of it, and the window stays marked; a check found in what it
-looked at still counts. The
+looked at still counts. A read that stops short of the window (the driver's limit of elements or
+of time, or a cap the call set) can show a check, but not that one is gone: it ends a mark, or
+what you cleared, only when the window's title shows another page than the check's. Else the
+hub's note says that the window stays marked, and to read it with a larger `max_elements`. The
 check looks at a read as the VM sent it (masked), before any other step on the result
 changes it, so the hidden-text marks and the hub's notes, which put a list where the
 content wasn't one, can't make a read it couldn't look at seem whole. A read asked for as an
@@ -1571,7 +1575,7 @@ read that shows a check marks the window again, when the window's title or site 
 the marks match appears that wasn't
 there (the image challenge's frame, say), the kind changes, the window goes, a new driver
 runtime starts, 30 minutes have passed since the hand-back, or `BOT_CHECK` changes; a whole read
-without the check ends it too. The hub's own reconnect after an input reset (the handoff's own
+without the check, nothing cut short, ends it too. The hub's own reconnect after an input reset (the handoff's own
 reset, say, before the first background input after it) isn't a new runtime: the same windows
 are there, so their marks and clearances stay, tied to the window, its site and its check;
 tokens from before it are refused as stale, and the widget's rows come from the next whole

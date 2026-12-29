@@ -378,6 +378,15 @@ def unchecked_note(window_id, held=None, host="shell"):
     return text
 
 
+def cut_note(window_id, held):
+    """The note on a read of a marked window (held: the kind it's marked for) that shows no check, but isn't of all of the
+    window: the mark stays."""
+    return (f"metacomputer hub: bot check: this read shows no human check, but it stops short of all of window {window_id} "
+            f"(the driver cut it, or a cap did), so the window still counts as showing {LABEL.get(held, 'a human check')} "
+            "(BOT_CHECK=on) and acting calls aimed there stay refused. Read it again with a larger max_elements (and "
+            "timeout_ms): a read of all of it without the check lifts this.")
+
+
 REFUSED = ("Refused by the metacomputer hub (bot check): {where} showed {what} at its last read. A person has to do "
            "that: run `metacomputer handoff --why captcha --say \"<what to do>\"` and wait for it; when it returns, "
            "read the window again (a read without the check lifts this). Nothing was sent.")
