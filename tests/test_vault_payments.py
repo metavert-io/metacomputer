@@ -643,6 +643,36 @@ def offline_masks(td, cardmask, M):
     changed = [v for v in kept if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
     check("...but not an object with another name there, a position, an index or an amount, nor the rows of a window titled so",
           not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
+    # A field with no name of its own shows under its label, a row before it: in the driver's text and in its flat list.
+
+    def read(rows, box=None):
+        rows = [(i, *row, "")[:5] for i, row in enumerate(rows, 20)]
+        lines = [f'{" " * 8}- [{i}] {role} "{name}"' + (f' value="{value}"' if value else "") + (f' (description "{more}")' if more else "") + " [actions=[]]"
+                 for i, role, name, value, more in rows]
+        listed = [dict({"actions": [], "element_index": i, "element_token": f"s0000000b:{i}", "frame": box or {"h": 24, "w": 60, "x": 45, "y": 51}, "role": role},
+                       **{k: x for k, x in (("label", name), ("value", value), ("description", more)) if x}) for i, role, name, value, more in rows]
+        return {"content": [{"type": "text", "text": "window_id=7 elements=%d\n%s\n" % (len(rows), "\n".join(lines))}], "structuredContent": {"elements": listed}}
+    code, wrap = ("label", "Security code", "Security code"), ("panel", "", "")
+    under = [[code, ("entry", "", "123")], [("text", "CVC \ufffc", ""), wrap, ("password text", "\ufffc", "123")], [code, ("text", "123", "123")],
+             [("label", "Expiration date", ""), ("combo box", "Month", "11"), ("combo box", "Year", "2030")],
+             [("label", "Card expires", ""), ("entry", "", "11"), ("text", "/", "/"), ("entry", "", "30")],
+             [("label", "ZIP code", ""), wrap, wrap, wrap, ("entry", "", "94107")], [("entry", "On the back", "123", "Security code")],
+             [code, ("entry", "", "123", "off-screen: scroll it into view before a pixel action; element actions still reach it")]]
+    under = [read(rows) for rows in under] + [{"t": t} for t in ("Security code\n123", "ZIP code\r\n\n  94107\nCountry", "CVC\n- paragraph\n  - textbox \"\" value=\"123\"",
+                                                               "+ [7] label \"CVC\" [actions=[]]\n+ [8] entry \"\" value=\"123\" [actions=[]]")]
+    under += [{"rows": ["Security code", "123"]}, {"rows": [{"text": "Security code"}, {"name": "", "children": [{"value": "123"}]}]}]
+    left = [v for v in under if re.search(r"\D(123|94107|11|30|2030)\D", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]))]
+    check("while a purchase is open, a part in a row with no name of its own is masked by the label in a row before it, in a window's "
+          "text and in its list", not left, left)
+    spot = {"h": 123, "w": 123, "x": 123, "y": 123}
+    apart_ = [[code, ("spin button", "Quantity", "123")], [code, ("push button", "Pay", ""), ("text", "", "123")], [code, wrap, wrap, wrap, wrap, ("text", "", "123")],
+              [("label", "Expiry", ""), ("text", "", "2"), ("text", "", "1.30"), ("text", "", "100")], [("text", "Your cart expires in 30 minutes", ""), ("text", "", "11")],
+              [("text", "Your ZIP code tells us which shops near you have it today, so please check that it is right.", ""), ("text", "", "94107")]]
+    apart_ = [read(rows, spot) for rows in apart_] + [{"t": t} for t in ("Security code\n123 Main Street", "ZIP code\nOrder 94107", "Quantity\n123", "Expiry\n$11\n2 of 30")]
+    apart_ += [{"rows": ["Security code", 123, "123 left"]}, {"rows": ["Security code", "Quantity", "123"]}]
+    changed = [v for v in apart_ if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...but not one with another name, one further down, a place on the screen, an amount, or a row that says more",
+          not changed, [(v, cardmask.mask_value(json.loads(json.dumps(v)), act)) for v in changed])
     import base64 as b64
     # Whether a field holds an image is told by its bytes: never by its name, or by a type beside it (the VM writes both).
     CARD = "4242 4242 4242 4242"
@@ -768,9 +798,9 @@ def offline_masks(td, cardmask, M):
     out, n = cardmask.mask_value('{"cvc":\n123, "x": %s, "expiry": {"month": "11"}, "s": "17.41"}' % ("9" * 5000), act)
     left += ["5000 digits"] if "123" in out or '"11"' in out or json.loads(out)["x"] != "9" * 5000 or n != 2 else []
     for inner in ('{"a": {"name": "CVC", "element_index": 123, "value": ""}, "at": 1735401234567, "x": %s}',
-                  '{"rows": ["Security code", "123"], "at": 1735401234567, "x": %s}'):          # (JSON in JSON)
+                  '{"said": "Security code", "then": "123", "at": 1735401234567, "x": %s}'):    # (JSON in JSON)
         got = json.loads(cardmask.mask_value(json.dumps({"page": inner % ("9" * 5000)}), act)[0])["page"].replace("9" * 5000, "0")
-        want = dict(json.loads(inner % 0), **({"rows": ["Security code", cardmask.CVC_MASK]} if "rows" in inner else {}))
+        want = dict(json.loads(inner % 0), **({"then": cardmask.CVC_MASK} if "then" in inner else {}))
         try:
             left += [got] if json.loads(got) != want else []
         except ValueError:

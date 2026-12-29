@@ -5422,12 +5422,13 @@ timestamp is masked too while the purchase is open; that's the trade), a card nu
 neighbouring values of one object or list, anything shaped like an expiry (`11/30`), and its other forms (`2030-11`,
 `112030`, a month or a year alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in
 a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
-after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
-words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
-`security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
-named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
-object that names one, and the value and the text of each node below it, down to one with another name (other numbers, a
-position or an index, stay). Text that is JSON, and a resource's JSON blob,
+after such a name in text (`CVC:123` and `Security code=123` too), each of these as all that a row shows when its
+description names it, or when it has no name of its own and one of the four rows before it is a label that names it, a
+postal code with letters anywhere, and the name's words (initials and punctuation between them don't matter). A name counts
+however it's written (`securityCode`, `security_code`, `Security code`), and a field or an object that names two parts is
+tried as each. What's inside a field named like one counts at any depth, whatever the fields on the way are called, and so
+does what's inside the value of an object that names one, and the value and the text of each node below it, down to one
+with another name (other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
 second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
 it was. A card number in those numbers is masked all the same: over a list's numbers, across a point

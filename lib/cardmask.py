@@ -25,6 +25,8 @@ part), for the VM it's open on:
 - the security code: a number of its length in a field named like one (cvc, cvv, security_code ...), as the value of an
   object that names one (an accessibility node "Security code" with its value), however deep below either, or in text
   after such a name on the same line;
+- each of these three also as all that a row shows (a line of a window's read, an object or a string of a list), when its
+  description names it, or when it has no name of its own and one of the four rows before it is a label that names it;
 - the postal code: by its shape in such a field or object, after such a name in text, and anywhere in text when its
   shape has letters (UK, Canada);
   (a name counts however it's written: securityCode, security_code, "Security code"; a field or an object that names two
@@ -283,6 +285,50 @@ def _shape_spans(text, rx, cue):
     return [m.span() for m in rx.finditer(text) if not _in_data(text, *m.span()) or _cued(text, m.start(), cue)]
 
 
+# A row whose name says nothing (empty, digits, or "Month" and "Year", an expiry's own) and that shows a number, as a window's
+# read has it ([13] entry "" value="123"), or a line that is that number alone.
+_LETTER = re.compile(r"[^\W\d_]")
+_DATE_WORDS = r"[^\w\n\"]*(?i:month|year|mm|yy(?:yy)?)(?:[^\w\n\"]+(?i:mm|yy(?:yy)?))?[^\w\n\"]*"
+_DATE_PART = re.compile(_DATE_WORDS)
+_SHOWN = r"([^\S\n]?[0-9][0-9 /.\-]{0,20})"
+_ROW_ROLE = r"[^\S\n]*(?:[-+~] )?(?:\[[0-9]+\] )?(?:[A-Za-z][A-Za-z ]{0,40} (?=\"))?"         # (+ and ~: a read of what changed)
+_BARE_ROW = re.compile("^" + _ROW_ROLE + '(?:"' + _SHOWN + '"(?: value="' + _SHOWN + '")?|"(?:[^\\w\\n"]{0,40}|' + _DATE_WORDS + ')" value="'
+                       + _SHOWN + r'")(?=\s|\Z)|^[^\S\n]*' + _SHOWN + r"[^\S\n]*$", re.M)
+_ROW = re.compile(_ROW_ROLE + r'"((?:[^"\\]|\\.)*)"(?: value="((?:[^"\\]|\\.)*)")?')
+_DESCRIBED = re.compile(' value="' + _SHOWN + r'" \(description "((?:[^"\\\n]|\\.){1,200})"')      # (its name may say something else)
+ROWS_AFTER = 4                          # how many rows after a label it still names, as long as they have no name of their own
+LABEL_MAX = 80                          # a longer row is a sentence, not a field's label
+
+
+def _line_words(line):
+    """What a line of a window's read, or of any text, says: its row's name, or what the row shows when it has none."""
+    row = _ROW.match(line)
+    if row:
+        return row[1] if _LETTER.search(row[1]) else row[2] or ""
+    return "" if re.fullmatch(r"\s*- [a-z]+\s*", line) else line          # (- paragraph: a row that is only its role)
+
+
+def _named_by(rows):
+    """The card parts that a label in the rows before one (what each says, the nearest last) names for it."""
+    for words in reversed(rows[-ROWS_AFTER:]):
+        if _LETTER.search(words) and not _DATE_PART.fullmatch(words):
+            words = _spaced(words) if len(words) <= LABEL_MAX else ""
+            return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
+    return ()
+
+
+def _row_spans(text, active):
+    """[(mask, span)] of the card parts in rows whose description names them, and in rows without a name of their own by the
+    label in a row before each."""
+    spans = [(_field_mask(_named_by([m[2]]), m[1], active), m.span(1)) for m in _DESCRIBED.finditer(text)]
+    for m in _BARE_ROW.finditer(text):
+        start = max(0, m.start() - 200 * ROWS_AFTER)
+        rows = text[start:m.start()].split("\n")[1 if start else 0:-1]
+        near = _named_by([_line_words(row) for row in rows[-ROWS_AFTER:]])
+        spans += [(_field_mask(near, m[g], active, beside=True), m.span(g)) for g in range(1, 5) if near and m[g]]
+    return spans
+
+
 def _name_spans(text, fp):
     try:
         salt, want, words = fp["salt"], fp["sha256"], int(fp["words"])
@@ -335,6 +381,9 @@ def mask(text, active=(), as_json=False):
     hide(found(_in_groups, _card_spans), CARD_MASK)
     if active:
         hide(found(_in_groups, _active_card_spans), CARD_MASK)
+        if not as_json:                         # (JSON's strings are masked each as a text)
+            for as_what in {how: 0 for how, _span in found(_row_spans, active) if how}:
+                hide([span for how, span in found(_row_spans, active) if how == as_what], as_what)
     for hint in active:
         hide(found(_in_groups, _split_card_spans), CARD_MASK)
         if hint.get("exp"):
@@ -385,8 +434,15 @@ def _object_kinds(d, said_in=_CUE_KEYS):
     return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
 
 
-_LETTER = re.compile(r"[^\W\d_]")
-_DATE_PART = re.compile(r"[\W_]*(?:month|year|mm|yy(?:yy)?)(?:\W+(?:mm|yy(?:yy)?))?\W*", re.I)
+def _row_words(row):
+    """What a row of a list says: a string itself, an object its name, or what it shows when it has none."""
+    if not isinstance(row, dict):
+        return row if isinstance(row, str) else ""
+    for fields in (ROW_KEYS, VALUE_KEYS):
+        words = " ".join(v for k, v in row.items() if isinstance(v, str) and field_name(k) in fields)
+        if _LETTER.search(words):
+            return words
+    return ""
 
 
 def _around(near, d):
@@ -608,12 +664,16 @@ def mask_value(value, active=(), kinds=()):
                     stack.append((v, nk, (), ()))
         elif isinstance(v, list):
             split = join_siblings(list(enumerate(v))) if active else set()
+            rows = [_row_words(x) for x in v] if active else ()
             for i in range(len(v)):
                 if i in split:
                     v[i] = CARD_MASK
                     count[0] += 1
+                elif active and isinstance(v[i], (dict, list, str)):
+                    own = _LETTER.search(rows[i]) and not _DATE_PART.fullmatch(rows[i])
+                    stack.append((v, i, kinds, near if own else near + _named_by(rows[max(0, i - ROWS_AFTER):i])))
                 else:                           # (a number beside others can be a position)
-                    stack.append((v, i, kinds, near if isinstance(v[i], (dict, list, str)) else ()))
+                    stack.append((v, i, kinds, ()))
         else:
             holder[k] = scalar(v, kinds, near)
     return root[0], count[0]

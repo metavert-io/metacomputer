@@ -644,9 +644,9 @@ def card_after_code():
     """A card detail right after a line break in JSON text or a terminal's colour is masked, and no mask cuts the line break."""
     import cardmask
     uk = [dict(CARD_HINTS[0], zip_shape="A9 9AA")]
-    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "rows": ["Security code", "\n123"]}
+    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "said": "Security code", "then": "\n123"}
     got = json.loads(cardmask.mask_value(json.dumps(said), uk)[0])
-    return (got == dict(said, expiry=cardmask.EXP_MASK, rows=["Security code", "\n" + cardmask.CVC_MASK])
+    return (got == dict(said, expiry=cardmask.EXP_MASK, then="\n" + cardmask.CVC_MASK)
             and cardmask.mask("\x1b[32m4242424242424242\x1b[0m") == (f"\x1b[32m{cardmask.CARD_MASK}\x1b[0m", 1))
 
 
@@ -680,6 +680,22 @@ def card_expiry_forms():
     stay = [{"expiry": "2030-11-30"}, {"order": "112030"}, {"text": 'entry "Order" value="112030"'}, {"text": "2030-11"}]
     hidden = lambda v: cardmask.mask_value(dict(v), CARD_HINTS)[1]     # noqa: E731
     return all(hidden(v) == 1 for v in named + [{"text": "11/30"}]) and not any(hidden(v) for v in stay)
+
+
+def card_rows_after_label(rows):
+    """A number in a row without a name takes that of a label before it, up to so many rows back, in text and in a list; a
+    row with a name of its own, or one further down, keeps its number, unless its description names the part."""
+    import cardmask
+    label, bare = "Security code", ("", "123")
+    if "123" in cardmask.mask(f'[7] entry "Digits" value="123" (description "{label}")', CARD_HINTS)[0]:
+        return False
+
+    def left(names):
+        text = "\n".join(f'- [{i}] entry "{n}" value="{v}"' for i, (n, v) in enumerate(names))
+        listed = [{"label": n, "value": v} for n, v in names]
+        return ["123" in json.dumps(cardmask.mask_value(x, CARD_HINTS)[0]) for x in (text, listed)]
+    return (left([(label, "")] + [("", "")] * (rows - 1) + [bare]) == [False] * 2 and left([(label, "")] + [("", "")] * rows + [bare]) == [True] * 2
+            and left([(label, ""), ("Quantity", "123")]) == [True] * 2 and cardmask.ROWS_AFTER == rows)
 
 
 def python_311():
@@ -6754,11 +6770,14 @@ CLAIMS = [
     ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`,\s+`112030`, a month or a year "
                     r"alone; not a whole date\) as the value of a field or a row named like one",
      lambda m: card_expiry_forms()),
-    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
-                    r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
-                    r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
-                    r"names one, and the value and the text of each node below it, down to one with another name \(other "
-                    r"numbers, a\s+position or an index, stay\)",
+    ("SECURITY.md", r"each of these as all that a row shows when its\s+description names it, or when it has no name of its own and "
+                    r"one of the (four) rows before it is a label that names it",
+     lambda m: card_rows_after_label(4)),
+    ("SECURITY.md", r"A name counts\s+however it's written \(`securityCode`, `security_code`, `Security code`\), and a field or an "
+                    r"object that names two parts is\s+tried as each\. What's inside a field named like one counts at any depth, "
+                    r"whatever the fields on the way are called, and so\s+does what's inside the value of an object that names one, "
+                    r"and the value and the text of each node below it, down to one\s+with another name \(other numbers, a position "
+                    r"or an index, stay\)",
      lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
