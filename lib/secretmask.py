@@ -593,6 +593,10 @@ def _host_ok(host):
     return all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", lab) for lab in host.split("."))
 
 
+# A scheme at an address's start: one further on is of another address, in its path, its query or its fragment.
+SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+
+
 def origin_of(url, assume_https=False):
     """'https://Example.com:443/a?b' -> 'https://example.com'; 'example.com/x' -> 'https://example.com' with
     assume_https (an address bar leaves out https://); None without an origin the vault can name. The same canonical
@@ -603,7 +607,7 @@ def origin_of(url, assume_https=False):
     t = url.strip()
     if not t or len(t) > 4096 or any(c.isspace() for c in t):
         return None
-    if "://" not in t:
+    if not SCHEME_RE.match(t):
         if not assume_https:
             return None
         host = re.split(r"[/?#]", t, maxsplit=1)[0].lower()

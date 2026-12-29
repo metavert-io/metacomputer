@@ -7298,6 +7298,25 @@ def unit_fix_checks():
             {"element_index": 1, "role": "combo box", "label": "Search or enter address", "value": CONSOLE, "parent_index": 0},
             {"element_index": 2, "role": "document web", "label": "x", "parent_index": 0}]}}
         check("...nor an entry named like the bar outside the browser's toolbar", secretmask.site_of(outside, GWS) is None)
+
+        def bar(value):
+            """The site read when the browser's address bar shows value: from its element list, from its markdown tree."""
+            els = [{"element_index": 0, "role": "frame", "label": "x"},
+                   {"element_index": 1, "role": "tool bar", "label": "Navigation", "parent_index": 0},
+                   {"element_index": 2, "role": "entry", "label": "Search or enter address", "value": value, "parent_index": 1},
+                   {"element_index": 3, "role": "document web", "label": "x", "parent_index": 0}]
+            md = ('- [0] frame "x"\n  - [1] tool bar "Navigation"\n    - [2] entry "Search or enter address" value="' + value
+                  + '"\n  - [3] document web "x"')
+            return [secretmask.site_of({"structuredContent": sc}, GWS) for sc in ({"elements": els}, {"tree_markdown": md})]
+        want = {"console.example.com/login?next=https://other.example.com/home": CONSOLE,
+                "console.example.com/r/http://other.example/x": CONSOLE, "console.example.com#https://other.example": CONSOLE,
+                "console.example.com:8443/?u=https://other.example": CONSOLE + ":8443",
+                "http://localhost:8000/?u=https://other.example": "http://localhost:8000",
+                "view-source:https://console.example.com/": None, "file:///home/u/x.html?u=https://console.example.com": None,
+                "u=https://console.example.com": None, "about:blank#https://console.example.com": None}
+        got = {v: bar(v) for v in want}
+        check("a page whose address holds another one (a sign-in's next=https://...) is on its own site; a bar that shows no "
+              "page's address still gives none", got == {v: [o, o] for v, o in want.items()}, got)
         prompt = {"structuredContent": {"elements": [
             {"element_index": 0, "role": "frame", "label": "x"},
             {"element_index": 1, "role": "tool bar", "label": "Navigation", "parent_index": 0},

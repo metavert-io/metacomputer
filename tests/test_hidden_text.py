@@ -436,6 +436,14 @@ def limit_checks():
     s = hidden_text.apply("get_window_state", res, {"added_elements": True})
     check("a read that shows no address (a query) reports no host: it isn't taken from an earlier read",
           s and s["host"] is None, s)
+    want = {"news.example.com/r?u=https://other.example/x": "news.example.com", "news.example.com/http://other.example": "news.example.com",
+            "news.example.com:8080#https://other.example": "news.example.com", "https://news.example.com/?u=http://other.example":
+            "news.example.com", "news.example.com": "news.example.com", "view-source:https://news.example.com/": None,
+            "file:///home/u/x?u=https://news.example.com": None, "u=https://news.example.com": None}
+    got = {v: hidden_text.find_host("get_window_state", {}, {"elements": [
+        {"role": "entry", "label": "Search or enter address", "value": v}]}) for v in want}
+    check("the host reported is the page's own when its address holds another one (and none for what isn't a page's address)",
+          got == want, got)
 
 
 # --- audit round 1 (local/audits/hidden-text-2026-11-18): each check failed on 3b58d2a --------------------------
