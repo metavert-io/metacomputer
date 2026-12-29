@@ -561,8 +561,10 @@ def run(td, procs):
             return {}
 
     sources = [f for d in ("vault", os.path.join("payments", "*", "vault")) for f in glob.glob(os.path.join(LAB, d, "*.swift"))]
-    bare = [os.path.basename(f) + ": " + x for f in sources for x in re.findall(r"metacomputer (?:secrets bind|start)\b[^\n]*", open(f).read())]
-    check("nothing the vault says gives the command that binds a computer, or starts it, without the computer's name", sources and not bare, bare)
+    bare = [os.path.basename(f) + ": " + x for f in sources
+            for x in re.findall(r"metacomputer (?:--vm \S+ )?(?:secrets bind|start|build)\b[^\n]*", open(f).read())]
+    check("nothing the vault says gives the command that binds a computer, or starts it, by hand, where it could leave out "
+          "the computer (vmCommand names it)", sources and not bare, bare)
 
     # --- creating the vault --------------------------------------------------------------
     r = client("init")
@@ -739,8 +741,9 @@ def run(td, procs):
         return p.wait(15)
 
     def says(r, vm, cmd="secrets bind"):
-        """Whether a refusal gives the command, naming its computer: a bare one would reach the default computer."""
-        return f"metacomputer --vm {vm} {cmd}" in js(r).get("reason", "")
+        """Whether a refusal gives the command, naming its computer: a bare one would reach the default computer. Both ways: `--vm`
+        doesn't find one set up with a settings file elsewhere."""
+        return f"`metacomputer --vm {vm} {cmd}` (or `MCOMP_CONFIG=FILE metacomputer {cmd}`" in js(r).get("reason", "")
 
     # --- unlock 1: the listener isn't the VM's gateway ----------------------------------------
     u1 = start_unlock(allow)

@@ -839,7 +839,7 @@ func cmdBind(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if host != nil {
         guard let cid = readComputerID(computerIDPath(opsKey: opsKey)) else {
             throw VaultError("no identity beside the computer's keys (\(computerIDPath(opsKey: opsKey))): set it up "
-                             + "first (metacomputer --vm \(vm) build), then bind it")
+                             + "first, with \(vmCommand(vm, "build")), then bind it")
         }
         computerID = cid
     }

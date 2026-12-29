@@ -222,9 +222,16 @@ func processPath(_ pid: Int32) -> String? {
     return n > 0 ? stringFromCBuffer(buf) : nil
 }
 
-/// The command that binds a computer. It names the computer: without a name, a command goes to the default one, and would bind that.
+/// A command for one computer. It names the computer: without a name, a command goes to the default one. The vault knows a computer
+/// by its name alone, and `--vm` finds only the main one and those in config/vms/: one set up with a settings file elsewhere is named
+/// by that file, so both ways are given.
 /// (A reason is cut at 300 characters on its way out, so what can be long, a program's path, comes after the command.)
-func bindCommand(_ vm: String) -> String { "`metacomputer --vm \(vm) secrets bind`" }
+func vmCommand(_ vm: String, _ args: String) -> String {
+    "`metacomputer --vm \(vm) \(args)` (or `MCOMP_CONFIG=FILE metacomputer \(args)`, if it has a settings FILE elsewhere)"
+}
+
+/// The command that binds a computer.
+func bindCommand(_ vm: String) -> String { vmCommand(vm, "secrets bind") }
 
 /// Why nothing is done for a VM the vault has no binding for.
 func notBound(_ vm: String) -> String { "VM \(vm) isn't bound to the vault: run \(bindCommand(vm))" }
@@ -240,7 +247,7 @@ func checkListener(vm: String, port: Int, gatewayPath: String?, gatewaySHA256: S
     guard let want = gatewayPath, !want.isEmpty, let wantHash = gatewaySHA256, !wantHash.isEmpty else {
         return ("VM \(vm) was bound by an earlier version without its gateway: run \(bindCommand(vm)) again", false)
     }
-    let rebind = "if you updated metacomputer, moved the checkout or rebuilt the gateway, run \(bindCommand(vm)) again"
+    let rebind = "if you updated, moved or rebuilt metacomputer, run \(bindCommand(vm)) again"
     let r = runProcess("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 15,
                        deadline: deadline)
     var procs: [(pid: Int32, name: String)] = []
@@ -250,7 +257,7 @@ func checkListener(vm: String, port: Int, gatewayPath: String?, gatewaySHA256: S
         if line.hasPrefix("c") && pid > 0 { procs.append((pid, String(line.dropFirst()))) }
     }
     if procs.isEmpty {
-        return ("nothing listens on 127.0.0.1:\(port): is the VM running? (metacomputer --vm \(vm) start)", false)
+        return ("nothing listens on 127.0.0.1:\(port): is the VM running? If not, run \(vmCommand(vm, "start"))", false)
     }
     let pinned = URL(fileURLWithPath: want).resolvingSymlinksInPath().path
     for p in procs {
@@ -325,8 +332,8 @@ final class GuestRunner {
             // and the old server (which may still exist, and accept these keys) must get nothing.
             guard let want = t.binding.computer_id,
                   readComputerID(computerIDPath(opsKey: t.binding.ops_key_path)) == want else {
-                return ("the computer bound as VM \(t.vm) was deleted or made again since (its identity changed): "
-                        + "nothing was sent. If this is the one you mean, run \(bindCommand(t.vm)) again", true)
+                return ("the bound computer was deleted or made again since (its identity changed): "
+                        + "nothing was sent. If it's the one you mean, run \(bindCommand(t.vm)) again", true)
             }
             return nil
         }
@@ -629,8 +636,8 @@ func tunnelProblem(_ t: GuestTarget) -> String? {
 
 /// Why nothing goes through a tunnel whose program isn't the pinned one any more. (Some are metacomputer's own, and an update can change them.)
 func tunnelChanged(_ vm: String) -> String {
-    "the tunnel program isn't the one pinned at bind (its contents changed, or it's gone): nothing was sent. If you updated metacomputer "
-        + "or that program, run \(bindCommand(vm)) again"
+    "the tunnel program isn't the one pinned at bind (its contents changed, or it's gone): nothing was sent. After an update "
+        + "of metacomputer or it, run \(bindCommand(vm)) again"
 }
 
 /// The binding's tunnel program as it's run: its pinned path read once, those bytes checked against the pin and copied
@@ -683,7 +690,7 @@ func providerProblem(_ t: GuestTarget, deadline: Moment? = nil) -> (reason: Stri
     let id = (obj["id"] as? String) ?? ((obj["data"] as? [String: Any])?["id"] as? String)
     guard let have = id, have == want else {
         return ("the provider's computer of that name isn't the one bound (another id: deleted and made again since?): "
-                + "nothing was sent. If this is the computer you mean, run \(bindCommand(t.vm)) again", true)
+                + "nothing was sent. If it's the one you mean, run \(bindCommand(t.vm)) again", true)
     }
     return nil
 }
