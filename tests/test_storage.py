@@ -5434,9 +5434,9 @@ def test_checkpoint_not_whole():
     clear = step("clear"), told(), snapshots_beside(rec), back()
     check("its snapshots taken away, for a save without volumes or its delete: it isn't whole while its VM's copy is there",
           clear == (None, (3, "", True), [], ("not whole", b"last")), clear)
-    e = step("saved"), told(), os.path.exists(man_path)
+    e = step("delete"), told(), os.path.exists(man_path)
     check("...and once the new copy is, it's a checkpoint without volumes, with no list", e == (None, (0, "", None), False), e)
-    e = step("clear"), step("saved"), os.path.exists(man_path)
+    e = step("clear"), step("delete"), os.path.exists(man_path)
     check("...as one that never had any stays", e == (None, None, False), e)
     write(b"for.")
     e = step("save"), step("clear"), step("delete"), snapshots_beside(rec), os.path.exists(man_path)
@@ -5467,7 +5467,10 @@ def test_checkpoint_not_whole():
     check("...on a disk too full for its list to say so, the snapshots go all the same (that makes room), and it isn't rolled back to",
           e[:2] == (None, []) and e[2] is not None and "CRASH" not in e[2] and snap in e[2], e)
     e = step("delete"), os.path.exists(man_path)
-    check("...and it can be deleted", e == (None, False), e)
+    check("...and its list goes all the same, with its VM's copy or once that's a new one without volumes", e == (None, False), e)
+    e = step("save"), refusal(storage.cmd_volume_delete, Args(name="hlf", yes=True)), step("saved"), told(), os.path.exists(man_path)
+    check("a volume that's deleted while the VM is copied: the checkpoint is one without it, and has no list if that was all",
+          e == (None, None, None, (0, "", None), False), e)
 
 
 def test_checkpoint_restore_whole():

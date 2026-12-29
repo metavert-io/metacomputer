@@ -3052,8 +3052,8 @@ def ckpt_unfinished(man):
 
 def ckpt_half(man, name):
     """Why a checkpoint isn't to be restored while a save or delete of it hasn't finished; None for a whole one. Its manifest says so
-    ("half") from the moment its snapshots change until the VM's copy has too (cmd_checkpoint's `saved`): the copy that's there
-    till then, if any, is of an earlier save, or part of one."""
+    ("half") from the moment its snapshots change until the VM's copy has too (cmd_checkpoint's `saved`; `delete` for one
+    without volumes): the copy that's there till then, if any, is of an earlier save, or part of one."""
     if not man.get("half"):
         return None
     return (f"checkpoint '{name}' isn't whole: a save or delete of it hasn't finished, so its VM and its volumes' snapshots aren't one "

@@ -297,7 +297,8 @@ def checkpoint_deleted_whole():
 def checkpoint_not_whole():
     """From the write that has a checkpoint's list name other snapshots, or none, until bin/metacomputer has copied (or deleted) the
     VM, the list says that it isn't whole: lib/storage.py's `list` ends with a code of its own, which `checkpoints` tells, and a
-    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume."""
+    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume. Saved without volumes, the
+    list goes then, whatever is in it."""
     ops, cmd = py_top_fn("lib/storage.py", "cmd_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
     first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
     return ('"volumes": new, "half": True}' in py_top_fn("lib/storage.py", "save_checkpoint")
@@ -308,7 +309,9 @@ def checkpoint_not_whole():
                                                                 "raise StorageError(why)") < ops.find('"restore-volumes"')
             and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
             < first.find('storage_py checkpoint delete "$2" || die ')
-            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find('storage_py checkpoint saved "$name"')
+            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find(
+                'if [ $withvol = 1 ]; then\n    storage_py checkpoint saved "$name"\n  else\n    storage_py checkpoint delete "$name"\n'
+                "  fi || die ")
             and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
 
 

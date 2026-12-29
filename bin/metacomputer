@@ -2021,8 +2021,13 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
     storage_py checkpoint delete "$name"
     die "the VM couldn't be copied (above), so there's no checkpoint '$name' now$([ "$there" = absent ] || echo ": the one it was to replace was deleted")"
   fi
-  storage_py checkpoint saved "$name" \
-    || die "checkpoint '$name' is there, but its list of volumes still says that it isn't whole (above), so it can't be restored. Run this again, with --replace"
+  # With its volumes, its list says from now on that it's whole. Without, there's none, whatever is in the one that's there: where the
+  # disk was too full to change it (clear), it names snapshots that are gone, and a restore would look for them.
+  if [ $withvol = 1 ]; then
+    storage_py checkpoint saved "$name"
+  else
+    storage_py checkpoint delete "$name"
+  fi || die "checkpoint '$name' is there, but its list of volumes isn't up to date (above), so it can't be restored. Run this again, with --replace"
   emit_event lifecycle checkpoint info "Checkpoint '$name' of $VM_NAME saved" "" "name=$name" "change=saved"
   ok "checkpoint '$name' saved$([ $withvol = 1 ] && echo ' with its volumes') (restore with: $(mc_cmd) restore $name)"
 }

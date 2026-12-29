@@ -529,8 +529,7 @@ def lifecycle_cases(td):
                 '  if [ "$1" = checkpoints ]; then echo "${FAKE_LISTS:-}"; [ -z "${FAKE_NO_LISTS:-}" ]; return; fi\n'
                 '  [ "$2" != list ] || echo "${FAKE_VOLUMES:-}"; [ "$2" != "${FAKE_NO_STORAGE:-}" ]; }\n'
                 'runner_delete() { note "DELETE $1"; [ -z "${FAKE_NO_DELETE:-}" ]; }\n')
-        snaps, gone, last, whole = ("STORAGE checkpoint clear c%d", "DELETE life-vm-ckpt-c%d", "STORAGE checkpoint delete c%d",
-                                    "STORAGE checkpoint saved c%d")
+        snaps, gone, last = "STORAGE checkpoint clear c%d", "DELETE life-vm-ckpt-c%d", "STORAGE checkpoint delete c%d"
         for what, body, extra, steps, says in (
                 ("--delete", "do_checkpoint --delete c1 --yes", {}, [snaps % 1, gone % 1, last % 1], ""),
                 ("--delete, its volumes' snapshots can't go", "do_checkpoint --delete c1 --yes", {"FAKE_NO_STORAGE": "clear"},
@@ -551,11 +550,13 @@ def lifecycle_cases(td):
                 ("--delete, the runner giving no list of its VMs", "do_checkpoint --delete c1 --yes",
                  {"FAKE_NO_LIST": "1", "FAKE_VOLUMES": "work"}, [], "can't tell whether there's a checkpoint 'c1'"),
                 ("without volumes, by a name whose old snapshots are still there", "do_checkpoint c2", {},
-                 [snaps % 2, "LUME clone life-vm life-vm-ckpt-c2", whole % 2], ""),
+                 [snaps % 2, "LUME clone life-vm life-vm-ckpt-c2", last % 2], ""),
                 ("without volumes, by a name whose old snapshots can't go", "do_checkpoint c2", {"FAKE_NO_STORAGE": "clear"},
                  [snaps % 2], "checkpoint 'c2' not saved"),
                 ("--replace without volumes", "do_checkpoint c1 --replace", {},
-                 [snaps % 1, gone % 1, "LUME clone life-vm life-vm-ckpt-c1", whole % 1], ""),
+                 [snaps % 1, gone % 1, "LUME clone life-vm life-vm-ckpt-c1", last % 1], ""),
+                ("--replace without volumes, its list can't go", "do_checkpoint c1 --replace", {"FAKE_NO_STORAGE": "delete"},
+                 [snaps % 1, gone % 1, "LUME clone life-vm life-vm-ckpt-c1", last % 1], "it can't be restored"),
                 ("--replace without volumes, the old one's snapshots can't go", "do_checkpoint c1 --replace", {"FAKE_NO_STORAGE": "clear"},
                  [snaps % 1], "checkpoint 'c1' not replaced"),
                 ("--replace without volumes, the VM can't be copied", "do_checkpoint c1 --replace", {"FAKE_NO_CLONE": "1"},
@@ -807,6 +808,35 @@ def checkpoint_cases(td):
         ok = step("checkpoint", "c1", "--with-volumes", FAKE_NO_CLONE="1")
         check("one whose VM can't be copied leaves nothing", ok[0] != 0 and left() == (False, 0)
               and "no checkpoints" in step("checkpoints")[1], (ok, left()))
+        # The disk is full while its snapshots go (there's room again once the old copy has): its list can't be changed then, so
+        # the one that stays names them and doesn't say that it isn't whole.
+        code, write_list = os.path.join(b.co, "lib", "storage.py"), "def atomic_json(path, obj, mode=0o600):\n"
+        with open(code) as f:
+            src = f.read()
+        write(code, src.replace(write_list, write_list + "    if '/checkpoints/' in path and os.environ.get('FAKE_FULL') in sys.argv:\n"
+                                "        raise OSError(errno.ENOSPC, 'No space left on device')\n"))
+        full, again, delete = {"FAKE_FULL": "clear"}, ("checkpoint", "c1", "--replace"), ("checkpoint", "--delete", "c1", "--yes")
+        now("mon.")
+        ok, half, shown = step(*again, "--with-volumes"), step(*again, **full, **stays), step("checkpoints")
+        now("sat.")
+        back = step("restore", "c1", "--yes")
+        check("on a full disk, one replaced without volumes, its VM's copy staying: it says so, and a restore is refused with nothing "
+              "changed", src.count(write_list) == 1 and ok[0] == 0 and half[0] != 0 and "it can't be restored" in half[2]
+              and shown[1] == "c1   (with volumes: work)\n" and left() == (True, 0) and back[0] != 0 and day() == ("sat.", "sat."),
+              (ok, half, shown, left(), back, day()))
+        now("mon.")
+        ok = step(*again, "--with-volumes")
+        now("tue.")
+        new = step(*again, **full)
+        now("fri.")
+        shown, back = step("checkpoints"), step("restore", "c1", "--yes")
+        check("...replaced without volumes: it's one without any then, and a restore takes back the computer alone", ok[0] == new[0] == 0
+              and shown[1] == "c1\n" and left() == (True, 0) and "restored from checkpoint 'c1'" in back[1] and day() == ("tue.", "fri."),
+              (new, shown, left(), back, day()))
+        for what, args, env in (("deleted", delete, {}), ("replaced without volumes, its VM not copied", again, {"FAKE_NO_CLONE": "1"})):
+            ok, new = step(*again, "--with-volumes"), step(*args, **full, **env)
+            check(f"...{what}: nothing of it is left", ok[0] == 0 and (new[0] == 0) == (not env) and left() == (False, 0)
+                  and "no checkpoints" in step("checkpoints")[1], (ok, new, left()))
     finally:
         b.close()
 
