@@ -75,7 +75,8 @@ a fake `git`.
   install, once, with its advice.
 - `install.sh --uninstall` names the runner in use (mcomp-vm, lume-secure when
   that's the one installed, or standard Lume) and how to remove it, and mentions a
-  lume-secure left beside mcomp-vm.
+  lume-secure left beside mcomp-vm. The runner's commands it says to run name the VM's
+  storage location when it has one of its own.
 - What the runner says of a VM: its "stopped" while the VM's own run process still runs is "unknown", and that, no
   answer, or a word it doesn't know is never taken for stopped by what deletes, copies, replaces or stops the VM, or
   starts it again (each refuses, and leaves its gateway and storage alone). A stop that doesn't work ends `stop`,
@@ -311,7 +312,11 @@ call with its arguments, and fails where a check asks it to.
   `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
   ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
   before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
-  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+  stood in for), and the runner's command that a refusal gives for stopping a copy; a script run through a link to the
+  checkout: the folders, sockets and running gateway bin/metacomputer has; `MCOMP_CONFIG` naming `config/vms/demo.env`
+  or `config/local.env` with its folder, its own name or both in another case (where the disk takes both) or its folder
+  through a link: `vm list` has each VM once, and `stop` stops that VM with its own gateway and nothing of the other's;
+  the build's create (its tools and downloads stood in for), and its baseline's clone line.
 - Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
   drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
   features, a build marker), `start` saying so rather than "no VM", `status` saying why),
@@ -400,19 +405,23 @@ call with its arguments, and fails where a check asks it to.
   their defaults, so they hold when the suite runs as a background job (INT ignored).
 - The settings file chosen (`lib/labconfig.py strict_choice`, which `lib/storage.py` uses to find the runner when
   it runs on its own) against `scripts/lib.sh`'s own choice (`mc_load_settings`, after `config/default-vm`, run in
-  bash in the same temporary checkout) over a matrix of 659 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
+  bash in the same temporary checkout) over a matrix of 965 cases: `MCOMP_CONFIG` unset, outside `config/vms/`
   (there or not), `/nonexistent/none`, a link to `config/vms/work.env`, in it (`work.env`, `metacomputer.env`,
   `-bad.env`, `.env`, a missing one), in a folder under it (`archive/work.env`), with a `..` after a missing folder
-  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`;
+  or a file (`gone/../work.env`, `work.env/../work.env`) or `config/local.env`, and these in another case (the folder,
+  the file's own name or both), where the disk takes both (306 of the cases: each gets the answer its own name gets);
   `MCOMP_VM` unset, the default name or `work`, with or without its file, and `work.env` naming another VM;
   `config/local.env` absent, naming another VM, with the default name, naming `work` or unreadable; and
   `config/default-vm` there or not; and every choice again with `config/vms/` there but impossible to enter (every
-  one of those 84 refused on both sides, in the same words, whichever file would have been chosen: never the
+  one of those 120 refused on both sides, in the same words, whichever file would have been chosen: never the
   defaults, nor every file taken for one in a folder under it). Both give the same file, the defaults,
   or a refusal in every case (an
   `MCOMP_CONFIG` that isn't there counts as a refusal: scripts/lib.sh then loads the defaults but acts on no VM).
   Also: scripts/lib.sh's `mc_realpath` and lib/labconfig.py's mirror of it give the same answer for links, `..`
-  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; and `computers()` (what the handoff gates read) refuses a file in a folder
+  (after a missing folder, a file or a dangling link too), a trailing slash and a missing folder; `mc_given_config` and
+  its mirror give a path into the checkout's `config/` that file's own name (relative, with `..` or `//`, through a link,
+  in another case) and leave any other alone, a link in `config/` to a settings file too; and `computers()` (what the
+  handoff gates read) gives a settings file in another case what it gives the file's own name, and refuses a file in a folder
   under `config/vms/`, and a link to a `config/vms/` file as `MCOMP_CONFIG` beside `MCOMP_VM`, as scripts/lib.sh does.
 
 ## Vercel Sandbox: `tests/test_vercel.py`
@@ -955,7 +964,8 @@ copy's VMs (off) and are stopped at the end.
 - End to end ("MCP on A, CLI defaulting to B"): the session's bridge started through a wrapper that names `demo`; a login
   shell (`zsh -lc`, with a profile that puts `~/.local/bin` first, as `path_helper` and many profiles do) finds the main
   install ahead of the wrapper, and its `metacomputer stop` (`mainvm`) is refused before it acts, naming both and each
-  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm` and `each main` go on; `who` gets a note, `list`
+  way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm`, a command whose caller pinned `mainvm`
+  (`MCOMP_EXPECT_VM`) and `each main` go on; `who` gets a note, `list`
   none. `tools/list` carries `list_computers`, `select_computer` and `start_computer`; `list_computers` gives every computer, the default
   and the session's; `select_computer mainvm` moves the session (its record says selected; the login shell's command now
   goes on; a driver call reaches `mainvm`'s own hub, not `demo`'s); `select_computer demo` gives `--vm demo` for the
@@ -1211,7 +1221,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   run changing nothing, and `--uninstall` removing exactly those. Only metacomputer's own registration changes: a path
   earlier versions registered under the checkout is pointed at `bin/metacomputer` with your settings kept (one that
   changes right before, through a `python3` stand-in, is left as it is), and one it can't edit exactly is left as it was
-  (unfinished); a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
+  (unfinished); a `config.toml` that is a link stays one and as it is (the lines to add said), what's saved in it while
+  the step works isn't lost, and a replace that fails leaves nothing beside it; a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
   are left byte for byte, named without their arguments (a synthetic token never printed), with the command to remove
   them yourself and exit 1, and `--uninstall` leaves them; a Codex entry of yours that runs
   `~/.local/bin/metacomputer --vm other mcp-lazy` keeps that link and `mcomp` at `--uninstall`. Its skill links in
@@ -1287,7 +1298,12 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   `mcp remove` names `-s user`) and the others are reported and unchanged. `--uninstall`
   where a project server shadows the user-scope one removes the user-scope one and
   reports the project one; one whose lookup fails stops before removing anything.
-- `--no-plugin` swaps the plugin for the skill link and keeps the same server.
+- `--no-plugin` swaps the plugin for the skill link and keeps the same server. The link takes
+  the place only of metacomputer's own (this checkout's, however it's written; a gone
+  checkout's, said where it led; another checkout's with `--switch` or a yes at a
+  terminal): a link to a copy of your own, from the link's own folder too, and a folder
+  stay, said, exit 1, and the plugin's install doesn't remove such a link. Where the link
+  isn't this checkout's in the end, one that can't be made included, the plugin stays.
 - `--no-claude` runs no `claude` command: nothing is added to a fresh setup and
   nothing removed from an existing one. The project's own GitHub
   marketplace is kept (by `owner/repo` or git URL); one named `metacomputer` from
@@ -1297,8 +1313,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   that's turned off is left so (an earlier skill link and server stay, and no server
   is added), and without `claude plugin` (or when the plugin can't be added) it falls
   back to the skill link and server. `--uninstall` removes the plugin, the skill link
-  and the server, except a server that runs another checkout through a
-  `~/.local/bin/metacomputer` that's still there.
+  and the server, except, while `~/.local/bin/metacomputer` runs another checkout, a
+  server that runs it through that link and a plugin from GitHub.
 - An update from the layout where the plugin brought the server (a checkout copy whose
   `plugin.json` declares it, the plugin installed from it, no user-scope server): the
   checkout moves to this version's `plugin.json` and `install.sh --only-agents` runs, as
@@ -1385,7 +1401,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   stops it. Existing checkouts with local changes or on a branch of their own are left
   alone and said to run unchecked. With `--confirm` nothing in an existing checkout is
   ever deleted: only a clean checkout of the project's repository holding nothing but
-  tracked files, logs, run state, verified downloads and value-only settings is used;
+  tracked files, logs, run state, which computer is the default, the records of Mac hosts,
+  verified downloads and value-only settings is used;
   git settings beyond a plain clone's, hooks, unknown files, build outputs, other
   `.cache` entries, a Lume storage location inside it (tested with VMs stored in its
   `.cache`, with and without `--no-build`, and with its path in another case) and settings that
@@ -1394,14 +1411,15 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keeps quiet about a file that isn't the project's, or makes git read or run something else (by a name in
   another case or letter too, where the disk takes it for the one git opens), are refused with nothing of
   them run, and a copy or a comparison that fails, warns or is of another commit stops setup. An earlier release in
-  use (settings, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
+  use (settings, a default computer, Mac hosts, recordings, caches, logs, notes), a shallow or one-branch clone, one with another
   repository among its logs, and the default branch before any release go ahead, their files kept. Storage:
   rclone's verified download (signed sums, keys, the pinned zip) and the value-only storage
   settings are accepted; the unpacked rclone program (in its folder or below it) and every
   `RCLONE_*` pin or source are refused. What `--confirm` takes for a settings file that only sets values is
   then sourced by bash: it sets what was read and runs nothing; every form bash reads otherwise is refused
   with its line. Homebrew: never without a terminal; on a terminal (a pty) its
-  installer is downloaded whole first and a cut-off download never runs.
+  installer is downloaded whole first and a cut-off download never runs. A question that gets the end of the input
+  instead of an answer (Ctrl-D) is a no, here, in `install.sh` and in the step after an install (test_update).
 - git from any folder: the questions `get.sh`, `install.sh` and `scripts/build-tools.sh` ask a repository, with
   the scripts' own functions, from folders (and environments) whose git settings name a command, another
   repository or a header: none of it counts, where plain git does all three. No script asks with a git of its own.
@@ -1411,6 +1429,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   included, and for each thing it works out itself (found by reading it) changes nothing it does, nor what an
   uninstall does, and the space a build needs is the same on the disk the runner names once it's installed. A folder
   in `MCOMP_VM_REPO` or `LUME_SECURE_REPO` is looked for from where install.sh is started.
+- The vault's program, one for the account, goes with the checkout that's installed (the one the command runs, or the
+  one installed.json names when there's no command) and stays when an uninstall runs in another.
 - The health check never acts on a VM the run kept: install.sh reports a VM it built
   (`vm_built=1` in the file get.sh names in `MCOMP_INSTALL_REPORT`; never through a
   link, never after a failed build, never for a kept VM), and only then does get.sh run
@@ -1428,7 +1448,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
   and delete), `baseline`, `build --replace`, `_vnc-install` and `_build-save` (these two run as the user at a
   pseudo-terminal: from a program that isn't a build they're refused anyway) each refuse while the
-  VM's lock is held, touching nothing, and a restore racing a build refuses. `scripts/build-vm.sh --replace`, and a
+  VM's lock is held, touching nothing, and a restore racing a build refuses. Those that ask first do so with
+  `ASSUME_YES` in the environment too: only `--yes` answers for you. `scripts/build-vm.sh --replace`, and a
   fresh `scripts/build-vm.sh`, run on its own while a handoff is open is held (exit 4) with nothing stopped, created,
   deleted or written; at the user's terminal it goes ahead.
 - Host tools: `scripts/build-tools.sh` rebuilds a tool whose binary is missing, isn't
@@ -2045,6 +2066,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check,
   which asks the project's repository the same from any folder (tests/git_folders.py: folders whose git settings name a
   command, another repository or a header, which plain git does as told; test_install asks setup's questions from them).
+  Run from an agent session on another computer, it still stops the main VM's idle hub and has its vault bound (a
+  stand-in refuses a command that names none, in `lib/sessionvm.py`'s words). A step that fails says why in one line,
+  the command's own, cut at its end when it's too long.
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree
@@ -2529,7 +2553,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   record says it added the rule (the same rule written by the user, before an install or with no server, stays); a
   settings.json or mcp_config.json that is a link left a link, its file unchanged, with the line to add; another
   program's change landing right after the last read (a file renamed into place, or rewritten in place: a stand-in
-  reader) never overwritten; SKILL.md's rules (refusals
+  reader) never overwritten; a settings file or a note that there's no room for in full (a file-size limit) left as it
+  was, with nothing beside it; two that write one file at once, each in a new file of its own, and the part of one that an
+  ended run left taken away once it's an hour old (not sooner, and nothing of another name); an uninstall that can't take
+  Antigravity CLI's or Cursor's approval of metacomputer's tools out again unfinished until it's gone, saying which line
+  to take out, the command links gone all the same; such a settings file with nothing in it, or only comments, holding no
+  approval, and an install writing into an empty one as into a missing one; SKILL.md's rules (refusals
   and the user's own commands, secrets, codes, payments, untrusted and hidden text, isolation), handoffs and the start's
   safety check within its first 24,000 bytes (what Antigravity CLI loads) in the repository and both packages, the
   references after them; and the packages: agent-plugin/'s manifests, skills (names, quoted descriptions, links
@@ -2572,8 +2601,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   comments, a link, a change between the read and the write and another program's entry left; `${env:HOME}` and
   `${userHome}` forms read as metacomputer's own; its tools' approval (the CLI's rule made or added, an MCP allowlist
   already in permissions.json appended to and never made, a deny rule of yours winning) and its uninstall taking out
-  only what the install noted; the app alone (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a
-  stand-in `cursor-agent` in a throwaway home, every run with the credentials in memory. Its recognition cases pin the
+  only what the install noted, from the file it noted (the CLI's settings folder another one by then); the app alone
+  (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a stand-in `cursor-agent` in a throwaway home,
+  every run with the credentials in memory. Its recognition cases pin the
   CLI's node (by its versions folder's script and as `cursor-agent`), a node program merely named `agent`, the CLI's
   node running something else, the app's executables, helpers, agent-host daemon node and remote server node, and
   look-alikes; test_session_guard runs stand-ins for the CLI and the app's executables (at_user_terminal false under
@@ -2591,7 +2621,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
-  run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
+  run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
+  it leads to) only when it's the only change. `--agent gemini`,
   `hermes` and `openclaw` against stand-ins that record their environment and what their HOME holds: each session in a
   throwaway HOME (none of the test's planted credentials or agent overrides, only the `--pass-env` variable; a value
   given to `--pass-env` refused), that HOME's config holding only the run's server, approval for metacomputer only
@@ -3707,7 +3738,8 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   again before the push, pushes that branch (origin's main untouched), opens the PR against
   main and leaves the checkout on a clean main; a second run is refused;
 - `--tag` is refused before the PR is merged, when the merge commit isn't on
-  origin/main, and when the merge commit's files (`git archive`) make another bundle than its
+  origin/main, when the real `scripts/check-public.sh` finds a word of the owner's own list in the merge commit's files,
+  which this checkout doesn't have (its main isn't brought up to date), and when the merge commit's files (`git archive`) make another bundle than its
   server.json pins (a file the bundle is made from changed after the PR: nothing tagged or
   drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a
@@ -3718,6 +3750,12 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   `coding-agents/`): server.json and gemini-extension.json saying the new version, and every channel's steps in the
   registry's order, filled in with the version, the tag, the merge commit, the repository (the canonical one when
   origin isn't GitHub's) and the listing's words, no placeholder left, the Cursor directory's "once it's listed".
+- The publish check itself (`scripts/check-public.sh`, on small repositories, with a stand-in `gitleaks` that finds
+  nothing): an address is found in a tracked file whose name isn't plain ASCII or holds a tab, in one that isn't UTF-8
+  (Latin-1, UTF-16, a picture's bytes), and a home folder in where a tracked link leads; a tracked file that can't be
+  read is a finding. A deny-list is found from the folder it's named in; one that can't be read fails the check. `-a`
+  takes in the commits of a HEAD that's on no branch, and fails without `gitleaks`; a git command that fails (a missing
+  commit, an index that can't be read) fails the check.
 - The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`

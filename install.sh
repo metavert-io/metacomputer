@@ -154,10 +154,10 @@ step() { # TITLE [ESTIMATE]
 ok()   { printf '%s\n' "  ${g}✓${o} $*"; }
 warn() { printf '%s\n' "  ${y}!${o} $*"; }
 die()  { local l; printf '%s\n' "${r}install: $1${o}" >&2; shift; for l in "$@"; do printf '%s\n' "  $l" >&2; done; exit 1; }
-ask() { # QUESTION DEFAULT(Y|N): 0 = yes
+ask() { # QUESTION DEFAULT(Y|N): 0 = yes. The end of the input (Ctrl-D, a terminal that's gone) is no answer: a no.
   local a
   if [ "$YES" = 1 ] || [ ! -t 0 ]; then [ "$2" = Y ]; return; fi
-  read -r -p "  $1 [$([ "$2" = Y ] && echo Y/n || echo y/N)] " a || a=""
+  read -r -p "  $1 [$([ "$2" = Y ] && echo Y/n || echo y/N)] " a || { echo; return 1; }
   case "${a:-$2}" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 link_points_here() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
@@ -169,6 +169,10 @@ resolve_link() { # PATH -> where it ends up, following links (relative ones from
   done
   printf '%s\n' "$p"
 }
+link_target() { # LINK -> what it points at, a relative target read from the link's own folder
+  local t; t="$(readlink "$1")"
+  case "$t" in /*) printf '%s\n' "$t" ;; *) printf '%s/%s\n' "$(dirname "$1")" "$t" ;; esac
+}
 real_dir() { (cd "$1" 2>/dev/null && pwd -P); }
 is_checkout() { [ -f "$1/install.sh" ] && [ -f "$1/bin/metacomputer" ]; }   # a metacomputer checkout, as install.sh tells one
 # Is $1 (a link target or a command path) one of an earlier version's: inside this
@@ -179,6 +183,9 @@ old_target() {
   case "$1" in */bin/vc|*/bin/cua-lab|*/bin/virtual-computer|*/skills/virtual-computer) return 0 ;;
     */bin/metacomputer|*/skills/metacomputer) return 0 ;; esac
   return 1
+}
+stamp_field() { # NAME -> that text in installed.json, as it was written (a folder's name can have escapes there); else nothing
+  /usr/bin/plutil -extract "$1" raw -expect string -o - "$HOME/.local/share/metacomputer/installed.json" 2>/dev/null || true
 }
 TAB=$'\t'; US=$'\037'
 CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself, at user scope; plugin/scripts/metacomputer looks
@@ -208,7 +215,7 @@ CONF="${MCOMP_CONFIG:-$ROOT/config/local.env}"   # this Mac's settings (MCOMP_CO
 # Reads them, once in a run. What this script was told on its command line (PLUGIN: an agent's own option), where it is
 # and how the agents' steps went are copies while it does, so no line in them changes those.
 read_settings() {
-  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED"
+  local n u names="ROOT CONF YES CHROME BUILD UNINSTALL LUME_CHOICE REPLACE_VM FRESH_SOURCES SWITCH ALLOW_DOWNGRADE ONLY_AGENTS PLUGIN UNINSTALL_FAILED INSTALLED_ELSEWHERE"
   for n in $MC_AGENT_FLAGS; do u="$(agent_upper "$n")"; names="$names $u ONLY_$u ${u}_TRIED ${u}_FAILED"; done
   for n in $names; do local "$n=${!n-}"; done
   # shellcheck source=/dev/null
@@ -292,7 +299,7 @@ link_command() { # ~/.local/bin/metacomputer and mcomp (every install, whichever
   local old
   for old in "$HOME/.local/bin/vc" "$HOME/.local/bin/cua-lab" "$HOME/.local/bin/virtual-computer" \
              "$HOME/.local/bin/vcomp"; do
-    if [ -L "$old" ] && old_target "$(readlink "$old")"; then
+    if [ -L "$old" ] && old_target "$(link_target "$old")"; then
       rm -f "${old:?}" && ok "removed the old name $old"
     fi
   done
@@ -438,18 +445,27 @@ agent_uninstall() { # NAME
          || echo __step_unfinished__)"
   case "$out" in *__step_unfinished__*) rc=1; out="${out%__step_unfinished__}" ;; esac
   agent_lines <<<"$out"
-  if [ "$rc" != 0 ]; then     # unfinished, however it ended: its configuration may still run the command, which stays
+  if [ "$rc" != 0 ]; then     # unfinished: when its configuration may still run the command, which stays, it said so (keep)
     UNINSTALL_FAILED=1
-    if [ -z "${out//[[:space:]]/}" ]; then warn "the uninstall's $label step stopped"; fi
-    keep_cmd_for "$label's"
+    if [ -z "${out//[[:space:]]/}" ]; then warn "the uninstall's $label step stopped"; keep_cmd_for "$label's"; fi
   fi
   return 0
+}
+
+# --uninstall: the checkout that's installed when that's another one than this: the one the metacomputer command runs or,
+# without that link, the one installed.json names; empty when it's gone. What every checkout shares stays with it.
+INSTALLED_ELSEWHERE=""
+installed_elsewhere() {
+  local d
+  if [ -L "$CMD_LINK" ]; then d="$(dirname "$(resolve_link "$CMD_LINK")")/.."; else d="$(stamp_field checkout)"; fi
+  [ -n "$d" ] && d="$(real_dir "$d")" && [ "$d" != "$(real_dir "$ROOT")" ] && is_checkout "$d" && printf '%s\n' "$d"
 }
 
 # --- uninstall ---------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
   step "Removing what $ROOT set up for the coding agents"
   UNINSTALL_FAILED=0; KEEP_CMD=0; KEEP_WHY=""
+  INSTALLED_ELSEWHERE="$(installed_elsewhere || true)"      # (before the command's link goes)
   # Each agent's MCP server first, while the command it runs is still there (its hook, or lib/agent_setup.py's step).
   for a in $MC_AGENT_FLAGS; do
     if declare -F "ag_${a}_uninstall_server" >/dev/null; then "ag_${a}_uninstall_server"
@@ -461,8 +477,10 @@ if [ "$UNINSTALL" = 1 ]; then
     else rm "$l" && ok "removed $l"; fi
   done
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_after_links" >/dev/null; then "ag_${a}_uninstall_after_links"; fi; done
-  [ -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ] && rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
-    && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"
+  if [ ! -f "$HOME/.local/share/metacomputer/bin/mcomp-vault" ]; then :
+  elif [ -n "$INSTALLED_ELSEWHERE" ]; then ok "kept the secrets vault program: $(tildify "$INSTALLED_ELSEWHERE") is installed, and uses it"
+  else rm "$HOME/.local/share/metacomputer/bin/mcomp-vault" \
+    && ok "removed the secrets vault program (your vault file stays: ~/Library/Application Support/metacomputer)"; fi
   for a in $MC_AGENT_FLAGS; do if declare -F "ag_${a}_uninstall_rest" >/dev/null; then "ag_${a}_uninstall_rest"; fi; done
   # shellcheck source=config/defaults.env
   . "$ROOT/config/defaults.env"; read_settings
@@ -471,9 +489,10 @@ if [ "$UNINSTALL" = 1 ]; then
   runner="${LUME:-$HOME/.local/bin/mcomp-vm}"
   command -v "$runner" >/dev/null 2>&1 || [ ! -x "$HOME/.local/bin/lume-secure" ] || runner="$HOME/.local/bin/lume-secure"
   name="$(basename "$runner")"
+  at="${VM_STORAGE:+ --storage $VM_STORAGE}"     # (the runner takes a bare name to the first of its storage locations that has it)
   echo "The VM is untouched. To delete it too, with the runner that made it ($runner):"
-  echo "  $runner delete $VM_NAME && $runner delete $BASELINE_NAME"
-  echo "  and any checkpoints ($VM_NAME-ckpt-*) and $BASELINE_NAME-prev that '$runner ls' lists"
+  echo "  $runner delete $VM_NAME$at && $runner delete $BASELINE_NAME$at"
+  echo "  and any checkpoints ($VM_NAME-ckpt-*) and $BASELINE_NAME-prev that '$runner ls$at' lists"
   echo "  and its live-view password, if it's in the login Keychain: security delete-generic-password -s metacomputer-vnc -a $VM_NAME"
   if [ "$runner" = "$HOME/.local/bin/$name" ]; then
     echo "(then its SSH keys: rm -r $SSH_DIR; and last, $name itself: rm -rf ~/.local/share/$name ~/.local/bin/$name)"
@@ -555,7 +574,6 @@ agents_failed_exit() { # an agent's step didn't finish: say so, and end the run 
   exit 1
 }
 # --- an install that's already here: another checkout's (switching needs a yes), or a newer one (downgrading needs --allow-downgrade)
-stamp_field() { sed -n "s/^ *\"$1\": \"\\([^\"]*\\)\".*/\\1/p" "$HOME/.local/share/metacomputer/installed.json" 2>/dev/null | head -1 || true; }
 existing_checks() { # main | agent: the plan's lines go into todo only for main
   local here other="" tgt od s_dir s_commit s_tag this_tag head
   here="$(real_dir "$ROOT")"

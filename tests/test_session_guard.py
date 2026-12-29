@@ -1165,6 +1165,11 @@ def end_to_end(fake):
               REFUSED_WORDS not in r.get("err", "") and "no VM 'mainvm'" in r.get("err", ""), r)
         r = zl(s, "stop", MCOMP_VM="mainvm")
         check("...as does MCOMP_VM=mainvm", REFUSED_WORDS not in r.get("err", "") and "no VM 'mainvm'" in r.get("err", ""), r)
+        r = zl(s, "hub", "stop", "--if-idle")
+        r2 = zl(s, "hub", "stop", "--if-idle", MCOMP_EXPECT_VM="mainvm")
+        check("...and one its caller pinned to the computer it looked at (MCOMP_EXPECT_VM, as `metacomputer update` stops "
+              "an idle hub)", r.get("rc") == 1 and REFUSED_WORDS in r.get("err", "")
+              and r2.get("rc") == 0 and "no hub was running" in r2.get("out", ""), (r, r2))
         r = zl(s, "who")
         check("a read (who) goes ahead with a note naming both",
               r.get("rc") == 0 and "metacomputer: note:" in r.get("err", "") and "this reads mainvm" in r.get("err", "")

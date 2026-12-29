@@ -18,7 +18,8 @@
 #          long, the text says where to read it.)
 #
 #   scripts/release.sh VERSION --tag [--draft-release] [--dry-run]
-#       2. After the PR is merged: builds the MCP Bundle again from the merge commit's own files (git archive) and
+#       2. After the PR is merged: runs scripts/check-public.sh -a on the merge commit's own files and history (this
+#          checkout needn't have them), builds the MCP Bundle again from its files (git archive) and
 #          refuses unless it's the one that commit's server.json pins, byte for byte; then tags the merge commit
 #          vVERSION (annotated), pushes the tag, and runs get.sh's
 #          dry run (the get.sh on origin/main, which the one-line install downloads) in a temporary HOME to
@@ -117,13 +118,23 @@ tag_free() {
   fi
   ok "$TAG is free and newer than ${last:-every tag (there are none)}"
 }
-check_public() { # standalone, gated on its exit code (never piped)
-  say "  scripts/check-public.sh -a"
-  if "$ROOT/scripts/check-public.sh" -a; then
+check_public() { # [COMMIT]: this checkout, or COMMIT's own files and history; standalone, gated on its exit code (never piped)
+  local where=()
+  if [ -n "${1:-}" ]; then
+    # In a clone of its own, checked out there: this checkout may not have that commit in any of its branches.
+    { git clone -q --shared --no-checkout "$ROOT" "$TMP/tagged" && git -C "$TMP/tagged" checkout -q --detach "$1"; } \
+      || die "couldn't lay out ${1:0:12}'s files for the publish check"
+    if [ -e local/publish-denylist.txt ] || [ -L local/publish-denylist.txt ]; then      # (your own words: no commit has them)
+      { mkdir -p "$TMP/tagged/local" && cp local/publish-denylist.txt "$TMP/tagged/local/"; } || die "couldn't read local/publish-denylist.txt"
+    fi
+    where=(-r "$TMP/tagged")
+  fi
+  say "  scripts/check-public.sh -a${1:+, on the files and history of ${1:0:12}}"
+  if "$ROOT/scripts/check-public.sh" ${where[@]+"${where[@]}"} -a; then
     ok "check-public: nothing found"
   else
-    die "scripts/check-public.sh -a found something (above), so nothing was released" \
-      "Fix it, commit through a PR, and run this again."
+    die "scripts/check-public.sh -a didn't pass (above), so nothing was released" \
+      "Put it right (a file's change through a PR), and run this again."
   fi
 }
 gen_checks() { # DIR die|warn: each of GENERATOR_CHECKS on DIR's files, standalone, each gated on its own exit status
@@ -180,7 +191,7 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
   section_of "$TMP/CHANGELOG.md" "$VERSION" > "$TMP/notes.md"
   notes_within 120000 "CHANGELOG.md at $TAG" > "$TMP/release.md"      # (GitHub's limit is 125,000 characters)
   ok "the CHANGELOG at ${sha:0:12} has [$VERSION]"
-  check_public
+  check_public "$sha"
   # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
   # commit's server.json pins, byte for byte (its build is reproducible), or nothing is tagged.
   git show "$sha:server.json" > "$TMP/server.json" 2>/dev/null || die "no server.json in ${sha:0:12}"
@@ -464,7 +475,7 @@ ok "committed the CHANGELOG on $BRANCH ($(git rev-parse --short=12 HEAD))"
 say "  scripts/check-public.sh -a, again, before the push"
 if ! "$ROOT/scripts/check-public.sh" -a; then
   back
-  die "check-public found something after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
+  die "check-public didn't pass after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
 fi
 git push -q -u "$REMOTE" "HEAD:refs/heads/$BRANCH" || { back; die "couldn't push $BRANCH (it stays here)"; }
 ok "pushed $BRANCH to $REMOTE"

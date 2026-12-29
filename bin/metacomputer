@@ -840,8 +840,9 @@ confirm() { # PROMPT
   printf '%s [y/N] ' "$1"; read -r a; [ "$a" = y ] || [ "$a" = Y ] || die "cancelled"
 }
 
-# --override / --yes / --discard-unsynced anywhere in the arguments; the rest stays in REST.
+# --override / --yes / --discard-unsynced anywhere in the arguments (never from the environment); the rest stays in REST.
 OVERRIDE=0
+ASSUME_YES=0
 DISCARD_UNSYNCED=0
 parse_flags() {
   REST=()
@@ -2318,7 +2319,7 @@ record_discard() { # record stop --discard: you give up a recording that can't b
   # (No record stop has reached the VM: one with no record of a recording stops its recorder, and copies what it made.)
   [ -z "$inside" ] || [ -n "$(record_state ended)" ] \
     || echo "  the VM may still be recording: it couldn't be asked to stop. Once it can be reached, $(mc_cmd) record stop ends that and copies the video"
-  # (Its own question, always: ASSUME_YES may come from the environment.)
+  # (Its own question, always: no --yes answers it.)
   printf "Give up the recording '%s'? [y/N] " "$name"; read -r a || a=""
   [ "$a" = y ] || [ "$a" = Y ] || die "cancelled: nothing was changed"
   if [ "$mode" = host ]; then

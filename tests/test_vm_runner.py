@@ -814,6 +814,15 @@ def install_cases(td):
     h, out = uninstall('LUME="$HOME/.local/bin/lume"\n', ["lume"])
     check("uninstall with standard Lume: names lume",
           f"({h}/.local/bin/lume)" in out and "rm -rf ~/.local/share/lume ~/.local/bin/lume)" in out, out[-500:])
+    # The runner takes a bare name to the first of its storage locations that has it.
+    for where in ("external", ""):
+        h, out = uninstall('LUME="$HOME/.local/bin/mcomp-vm"\nVM_NAME=mine\nBASELINE_NAME=mine-clean\n' + (f"VM_STORAGE={where}\n" if where else ""),
+                           ["mcomp-vm"])
+        runner, at = f"{h}/.local/bin/mcomp-vm", f" --storage {where}" if where else ""
+        check(f"uninstall {'of a VM kept in a storage location of its own' if where else 'without one'}: the runner's commands it "
+              f"says to run name {'that location' if where else 'none'}, each of them",
+              f"  {runner} delete mine{at} && {runner} delete mine-clean{at}\n" in out and f"'{runner} ls{at}'" in out
+              and out.count("--storage") == 3 * bool(where), out[-900:])
 
 
 if __name__ == "__main__":

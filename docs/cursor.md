@@ -86,9 +86,12 @@ through the hub's guards, so when this run adds the server it allows them where 
   the install never makes the file or the list. Otherwise the run says the one step to take: in Cursor Settings >
   Agents > Approvals & Execution, add `metacomputer:*` to the MCP allowlist.
 
-Each one this install added is noted in `~/.local/share/metacomputer/cursor-rules.json`, and `--uninstall` takes out only
-those: the same words of yours stay. Only a run that adds the server adds them; take one out if you'd rather be asked
-before each call, and later runs leave it out. Files with comments aren't rewritten (the run says what to add).
+Each one this install added is noted, with its file, in `~/.local/share/metacomputer/cursor-rules.json`, and `--uninstall`
+takes out only those, from that file (also when `CURSOR_CONFIG_DIR` or `XDG_CONFIG_HOME` names another folder by then):
+the same words of yours stay. When it can't take one out (a file with comments, a link), it says which line to take out
+yourself, and ends with exit status 1 until that line is gone. Only a run that adds the server adds them; take one out if
+you'd rather be asked before each call, and later runs leave it out. Files with comments aren't rewritten (the run says
+what to add).
 
 Without the allowlist entry, the app's Auto-review mode (its default) sends each of metacomputer's tool calls, typed
 text included, to Cursor's classifier on Cursor's servers before it runs; allowlisted calls run without it.
