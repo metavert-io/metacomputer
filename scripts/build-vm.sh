@@ -8,14 +8,15 @@
 #   scripts/build-vm.sh            refuses if the VM or baseline already exists
 #   scripts/build-vm.sh --replace  deletes and rebuilds the working VM AND baseline; it asks first (--yes: don't ask),
 #                                  and copies a running VM's recordings to this Mac before it deletes anything
-#                                  (--discard-unsynced: go on without what can't be copied)
+#                                  (--discard-unsynced: go on without what can't be copied); it refuses while another
+#                                  session uses the VM (--override: you agreed to take it over)
 . "$(/usr/bin/dirname "$0")/strictargs.sh"
 # Its own options only: anything else (one it doesn't have, a word) is a usage error, before anything runs.
-usage="metacomputer build [--replace [--yes] [--discard-unsynced]]" SA_DEFER=1
-if ! sa_check build-vm.sh "$usage" 0 0 "--replace --yes --discard-unsynced" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
-REPLACE=0 YES=0 DISCARD=""
-for a in "$@"; do case "$a" in --replace) REPLACE=1 ;; --yes) YES=1 ;; --discard-unsynced) DISCARD="$a" ;; esac; done
-[ $REPLACE = 1 ] || [ $# = 0 ] || sa_fail build-vm.sh "$usage" "--yes and --discard-unsynced go with --replace"
+usage="metacomputer build [--replace [--yes] [--discard-unsynced] [--override]]" SA_DEFER=1
+if ! sa_check build-vm.sh "$usage" 0 0 "--replace --yes --discard-unsynced --override" "" "$@"; then sed -n '2,/^[^#]/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0; fi   # usage only
+REPLACE=0 YES=0 DISCARD="" OVERRIDE=0
+for a in "$@"; do case "$a" in --replace) REPLACE=1 ;; --yes) YES=1 ;; --discard-unsynced) DISCARD="$a" ;; --override) OVERRIDE=1 ;; esac; done
+[ $REPLACE = 1 ] || [ $# = 0 ] || sa_fail build-vm.sh "$usage" "--yes, --discard-unsynced and --override go with --replace"
 sa_parsed build-vm.sh
 set -Eeuo pipefail
 MC_SCRIPT_SAID="${MCOMP_VM:-}${MCOMP_CONFIG:-}${MCOMP_EXPECT_VM:-}"   # the VM named, before lib.sh reads the settings
@@ -96,6 +97,17 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
   found="$found$vm "
 done
 was_found() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }
+# Another session may be at work in the VM that --replace deletes: refused, as reset does. (4: the user has the VM, and
+# then only a build at their own terminal got past the handoff check above.) Looked at again after the downloads.
+build_owners_check() {
+  local rc=0
+  was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0
+  "$PY" "$LAB_ROOT/lib/owners.py" check || rc=$?
+  case $rc in 0|4) return 0 ;; esac
+  BUILD_QUIET_EXIT=1
+  die "another session is using $VM_NAME ($(mc_cmd) who); nothing was deleted. Ask before taking over; then run: $(mc_cmd) build --replace --override"
+}
+build_owners_check
 # The VM of a build that didn't finish: marked, never called built, and with no baseline (install.sh's "interrupted"). It
 # holds no work yet and often can't be reached to look, so what can't be copied from it doesn't stop --replace. With a
 # baseline there, the VM is a finished one whatever the marker says.
@@ -137,6 +149,7 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
   was_found "$vm" || die "$vm appeared while this build was getting ready (made by something else); nothing was deleted"
   old+=("$vm")
 done
+build_owners_check
 if [ $REPLACE = 1 ]; then
   # What reset does before it deletes a VM (bin/metacomputer save_and_stop): it stops here, nothing deleted, unless the VM's
   # recordings are on this Mac and it's shut down. From an unfinished build's VM what can be copied is.

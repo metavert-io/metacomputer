@@ -177,9 +177,9 @@ metacomputer restart
 
 One Claude Code session controls the VM at a time. While another session has
 acted in the last 10 minutes, a second session's actions and shell runs are
-refused (reads still work), and `stop`, `reset`, `restore`, `baseline` and
-`test` refuse unless given `--override`. Claude asks you before taking over;
-`metacomputer release` hands the VM over.
+refused (reads still work), and `stop`, `reset`, `restore`, `baseline`,
+`build --replace` and `test` refuse unless given `--override`. Claude asks you
+before taking over; `metacomputer release` hands the VM over.
 
 ### Use desktop apps
 

@@ -63,7 +63,7 @@ PROGRAMS = {
     "install.sh": P("bash", [["--yes"], ["--no-build"], ["--lume=standard", "--no-claude"], ["--uninstall"]]),
     "scripts/build-tools.sh": P("bash", [[], ["--check"]]),
     "scripts/build-vault.sh": P("bash", [[], ["--force"], ["--test", "x"], ["--out", "x"]]),
-    "scripts/build-vm.sh": P("bash", [[], ["--replace"], ["--replace", "--yes", "--discard-unsynced"]]),
+    "scripts/build-vm.sh": P("bash", [[], ["--replace"], ["--replace", "--yes", "--discard-unsynced"], ["--replace", "--override"]]),
     "scripts/check-public.sh": P("bash", [["-a"], ["-r", ".", "list.txt"]], by="person"),
     "scripts/fetch-artifacts.sh": P("bash", [[], ["rclone"], ["remote", "arm64"], ["remote", "x86_64"]]),
     "scripts/lib.sh": P("bash", [], by="sourced"),

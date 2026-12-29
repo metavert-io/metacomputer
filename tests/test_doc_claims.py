@@ -996,6 +996,17 @@ def replace_asks():
             < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
 
 
+def replace_asks_who():
+    """build --replace looks for another session in the VM before its question, and again after the downloads, before anything is
+    saved, stopped or deleted; only --override, or nobody there, goes on (tests/test_build_refusals.py runs it)."""
+    build, look = raw("scripts/build-vm.sh"), fn_src("scripts/build-vm.sh", "build_owners_check")
+    calls = [m.start() for m in re.finditer(r"^build_owners_check$", build, re.M)]
+    return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
+            and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
+            and '"$PY" "$LAB_ROOT/lib/owners.py" check || rc=$?' in look and "case $rc in 0|4) return 0 ;; esac" in look
+            and 'was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0' in look and 'die "another session is using $VM_NAME' in look)
+
+
 def unfinished_goes_on():
     """The VM of a build that didn't finish is one that's marked, never called built, and there without a baseline. Only from it
     does build --replace give up what can't be copied, trying the copy all the same, and its question says so; `reset`
@@ -2779,6 +2790,9 @@ CLAIMS = [
      lambda m: copied_only_here() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
+    *[(doc, r"`baseline`,\s+`build --replace`(?:,| and) `test`.{0,140}refuse (?:while another session is using the VM; "
+            r"`--override` proceeds anyway|unless given `--override`)", lambda m: replace_asks_who())
+      for doc in ("docs/commands.md", "docs/guide.md")],
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
      lambda m: replace_asks()),
     ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "

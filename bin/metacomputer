@@ -165,7 +165,7 @@
 #                                  finish or repair the setup (./install.sh; finished steps are skipped).
 #                                  From the Claude Code plugin with no checkout yet: download it and set
 #                                  everything up (get.sh; says what it will do and asks first)
-#   build [--replace [--yes] [--discard-unsynced]]
+#   build [--replace [--yes] [--discard-unsynced] [--override]]
 #                                  build the VM + baseline from scratch (--replace: over the ones there,
 #                                  everything in them lost; asks, and copies a running VM's recordings out first)
 #   baseline [--yes] [--discard-unsynced]  re-snapshot the current VM as the baseline
@@ -211,8 +211,8 @@
 #                                  the coding agents metacomputer is set up for (Claude Code, Codex, OpenClaw,
 #                                  Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and a check of what it relies on in this
 #                                  Mac's Codex and Cursor CLI (docs/codex.md, docs/cursor.md)
-# stop, reset, restore, baseline and test refuse while another session is
-# using the computer (metacomputer who); --override proceeds anyway (ask first).
+# stop, reset, restore, baseline, build --replace and test refuse while another session
+# is using the computer (metacomputer who); --override proceeds anyway (ask first).
 set -uo pipefail
 # Provider credentials (lib/remote.py PROVIDER_ENV: each provider's manifest names its own) in this command's
 # environment reach lib/remote.py only: taken off the environment here, before any other program runs (bash builtins
