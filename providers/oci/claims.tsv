@@ -5,7 +5,7 @@
 # Promises whose check reads shared code too stay in tests/test_doc_claims.py.
 docs/remote.md	tries each of\s+the region's other domains once and then stops	adapter.py	Every availability domain was tried once
 docs/remote.md	tries each of\s+the region's other domains once and then stops	adapter.py	for ad in ads:
-SECURITY.md	read\s+every security list on the computer's subnet as well as its group, and say so when a list lets anything out	adapter.py	more = lists_let_out(api.security_rules(st["instance"])) if rules is not None else ""
+SECURITY.md	read\s+every security list on the computer's subnet as well as its group, and say so when a list lets anything out	adapter.py	more = lists_let_out(api.security_rules(st["instance"]))
 SECURITY.md	read\s+every security list on the computer's subnet as well as its group, and say so when a list lets anything out	adapter.py	more = lists_let_out(api.security_rules(i["id"]))
 SECURITY.md	read\s+every security list on the computer's subnet as well as its group, and say so when a list lets anything out	adapter.py	lists += self.net.get_subnet(s).data.security_list_ids or []
 docs/remote.md	when a list lets anything out \(metacomputer sets none that does\), `net status` says `other`	adapter.py	out.update(outside="other", why=more)
