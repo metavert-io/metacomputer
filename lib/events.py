@@ -326,16 +326,16 @@ def read_config():
 
 
 def is_sink(name, s):
-    """Whether an entry of events.json is a sink: a name its files can have (sink_file), a kind, a URL, and families, headers
-    and a lowest severity as `events sink add` writes them (a header's value may be a number). Whatever else is wrong with
-    a sink, its own deliveries say."""
+    """Whether an entry of events.json is a sink: a name its files can have, in their own folder (sink_file), a kind, a URL,
+    and families, headers and a lowest severity as `events sink add` writes them (a header's value may be a number).
+    Whatever else is wrong with a sink, its own deliveries say."""
     def listed(key, ok):
         v = s.get(key) or []
         return isinstance(v, list) and all(ok(x) for x in v)
 
     def header(h):
         return isinstance(h, list) and len(h) == 2 and isinstance(h[0], str) and isinstance(h[1], (str, int))
-    return ("\0" not in name and not SURROGATE_RE.search(name) and len(name.encode()) <= 150
+    return (not re.search("[/\0]", name) and not SURROGATE_RE.search(name) and 0 < len(name.encode()) <= 150
             and isinstance(s, dict) and isinstance(s.get("kind"), str) and isinstance(s.get("url"), str)
             and listed("families", lambda f: isinstance(f, str)) and listed("headers", header)
             and not isinstance(s.get("min_severity"), (dict, list)))

@@ -1081,17 +1081,21 @@ def odd_entries():
                     events.status_info()):
                 lost.append((i, shape))
         check(f"...and whatever that entry is ({len(shapes)} tried)", not lost, (lost, noted()[-300:]))
-        n, lost = len(web.events()), []
-        for name in ("a\0b", "\ud800", "x" * 300):
+        outside, lost = os.path.join(TD, "outside"), []
+        os.mkdir(outside)
+        os.chmod(outside, 0o755)
+        for name in ("a\0b", "\ud800", "x" * 300, "", "team/ops", "../x", outside + "/x"):
             by_hand(**{name: x, "web": w})
-            ev = events.emit("actions", "call", "beside an odd name", only_sinks={"web"}, exempt=True)
-            if not ev or web.events()[-1]["id"] != ev["id"] or events.status_info().get("unusable") != [name]:
+            ev = events.emit("actions", "call", "beside an odd name", only_sinks={"web", name}, exempt=True)
+            if not ev or web.events()[-1]["id"] != ev["id"] or len(events.status_info().get("unusable") or ()) != 1 \
+                    or os.path.lexists(events.sink_file(name, "x1", "queue")):
                 lost.append(name)
         by_hand(web=dict(w, headers=[["X-Number", 5]], families=[], min_severity=None))
         events.emit("task", "finished", "with a number in a header")
-        check("...or a name that no file can have; a number as a header's value goes on working", not lost
+        check("...or a name that its files can't have, or that would put them in another folder; a number as a header's value "
+              "goes on working", not lost and os.stat(outside).st_mode & 0o777 == 0o755 and not os.listdir(outside)
               and web.events()[-1]["message"] == "with a number in a header"
-              and web.reqs[-1][1].get("x-number") == "5", (lost, web.reqs[-1][1], noted()[-300:]))
+              and web.reqs[-1][1].get("x-number") == "5", (lost, os.listdir(outside), web.reqs[-1][1], noted()[-300:]))
         by_hand(**{"no\x1b[2Jkey": 5, "\ud800": 5}, keyless={"kind": "webhook", "url": web.url("/keyless")})
         ls, key = cli("sink", "list"), cli("sink", "show", "keyless", "--key")
         check("a name is shown without what would act on a terminal, and a sink added by hand without a signing key is shown",

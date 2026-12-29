@@ -1234,9 +1234,10 @@ def odd_entry_named():
     """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
     shown or announced; a file whose sinks aren't an object can't be read."""
     web = {"kind": "webhook", "url": "https://h.example/x"}
-    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"}}}).encode())
-    said = events.not_sinks(odd)
-    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["y", "z"] and ": y, z (" in said
+    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"},
+                                                         "../x": web, "": web}}).encode())
+    said = events.not_sinks(["z", "y"])
+    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["", "../x", "y", "z"] and ": y, z (" in said
             and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
                                                 "failing": []}) for n in (0, 1))
             and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
@@ -3376,9 +3377,9 @@ CLAIMS = [
      lambda m: sinks_file_known()),
     ("docs/events.md", r"If the file can't be read, or is a link, nothing is sent until it's fixed: events still reach the local log, "
                        r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
-    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, or its families aren't a list\) is named in "
-                       r"that announcement, by `events status` and by `events sink list`, and left alone: the sinks go on getting "
-                       r"their events\.", lambda m: odd_entry_named()),
+    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, its families aren't a list, or its name has "
+                       r"a `/` in it\) is named in that announcement, by `events status` and by `events sink list`, and left alone: "
+                       r"the sinks go on getting their events\.", lambda m: odd_entry_named()),
     ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
      lambda m: odd_entry_named()),
     ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "

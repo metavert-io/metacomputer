@@ -108,12 +108,12 @@ you about changes:
   `security.sink_config_changed` (sinks added, removed or changed, masked) to the
   sinks of that last known configuration. The edited configuration is used from
   then on, and the next edit is compared with it. An entry in it that isn't a sink
-  (it has no kind or URL, say, or its families aren't a list) is named in that
-  announcement, by `events status` and by `events sink list`, and left alone: the
-  sinks go on getting their events. If the file can't be read, or is a link,
-  nothing is sent until it's fixed: events still reach the local log, `events
-  status` says why, and that is announced too. This is best effort: a program that
-  also edits the state folder can hide its change.
+  (it has no kind or URL, say, its families aren't a list, or its name has a `/` in
+  it) is named in that announcement, by `events status` and by `events sink list`,
+  and left alone: the sinks go on getting their events. If the file can't be read,
+  or is a link, nothing is sent until it's fixed: events still reach the local log,
+  `events status` says why, and that is announced too. This is best effort: a
+  program that also edits the state folder can hide its change.
 
 ## Families and what they emit
 
