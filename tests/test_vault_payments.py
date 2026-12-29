@@ -579,6 +579,20 @@ def offline_masks(td, cardmask, M):
             ({"label": "Expiry or ZIP", "value": 11}, "11"), ({"cvc_or_zip": "94107"}, "94107")]
     left = [v for v, part in both if part in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
     check("...and in an object, or a field, that names two of them", not left, left)
+    # An expiry in its other forms: the year first (a month picker's value), its digits run together, a dot or a space.
+    wrote = ("11/30", "11 / 2030", "11-30", "1130", "2030-11", "2030/11", "2030.11", "2030 11", "203011", "112030", "11.30", "11 30", "11.2030", "11 2030")
+    held = [v for x in wrote for v in ({"exp": x}, {"cardExpiry": f" {x} "}, {"name": "Expiry date", "value": x}, {"t": f'[12] entry "Expiry (MM/YY)" value="{x}" [actions=[]]'})]
+    held += [{"expiry": 112030}, {"expiration_date": 203011}, {"t": '- combobox "Expiration month" value="11"'}, {"t": 'spin button "Exp. year" value="2030"'}]
+    held += [{"t": f"{name}{x}"} for name in ("Expires ", "card_expiry=", "Expiry date:\t") for x in ("11/30", "2030-11", "2030/11", "203011", "112030")]
+    left = [v for v in held if re.search("11|30", json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0]).replace("[12]", ""))]
+    check("while a purchase is open, an expiry is masked in the forms a field holds one in (2030-11, 112030, 11 30), in a field or after a "
+          "name that says so", not left, left)
+    dates = [{"expiry": "2030-11-30"}, {"expiration": "2030-11-30T10:00:00Z"}, {"expiry": 1798524838}, {"expiry": "in 30 days"}, {"expiry": "Nov 30, 2030"},
+             {"expiry": 1130.5}, {"expiry_seconds": 122000}, {"order": "112030"}, {"month": "2030-11"}, {"name": "Order", "value": "203011"},
+             {"t": "Offer expires 2030-11-30"}, {"t": "The coupon expires 30.11.2030, not 2030-11-30."}, {"t": "Expires in 112030 s"}, {"t": "expires 1798524838"},
+             {"t": "Order 112030 placed 2030-11"}, {"t": 'entry "Quantity" value="11"'}, {"t": "Your cart expires in 30 minutes"}, {"t": "exp-112030-a"}]
+    changed = [v for v in dates if cardmask.mask_value(json.loads(json.dumps(v)), act) != (v, 0)]
+    check("...while a whole date, a time in seconds, and such digits with another name or none stay", not changed, changed)
     under = [{"cvc": {"value": "123"}}, {"security_code": [{"text": 123}]}, {"name": "Security code", "value": {"text": "123"}}]
     left = [v for v in under if "123" in json.dumps(cardmask.mask_value(json.loads(json.dumps(v)), act)[0])]
     check("...and one level below the field that names it", not left, left)

@@ -20,7 +20,8 @@ part), for the VM it's open on:
 - a card number split across fields or rows: groups of 3-6 digits close together in one text, or in neighbouring values
   of one JSON object or list (strings or numbers);
 - anything shaped like an expiry (MM/YY, not inside a path or a fraction), and the value of a field named like one
-  (expiry, exp_month, expiration_year ...);
+  (expiry, exp_month, expiration_year ...) in the other forms such a field holds one in (2030-11, 112030, 11 30; not a
+  whole date), after such a name in text too;
 - the security code: a number of its length in a field named like one (cvc, cvv, security_code ...), as the value of an
   object that names one (an accessibility node "Security code" with its value), however deep below either, or in text
   after such a name on the same line;
@@ -220,11 +221,21 @@ def _replace(text, spans, mask):
 
 # An expiry: MM/YY or MM-YYYY, not part of a path (/12/25/), a fraction (1.12/25) or a longer number.
 _EXP = re.compile(r"(?<![0-9.,/\-])(?:0?[1-9]|1[0-2])\s{0,2}[/\-]\s{0,2}(?:20)?[0-9]{2}(?![0-9/\-])")
+# ...and all that a field for one holds: its month or its year too, and the forms that only a name tells from other numbers
+# (the year first, a month picker's; run together; with a dot or a space). Never a whole date.
+_EXP_FIELD = (r"[0-9]{1,4}|(?:0?[1-9]|1[0-2])\s{0,2}[/\-. ]\s{0,2}(?:20)?[0-9]{2}|20[2-9][0-9]\s?[/\-. ]\s?(?:0?[1-9]|1[0-2])"
+              r"|(?:0[1-9]|1[0-2])20[2-9][0-9]|20[2-9][0-9](?:0[1-9]|1[0-2])")
+_EXP_VALUE = re.compile(_EXP_FIELD)
+# The same after a name in a text: what's all of a row's value (entry "Expiry" value="11"), and the forms that stand out.
+_EXP_NAMED = re.compile(r'(?<=\bvalue=")\s?(?:' + _EXP_FIELD + r')\s?(?=")'
+                        r"|(?<![0-9A-Za-z\[/#.,?&%\-])(?:20[2-9][0-9][/\-.]?(?:0[1-9]|1[0-2])|(?:0[1-9]|1[0-2])20[2-9][0-9])"
+                        r"(?![0-9A-Za-z\]%/\-]|[.,:][0-9])")
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
 # Names that mark a security code or a postal code, in text and in an object's fields.
 _CVC_CUE = re.compile(r"\b(cvc2?|cvv2?|csc|cvn|cid|security\s*code|card\s*code|verification\s*(code|number|value))\b", re.I)
 _ZIP_CUE = re.compile(r"\b(zip|postal|post\s*code|postcode)\b", re.I)
 _EXP_CUE = re.compile(r"\bexp(iry|iration|ires)?\b|\bmm\s*/\s*yy\b", re.I)
+_EXP_NAME = re.compile(r"\bexp(iry|iration|ires)?\b(?!\s+in\b)|\bmm\s*/\s*yy\b", re.I)      # (not "expires in 10 minutes")
 # Field names (lower-cased, letters and digits only).
 _CVC_KEY = re.compile(r"(cvc|cvv|csc|cvn|securitycode|cardcode|verificationcode|verificationvalue)")
 _ZIP_KEY = re.compile(r"(zip|postal|postcode)")
@@ -323,6 +334,7 @@ def mask(text, active=(), as_json=False):
         hide(found(_in_groups, _split_card_spans), CARD_MASK)
         if hint.get("exp"):
             hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
+            hide(found(_cue_spans, _EXP_NAMED, _EXP_NAME), EXP_MASK)
         if isinstance(hint.get("name"), dict):
             hide(found(_name_spans, hint["name"]), NAME_MASK)
         shape = hint.get("zip_shape")
@@ -351,7 +363,7 @@ def _field_mask(kinds, v, active):
             if kind == "zip" and isinstance(hint.get("zip_shape"), str) and re.fullmatch(r"[9A -]{2,12}", hint["zip_shape"]):
                 if _zip_regex(hint["zip_shape"]).fullmatch(s):
                     return ZIP_MASK
-            if kind == "exp" and hint.get("exp") and (re.fullmatch(r"[0-9]{1,4}", s) or _EXP.fullmatch(s)):
+            if kind == "exp" and hint.get("exp") and _EXP_VALUE.fullmatch(s):
                 return EXP_MASK
     return None
 

@@ -668,6 +668,16 @@ def card_part_names():
             {"name": "Security code, expiry", "value": "123"}, {"securityCode": {"raw": [{"now": "123"}]}}))
 
 
+def card_expiry_forms():
+    """An expiry's other forms are masked where a field or a row's name says that it's one, and there only."""
+    import cardmask
+    forms = ("2030-11", "112030", "11", "2030")
+    named = [v for x in forms for v in ({"expiry": x}, {"name": "Expiry", "value": x}, {"text": f'[7] entry "Expiry" value="{x}"'})]
+    stay = [{"expiry": "2030-11-30"}, {"order": "112030"}, {"text": 'entry "Order" value="112030"'}, {"text": "2030-11"}]
+    hidden = lambda v: cardmask.mask_value(dict(v), CARD_HINTS)[1]     # noqa: E731
+    return all(hidden(v) == 1 for v in named + [{"text": "11/30"}]) and not any(hidden(v) for v in stay)
+
+
 def python_311():
     """metacomputer needs Python 3.11 or later on the Mac: lib.sh picks one that passes the version check (or stops),
     and install.sh counts an older python3 as missing, so Homebrew adds python."""
@@ -6737,6 +6747,9 @@ CLAIMS = [
      and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
      lambda m: card_digits_by_chance()),
+    ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`,\s+`112030`, a month or a year "
+                    r"alone; not a whole date\) as the value of a field or a row named like one",
+     lambda m: card_expiry_forms()),
     ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
                     r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
                     r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "

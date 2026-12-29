@@ -5419,7 +5419,8 @@ removed when none is left, and ignored once its time has passed): the security c
 never a part. The hub then masks aggressively in that VM's results: any run of 12 or more digits, whole or in groups with
 up to three separators between them, whatever is around it and whether or not it passes the card check (a long id or a
 timestamp is masked too while the purchase is open; that's the trade), a card number split across nearby text or
-neighbouring values of one object or list, anything shaped like an expiry (and the value of a field named like one), the security code and the postal code in
+neighbouring values of one object or list, anything shaped like an expiry (`11/30`), and its other forms (`2030-11`,
+`112030`, a month or a year alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in
 a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
 after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
 words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
