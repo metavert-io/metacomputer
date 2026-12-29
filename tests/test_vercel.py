@@ -458,6 +458,27 @@ def made(st, name="box", op=OP):
     return a, out
 
 
+def cut_words():
+    """What Vercel or a boot script says, where a cut would fall inside a credential or an ID: they're taken out of the
+    whole text, and the cut comes last."""
+    print("\nwhat's said is cut after its credentials are taken out")
+    a = api_on(Stand())
+    for pad in (0, 5, 10, 15, 20):      # (each ID gets shorter as it's replaced: what was past the length moves into it)
+        got = a.scrub("x" * pad + (" " + TEAM) * 40, 300)
+        check(f"the team's ID said again and again, {pad} characters in: no more of it than its first five",
+              "team_m" not in got and "team_..." in got and len(got) == 300, got[-60:])
+    long = "Bearer " + "q7Zk" * 12
+    st = Stand()
+    b, _out = made(st)
+    for at in (180, 190, 199):          # the last 200 characters start inside the key
+        tail = "no desktop came up " + "w " * 200
+        tail = tail[:at]
+        b.boot = lambda name, sid=None, t=tail: (1, b"", f"it began; {long} {t}".encode())
+        why = raises(b.wake, "box") or ""
+        check(f"a boot script that failed: no part of a key in its last words ({at} characters after it)",
+              "boot script failed" in why and "no desktop came up" in why and "q7Zk" not in why, why)
+
+
 def adapter():
     print("\nthe adapter, on the stand-in")
     st = Stand()
@@ -1660,6 +1681,7 @@ def main():
         transport_and_policy()
         manifest()
         api_client()
+        cut_words()
         adapter()
         policy_and_sessions(td)
         journal(td)

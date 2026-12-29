@@ -47,6 +47,11 @@ def main():
     check("bytes that aren't UTF-8 are shown as \\xNN", e(b"ok \xff\xfe \xc3\xa9") == "ok \\xff\\xfe é", repr(e(b"ok \xff\xfe \xc3\xa9")))
     check("surrogate-escaped bytes too", e("x\udcff") == "x\\xff", repr(e("x\udcff")))
     check("plain text, accents and emoji pass unchanged", e("café ☃ \U0001F600 ok") == "café ☃ \U0001F600 ok")
+    hidden = "".join(chr(0xE0000 + ord(c)) for c in "hi")
+    check("characters that draw nothing and can spell out hidden text are shown (tags, soft hyphens, invisible operators)",
+          e(f"a{hidden}b\xadc\u2063d\ufeff") == "a\\U000e0068\\U000e0069b\\xadc\\u2063d\\ufeff", ascii(e(f"a{hidden}b\xadc")))
+    kept = "\u2764\ufe0f \U0001F468\u200d\U0001F469 \u0645\u06cc\u200c\u062e"
+    check("what emoji and some languages are written with passes unchanged", e(kept) == kept, ascii(e(kept)))
     import vm_shell
     check("vm_shell uses the same helper", vm_shell.clean is termsafe.escape_for_terminal)
 

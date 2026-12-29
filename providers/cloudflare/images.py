@@ -98,7 +98,7 @@ class Registries:
     def push_blob(self, repo, digest, data):
         st, h, body = self.cf("POST", f"{self.base(repo)}/blobs/uploads/", body=b"")
         if st != 202:
-            raise wire.WireError(st, f"the registry didn't start an upload ({self.scrub(body[:200])})")
+            raise wire.WireError(st, f"the registry didn't start an upload ({self.scrub(body, 200)})")
         loc = h.get("location") or ""
         if loc.startswith("https://"):
             host, _, rest = loc[len("https://"):].partition("/")
@@ -111,12 +111,12 @@ class Registries:
         st, _h, body = self.cf("PUT", f"{loc}{sep}digest={digest}", body=data,
                                headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(data))})
         if st != 201:
-            raise wire.WireError(st, f"the registry didn't take a layer ({self.scrub(body[:200])})")
+            raise wire.WireError(st, f"the registry didn't take a layer ({self.scrub(body, 200)})")
 
     def put_manifest(self, repo, ref, data, ctype):
         st, h, body = self.cf("PUT", f"{self.base(repo)}/manifests/{ref}", body=data, headers={"Content-Type": ctype})
         if st != 201:
-            raise wire.WireError(st, f"the registry didn't take the image's manifest ({self.scrub(body[:200])})")
+            raise wire.WireError(st, f"the registry didn't take the image's manifest ({self.scrub(body, 200)})")
         return h.get("docker-content-digest") or sha(data)
 
     def has_manifest(self, repo, ref):

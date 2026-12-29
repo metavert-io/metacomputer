@@ -261,6 +261,17 @@ All notable changes to metacomputer are recorded here. The format follows
   sandbox service, or on a Mac host), and offers to do it. It no longer asks that for a computer elsewhere because the gateway
   on your Mac changed. A provider's own command, like Fly's `sprite`, updates on its own: there a fill says when to bind again.
 - **An audit sink that took a notice, and not the record after it, gets that record** at the next try.
+- **`metacomputer learn report` keeps the proposals you edited and the ones a model drafted**, until you approve or reject
+  them, and says which it kept. A new draft with the name of a kept one gets a number after it (`-2`).
+- **A lessons folder that's a link to nowhere is said.** `metacomputer status`, `security` and `learn list` used to show it
+  as a store with no lessons. A link to a private folder of yours goes on working.
+- **`bench.py run` deletes only its own run's folders.** A run id is one folder's name: one with a `/`, `.` or `..` is
+  refused before anything is touched. Reports on earlier runs work as before.
+- **`bench.py remetric` replaces a run's results whole or not at all**, so one that's stopped halfway loses nothing.
+- **A benchmark run records this checkout's commit** when it's started from a git hook, too.
+- **`metacomputer test --run-id` takes an id with spaces or quotes**, and refuses one that leads out of `results/`.
+- **`metacomputer claude` refuses a value for an option that takes none** (`--wait=no`, say). It used to count as the option
+  being on.
 
 ### Security
 
@@ -475,6 +486,26 @@ All notable changes to metacomputer are recorded here. The format follows
   longer counts as having accepted nothing.
 - **A record with a day that doesn't exist as its time no longer stops a sink**: it's sent without a time.
 - **What the ssh behind a VM's API tokens says no longer goes to a file that grows while the tunnel is open.**
+- **Lessons and terminals no longer hide characters you can't see.** Tags, soft hyphens and other characters that a reader
+  doesn't see are left out of lessons, also of the ones approved before, and `metacomputer call` and `sh` write them out on
+  a terminal. A lesson you approved stays approved.
+- **`metacomputer task start --expect` looks through a contract for every key format metacomputer knows** before it saves
+  one, and for connection strings with a password for another machine. A test's own database on this machine, a password
+  that's an everyday word (`postgres`) and one that a script fills in (`${PW}`) are fine. Contracts that were saved before
+  go on working.
+- **`metacomputer sh --json` gives a stream's SHA-256 only when the stream is shown whole with no secret hidden in it.** For
+  output over `--max-output` it's left out: hash the file in the VM instead. `stdout_bytes` and `stderr_bytes` are still
+  there.
+- **`metacomputer claude send` pastes text only.** Control characters but line breaks and tabs are left out, and a text of
+  nothing else is refused.
+- **`metacomputer trace export --out` makes a file for your account alone, and never writes over one that's there.** Give
+  another name, or delete the old file first.
+- **A draft by `metacomputer learn report --draft-with-claude` that names a guard is dropped**, and more wordings against
+  one are known. It goes by a list of words, so read a draft before you approve it.
+- **What a contract or a computer says is printed with its control characters written out**, in `metacomputer task`'s
+  refusals and in what `bench.py` prints and reports.
+- **Credentials are taken out of the whole of a provider's message, and only then is it cut to length**, at Vercel,
+  Cloudflare and Fly's Sprites too.
 
 ## [0.11.0] - 2026-12-28
 

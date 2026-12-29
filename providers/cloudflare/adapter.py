@@ -40,6 +40,7 @@ from cloud import transport
 from cloud.adapter import AdapterError, NotSupported, check_name
 from cloud.ubuntu_vm import RemoteVM, check_egress
 
+from . import wire
 from .manifest import DEFAULT_SIZE, IMAGE_DIGEST, MANIFEST, SIZES
 
 WORKER_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,52}[a-z0-9])?")
@@ -208,7 +209,7 @@ def refresh_words(trouble):
             out.append(f"{names}: its snapshot expired on {days(t.get('expires'))} (Cloudflare no longer has it)")
         else:
             out.append(f"{names}: its snapshot couldn't be renewed ({int(t.get('failures') or 0)} tries; last: "
-                       f"{str(t.get('error') or 'no answer')[:120]}): tried again until then, but it expires on "
+                       f"{wire.scrub(t.get('error') or 'no answer', 120)}): tried again until then, but it expires on "
                        f"{days(t.get('expires'))} unless one works"
                        + ("; a start and a stop make a new latest one" if "latest" in (t.get("labels") or []) else ""))
     return out
@@ -597,7 +598,7 @@ class Cloudflare(RemoteVM):
         p = s.get("stop_pending") or {}
         latest = s.get("latest") or {}
         return (f"{name}'s disk was saved (its latest snapshot, kept until {days(latest.get('expires'))}), but Cloudflare "
-                f"didn't end its container ({str(p.get('error') or 'no answer')[:120]}): it's still running, and its "
+                f"didn't end its container ({wire.scrub(p.get('error') or 'no answer', 120)}): it's still running, and its "
                 f"control Worker tries to end it again every minute. Nothing is lost. metacomputer --vm {name} status says "
                 "when it's stopped; stop again to try now, or start to take it up again")
 
@@ -718,7 +719,7 @@ class Cloudflare(RemoteVM):
         if word == "stopping":
             p = s.get("stop_pending") or {}
             notes.append(f"stopping: its disk was saved, but Cloudflare hasn't ended its container yet "
-                         f"({str(p.get('error') or 'no answer')[:120]}; tried {p.get('tries') or 1} time(s), again every "
+                         f"({wire.scrub(p.get('error') or 'no answer', 120)}; tried {p.get('tries') or 1} time(s), again every "
                          "minute). Nothing is lost")
         latest = s.get("latest") or {}
         if latest.get("expires"):
@@ -883,7 +884,7 @@ class Cloudflare(RemoteVM):
             if w.get("state") == "stopping":
                 p = w.get("stop_pending") or {}
                 out.append({"check": f"{n}: its last stop ended the container", "ok": False,
-                            "detail": f"its disk was saved, but Cloudflare hasn't ended it ({str(p.get('error') or '')[:120]}; "
+                            "detail": f"its disk was saved, but Cloudflare hasn't ended it ({wire.scrub(p.get('error') or '', 120)}; "
                                       "tried again every minute)"})
             if self._rest is not None:
                 app = self.rest.application((self.states.get(n) or {}).get("namespace") or "0" * 32)

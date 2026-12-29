@@ -73,7 +73,7 @@ class API(RestAPI):
         self._stream = stream
 
     def scrub(self, text, cap=300):
-        out = super().scrub(text, cap * 2)
+        out = super().scrub(text, None)            # cut at the end only: a part of an ID isn't known as one
         for v in (self.team, self.project):
             if v:
                 out = out.replace(v, v[:5] + "...")

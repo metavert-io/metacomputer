@@ -27,9 +27,11 @@ It checks that:
   than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
 import contextlib
+import glob
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -153,6 +155,8 @@ def main():
 
 
 def run(td):
+    harness_run_ids(td)
+    unseen_in_names(td)
     victim_dir = os.path.join(td, "mac-files")
     os.makedirs(victim_dir)
     victim = os.path.join(victim_dir, "precious.txt")
@@ -432,6 +436,25 @@ def spelled_apart_checks(td):
               and files_under(d) == {"a/x": b"the x", "a/y": b"changed since"}, (got, files_under(d)))
 
 
+def unseen_in_names(td):
+    """Names with characters that draw nothing: copied as they are (a terminal shows them escaped), unlike control and bidi
+    characters."""
+    names = [f"so\u00adft-{i}.txt" if c is None else f"{c}-{i}.txt" for i, c in enumerate(
+        (None, "\ufeffbom", "\U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f", "\u845b\U000e0100",
+         "a\u2060b", "\u1820\u180e"))]
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        for n in names:
+            add_file(tf, n, n.encode())
+        add_file(tf, "bidi\u202egpj.txt", b"no\n")
+    dest = os.path.join(td, "unseen")
+    r = subprocess.run([sys.executable, IMPORT, dest], input=b.getvalue(), capture_output=True)
+    got = sorted(unicodedata.normalize("NFC", n) for n in os.listdir(dest))
+    check("names with a soft hyphen, a BOM, a flag's tags or a variation selector are copied",
+          got == sorted(unicodedata.normalize("NFC", n) for n in names), (r.returncode, got, r.stderr.decode()[-300:]))
+    check("...and one with a bidi override is still left out, its name escaped", "bidi\\u202e" in r.stderr.decode(), r.stderr.decode())
+
+
 def any_names(td):
     """Names of every kind, at random (the same each run): what the copy says, and what the check after it says, against the
     files themselves."""
@@ -607,6 +630,59 @@ def same_name_checks(td):
     r, got = get("whole")
     check("...and a whole copy prints where it is", r.returncode == 0 and got == {"notes/a.txt": b"one"}
           and r.stdout.strip() == os.path.join(box, "got", "whole", "notes"), (r.returncode, r.stdout, r.stderr[-300:]))
+
+
+def harness_run_ids(td):
+    """`metacomputer test --run-id ID`: the test's commands in the VM reach its own folder there, whatever ID holds, run here
+    by sh with a folder of TD as the VM's; and an ID that leads elsewhere is refused before anything."""
+    import types
+    import harness
+    import run_tests
+    vm, asked = os.path.join(td, "vm"), []
+    saved = harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub
+
+    def sh(cmd, **_k):
+        asked.append(cmd)
+        return subprocess.run(["/bin/sh", "-c", cmd], cwd=vm, capture_output=True, timeout=30)
+    answer = types.SimpleNamespace(is_error=False, structured={}, text="")
+    hub = types.SimpleNamespace(connect=lambda: None, claim=lambda _w: {"claimed": True}, request=lambda *_a: {}, info={},
+                                call=lambda *_a, **_k: answer, close=lambda: None, conn=None)
+    try:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest = os.path.join(vm, "runs"), os.path.join(td, "lab"), sh
+        harness.mcomp_sdk.Hub = lambda **_k: hub
+        harness.collect_guest = lambda argv, _dest: (sh(argv[-1]).returncode == 0, [])
+        for run_id in ("my run", "x; touch ran", "$(touch ran)", "it's", "plain-1", "day/one"):
+            os.makedirs(os.path.join(vm, "run-A"), exist_ok=True)       # (what "my run" would have deleted beside its own)
+            old = os.path.join(vm, "runs", run_id + "-A", "old")
+            os.makedirs(old)
+            t = harness.TestRun(run_id, "A", "t", "t")
+            t.start()
+            started = os.path.isdir(os.path.dirname(old)) and not os.path.exists(old)
+            t.stop()
+            check(f"--run-id {run_id!r}: the test's own folder in the VM is made anew and copied back, nothing else is touched",
+                  started and t.evidence["collection_complete"] and os.path.isdir(os.path.join(vm, "run-A"))
+                  and not os.path.exists(os.path.join(vm, "ran")), (asked[-2:], os.listdir(vm)))
+    finally:
+        harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub = saved
+    raw = []
+    for p in [os.path.join(LAB, "lib", "harness.py"), *sorted(glob.glob(os.path.join(LAB, "tests", "test_[a-f]_*.py")))]:
+        text = open(p).read()
+        held = {"guest_dir"} | set(re.findall(r"(\w+) = f\"\{t\.guest_dir\}", text))
+        for call in re.findall(r"(?:guest|SSH \+ \[)\(?f([\"'].*)", text):
+            raw += [f"{os.path.basename(p)}: {call[:80]}" for h in held if re.search(r"\{(?:\w+\.)?" + h + r"\}", re.sub(
+                r"\{shlex\.quote\((?:[^()]|\([^()]*\))*\)\}", "", call))]
+    check("...and no test puts its folder unquoted into a command for the VM's shell", not raw, raw)
+    ran, real = [], run_tests.subprocess.run
+    run_tests.subprocess.run = lambda *a, **_k: ran.append(a) or types.SimpleNamespace(stdout="{}")
+    try:
+        for run_id in ("../x", "a/../../x", "/tmp/x", "..", "a\nb"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = run_tests.main(["A", "--run-id", run_id])
+            check(f"--run-id {run_id!r} is refused before anything is asked of the VM", rc == 2 and not ran
+                  and "names a folder in results/" in out.getvalue(), (rc, ran, out.getvalue()))
+    finally:
+        run_tests.subprocess.run = real
 
 
 class Counting:

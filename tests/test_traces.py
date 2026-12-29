@@ -159,6 +159,12 @@ rc, out = cli("export", "e2", "--url", "javascript:alert(1)")
 check("export --url takes only http(s)", rc == 3, out)
 rc, out = cli("export", "e2", "--out", os.path.join(TD, "e2.spec.ts"))
 check("export --out writes the file", rc == 0 and os.path.exists(os.path.join(TD, "e2.spec.ts")), out)
+check("…for this account alone: it holds what was typed", os.stat(os.path.join(TD, "e2.spec.ts")).st_mode & 0o777 == 0o600)
+with open(os.path.join(TD, "e2.spec.ts"), "a") as f:
+    f.write("// edited\n")
+rc, out = cli("export", "e2", "--out", os.path.join(TD, "e2.spec.ts"))
+check("…and never over a file that's there (it may have been edited)", rc == 3 and "already there" in out
+      and open(os.path.join(TD, "e2.spec.ts")).read().endswith("// edited\n"), out)
 rc, out = cli("list")
 check("trace list names them", rc == 0 and "e2" in out and "shop" in out, out)
 rc, out = cli("delete", "e2")

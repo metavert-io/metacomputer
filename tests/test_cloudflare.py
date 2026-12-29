@@ -190,7 +190,7 @@ class FakeDO:
             if self.fail_destroy > 0:
                 self.fail_destroy -= 1
                 tries = (r.get("stop_pending") or {}).get("tries", 0) + 1
-                r.update(state="stopping", stop_pending={"why": "stop", "tries": tries, "error": "internal error"})
+                r.update(state="stopping", stop_pending={"why": "stop", "tries": tries, "error": getattr(self, "stop_said", "internal error")})
                 return 503, {"error": f"its disk was saved (snapshot {r['latest']}), but Cloudflare didn't end the "
                                       "container (internal error): it still runs, and its Worker tries to end it again "
                                       "within a minute; nothing is lost"}
@@ -1582,7 +1582,7 @@ def review_fixes():
     old = cf.IMAGE_DIGEST
     cf.IMAGE_DIGEST = FAKE_DIGEST
     try:
-        for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said),
+        for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said), ("[cut]", _cut_words),
                         ("[replay]", _nonce), ("[N1-body]", _body_signed),
                         ("a start with an earlier Worker", _older_worker_start),
                         ("a change of the egress that fails", _egress_failed)):
@@ -1959,6 +1959,47 @@ def _egress_failed():
         check("...taking that back for the next start lets out more than it has: only at your own terminal", e and "own terminal" in e, e)
     finally:
         shutil.rmtree(td, ignore_errors=True)
+
+
+def _cut_words():
+    """What Cloudflare, its registry or a computer's Worker says, where a cut would fall inside a credential or an
+    account's ID: they're taken out of the whole text, and the cut comes last."""
+    c = CF()
+    rest = rest_on(c)
+    key, tok = "c" * 64, "q7Zk" * 12
+    for what, secret in (("the computer's key", key), ("the account's ID", ACCOUNT), ("a token", tok)):
+        page = ("the gateway says no " + "w " * 200)[:280].rstrip() + " " + secret
+
+        def refusing(host, method, path, headers, body=None, timeout=60, page=page):
+            return 502, {}, page.encode()
+        w = wire.Worker(f"https://mc-box.{SUB}.workers.dev", key, send=refusing)
+        why = raises(w.call, "status") or ""
+        check(f"[cut] a Worker's answer that isn't JSON, {what} at character 280: no part of it",
+              "the gateway says no" in why and secret[:8] not in why, why)
+        reg = images.Registries(rest, send=c.send)
+        reg.cf = lambda *a, s=secret, **k: (500, {}, (("the registry is busy " + "w " * 200)[:180].rstrip() + " " + s).encode())
+        for call in (lambda: reg.push_blob("mc-box", FAKE_DIGEST, b"x"), lambda: reg.put_manifest("mc-box", "t", b"{}", "x/y")):
+            why = raises(call) or ""
+            check(f"[cut] the registry's refusal, {what} at character 180: no part of it",
+                  "the registry is busy" in why and secret[:8] not in why, why)
+    a, _got, _j = made(c)
+    do = c.dos["metacomputer-box"]
+    exp = int(time.time() * 1000) + 3 * 86400000
+    said = "no capacity in the region " + "w " * 38 + tok
+    do.refresh = [{"id": "snap-x", "labels": ["baseline"], "failures": 4, "error": said, "retry_at": exp - 86400000,
+                   "expires": exp, "expired": False}]
+    note = a.status("box").get("note", "")
+    check("[cut] a renewal's last error, a token at character 100: no part of it in status",
+          "no capacity in the region" in note and "q7Zk" not in note, note)
+    doc = json.dumps(a.doctor())
+    check("[cut] ...nor in cloud doctor", "no capacity in the region" in doc and "q7Zk" not in doc)
+    do.refresh = []
+    a._worker.call("start", {"from_image": True, "boot": False})
+    do.fail_destroy, do.stop_said = 1, said
+    words = [raises(a.sleep, "box") or "", a.status("box").get("note", ""),
+             json.dumps([d for d in a.doctor() if "its last stop" in d["check"]])]
+    check("[cut] a stop that didn't end the container: no part of it in what stop, status and cloud doctor say",
+          all("no capacity in the region" in x and "q7Zk" not in x for x in words), words)
 
 
 def _refresh_said():

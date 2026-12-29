@@ -143,7 +143,7 @@ class Worker:
             j = None
         if not 200 <= status < 300:
             why = (j or {}).get("error") if isinstance(j, dict) else None
-            raise WorkerError(status, self.scrub(why or answer[:300].decode(errors="replace") or f"HTTP {status}"))
+            raise WorkerError(status, self.scrub(why or answer.decode(errors="replace") or f"HTTP {status}"))
         if not isinstance(j, dict):
             raise WorkerError(status, "the Worker answered with something that isn't a JSON object")
         return j

@@ -3490,6 +3490,7 @@ def folder_names_folded(td):
 #   guest    runs inside the VM, not on the Mac
 #   text     not a delete: a hint printed for the user
 DELETE_EXCEPTIONS = [
+    ("bench/bench.py", "rm -rf /tmp/lo-bench-setup", "guest"),       # SETUP_LIB: a task's setup, run in the VM
     ("scripts/lib.sh", '"$LUME" delete "$1" --force', "runner"),     # runner_delete: its folder checked first
     ("bin/metacomputer", "gssh ops 'rm -rf ~/metacomputer-runs/*'", "guest"),
     ("lib/guest_profiles.py", "shutil.rmtree(name, dir_fd=root)", "guest"),   # a browser profile, in the VM
@@ -3497,7 +3498,7 @@ DELETE_EXCEPTIONS = [
     ("lib/guest_put.py", "shutil.rmtree(held, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", "shutil.rmtree(tmp, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", 'remote(ssh, f"rm -rf -- {shlex.quote(tmp)}"', "guest"),
-    ("lib/harness.py", 'guest(f"rm -rf {self.guest_dir}', "guest"),
+    ("lib/harness.py", 'guest(f"rm -rf {shlex.quote(self.guest_dir)}', "guest"),
     ("lib/check.py", "trap 'rm -rf \\\"$d\\\"' EXIT", "guest"),     # a check's fresh folder in the guest, removed there
     ("lib/vm_claude_guest.sh", 'rm -rf "$work"', "guest"),
     ("lib/vm_claude_guest.sh", 'rm -rf "$STATE"', "guest"),
@@ -3792,7 +3793,8 @@ def guest_side_programs():
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
     (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/), the guests'
-    (guests/<os>/), the browsers' (browsers/<name>/) and the payment rails' (payments/<rail>/), less what a provider or a
+    (guests/<os>/), the browsers' (browsers/<name>/), the payment rails' (payments/<rail>/) and the benchmark's programs (bench/*.py;
+    its other folders go into the computer), less what a provider or a
     guest puts into the computer (a provider's guest/, a guest's payloads provision/ and remote/, and the programs its
     manifest has the Mac send there: guest_side_programs)."""
     sent = guest_side_programs()
@@ -3804,6 +3806,7 @@ def mac_side_files():
                     or (top == "guests" and set(rel_d.split(os.sep)[2:3]) & {"provision", "remote"}):
                 continue
             out += [r for r in (os.path.relpath(os.path.join(d, f), LAB) for f in fs) if r not in sent]
+    out += [os.path.join("bench", f) for f in os.listdir(os.path.join(LAB, "bench")) if f.endswith(".py")]
     return ["install.sh"] + sorted(out)
 
 

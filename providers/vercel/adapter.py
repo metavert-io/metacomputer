@@ -439,7 +439,7 @@ class Vercel(RemoteVM):
         woke = round(time.monotonic() - t0, 2)
         rc, out, err = self.boot(name, sid)
         if rc != 0:
-            why = static_scrub(" ".join((err or out).decode(errors="replace").split())[-200:], 200)
+            why = static_scrub(" ".join((err or out).decode(errors="replace").split()), None)[-200:]
             raise AdapterError(f"{name}'s boot script failed (exit {rc}: {why or 'no reason given'})")
         notes = []
         if was != "running":

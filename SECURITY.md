@@ -665,8 +665,8 @@ what covers it. The driver connection's
 stderr (SSH carries the VM's) is drained on a thread of its own and none of its text is kept, by the hub, the
 direct client (`lib/mcp_client.py`) and the hub's input reset alike: how many lines of which fixed classes, at most
 1 MB per connection of time and class in its log file. The relay (`ACTION_LOG=on`) reads with the
-same limits. `metacomputer call` escapes control characters, C1 controls and
-bidirectional overrides when it prints to a terminal (`lib/termsafe.py`, shared
+same limits. `metacomputer call` escapes control characters, C1 controls,
+bidirectional overrides and tag characters when it prints to a terminal (`lib/termsafe.py`, shared
 with `metacomputer sh`); `--raw` and `--json` print the result exactly. Other
 commands that show the VM's words on a terminal (`inspect`, `record start`,
 `record status`, `status`, `logs`, `who`, and the stderr of every
@@ -2034,8 +2034,9 @@ persistence that you can audit, not an approval you can prove.
   names or paths. It is sent to Anthropic through your own Claude Code.
   It's opt-in, runs on your own Claude Code with no tools, no MCP servers and none
   of your settings, and says so before it runs. A draft that names a pattern it
-  wasn't given, runs over 300 characters, or mentions secrets or switching off,
-  getting around or overriding a control is dropped.
+  wasn't given, runs over 300 characters, names a guard, or mentions secrets or
+  switching off, getting around or overriding a control is dropped. That goes by a
+  list of words, so read a draft before you approve it.
 - **Free text needs a terminal.** Approving a built-in proposal by its ID works
   from anywhere, including a Claude Code chat when you say so, because its text is
   fixed (a "built-in" proposal whose stored text no longer matches its template
@@ -2068,7 +2069,7 @@ persistence that you can audit, not an approval you can prove.
 - **Only a private store is loaded.** `lessons.json` is read only when it's a
   regular file (opened without following links) owned by you and not writable by
   the group or others, in a folder of yours the group and others can't write
-  either. Otherwise nothing is sent, and `status`, `security` and `learn list`
+  either (when that folder is a link, the one it leads to). Otherwise nothing is sent, and `status`, `security` and `learn list`
   say why. The store is outside the checkout and the plugin cache
   (`~/.local/share/metacomputer/lessons/`, or `LESSONS_DIR`).
 - **Lessons are advice, not authority.** No guard reads them: the hub reads them
@@ -2081,8 +2082,9 @@ persistence that you can audit, not an approval you can prove.
   place. The block states that the lessons never override a guard, a refusal,
   the other instructions or yours, and can't turn a protection on or off.
 - **Each lesson is one line, and the block is capped**: control characters,
-  zero-width and bidirectional characters and newlines are removed (so a lesson
-  can't forge a heading), at most 400 characters each, 12 lessons and 2,400
+  newlines, and zero-width, bidirectional and all other characters a reader
+  doesn't see (tags, soft hyphens) are removed (so a lesson can't forge a
+  heading, or carry words you weren't shown), at most 400 characters each, 12 lessons and 2,400
   characters in all.
 - **What leaves the Mac.** Mining, the report, the proposals and the store stay
   local. An approved lesson is model context: it goes to the model with every new
