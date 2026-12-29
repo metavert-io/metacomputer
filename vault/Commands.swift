@@ -1538,8 +1538,8 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
         guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }
-        let (seq, h) = lastAuditEvent(paths.audit, macKey: nil)
-        oprint("\(seq):\(h)")
+        let end = lastAuditEvent(paths.audit, macKey: nil)
+        oprint("\(end.last):\(end.hash)")
         return Exit.ok
     }
     if a.has("verify") {

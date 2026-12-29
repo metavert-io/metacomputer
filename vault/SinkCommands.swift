@@ -143,10 +143,7 @@ func sinkList(_ paths: Paths, _ only: String?, json: Bool) throws -> Int32 {
     } else {
         // Locked: the names and delivery states only (the settings are inside the vault).
         detailed = false
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: sinkDir(paths))) ?? []
-        list = files.filter { $0.hasSuffix(".state") }.sorted().compactMap { f in
-            let n = String(f.dropLast(6))
-            guard let b = try? readFileBytes(sinkDir(paths) + "/" + f, max: 1 << 16), let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)) else { return nil }
+        list = savedSinkStates(paths).map { n, s in
             var d: [String: Any] = ["name": n, "delivered": s.delivered]
             let waiting = sinkBacklog(paths, from: s.delivered, macKey: nil)
             if let w = waiting { d["backlog"] = w }

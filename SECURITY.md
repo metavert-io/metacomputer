@@ -5687,16 +5687,20 @@ you've just given the passphrase.
   JSON. With a key given twice, a space or a number in another form it fails every check
   here, even where it reads the same: another program could read it differently. The vault
   takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
-  or one numbered right after the record before it: after a line some program made up, the
-  vault always has numbers left, while it's locked too.
+  or one numbered right after the highest before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too. A new record is numbered above every
+  one near the log's end, every one an audit sink has had and every one this unlock used. So
+  after a copy of an old line, or in a log that was cut back, its number is never one that a
+  sink has passed.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a log that isn't there, one that's
   empty or doesn't start at its first record, and a line that isn't a record as failures;
-  it says "checks out" only when the check ran and found nothing. It can't see records cut
-  off the end while the vault was locked, or a log deleted then: the next unlock goes on
-  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  it says "checks out" only when the check ran and found nothing. Records cut off the end
+  while the vault was locked, or a log deleted then, it can see only by the gap the next
+  record's number leaves after what an audit sink had got; without a sink the log goes on
+  from what's left. A sink's copy shows what's missing, and so does a head you noted (its
   record is missing, or has another hash).
   Refusals written while the vault is locked (any command's: a fill, a token, a one-time
   code, a payment) come from a client without the key; they carry no MAC and are counted as
@@ -5709,16 +5713,17 @@ you've just given the passphrase.
   reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
   or `hash`, are legacy too: the first record links to the last of them. Sink places saved
   before then are taken as they are, once, and signed.
-- The unlock process also remembers the hash of every record it writes, and the highest
-  seq it wrote, so a record it wrote and that was rewritten since is caught even before
-  the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't
-  follow the record it wrote before) is noticed: the terminal says `AUDIT LOG CHANGED`
-  and uses that need a required sink are refused until the log moves on.
+- The unlock process also remembers the hash of every record it writes, so a record it
+  wrote and that was rewritten since is caught even before the MAC is checked, and a log
+  cut back or added to so that a new record doesn't follow the one it wrote before is
+  noticed: the terminal says `AUDIT LOG CHANGED`, and a use that a required sink was to have
+  that record of is refused. The next goes on from there.
 - A **sink's signature** (its own HMAC key, held by you and the receiver) says the
   record reached the receiver exactly as the vault sent it. The vault signs only records
   that pass the checks above: one that fails reaches every sink as an `audit_tamper`
   notice in its place (with the seq and why), the unlock terminal says `AUDIT LOG
-  CHANGED`, and the local log records it. Each sink also says whether the vault verified
+  CHANGED`, and the local log records it. Lines whose number was used before get one such
+  notice, before the next record. Each sink also says whether the vault verified
   the record's creation MAC (`mcompverified` in a CloudEvent, `metacomputer.verified` in
   OTLP, `verified=` in syslog, `[unverified]` in ntfy): `false` means a locked client
   (or, before an upgrade, the earlier version) wrote it, and anything running as you

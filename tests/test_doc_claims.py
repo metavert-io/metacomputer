@@ -2067,19 +2067,30 @@ def single_use_per_number():
 
 
 def audit_numbers():
-    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the number before it in the log, or
-    under a right creation MAC. --verify and the sinks go through the log in order; lastAuditEvent goes back to the last number that
-    counts by itself and on from there, and audit() asks it with the key it writes with."""
+    """auditSeq: a whole number from 1 to 2^53, compared as one, and past 2^52 only one more than the highest before it in the log, or
+    under a right creation MAC. --verify, the sinks and lastAuditEvent go through the log (its end) in order, and audit() asks that
+    with the key it writes with."""
     u = raw("vault/Util.swift")
     f, g = u[u.index("func auditSeq("):u.index("/// Whether a log line's bytes are exactly")], u[u.index("func lastAuditEvent("):u.index("/// The audit log is read whole")]
     return ("n.doubleValue >= 1," in f and "let seq = n.intValue" in f and "if seq <= 1 << 52 { return seq }" in f
             and f.index("guard seq <= 1 << 53 else { return nil }") < f.index("if seq == following + 1 { return seq }")
             and 'guard let k = macKey, let mac = e["mac"] as? String, mac == auditRecordMAC(k, e) else { return nil }' in f
-            and "var seq = auditSeq(e, macKey: macKey) else { continue }" in g and "n = auditSeq(e, macKey: macKey, following: seq)" in g
+            and "n = auditSeq(e, macKey: macKey, following: top)\n            if let n { (top, last) = (max(top, n), n) }" in g
             and "size *= 4" in g
-            and "let (seq, prev) = lastAuditEvent(paths.audit, macKey: macKey)" in u
-            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = seq\n" in raw("vault/Sinks.swift")
-            and "auditSeq($0, macKey: auditKey, following: lastSeq)" in raw("vault/Server.swift"))
+            and "let end = lastAuditEvent(paths.audit, macKey: macKey)" in u
+            and "auditSeq(e, macKey: auditKey, following: before) else { continue }\n        before = max(before, seq)\n" in raw("vault/Sinks.swift")
+            and "auditSeq($0, macKey: auditKey, following: top) }\n            defer { top = max(top, number ?? 0) }" in raw("vault/Server.swift"))
+
+
+def numbered_above_all():
+    """audit() numbers a record above the highest near the log's end, above every sink's saved place (highestSent) and above what its
+    caller gives; the unlock process gives the highest it wrote or a sink of its got to (every place goes through setCursor), read
+    before its first record."""
+    u, s = raw("vault/Util.swift"), raw("vault/Server.swift")
+    return ('r["seq"] = max(end.seq, above, highestSent(paths, macKey: macKey)) + 1' in u and s.count("audit(paths, rec, macKey: auditKey, above: topUsed)") == 1
+            and s.count("cursors[k] = ") == 1 and "        cursors[k] = place\n        knownLock.withLock { topUsed = max(topUsed, place) }" in s
+            and "        known[s] = h\n        topUsed = s\n" in s
+            and 0 < s.find("for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) }") < s.find("        record(unlockRec)\n"))
 
 
 def audit_lines_exact():
@@ -7098,9 +7109,17 @@ CLAIMS = [
                     r"given twice, a space or a number in another form it fails every check\s+here, even where it reads the same",
      lambda m: audit_lines_exact()),
     ("SECURITY.md", r"The vault\s+takes numbers \(`seq`\) from 1 to 2\^53, and past 2\^52 only in a record with its creation MAC\s+or one "
-                    r"numbered right after the record before it: after a line some program made up, the\s+vault always has numbers left, "
+                    r"numbered right after the highest before it: after a line some program made up, the\s+vault always has numbers left, "
                     r"while it's locked too",
      lambda m: audit_numbers()),
+    ("SECURITY.md", r"A new record is numbered above every\s+one near the log's end, every one an audit sink has had and every one this unlock used\.",
+     lambda m: numbered_above_all()),
+    ("SECURITY.md", r"a log\s+cut back or added to so that a new record doesn't follow the one it wrote before is\s+noticed: the terminal says "
+                    r"`AUDIT LOG CHANGED`, and a use that a required sink was to have\s+that record of is refused",
+     lambda m: "let unlinked = known[s - 1].map { ($0) != (stored[\"prev\"] as? String) } ?? false" in raw(SERVER)
+     and re.search(r"if unlinked \{\n\s+say\(\"\\\(clockTime\(\)\)  AUDIT LOG CHANGED: [^\n]*\n[^\n]*\n\s+return nil", raw(SERVER)) is not None),
+    ("SECURITY.md", r"Lines whose number was used before get one such\s+notice, before the next record",
+     lambda m: "if there || last > after { again.append((seq, h)) }" in raw(SINKS) and "if let a = again.first {" in raw(SINKS)),
     ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
                     r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
      lambda m: audit_start_and_end()),

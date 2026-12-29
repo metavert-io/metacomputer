@@ -505,7 +505,7 @@ func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload) throws {
 func updateVault(_ paths: Paths, _ key: VaultKey, _ change: (inout Payload) throws -> Void) throws {
     try withFileLock(paths.lock) {
         var p = try loadPayload(paths, key)
-        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).0)
+        let made = p.ensureAuditKey(boundary: lastAuditEvent(paths.audit, macKey: nil).seq)
         try change(&p)
         try savePayload(paths, key, p)
         if made, let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }

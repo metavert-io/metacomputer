@@ -1667,6 +1667,10 @@ def run(td, procs):
     # --- 6b. a log that something else wrote in while the vault was locked (a vault of its own, and its sinks) ----------
     sdir = os.path.join(td, "vsinks")
     senv, slog = {"MCOMP_VAULT_DIR": sdir}, os.path.join(sdir, "audit.jsonl")
+    os.makedirs(os.path.join(sdir, "sinks"), mode=0o700)
+    os.chmod(sdir, 0o700)
+    with open(os.path.join(sdir, "sinks", "earlier.state"), "w") as f:       # of an earlier vault's sink
+        json.dump({"delivered": 77, "failures": 0, "sink": "2026-01-01T00:00:00Z|0", "mac": "0" * 64}, f)
     tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")], extra=senv)
     rx2 = http_server(Receiver)
     hp2 = rx2.server_address[1]
@@ -1705,6 +1709,21 @@ def run(td, procs):
         """What the webhook got: (its CloudEvents, their events)."""
         ces = [json.loads(g["body"]) for g in rx2.got if g["path"] == "/hook"]
         return ces, [c["data"] for c in ces]
+
+    def had():
+        """The events each of that vault's sinks got, as they came."""
+        return {"hook": hooked()[1], "sys": [json.loads(m[m.index("] {") + 2:]) for m in (sl2.got if sl2 else [])],
+                "otel": [json.loads(lr["body"]["stringValue"]) for g in rx2.got if g["path"].startswith("/otlp")
+                         for rl in json.loads(g["body"])["resourceLogs"] for sc in rl["scopeLogs"] for lr in sc["logRecords"]]}
+
+    def all_had(op, above):
+        """Once each of them has a record of this op numbered above `above`: what each got from there on (else {})."""
+        def since():
+            return {n_: [e for e in evs if e["seq"] > above or e["op"] == "audit_tamper"] for n_, evs in had().items()}
+        return since() if wait_for(lambda: all(any(e["op"] == op and e["seq"] > above for e in evs) for evs in had().values()), 20) else {}
+    client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    check("a new vault's log starts at 1 and goes on from there, whatever an earlier vault's sinks had got to",
+          [json.loads(l)["seq"] for l in slines()] == [1, 2], slines())
     added = [add_sink("hook", "webhook", f"http://127.0.0.1:{hp2}/hook"), add_sink("otel", "otlp", f"http://127.0.0.1:{hp2}/otlp"),
              add_sink("sys", "syslog", f"syslog+tls://127.0.0.1:{sl2.port if sl2 else 9}", "--ca", ca or "/dev/null")]
     # A refusal written while the vault is locked has no creation MAC. So what a sink's own fields take from one is held to what they hold.
@@ -1751,6 +1770,37 @@ def run(td, procs):
     check("...an OTLP collector's answer that long can't be read, so it accepts nothing", r2.returncode == 4 and "over 64 KB" in r2.stderr, r2.stdout + r2.stderr)
     for n_ in ("longhook", "longotlp"):
         tty([BIN, "audit-sink", "remove", n_], [("Vault passphrase", PASS + "\n")], extra=senv)
+    slock(su)
+    # Every new record is numbered above all there were, so no sink has passed it. A copy of an old line at the log's end:
+    last_, copied = json.loads(slines()[-1]), json.loads(slines()[1])
+    with open(slog, "a") as f:
+        f.write(canon(copied) + "\n")
+    r = client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    refused = json.loads(slines()[-1])
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a copy of an old line at the log's end doesn't bring the numbers back: the next records go on above the highest, a locked "
+          "client's too, and every sink gets them", r.returncode == 3 and refused["op"] == "fill" and refused["seq"] == last_["seq"] + 1
+          and refused["prev"] == copied["hash"] and got and all([e["op"] for e in evs if e["seq"] in (refused["seq"], refused["seq"] + 1)]
+                                                                == ["fill", "unlock"] for evs in got.values()), (last_["seq"], refused, got))
+    why = f"a second record with seq {copied['seq']}, or one out of order, in the local log; not sent"
+    r = client("audit", "--verify", extra=senv)
+    bad = re.findall(r"^  BAD (.*)$", r.stdout, re.M)
+    check("...each gets a notice about that line, the terminal says so, and audit --verify names no other line",
+          got and all(why in [e.get("reason") for e in evs] for evs in got.values()) and "AUDIT LOG CHANGED: " + why in su.text()
+          and r.returncode == 4 and bad and all(re.match(rf"seq {copied['seq']}\b", b) for b in bad), (got, su.text()[-400:], r.stdout))
+    # The log is cut back while the vault is unlocked.
+    before_ = [json.loads(l) for l in slines()]
+    with open(slog, "w") as f:
+        f.write("".join(canon(e) + "\n" for e in before_[:-2]))
+    rs = [client("audit-sink", "test", "hook", extra=senv) for _ in range(2)]
+    after_ = [json.loads(l) for l in slines()][len(before_) - 2:]
+    got = all_had("audit_sink_test", before_[-1]["seq"] + 1)
+    check("a log cut back while the vault is unlocked: the next records are numbered above every one there was, so the sinks get them; "
+          "the terminal says it once", all(r.returncode == 0 for r in rs) and after_[0]["op"] == "audit_sink_test"
+          and [e["seq"] for e in after_] == list(range(before_[-1]["seq"] + 1, before_[-1]["seq"] + 1 + len(after_)))
+          and got and su.text().count("AUDIT LOG CHANGED: the log was cut back") == 1,
+          ([r.stdout + r.stderr for r in rs], [(e["seq"], e["op"]) for e in after_], before_[-1]["seq"], got, su.text()[-600:]))
     slock(su)
 
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------

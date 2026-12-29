@@ -260,9 +260,9 @@ final class UnlockServer {
     var auditKey: [UInt8] = []
     let knownLock = NSLock()
     var known: [Int: String] = [:]
-    var maxWritten = 0              // the highest seq this process wrote: a lower or equal one again means the log was cut back
+    var topUsed = 0                 // the highest seq this process wrote or a sink of its got to: the next is above it, whatever became of the log
     let sinkLock = NSLock()
-    var cursors: [String: Int] = [:]
+    var cursors: [String: Int] = [:]             // setCursor writes it
     var sinkNext: [String: Moment] = [:]
     var sinkShown: [String: String] = [:]
     var sinkFailures: [String: Int] = [:]
@@ -1004,29 +1004,25 @@ final class UnlockServer {
 
     /// Write an audit record with the vault's audit MAC, and remember its hash: delivery
     /// refuses a record at that seq with any other hash. nil when it couldn't be written, or when
-    /// the log was cut back so that this record reuses a seq this process already wrote (or
-    /// doesn't follow the record it wrote just before): then it isn't remembered, and the
-    /// terminal says so.
+    /// it doesn't follow the record this process wrote just before (the log was cut back, or
+    /// something else was added to it): the terminal says so, and the next one goes on from it.
     @discardableResult
     func record(_ rec: [String: Any]) -> [String: Any]? {
         // One writer at a time in this process, so seqs are remembered in the order written.
         knownLock.lock()
-        guard let stored = audit(paths, rec, macKey: auditKey) else {
+        guard let stored = audit(paths, rec, macKey: auditKey, above: topUsed) else {
             knownLock.unlock()
             say("\(clockTime())  WARNING: the audit log couldn't be written (look at audit.jsonl and the unified log)")
             return nil
         }
         guard let s = (stored["seq"] as? NSNumber)?.intValue, let h = stored["hash"] as? String else { knownLock.unlock(); return nil }
-        let reused = s <= maxWritten || known[s] != nil
         let unlinked = known[s - 1].map { ($0) != (stored["prev"] as? String) } ?? false
-        if !reused && !unlinked {
-            known[s] = h
-            maxWritten = s
-        }
+        known[s] = h
+        topUsed = s
         knownLock.unlock()
-        if reused || unlinked {
-            let why = reused ? "the log was cut back: seq \(s) was already used by this unlock" : "seq \(s) doesn't follow the record this unlock wrote before it"
-            say("\(clockTime())  AUDIT LOG CHANGED: \(why); uses that need a required audit sink are refused")
+        if unlinked {
+            say("\(clockTime())  AUDIT LOG CHANGED: the log was cut back or added to: seq \(s) doesn't follow the record this unlock wrote before it"
+                + (rec["op"] as? String == "begin" ? "; this use is refused, as a required audit sink must have its record first" : ""))
             return nil
         }
         return stored
@@ -1051,8 +1047,13 @@ final class UnlockServer {
         if !trusted {
             say("\(clockTime())  audit sink \(name): its saved delivery state doesn't check out (changed outside the vault?); sending again from its first event")
         }
-        cursors[k] = st.delivered
+        setCursor(k, st.delivered)
         return st.delivered
+    }
+
+    func setCursor(_ k: String, _ place: Int) {
+        cursors[k] = place
+        knownLock.withLock { topUsed = max(topUsed, place) }
     }
 
     /// Deliver to one sink (sinkLock held); notes tamper notices and acknowledged begins (by
@@ -1062,7 +1063,7 @@ final class UnlockServer {
         let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
-        cursors[k] = d.delivered
+        setCursor(k, d.delivered)
         for g in d.genuine {
             let id = "\(g.id)|\(g.hash)"
             if waitingBegins.contains(id) { ackedBegins[k, default: []].insert(id) }
@@ -1267,6 +1268,8 @@ final class UnlockServer {
                                         "multiplexer": multiplexer ?? "none", "pid": Int(getpid()), "enclave": key.usesEnclave,
                                         "presence": requirePresence, "presence_why": presenceWhy]
         if touchID { unlockRec["touch_id"] = true }
+        // Where each sink got to first: this unlock's records are numbered above it.
+        if let p = try? load() { sinkLock.withLock { for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) } } }
         record(unlockRec)
         flushSinks(force: true)
 
@@ -2297,7 +2300,7 @@ final class UnlockServer {
         guard let bytes = there ? try? readFileBytes(paths.audit, max: auditReadMax) : [] else {
             return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
-        var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
+        var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, top = 0, line = 0     // top: the highest seq so far
         var prev: String?           // what the next record links to: the last one's hash, or that of the bytes of a line that isn't one
         var bad: [String] = []
         var seen: [Int: String] = [:]
@@ -2306,7 +2309,8 @@ final class UnlockServer {
             line += 1
             if l.isEmpty { continue }
             let raw = Array(l)
-            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: lastSeq) }
+            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: top) }
+            defer { top = max(top, number ?? 0) }
             guard let e = read, let seq = number, let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
                 if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
@@ -2321,7 +2325,7 @@ final class UnlockServer {
             if total == 1 && seq != 1 {
                 bad.append("the log starts at seq \(seq): the records before it are missing")
             } else {
-                if total > 1 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
+                if total > 1 && seq != top + 1 { bad.append("seq \(seq) follows \(top)") }
                 if (e["prev"] as? String) != (prev ?? zeroHash) { bad.append("seq \(seq): doesn't link to the line before") }
             }
             if let k = known[seq], k != h { bad.append("seq \(seq): not the record this unlock wrote") }

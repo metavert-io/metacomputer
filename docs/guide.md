@@ -573,8 +573,8 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
 any record the vault didn't write or that was changed since, any gap, and a log that's
 gone or whose beginning is. Records cut off its end while the vault was locked are simply
-missing, so copies sent off the Mac as events happen are the record to rely on. There are
-four kinds of these **audit sinks**, all optional:
+missing (a gap shows only after what a sink had got), so copies sent off the Mac as events
+happen are the record to rely on. There are four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |

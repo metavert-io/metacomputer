@@ -73,6 +73,24 @@ func saveSinkState(_ paths: Paths, _ name: String, _ s: SinkState, key: [UInt8])
     if let d = try? JSONEncoder().encode(st) { try? writeFileAtomic(sinkDir(paths) + "/\(name).state", Array(d)) }
 }
 
+/// The saved states beside the log, by sink: as found, without the audit key.
+func savedSinkStates(_ paths: Paths) -> [(name: String, state: SinkState)] {
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: sinkDir(paths))) ?? []
+    return files.filter { $0.hasSuffix(".state") }.sorted().compactMap { f in
+        guard let b = try? readFileBytes(sinkDir(paths) + "/" + f, max: 1 << 16), let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)) else { return nil }
+        return (String(f.dropLast(6)), s)
+    }
+}
+
+/// The highest number a sink has had, by the saved states: with the audit key only of those that check out; without it as
+/// found, and only while the next number counts without a creation MAC (auditSeq).
+func highestSent(_ paths: Paths, macKey: [UInt8]?) -> Int {
+    savedSinkStates(paths).compactMap { name, s -> Int? in
+        guard let k = macKey else { return s.delivered < 1 << 52 ? s.delivered : nil }
+        return s.mac == sinkStateMAC(k, name, s) && s.delivered < 1 << 53 ? s.delivered : nil
+    }.max() ?? 0
+}
+
 /// nil when the URL suits the kind, else why not: the event stream's rules (lib/events.py check_url, each kind's
 /// sinks/<kind>/sink.py), checked against the same cases. No #fragment, a port from 1 to 65535 if one is given, plain
 /// http only to this Mac's loopback (127.0.0.1, localhost, [::1]), a syslog URL with no path or query.
@@ -540,26 +558,29 @@ func pendingEvents(_ paths: Paths, after: Int, limit: Int, auditKey: [UInt8], kn
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
     var prevHash: String?
     var last = after
-    var before = 0          // the number before this line's in the log (auditSeq)
+    var before = 0          // the highest number in the log before this line (auditSeq)
     var linkOK = true
+    var there = after == 0  // the last record sent was passed: a line after it is a new one, whatever its number
+    var again: [(seq: Int, hash: String?)] = []     // new lines with a number up to the last one's
     var out: [OutEvent] = []
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
         guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey, following: before) else { continue }
-        before = seq
-        if seq <= after {
-            if seq == after { prevHash = e["hash"] as? String }
+        before = max(before, seq)
+        let h = e["hash"] as? String
+        if seq <= last {
+            if there || last > after { again.append((seq, h)) } else if seq == after { (there, prevHash) = (true, h) }
             continue
         }
-        if seq <= last {
-            out.append(tamperEvent(seq, "a second record with seq \(seq), or one out of order, in the local log; not sent", seen: e["hash"] as? String))
+        if let a = again.first {
+            out.append(tamperEvent(a.seq, "a second record with seq \(a.seq), or one out of order, in the local log"
+                                   + (again.count > 1 ? ", and \(again.count - 1) more like it" : "") + "; not sent", seen: a.hash))
+            again = []
             linkOK = false
-            continue
         }
         if seq > last + 1 {
             out.append(tamperEvent(last + 1, "records \(last + 1)..\(seq - 1) are missing from the local log", seen: nil))
             linkOK = false
         }
-        let h = e["hash"] as? String
         let raw = String(decoding: l, as: UTF8.self)
         var problem: String?
         var verified = false
