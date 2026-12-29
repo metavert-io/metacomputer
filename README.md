@@ -725,7 +725,7 @@ through the vault rather than the chat.
 - **Locked down.** SSH and the live view listen on `127.0.0.1` only. SSH is
   key-only, a key per role, with a pinned host key, and the VM reads the keys from
   root-owned files the desktop user can't change; the desktop user has no sudo;
-  and what the build downloads is pinned and checked.
+  and what the build downloads is pinned or signed, and checked.
 - **The VM is treated as hostile.** What comes back is bounded and checked, files
   arrive as plain files, and its text is escaped before your terminal shows it.
 - **Every guard on every path.** One session at a time, real input for Chrome, and

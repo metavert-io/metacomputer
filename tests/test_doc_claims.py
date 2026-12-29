@@ -5749,8 +5749,14 @@ CLAIMS = [
     ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
      lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
     ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
-                         r"current ones",
-     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs")),
+                         r"current ones, and so are Claude Code in the VM and browser extensions, if you ask for them",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs") and D["BROWSER_EXTENSIONS"] == ""
+     and raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("README.md", r"what the build downloads is pinned or signed, and checked",      # (signed: the VM's packages, by the repositories' pinned keys)
+     lambda m: 'image_ok "$U/$UBUNTU_IMAGE" || {' in raw("guests/ubuntu/build.sh") and re.fullmatch(r"[0-9a-f]{64}", D["UBUNTU_IMAGE_SHA256"])
+     and '"$MOZILLA_KEY_FPR" "$M/pinned-key.asc"' in raw("guests/ubuntu/build.sh") and '"$GOOGLE_KEY_FPR" "$G/pinned-key.asc"' in raw("guests/ubuntu/build.sh")
+     and "\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" in raw("guests/ubuntu/provision/rootfs/etc/apt/sources.list.d/mozilla.sources")
+     and "\nSigned-By: /etc/apt/keyrings/google-chrome.asc\n" in raw("guests/ubuntu/provision/provision.sh")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
