@@ -282,11 +282,12 @@ def where_checks():
     # What it says to run is this computer's command: a bare one could reach another (scripts/lib.sh mc_cmd).
     left = recording.settings_summary({"MCOMP_RECORD_TO": "host", "MCOMP_RECORDING_LEFT": "demo-2"})
     said = {None: recording.status_line(left)}
-    own = {"MCOMP_VM_NAME": "work", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "work.env")}
+    # (A name no checkout's default computer has, which a bare command would reach.)
+    own = {"MCOMP_VM_NAME": "not-the-default", "MCOMP_CONFIG": os.path.join(LAB, "config", "vms", "not-the-default.env")}
     before = {k: os.environ.pop(k, None) for k in own}
     try:
         os.environ.update(own)
-        said["work"] = recording.status_line(left)
+        said["own"] = recording.status_line(left)
     finally:
         for k, v in before.items():
             os.environ.pop(k)
@@ -294,7 +295,7 @@ def where_checks():
                 os.environ[k] = v
     check("status: a recording that isn't finished, and the command that finishes it, this computer's", all(
         "unfinished: demo-2" in x for x in said.values()) and "(`metacomputer record stop` finishes it)" in said[None]
-        and "(`metacomputer --vm work record stop` finishes it)" in said["work"], said)
+        and "(`metacomputer --vm not-the-default record stop` finishes it)" in said["own"], said)
     bare = []
     for path in [CLI] + [p for d in ("scripts/*.sh", "guests/*/cli.sh", "providers/*/cli.sh")
                          for p in sorted(glob.glob(os.path.join(LAB, d)))]:
