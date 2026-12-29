@@ -2859,7 +2859,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
   (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
-  error inside a successful answer (Hetzner's failed actions) too.
+  error inside a successful answer (Hetzner's failed actions) too. What Oracle's SDK raises is put into words the same
+  way, and one of its credentials that it doesn't take is named by its setting, never quoted.
   Everything it makes is in the one compartment you name, tagged
   `metacomputer` (at Hetzner Cloud, DigitalOcean and Vultr: in your account, marked with the computer's name and the
   build's operation; a server not marked so is never touched). The REST calls to those three go only to their API
@@ -2902,7 +2903,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   read by its id and marked for its operation. Every error from a provider's
   facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
+  said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
   What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
   and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact

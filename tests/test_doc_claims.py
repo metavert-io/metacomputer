@@ -4733,6 +4733,16 @@ CLAIMS = [
      and 'out = out.replace(self.__token, "[redacted]")' in raw("lib/cloud/vps.py")
      and "TOKEN_SHAPED = re.compile(" in raw("lib/cloud/vps.py") and "self.scrub(e)" in raw("lib/cloud/vps.py")
      and "never its raw body" in raw("providers/vultr/adapter.py")),
+    ("SECURITY.md", r"What Oracle's SDK raises is put into words the same\s+way, and one of its credentials that it doesn't "
+                    r"take is named by its setting, never quoted",
+     lambda m: "setattr(SDK, _name, words_out(_fn))" in raw("providers/oci/adapter.py")
+     and "scrub_errors(SDK, SDK.scrubber)" in raw("providers/oci/adapter.py")
+     and "scrub_errors(OCI, OCI.scrubber)" in raw("providers/oci/adapter.py")
+     and "raise not_taken(e) from None" in raw("providers/oci/adapter.py")),
+    ("SECURITY.md", r"also when it stops at an error it doesn't know, which is one line saying where it was and not what "
+                    r"the error\s+said",
+     lambda m: (lambda f: f.index("except Exception as e:") < f.index("unexpected(e)") < f.index("finally:"))(
+         py_top_fn("lib/remote.py", "main")) and "{type(e).__name__} at {" in py_top_fn("lib/remote.py", "unexpected")),
     ("SECURITY.md", r"A stopped server there is billed in full, which `vm create`, `stop` and\s+`status` say: only deleting it stops the charges",
      lambda m: all(cloud_provider(p).MANIFEST["billing"]["stopped"] == "full" for p in ("hetzner", "digitalocean", "vultr"))
      and "bills a stopped server in full, the same as a running one: only deleting it" in raw("scripts/vm-commands.sh")

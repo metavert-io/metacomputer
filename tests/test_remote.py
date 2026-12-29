@@ -3496,6 +3496,143 @@ def oci_groups():
         shutil.rmtree(rd, ignore_errors=True)
 
 
+def oci_errors():
+    """What Oracle's SDK raises, on its way to a message: in words, its status kept, without a credential or a control
+    character and cut to length; credentials it doesn't take are a failed check of cloud doctor. And whatever this
+    program doesn't expect is one line that says where, never Python's traceback, which no filter would see."""
+    print("\nOracle Cloud: its SDK's errors, and the ones nothing expects")
+    import contextlib
+    import io
+    import types
+    import remote as remote_mod
+    ns = types.SimpleNamespace
+    env = {"OCI_USER": "ocid1.user.oc1..synthetic", "OCI_TENANCY": "ocid1.tenancy.oc1..synthetic",
+           "OCI_FINGERPRINT": "SYNTHETIC-FINGERPRINT", "OCI_REGION": "us-synthetic-1", "OCI_COMPARTMENT": "c",
+           "OCI_API_KEY_PEM": "SYNTHETIC-PRIVATE-KEY"}
+    shaped = "0123456789abcdef" * 4
+    raw = f"no\x1b[2J {env['OCI_FINGERPRINT']} {env['OCI_API_KEY_PEM']} {shaped} " + "z " * 3000
+
+    def error(name, base=Exception, **fields):
+        """An exception class of the SDK's own (its module says so), as oci.exceptions has them."""
+        return type(name, (base,), dict(fields, __module__="oci.exceptions"))
+
+    def quotes(why):
+        return not why or why.startswith("WRONG") or any(v in why for v in (
+            env["OCI_FINGERPRINT"], env["OCI_API_KEY_PEM"], env["OCI_USER"], shaped, "\x1b")) or len(why) > 700
+
+    def throw(e):
+        raise e
+
+    def got(fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:      # noqa: BLE001  (what it raised, for the check)
+            return e
+
+    def package(validate=lambda cfg: None, client=lambda cfg, retry_strategy=None: ns()):
+        m = types.ModuleType("oci")
+        m.config, m.retry = ns(validate_config=validate), ns(DEFAULT_RETRY_STRATEGY=None)
+        m.core, m.identity = ns(ComputeClient=client, VirtualNetworkClient=client), ns(IdentityClient=client)
+        return m
+    had, creds = sys.modules.get("oci"), dict(remote_mod.CREDS)
+    try:
+        # Credentials the SDK doesn't take: by the setting's name, never what's in it, and a check that failed.
+        bad = error("InvalidConfig", ValueError)("malformed")
+        bad.errors = {"fingerprint": "malformed", "region": "missing"}
+        key = error("InvalidPrivateKey")(raw)
+        for what, m, want in (
+                ("a fingerprint that isn't one", package(validate=lambda cfg: throw(bad)), "OCI_FINGERPRINT and OCI_REGION"),
+                ("a key that isn't one", package(client=lambda cfg, retry_strategy=None: throw(key)), "OCI_API_KEY_PEM")):
+            sys.modules["oci"] = m
+            why = raises(oci.SDK, env, kind=AdapterError)
+            check(f"{what}: said by the setting's name, never with what's in it", not quotes(why) and want in why, why)
+            d = got(oci.OCI(env=env).doctor)
+            check("...and cloud doctor says it as a check that failed", isinstance(d, list) and len(d) == 1
+                  and d[0]["check"] == "credentials" and not d[0]["ok"] and want in d[0]["detail"], d)
+        # What a call says: a refusal, a connection that failed, a wait that ran out.
+        o = OracleStandIn()
+        sdk = o.sdk()
+        sdk.cfg = {"tenancy": env["OCI_TENANCY"], "user": env["OCI_USER"], "fingerprint": env["OCI_FINGERPRINT"]}
+        ocid = "ocid1.instance.oc1.iad." + "abuwcljr" * 7
+        said = f"{raw[:120]} {env['OCI_USER']} {ocid} " + "z " * 3000
+        refused = OracleStandIn.ServiceError(401, "NotAuthenticated", said.replace(env["OCI_API_KEY_PEM"], ""))
+        o.compute.list_instances = lambda compartment: throw(refused)
+        why = raises(sdk.instances, kind=AdapterError)
+        check("a call Oracle refuses: its status and code, its words without a credential or control character and cut "
+              "to length; an OCID stays, to look it up by", not quotes(why) and "401 NotAuthenticated" in why
+              and ocid in why, why)
+        check("...the error keeps the status", getattr(_err(sdk.instances), "status", None) == 401)
+        for name, base, want in (("RequestException", OSError, "OCI_REGION"), ("ConnectTimeout", Exception, "OCI_REGION"),
+                                 ("MaximumWaitTimeExceeded", Exception, "in time"), ("ClientError", Exception, "ClientError")):
+            e = error(name, base)(raw)
+            o.compute.list_instances = lambda compartment, e=e: throw(e)
+            why = raises(sdk.instances, kind=AdapterError)
+            check(f"...{name}: in words, without its text", not quotes(why) and want in why, why)
+        o.compute.list_instances = lambda compartment: throw(KeyError(f"cut {raw}"))
+        why = raises(sdk.instances, kind=KeyError)
+        check("...an error that isn't the SDK's stays what it is, scrubbed", why and shaped not in why
+              and "\\x1b" not in why and "\x1b" not in why, why)
+        o.identity.list_availability_domains = lambda tenancy: throw(refused)
+        d = got(oci.OCI(api=sdk).doctor)
+        check("cloud doctor with credentials Oracle refuses: that check fails, and says why", isinstance(d, list)
+              and [c["ok"] for c in d] == [False] and "401 NotAuthenticated" in d[0]["detail"], d)
+        o = OracleStandIn()
+        sdk = o.sdk()
+        o.compute.launch_instance = lambda d, retry_strategy=None: throw(OracleStandIn.ServiceError(400, "LimitExceeded", raw))
+        e = _err(sdk.launch, "box", "AD-1", "VM.Standard.A1.Flex", 1, 6, "img", "sub", "x")
+        check("a launch Oracle refuses is said the same way, and stays known as refused (its status)",
+              isinstance(e, AdapterError) and e.status == 400 and "400 LimitExceeded" in str(e) and shaped not in str(e)
+              and "\x1b" not in str(e) and len(str(e)) < 700, str(e)[:900])
+
+        # The command line: an error nothing expects.
+        def command(fn):
+            out, err, run, real = io.StringIO(), io.StringIO(), remote_mod.run, (sys.stdout, sys.stderr)
+            remote_mod.run = lambda argv: fn()
+            sys.stdout, sys.stderr = out, err
+            try:
+                rc = got(remote_mod.main, [])
+            finally:
+                sys.stdout, sys.stderr = real
+                remote_mod.run = run
+            return rc, out.getvalue(), err.getvalue().splitlines()
+
+        def a_bug():
+            try:
+                throw(RuntimeError(f"first {raw}"))
+            except RuntimeError:
+                return {}[f"{raw}"]
+        rc, out, err = command(a_bug)
+        check("an error lib/remote.py doesn't expect: one line, its kind and where it was, nothing of its text, exit 1",
+              rc == 1 and not out and len(err) == 1 and not quotes(err[0]) and "KeyError" in err[0]
+              and "tests/test_remote.py:" in err[0] and "a_bug" in err[0], (rc, out, err))
+        rc, out, err = command(lambda: open("/nonexistent/key.pub"))
+        check("...the system's own error: what it says, of which file", rc == 1 and len(err) == 1
+              and "No such file or directory: /nonexistent/key.pub" in err[0], (rc, err))
+        rc, out, err = command(lambda: throw(OSError(f"api.example.com: HTTP 401 {shaped}")))
+        check("...a connection's error: its words, scrubbed", rc == 1 and len(err) == 1 and "api.example.com: HTTP 401" in err[0]
+              and shaped not in err[0], (rc, err))
+
+        def stopped():
+            with contextlib.suppress(ValueError):
+                try:
+                    throw(RuntimeError(raw))
+                except RuntimeError:
+                    raise KeyboardInterrupt
+        try:
+            command(stopped)
+            e = None
+        except KeyboardInterrupt as x:
+            e = x
+        check("...Ctrl-C ends it as before, and what it was doing when it came isn't printed after it",
+              e is not None and (e.__suppress_context__ or e.__context__ is None), repr(e))
+    finally:
+        sys.modules.pop("oci", None)
+        if had is not None:
+            sys.modules["oci"] = had
+        remote_mod.CREDS.clear()
+        remote_mod.CREDS.update(creds)
+
+
 def elsewhere():
     """"Gone" is believed only from the account, project and region a computer was made in: asked with another one's
     credentials, a provider answers "not found" for a server that runs and bills."""
@@ -5634,6 +5771,7 @@ def main():
     journal_r4()
     abort_scoped()
     oci_groups()
+    oci_errors()
     elsewhere()
     cloud_lock()
     remote_helpers()

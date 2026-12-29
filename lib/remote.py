@@ -1939,12 +1939,32 @@ def no_teardown(prov):
     return prov in cloud.registry.PROVIDERS and not manifests.cli(prov)["teardown"]
 
 
+def unexpected(e):
+    """An error nothing here expects, for the person: what the system says of a file or a connection; of any other, its
+    kind and where in metacomputer it came up, never its own text, which can quote what a provider sent."""
+    if isinstance(e, OSError):
+        from cloud.vps import static_scrub
+        return f"{e.strerror}: {e.filename}" if e.strerror and e.filename else e.strerror or static_scrub(e)
+    import traceback
+    frames = traceback.extract_tb(e.__traceback__)
+    f = next((x for x in reversed(frames) if x.filename.startswith(LAB + os.sep)), frames[-1])
+    return (f"this stopped at an error it doesn't know: {type(e).__name__} at {os.path.relpath(f.filename, LAB)}:{f.lineno} "
+            f"({f.name}). What the error says isn't shown, since it can quote what the provider sent. If it happens "
+            "again, please report this line")
+
+
 def main(argv=None):
-    """The command line. Everything it prints, on standard output and error, passes no_creds (NoCreds)."""
+    """The command line. Everything it prints, on standard output and error, passes no_creds (NoCreds): the errors nothing
+    here expects too, which Python would print after this, past that filter."""
     real = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)
     try:
         return run(argv)
+    except Exception as e:      # noqa: BLE001
+        print(f"metacomputer: {unexpected(e)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        raise KeyboardInterrupt from None       # Python says it was stopped, and not what it was handling then
     finally:
         sys.stdout, sys.stderr = real
 

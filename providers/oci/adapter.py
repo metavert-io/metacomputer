@@ -29,6 +29,8 @@ The SDK (`pip install oci`, any Python the CLI runs as OCI_PYTHON) is imported o
 adapter takes another `api` (tests: a stand-in), so nothing here reaches the network on its own."""
 import base64
 import contextlib
+import functools
+import inspect
 import os
 import re
 import time
@@ -36,6 +38,7 @@ import uuid
 
 from cloud.adapter import AdapterError, NotSupported, check_name
 from cloud.ubuntu_vm import RemoteVM, check_egress, public_v4
+from cloud.vps import scrub_errors, static_scrub
 
 from .manifest import DEFAULT_SIZE, ENV_KEYS, MANIFEST, SIZES  # noqa: F401  (its manifest: providers/oci/manifest.py)
 
@@ -85,6 +88,79 @@ def credentials(env=None):
             "key_content": env["OCI_API_KEY_PEM"]}, env["OCI_COMPARTMENT"].strip()
 
 
+# --- what Oracle and its SDK say, in a message ----------------------------------------------------------------------
+OCID = re.compile(r"ocid1(?:\.[a-z0-9-]{0,80}){2,6}")
+SETTING = {"user": "OCI_USER", "tenancy": "OCI_TENANCY", "fingerprint": "OCI_FINGERPRINT", "region": "OCI_REGION",
+           "key_content": "OCI_API_KEY_PEM"}         # the SDK's name for each part of its config (credentials)
+
+
+def scrub(text, cap=300):
+    """Text of Oracle's, or of its SDK's, fit to print: control characters out, anything credential-shaped replaced,
+    capped (lib/cloud/vps.py static_scrub). An OCID stays: it's what a thing there is looked up by, not a secret."""
+    s, out, at = str(text or ""), "", 0
+    for m in OCID.finditer(s):
+        out += static_scrub(s[at:m.start()], len(s)) + m.group(0)
+        at = m.end()
+    return (out + static_scrub(s[at:], len(s)))[:cap]
+
+
+def kinds(e):
+    """The names of the error's classes: the SDK's own are told by them, so nothing here has to import it."""
+    return {c.__name__ for c in type(e).__mro__}
+
+
+def refusal(e, what=""):
+    """Oracle's refusal of a call as an AdapterError, its `status` kept (a 4xx: it made nothing; a 5xx proves nothing)."""
+    err = AdapterError(f"Oracle Cloud refused{what}: {e.status} {scrub(e.code, 80)}: {scrub(e.message)}")
+    err.status = e.status
+    return err
+
+
+def in_words(e):
+    """What Oracle's SDK raised as an AdapterError in words, or None for an error that isn't the SDK's."""
+    if "ServiceError" in kinds(e):
+        return refusal(e)
+    if type(e).__module__.split(".")[0] != "oci":
+        return None
+    kind = type(e).__name__
+    if isinstance(e, OSError) or kinds(e) & {"RequestException", "ConnectTimeout"}:
+        return AdapterError(f"Oracle Cloud's API didn't answer ({kind}): check OCI_REGION and this Mac's connection, then "
+                            "try again")
+    if "MaximumWaitTimeExceeded" in kinds(e):
+        return AdapterError("Oracle Cloud didn't finish in time what it was asked to do; metacomputer cloud status oci "
+                            "shows what's there")
+    return AdapterError(f"Oracle's SDK couldn't do it ({kind})")
+
+
+def not_taken(e):
+    """Credentials Oracle's SDK doesn't take: which setting it is, never what's in it."""
+    errors = getattr(e, "errors", None)
+    names = [v for k, v in SETTING.items() if isinstance(errors, dict) and k in errors]
+    if "InvalidPrivateKey" in kinds(e):
+        return AdapterError("OCI_API_KEY_PEM isn't a private key Oracle's SDK can read: the API key's own PEM text, "
+                            "without a passphrase (docs/remote.md, Oracle Cloud)")
+    if names:
+        return AdapterError(f"{' and '.join(names)} {'is' if len(names) == 1 else 'are'} missing or not in the form Oracle "
+                            "gives (docs/remote.md, Oracle Cloud)")
+    return AdapterError(f"Oracle's SDK couldn't be set up with these credentials ({type(e).__name__})")
+
+
+def words_out(fn):
+    """A method of SDK, whose errors from Oracle's own SDK leave it in words (in_words)."""
+    @functools.wraps(fn)
+    def run(self, *a, **k):
+        try:
+            return fn(self, *a, **k)
+        except AdapterError:
+            raise
+        except Exception as e:      # noqa: BLE001  (one that isn't the SDK's is raised as it is)
+            said = in_words(e)
+            if said is None:
+                raise
+            raise said from None
+    return run
+
+
 def size_of(size):
     s = size or DEFAULT_SIZE
     if s not in SIZES:
@@ -115,14 +191,28 @@ class SDK:
             raise AdapterError("Oracle's Python SDK isn't installed for this Python: pip install oci in a venv, then "
                                "set OCI_PYTHON to its python (docs/remote.md, Oracle Cloud)") from None
         self.oci = oci
-        oci.config.validate_config(cfg)
         self.cfg = cfg
-        # Oracle's own retry strategy: it waits and tries again on throttling (429, as after a stop and a start in a
-        # row) and on the service's passing errors, with backoff, then gives up. Never for a launch (below).
-        retry = oci.retry.DEFAULT_RETRY_STRATEGY
-        self.compute = oci.core.ComputeClient(cfg, retry_strategy=retry)
-        self.net = oci.core.VirtualNetworkClient(cfg, retry_strategy=retry)
-        self.identity = oci.identity.IdentityClient(cfg, retry_strategy=retry)
+        try:
+            oci.config.validate_config(cfg)
+            # Oracle's own retry strategy: it waits and tries again on throttling (429, as after a stop and a start in a
+            # row) and on the service's passing errors, with backoff, then gives up. Never for a launch (below).
+            retry = oci.retry.DEFAULT_RETRY_STRATEGY
+            self.compute = oci.core.ComputeClient(cfg, retry_strategy=retry)
+            self.net = oci.core.VirtualNetworkClient(cfg, retry_strategy=retry)
+            self.identity = oci.identity.IdentityClient(cfg, retry_strategy=retry)
+        except Exception as e:      # noqa: BLE001  (what the SDK says of a credential can quote it)
+            raise not_taken(e) from None
+
+    def scrub(self, text, cap=300):
+        """scrub(), and none of this API user's own names or its key's fingerprint."""
+        out = str(text or "")
+        for v in (self.cfg.get("user"), self.cfg.get("fingerprint")):
+            out = out.replace(v, "[redacted]") if v else out
+        return scrub(out, cap)
+
+    @staticmethod
+    def scrubber(sdk):
+        return sdk.scrub if hasattr(sdk, "cfg") else scrub
 
     def _all(self, fn, *a, **k):
         return self.oci.pagination.list_call_get_all_results(fn, *a, **k).data
@@ -498,9 +588,7 @@ class SDK:
         except self.oci.exceptions.ServiceError as e:
             if "capacity" in (e.message or "").lower():
                 raise Capacity(f"Oracle Cloud is out of {shape} capacity in {ad.split(':')[-1]} now") from None
-            err = AdapterError(f"Oracle Cloud refused the instance: {e.status} {e.code}: {e.message}")
-            err.status = e.status          # a 4xx: Oracle made nothing; a 5xx proves nothing (lib/remote.py)
-            raise err from None
+            raise refusal(e, " the instance") from None
         return i.id
 
     def wait_state(self, iid, want, timeout=600):
@@ -530,6 +618,13 @@ class SDK:
                 if v.lifecycle_state != "TERMINATED" and (v.display_name or "").startswith("metacomputer-"):
                     out.append({"id": v.id, "name": v.display_name, "state": v.lifecycle_state})
         return out
+
+
+# Every method of the facade: what Oracle's SDK raises leaves it in words, and everything it raises is scrubbed.
+for _name, _fn in list(vars(SDK).items()):
+    if inspect.isfunction(_fn) and not _name.startswith("__") and _name != "scrub":
+        setattr(SDK, _name, words_out(_fn))
+scrub_errors(SDK, SDK.scrubber)
 
 
 class OCI(RemoteVM):
@@ -571,6 +666,11 @@ class OCI(RemoteVM):
         # Held while the shared network (and a computer's group in it) is made: lib/remote.py passes a lock that one
         # process on this Mac holds at a time, so two creates at once don't each make a network.
         self._network_lock = network_lock or contextlib.nullcontext
+
+    @staticmethod
+    def scrubber(adapter):
+        """The adapter's own exceptions are scrubbed as its facade's are, once it has one."""
+        return SDK.scrubber(adapter._api) if isinstance(adapter._api, SDK) else scrub
 
     @property
     def api(self):
@@ -807,10 +907,10 @@ class OCI(RemoteVM):
         out = []
         try:
             api = self.api
+            ads = api.availability_domains()        # the first thing asked: credentials Oracle refuses show here
         except AdapterError as e:
             return [{"check": "credentials", "ok": False, "detail": str(e)}]
         out.append({"check": "credentials", "ok": True, "detail": "the API answered"})
-        ads = api.availability_domains()
         out.append({"check": "availability domains", "ok": bool(ads), "detail": str(len(ads))})
         rules = api.security_rules()
         if rules is None:
@@ -845,4 +945,5 @@ class OCI(RemoteVM):
                 "currency": "USD", "note": note}
 
 
+scrub_errors(OCI, OCI.scrubber)
 ADAPTER = OCI
