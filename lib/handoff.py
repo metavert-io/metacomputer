@@ -642,10 +642,11 @@ def wait_for(hid, interactive, as_json):
 def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
     5-minute repeat rule) and lifecycle.handoff_opened. Each is recorded first, and noted in done (by name: the event,
-    or None when it wasn't recorded) in the same step (stops_held), before anything waits for the sinks; those done
-    names already are skipped. So a stop while the sinks are waited for never has one recorded twice (show_unshown
-    passes the same done). Then one delivery to the sinks; deliver_now False (a stop that can't wait for them): none,
-    the next delivery sends them (the watcher's, within 30 s). Best effort. Returns a line on who was told, or None."""
+    None for a repeat, False for a notice that couldn't be recorded) in the same step (stops_held), before anything
+    waits for the sinks; those done names already are skipped. So a stop while the sinks are waited for never has one
+    recorded twice (show_unshown passes the same done). Then one delivery to the sinks; deliver_now False (a stop that
+    can't wait for them): none, the next delivery sends them (the watcher's, within 30 s). Best effort. Returns a line
+    on who was told, or None."""
     done = {} if done is None else done
     try:
         import events
@@ -654,12 +655,16 @@ def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
         events.config_guard(deliver=deliver_now)
         if not interactive and "needs_you" not in done:     # someone at this terminal handed it to themselves: no ping
             with stops_held():
-                done["needs_you"] = events.emit(
-                    "needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
-                    {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
-                     "timeout_s": rec["timeout_s"]},
-                    project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
-                    debounce_s=events.NOTIFY_DUP_S, origin="claude", deliver_now=False)
+                try:
+                    done["needs_you"] = events.emit(
+                        "needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
+                        {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
+                         "timeout_s": rec["timeout_s"]},
+                        project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
+                        debounce_s=events.NOTIFY_DUP_S, origin="claude", raise_errors=True, deliver_now=False)
+                except Exception as e:
+                    events.note_error(f"emit needs_you.{rec['why']}: {e!r}")
+                    done["needs_you"] = False
         if "handoff_opened" not in done:
             with stops_held():
                 done["handoff_opened"] = events.emit(
@@ -675,6 +680,8 @@ def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
         if interactive:
             return None
         ev = done["needs_you"]
+        if ev is False:
+            return "Nobody was notified (metacomputer events status says why): say it in your reply."
         if ev is None:
             return (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
                     "Say it in your reply.")

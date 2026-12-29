@@ -1113,6 +1113,130 @@ def odd_entries():
     new_rx.close()
 
 
+# --- an event that can't be recorded now ----------------------------------------------------------------
+@contextlib.contextmanager
+def no_room(word=""):
+    """An event whose message has this word can't be recorded meanwhile, as when the disk is full."""
+    real = events.append_log
+
+    def full(ev):
+        if word in ev["message"]:
+            raise OSError(28, "No space left on device")
+        real(ev)
+    events.append_log = full
+    try:
+        yield
+    finally:
+        events.append_log = real
+
+
+def told_later():
+    """What the watcher, the spool and the limits have to tell isn't lost when it can't be recorded (no room on the disk, or
+    another program has the state): the next look tells it, once."""
+    print("an event that can't be recorded now")
+
+    def logged(type_, field="data"):
+        return [e[field] for e in map(json.loads, recorded()) if e["type"] == type_]
+    with own_folders("later"):
+        st, ng = {}, os.path.join(events.log_dir(), "netgw-blocked.jsonl")
+        os.makedirs(events.log_dir())
+        open(ng, "w").close()
+
+        def block(*hosts):
+            with open(ng, "a") as f:
+                f.writelines(json.dumps({"t": "2026-11-17T10:00:00Z", "event": "blocked", "reason": "lab:private-lan",
+                                         "proto": "tcp", "dst": f"{h}:22"}) + "\n" for h in hosts)
+
+        def look():
+            return events.blocked_step(st, tail, "testvm")
+        tail = events.NetgwTail(ng, st)
+        block("10.0.0.1")
+        with no_room():
+            lost = look()
+        st = json.loads(json.dumps(st))                     # (as a watcher started again finds it)
+        tail = events.NetgwTail(ng, st)
+        block("10.0.0.2")
+        got, again, saw = look(), look(), logged("blocked_connections")
+        check("a blocked connection whose event can't be recorded is told at the next look, once, still as the first after a "
+              "quiet spell", lost is None and got and again is None and [(d["count"], d["first"]) for d in saw] == [(2, True)],
+              (lost, got, again, saw, noted()[-300:]))
+        block("10.0.0.1", "10.0.0.2")
+        st["netgw_last"] -= 7200                            # (its batch is due)
+        lock, wait = os.path.join(events.state_dir(), "lock"), events.global_lock
+        events.global_lock = lambda wait=10.0: events.Lock(lock, 0.1)
+        try:
+            with events.Lock(lock, 5):                      # (another program has the state, for longer than anybody waits)
+                lost, repeat = look(), st.get("netgw_repeat")
+        finally:
+            events.global_lock = wait
+        got, saw = look(), logged("blocked_connections")[1:]
+        check("...and so is a batch, counted as sent once", lost is None and got and repeat == 0 and st["netgw_repeat"] == 1
+              and [(d["count"], d["first"], d["same_as_before"]) for d in saw] == [(2, False, True)],
+              (lost, repeat, st, saw, noted()[-300:]))
+
+        real, well = events.probe_health, {"vm": "running", "gateway": True, "ssh": True, "recording": {"expected": False},
+                                           "guest": {"ready": True, "driver_doctor_rc": 0, "disk_free_gb": 20}}
+        ill = dict(well, ssh=False, recording={"expected": True, "name": "demo", "running": False})
+        try:
+            for h, word in ((ill, "SSH"), (ill, None), (ill, None), (well, "Recovered: ssh"), (well, None), (well, None)):
+                events.probe_health = lambda h=h: h
+                with (no_room(word) if word else contextlib.nullcontext()):
+                    events.watch_cycle(st, tail, "testvm", health=True)
+        finally:
+            events.probe_health = real
+        saw = [(d["condition"], d["state"]) for d in logged("health")]
+        check("...and a health condition that started or cleared, but not the others again",
+              saw == [("recording_failed", "problem"), ("ssh", "problem"), ("recording_failed", "ok"), ("ssh", "ok")], saw)
+
+        import handoff
+        rec = {"id": "h-0123456789ab", "why": "login", "say": "sign in, please", "timeout_s": 60, "cwd": TD, "claude_pid": None}
+        with no_room():
+            told = handoff.announce(rec, False, deliver_now=False)
+        check("a hand-over's notice that can't be recorded isn't called one that went out already", told
+              and "Not sent again" not in told and "events status" in told and "say it in your reply" in told, told)
+
+        events.private_dir(events.spool_dir())
+        for n in ("a", "b"):
+            with open(os.path.join(events.spool_dir(), f"{n}.json"), "w") as f:
+                json.dump({"family": "task", "type": "spooled", "message": f"spooled {n}"}, f)
+        with no_room("spooled"):
+            events.drain()
+        kept = sorted(os.listdir(events.spool_dir()))
+        events.drain()
+        check("a spool file whose event can't be recorded stays there for the next look, and isn't called invalid",
+              [n for n in kept if n.endswith(".json")] == ["a.json", "b.json"] and "not valid events" not in noted()
+              and logged("spooled", "message") == ["spooled a", "spooled b"]
+              and not [n for n in os.listdir(events.spool_dir()) if n.endswith(".json")], (kept, recorded()[-2:], noted()[-300:]))
+
+        for i in range(12):
+            events.emit("lifecycle", "started", f"start {i}", deliver_now=False)
+        w = events.read_json(events.family_window(), {})
+        held = (w.get("lifecycle") or {}).get("held")
+        w["lifecycle"]["times"] = [t - 2 * events.RATE_WINDOW for t in w["lifecycle"]["times"]]
+        events.write_private(events.family_window(), json.dumps(w))
+        with no_room("weren't sent"):
+            events.watch_cycle(st, tail, "testvm")
+            ev = events.emit("lifecycle", "started", "one more", deliver_now=False)
+        events.watch_cycle(st, tail, "testvm")
+        events.watch_cycle(st, tail, "testvm")
+        saw = [d["suppressed"] for d in logged("suppressed")]
+        check("how many events a limit held back is still said, once, when that can be recorded; until then it holds up no "
+              "event", held and ev and saw == [held], (held, ev, saw))
+
+        rx = HTTPRx()
+        sinks = {n: {"kind": "webhook", "url": rx.url(f"/{n}"), "generation": "g1", "families": ["task"],
+                     "hmac_key": base64.b64encode(b"k" * 32).decode()} for n in ("broken", "well")}
+        events.save_config({"version": 1, "sinks": sinks})
+        os.makedirs(events.sink_file("broken", "g1", "queue"))      # (its backlog can't be written)
+        ev = events.emit("task", "finished", "for both")
+        rep = dict(events.delivery_report(events.load_config(), ev)) if ev else {}
+        check("a sink whose backlog can't be written keeps no event from the others; that's noted, and not called queued",
+              [p for p, _, _ in rx.reqs] == ["/well"] and rep.get("well") == "delivered"
+              and rep.get("broken", "").startswith("couldn't be queued") and "sink broken: task.finished" in noted(),
+              (rx.reqs, rep, noted()[-300:]))
+        rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -1129,6 +1253,7 @@ def main():
         failure_words()
         cut_short()
         odd_entries()
+        told_later()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",

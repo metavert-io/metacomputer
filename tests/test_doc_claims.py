@@ -1179,6 +1179,26 @@ def sinks_file_known():
             and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
 
 
+def untold_is_kept():
+    """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
+    where it is, and a count of held-back events is cleared only once it's told."""
+    from types import SimpleNamespace
+    real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
+    events.emit_dict = lambda *a, **kw: None
+    try:
+        lost = events.blocked_step(st, SimpleNamespace(poll=lambda: seen.pop() if seen else []), "vm")
+    finally:
+        events.emit_dict = real
+    ill, health = {"vm": "stopped"}, {}
+    evs = [events.health_events(health, ill, "vm"), events.health_untold(health, {}, "vm_off"),
+           events.health_events(health, ill, "vm"), events.health_events(health, ill, "vm")]
+    return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
+            and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
+            and said_in_turn(function_src("lib/events.py", "_tell_held"), "append_log(ev)", "_clear_held(")
+            and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
+                             "break", "if quarantine(dfd, qfd, f):"))
+
+
 def odd_entry_named():
     """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
     shown or announced; a file whose sinks aren't an object can't be read."""
@@ -3283,9 +3303,11 @@ CLAIMS = [
                        r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
      lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
      and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
+    ("docs/events.md", r"What the watcher found \(blocked connections, the VM's health\), the files in the spool and the counts of what "
+                       r"a limit held back are kept then, and told at a later look\.", lambda m: untold_is_kept()),
     ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all; one that couldn't be recorded is "
-                       r"noted in `events-state/errors\.log`\. If a backlog holds one that can't be read back [^.]*, the others are "
-                       r"sent, and that one is counted as dropped and noted there too\.",
+                       r"noted in `events-state/errors\.log`\. [^.]* If a backlog holds an event that can't be read back [^.]*, the "
+                       r"others are sent, and that one is counted as dropped and noted there too\.",
      lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
      and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
      and "couldn't be read back" in function_src("lib/events.py", "compact")),

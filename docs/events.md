@@ -479,8 +479,10 @@ every sink whose filters it passes.
   422) three times is dropped so the rest can move. OTLP sends up to 50 events
   per request, syslog up to 100 per connection, webhook and ntfy one.
 - **A full disk.** An event is added to the local log and to a backlog whole, or not
-  at all; one that couldn't be recorded is noted in `events-state/errors.log`. If a
-  backlog holds one that can't be read back (the Mac went down while it was
+  at all; one that couldn't be recorded is noted in `events-state/errors.log`. What the
+  watcher found (blocked connections, the VM's health), the files in the spool and the
+  counts of what a limit held back are kept then, and told at a later look. If a
+  backlog holds an event that can't be read back (the Mac went down while it was
   written, say), the others are sent, and that one is counted as dropped and
   noted there too.
 - **OTLP partial success.** A collector that answers 2xx with

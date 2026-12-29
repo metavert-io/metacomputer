@@ -853,12 +853,22 @@ def _put(ev, cfg, name, sink):
 
 def _queue(ev, cfg, only_sinks):
     """Queue an event for each sink it matches (or exactly `only_sinks`). Phone sinks get everything too:
-    their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. Hold the
-    global lock."""
+    their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A sink whose
+    backlog can't be written is noted and holds up no other; when none could take the event, that's raised, so it can
+    be tried again without any sink getting it twice. Hold the global lock."""
+    queued, failed = 0, []
     for name, sink in cfg.get("sinks", {}).items():
         if (only_sinks is not None and name not in only_sinks) or (only_sinks is None and not matches(sink, ev)):
             continue
-        _put(ev, cfg, name, sink)
+        try:
+            _put(ev, cfg, name, sink)
+            queued += 1
+        except (EventsError, OSError) as e:
+            failed.append((name, e))
+    if failed and not queued:
+        raise failed[0][1]
+    for name, e in failed:
+        note_error(f"sink {name}: {ev['family']}.{ev['type']} {ev.get('seq')} couldn't be queued: {e!r}")
 
 
 def phone_slot(name, now=None):
@@ -885,11 +895,7 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     if not exempt:
         allowed, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
     if allowed and held:                        # first say how many were held back since the last one sent
-        _clear_held(family_window(), key)
-        s_ev = suppressed_event(key, held, ev.get("origin", "cli"))
-        s_ev["seq"] = next_seq(cfg)
-        append_log(s_ev)
-        _queue(s_ev, cfg, None)
+        _tell_held(cfg, key, held, ev.get("origin", "cli"))
     ev["seq"] = next_seq(cfg)
     if not allowed:
         ev["rate_limited"] = True
@@ -900,6 +906,19 @@ def record(ev, cfg, only_sinks=None, exempt=False):
     return ev
 
 
+def _tell_held(cfg, key, held, origin):
+    """Record how many events a limit held back, then count from none again. When it can't be recorded, that's noted, and
+    they stay counted until it can. Hold the global lock."""
+    ev = suppressed_event(key, held, origin)
+    try:
+        ev["seq"] = next_seq(cfg)
+        append_log(ev)
+        _clear_held(family_window(), key)
+        _queue(ev, cfg, None)
+    except (EventsError, OSError) as e:
+        note_error(f"{ev['family']}.{ev['type']}: {e!r}")
+
+
 def flush_suppressed(cfg):
     """A summary for each window (limit_key) that held events back and has room again. Hold the global lock."""
     w = read_json(family_window(), {})
@@ -908,11 +927,7 @@ def flush_suppressed(cfg):
             ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=False)
             if ok and held:
                 _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
-                _clear_held(family_window(), key)
-                s_ev = suppressed_event(key, held, "watcher")
-                s_ev["seq"] = next_seq(cfg)
-                append_log(s_ev)
-                _queue(s_ev, cfg, None)
+                _tell_held(cfg, key, held, "watcher")
 
 
 def debounced(key, seconds):
@@ -1088,9 +1103,9 @@ def drain_spool(cfg):
     """Turn spool files into events (oldest name first, at most 500 a pass) and delete them. Hold the global
     lock. Everything happens relative to a pinned descriptor of the spool folder. Before anything is deleted or moved,
     the spool is checked (spool_guard): one that is, holds or reaches a folder some VM uses isn't consumed at all. A
-    file that isn't a valid event, or can't be recorded, is moved to .quarantine and counted; one that can't be moved
+    file that isn't a valid event is moved to .quarantine and counted; one that can't be moved
     there (no .quarantine folder of ours) is left where it is, counted and said once, never deleted. It never stops
-    (or blocks) the others."""
+    (or blocks) the others. When an event can't be recorded now (a full disk), its file and those after it wait there."""
     dfd = _open_dir(spool_dir())
     if dfd is None:
         if os.path.lexists(spool_dir()):
@@ -1128,13 +1143,17 @@ def drain_spool(cfg):
                 except Exception:               # any parse failure, RecursionError and MemoryError included
                     ev = None
             if ev:
+                recorded = False
                 try:
                     record(ev, cfg)
+                    recorded = True
                     os.unlink(f, dir_fd=dfd)
                     done += 1
                     continue
                 except Exception as e:
                     note_error(f"spool {f}: {e!r}")
+                    if not recorded and isinstance(e, (EventsError, OSError)):
+                        break
             if quarantine(dfd, qfd, f):
                 rejected += 1
             else:
@@ -2268,6 +2287,15 @@ def health_events(st, h, vm=None, now=None):
     return evs
 
 
+def health_untold(st, was, k):
+    """An event of health_events couldn't be recorded: its condition is as it was before it (was: st's "health" then), so
+    the next probe tells it."""
+    if k in was:                                # it cleared
+        st["health"][k] = was[k]
+    else:                                       # it started
+        del st["health"][k], st["health_told"][k]
+
+
 def probe_health():
     r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "_health"], capture_output=True, text=True,
                        timeout=240)
@@ -2287,9 +2315,13 @@ def blocked_step(st, tail, vm, deliver_now=False, lock=None):
     not at the cycle's delivery step."""
     with (lock if lock is not None else _NoLock()):
         add_blocked(st, tail.poll())
+        was = dict(st)
         ev = blocked_event(st, vm)
-        if ev:
-            emit_dict(ev, origin="watcher")
+        if ev and not emit_dict(ev, origin="watcher"):      # not recorded (emit noted why): the next look tells it
+            for k in set(st) - set(was):
+                del st[k]
+            st.update(was)
+            ev = None
     # A first report goes out now whichever reader recorded it: the cycle's own read would otherwise leave it queued
     # behind the cycle's health probe and deliveries, and the poller wouldn't see it again (the log didn't grow).
     if ev and (deliver_now or (ev.get("data") or {}).get("first") is True):
@@ -2330,9 +2362,10 @@ def watch_cycle(st, tail, vm, health=False, lock=None):
             st["health_last"] = time.time()
         h = probe_health()                      # up to minutes: the gateway's log is watched meanwhile (watch())
         with lk:
-            evs = health_events(st, h, vm)
-        for e in evs:
-            emit_dict(e, origin="watcher")
+            was = st.get("health")
+            for e in health_events(st, h, vm):
+                if not emit_dict(e, origin="watcher"):
+                    health_untold(st, was if isinstance(was, dict) else {}, e["data"]["condition"])
     step("configuration", config_guard)
     step("spool", spool)
     step("blocked connections", blocked)
@@ -2908,12 +2941,14 @@ def delivery_report(cfg, ev):
     for name, sink in sorted(cfg.get("sinks", {}).items()):
         if not matches(sink, ev):
             continue
+        queued = _last_seq_in(sink_file(name, gen_of(sink), "queue")) >= ev["seq"]      # (looked at before what was sent)
         st = load_status(name, gen_of(sink))
         if ev.get("rate_limited"):
             out.append((name, "held back (rate limit)"))
             continue
         out.append((name, "delivered" if st["sent_seq"] >= ev["seq"] else
-                    f"queued ({st['last_error'] or 'retried later'})"))
+                    f"queued ({st['last_error'] or 'retried later'})" if queued else
+                    "couldn't be queued (metacomputer events status says why)"))
     return out
 
 

@@ -1389,12 +1389,14 @@ such as the secrets vault ("approval waiting", "vault locked"):
   cleaned like any event (so a producer can't leak a URL query or a
   secret-looking key through it), numbered, logged, queued for each matching
   sink, then deleted; delivery then follows the sinks' backlogs. An invalid
-  (any parse failure, too deep included), oversized or reserved file, or one
-  that can't be recorded, is moved to `spool/.quarantine/` (the newest 50 kept)
+  (any parse failure, too deep included), oversized or reserved file is moved to
+  `spool/.quarantine/` (the newest 50 kept)
   and counted (`events status --json`, `spool_rejected`) without stopping the
   others. One that can't be moved there (`.quarantine` isn't a folder of yours)
   is left in the spool, counted (`left`) and reported once: nothing is deleted
-  that couldn't be quarantined. Before a pass takes any file, and when the
+  that couldn't be quarantined. When a valid file's event can't be recorded (the
+  disk is full, say), it and the files after it wait for the next pass.
+  Before a pass takes any file, and when the
   watcher starts, the spool is checked with `lib/safedelete.py` (`check_spool`):
   one that is, holds or reaches another protected folder isn't consumed.
 - **Guarantees:** at least once to each sink, in order with everything else.
