@@ -2,7 +2,8 @@
 import json
 import os
 import re
-import stat
+
+from agent_setup import replace_if_unchanged
 
 SKILL_HOME = ".agents"          # the skill goes in the work folder's .agents/skills/
 ISOLATED = False                # its sessions run with your HOME (Codex's own sandbox; the work folder trusted)
@@ -109,9 +110,10 @@ def codex_config_path(env=None):
 
 def undo_codex_trust(B, before, work, path=None):
     """Codex saves the work folder's trust (a `-c projects.<work>.trust_level` override) into your own config.toml when
-    a session starts. Put the file back exactly as it was when that table is the only change; anything else changed
-    in it is left alone, with a note. Returns what was done: "unchanged", "restored" or "left"."""
-    path = path or codex_config_path()
+    a session starts (where that is a link, into the file it leads to). Put the file back exactly as it was when that
+    table is the only change; anything else changed in it is left alone, with a note. Returns what was done:
+    "unchanged", "restored" or "left"."""
+    path = os.path.realpath(path or codex_config_path())
     after_text = B.read_or_none(path)
     if after_text == before or after_text is None or before is None:
         return "unchanged"
@@ -123,12 +125,7 @@ def undo_codex_trust(B, before, work, path=None):
     if squeeze(stripped) != squeeze(before):
         B.log(f"  note: Codex changed {path} during the run in other ways too; left as it is")
         return "left"
-    if B.read_or_none(path) != after_text:     # changed again meanwhile: leave it
+    if replace_if_unchanged(path, after_text.encode("utf-8"), before.encode("utf-8")) != "ok":     # (changed again, say)
+        B.log(f"  note: couldn't put {path} back as it was; left as it is")
         return "left"
-    mode = stat.S_IMODE(os.stat(path).st_mode)
-    tmp = path + ".mcomp-bench.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(before)
-    os.replace(tmp, path)
     return "restored"

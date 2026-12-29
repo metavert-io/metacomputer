@@ -466,7 +466,7 @@ def put_whole(path, new, mode=0o600, still=lambda: True):
     """Put a new file that holds new, with that mode, in path's place: written beside it to the last byte first, so with
     no room for all of it path stays as it is. still, asked right before the rename: False leaves path too. True once
     it's there, False when still said no, an OSError when it couldn't be written; nothing stays beside path then. (What
-    a run that was ended left there goes first: these files are only written under the agent's lock.)"""
+    a run that was ended left there goes first: one install runs at a time.)"""
     tmp, done = path + ".metacomputer-new", False
     try:
         os.unlink(tmp)                  # (the name itself: a link there is removed, never followed)

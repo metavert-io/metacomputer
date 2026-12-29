@@ -1506,6 +1506,17 @@ def replaces_only_unchanged():
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
 
 
+def codex_config_kept():
+    """coding-agents/codex/setup.sh: config.toml is replaced only by replace_if_unchanged, over exactly what was read, and
+    its answers for a link and a changed file each say what to do."""
+    edit = raw("coding-agents/codex/setup.sh").split("\ncodex_config_edit() {", 1)[1].split("\nPY\n", 1)[0]
+    says = sh_function("coding-agents/codex/setup.sh", "codex_server_settings")
+    return ('got = replace_if_unchanged(path, data, new.encode("utf-8"))\n    if got != "ok":\n        fail(got)' in edit
+            and "os.replace(" not in edit and "write(" not in edit
+            and '    link)\n      warn "$CODEX_DIR/config.toml is a link' in says
+            and '    changed)\n      warn "$CODEX_DIR/config.toml changed while the install ran' in says)
+
+
 def shop_waits_for_required_sinks():
     """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
     reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
@@ -5814,6 +5825,9 @@ CLAIMS = [
      and "metacomputer's tools are missing in new Claude Code sessions until this is fixed" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and "(metacomputer update tries this step again)" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and '[ "$plug" != present ] || return 0' in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")),
+    ("docs/codex.md", r"The install never replaces a `config\.toml` that is a link \(a\s+file you keep elsewhere\) or that changed while it "
+                      r"ran: it leaves the file as it is and says what to do",
+     lambda m: replaces_only_unchanged() and codex_config_kept()),
     ("docs/codex.md", r"The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude Code's",
      lambda m: (lambda f: 'if kind == "stdio" and args == mcp_entry.MCP_ARGS:' in f
                 and 'if cmd in (os.path.join(root, "bin", "metacomputer"), link):' in f
@@ -6700,9 +6714,11 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+    ("docs/install.md", r"Codex's `config\.toml` \(its timeout and approval mode\), Antigravity CLI's and Cursor's\s+files read again "
+                        r"and compared right before they're replaced\. One that is a link \(a file you keep elsewhere\) is never\s+"
+                        r"replaced: the install says what to change yourself\. Reading again\s+narrows "
                         r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
-     lambda m: replaces_only_unchanged()
+     lambda m: replaces_only_unchanged() and codex_config_kept()
      and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),

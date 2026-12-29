@@ -1212,7 +1212,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   run changing nothing, and `--uninstall` removing exactly those. Only metacomputer's own registration changes: a path
   earlier versions registered under the checkout is pointed at `bin/metacomputer` with your settings kept (one that
   changes right before, through a `python3` stand-in, is left as it is), and one it can't edit exactly is left as it was
-  (unfinished); a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
+  (unfinished); a `config.toml` that is a link stays one and as it is (the lines to add said), what's saved in it while
+  the step works isn't lost, and a replace that fails leaves nothing beside it; a program elsewhere in the checkout, a moved checkout's launcher and the launcher with other arguments
   are left byte for byte, named without their arguments (a synthetic token never printed), with the command to remove
   them yourself and exit 1, and `--uninstall` leaves them; a Codex entry of yours that runs
   `~/.local/bin/metacomputer --vm other mcp-lazy` keeps that link and `mcomp` at `--uninstall`. Its skill links in
@@ -2600,7 +2601,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
-  run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
+  run's folder is undone (the file put back exactly, its mode kept; where it's a link, the file it leads to) only when
+  it's the only change. `--agent gemini`,
   `hermes` and `openclaw` against stand-ins that record their environment and what their HOME holds: each session in a
   throwaway HOME (none of the test's planted credentials or agent overrides, only the `--pass-env` variable; a value
   given to `--pass-env` refused), that HOME's config holding only the run's server, approval for metacomputer only

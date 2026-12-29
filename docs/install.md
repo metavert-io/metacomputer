@@ -395,12 +395,12 @@ above).
 Your agents' settings change only where the install says (their MCP server, and for Codex, Antigravity CLI and Cursor
 a timeout, an approval mode or a permission rule), and only when what it changes is still what it read: Claude Code's
 and Codex's entries checked by digest right before their own CLIs change them, OpenClaw's, Hermes Agent's and Gemini
-CLI's read again right before, Codex's timeout and approval mode written in one short step that reads its
-`config.toml`, checks the entry and writes the file, and Antigravity CLI's and Cursor's files read again and compared
-right before they're replaced. That
-narrows the window to an instant without closing it: a file can't be compared and swapped against any writer, so an
-agent writing the same file in that instant can still lose its change. Install or update with your agents closed (a
-running agent may also write its settings again from what it loaded).
+CLI's read again right before, and Codex's `config.toml` (its timeout and approval mode), Antigravity CLI's and Cursor's
+files read again and compared right before they're replaced. One that is a link (a file you keep elsewhere) is never
+replaced: the install says what to change yourself. Reading again narrows the window to an instant without closing it: a
+file can't be compared and swapped against any writer, so an agent writing the same file in that instant can still lose
+its change. Install or update with your agents closed (a running agent may also write its settings again from what it
+loaded).
 
 ## Updating
 

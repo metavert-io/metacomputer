@@ -42,21 +42,28 @@ codex_rules_ours() { # rules this checkout wrote (or a moved checkout that's gon
 codex_config_edit() { # MODE COMMAND: "settings" adds the timeout and approval mode where they're missing; "command"
   # points the registration at this checkout. Either only when the table still runs COMMAND with exactly ["mcp-lazy"]
   # (metacomputer's own, as classified). Only that table changes, and only as asked: the whole file is parsed again and
-  # compared, or nothing is written. Everything you set stays.
+  # compared, or nothing is written. Everything you set stays. The new file goes in place only while the old one is still
+  # what was read, and never over a link (replace_if_unchanged).
   local cfg="$CODEX_DIR/config.toml" out
   [ -f "$cfg" ] || { echo missing; return 0; }
-  # It prints ok, the notes, or failed, and exits 0: a failure inside the substitution would trip install.sh's ERR trap.
-  out="$("$CPY" -I - "$cfg" "$1" "$CODEX_TOOL_TIMEOUT" "$CODEX_APPROVAL" "$ROOT/bin/metacomputer" "${2:-}" 2>/dev/null <<'PY' || echo failed
-import copy, json, os, sys, tempfile, tomllib
+  # It prints ok, the notes, or why nothing was written (link, changed, error, failed), and exits 0: a failure inside the
+  # substitution would trip install.sh's ERR trap.
+  out="$("$CPY" -I - "$cfg" "$1" "$CODEX_TOOL_TIMEOUT" "$CODEX_APPROVAL" "$ROOT/bin/metacomputer" "${2:-}" "$ROOT/lib" 2>/dev/null <<'PY' || echo failed
+import copy, json, sys, tomllib
+
+sys.path.insert(0, sys.argv[7])
+from agent_setup import replace_if_unchanged
 
 
-def fail():
-    print("failed")
+def fail(why="failed"):
+    print(why)
     sys.exit(0)
 
 
 path, mode, want_t, want_a, cmd, old = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
-text = open(path, encoding="utf-8").read()
+with open(path, "rb") as f:
+    data = f.read()
+text = data.decode("utf-8")
 try:
     before = tomllib.loads(text)
 except tomllib.TOMLDecodeError:
@@ -105,21 +112,26 @@ if new != text:
         fail()
     if after != expected:
         fail()                       # anything else changed (a header inside a string, say): nothing is written
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".config.toml.")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(new)
-    os.chmod(tmp, os.stat(path).st_mode & 0o777)
-    os.replace(tmp, path)
+    got = replace_if_unchanged(path, data, new.encode("utf-8"))
+    if got != "ok":
+        fail(got)
 print(" ".join(notes) or "ok")
 PY
 )"
   case "$out" in *failed*|"") echo failed ;; *) printf '%s\n' "$out" ;; esac
 }
 codex_server_settings() { # COMMAND: the one the entry runs (metacomputer's own)
-  local out; out="$(codex_config_edit settings "$1")"
+  local out lines="tool_timeout_sec = $CODEX_TOOL_TIMEOUT and default_tools_approval_mode = \"$CODEX_APPROVAL\""
+  out="$(codex_config_edit settings "$1")"
   case "$out" in
-    failed|missing)
-      warn "couldn't set tool_timeout_sec = $CODEX_TOOL_TIMEOUT and default_tools_approval_mode = \"$CODEX_APPROVAL\" for metacomputer in $CODEX_DIR/config.toml (add them under [mcp_servers.metacomputer]: docs/codex.md)"
+    link)
+      warn "$CODEX_DIR/config.toml is a link (a file kept elsewhere stays linked), so it was left as it is: add $lines under [mcp_servers.metacomputer] there yourself (docs/codex.md)"
+      return 0 ;;
+    changed)
+      warn "$CODEX_DIR/config.toml changed while the install ran, so it was left as it is: run ./install.sh --only-codex again"
+      return 0 ;;
+    failed|error|missing)
+      warn "couldn't set $lines for metacomputer in $CODEX_DIR/config.toml (add them under [mcp_servers.metacomputer]: docs/codex.md)"
       return 0 ;;
   esac
   case " $out " in *" timeout-short "*) warn "your tool_timeout_sec for metacomputer is shorter than $CODEX_TOOL_TIMEOUT s; left as you set it (long steps may time out)" ;;

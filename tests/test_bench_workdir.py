@@ -87,7 +87,15 @@ def test_codex_trust_undo():
         with open(cfg, "w") as f:
             f.write(before)
         check("...and an unchanged file isn't touched", bench.hooks("codex").undo_codex_trust(bench, before, work, cfg) == "unchanged")
-        check("no temporary file is left behind", sorted(os.listdir(td)) == ["config.toml", "work"], os.listdir(td))
+        kept = os.path.join(td, "kept.toml")
+        os.rename(cfg, kept)
+        os.symlink(kept, cfg)
+        with open(cfg, "w") as f:                  # (as Codex does: into the file the link leads to)
+            f.write(before + added)
+        r = bench.hooks("codex").undo_codex_trust(bench, before, work, cfg)
+        check("...where config.toml is a link, the file it leads to is put back, and the link stays",
+              r == "restored" and os.path.islink(cfg) and open(kept).read() == before, (r, os.path.islink(cfg), open(kept).read()))
+        check("no temporary file is left behind", sorted(os.listdir(td)) == ["config.toml", "kept.toml", "work"], os.listdir(td))
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

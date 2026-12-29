@@ -3326,6 +3326,80 @@ def test_codex_config_edits():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def test_codex_config_file():
+    """Codex's config.toml is yours: the Codex step puts a new one in its place only while it's still the file it read. One
+    that is a link (kept with your dotfiles, say) stays one, with the lines to add said; what's saved in it meanwhile (a
+    project Codex came to trust) isn't lost; and a step that fails leaves nothing beside it."""
+    if not shutil.which("codex"):
+        print("SKIP the Codex settings file's checks: no codex command on this Mac")
+        return
+    t = tempfile.mkdtemp(prefix="mcomp-codex-")
+    try:
+        home, ch, kept = os.path.join(t, "home"), os.path.join(t, "home", ".codex"), os.path.join(t, "dotfiles", "codex.toml")
+        cfg = os.path.join(ch, "config.toml")
+        env = dict(os.environ, HOME=home, CODEX_HOME=ch, MCOMP_LOCK_DIR=os.path.join(home, ".locks"))   # never the account's lock
+        for k in ("MCOMP_CONFIG", "MCOMP_VM"):
+            env.pop(k, None)
+
+        def go(**extra):
+            return subprocess.run([INSTALL, "--only-codex"], env=dict(env, **extra), capture_output=True, text=True,
+                                  timeout=180, stdin=subprocess.DEVNULL)
+
+        def warned(p, *words):
+            return [x for x in p.stdout.splitlines() if x.startswith("  !") and all(w in x for w in words)]
+        lines = ("tool_timeout_sec = 600", 'default_tools_approval_mode = "approve"')
+        own = f'model = "mine"\n\n[mcp_servers.metacomputer]\ncommand = "{CLI}"\nargs = ["mcp-lazy"]\n'
+        write(kept, own)
+        os.makedirs(ch)
+        os.symlink(kept, cfg)
+        p = go()
+        check("Codex: a config.toml that is a link stays one, the file it leads to as it was, and the lines to add are said",
+              os.path.islink(cfg) and open(kept).read() == own and p.returncode == 0
+              and len(warned(p, cfg, "is a link", *lines)) == 1, (os.path.islink(cfg), p.returncode, p.stdout[-700:]))
+        os.path.islink(cfg) or (os.remove(cfg), os.symlink(kept, cfg))
+        write(kept, own + "\n".join(lines) + "\n")
+        p = go()
+        check("...once you've added them, there's nothing more to say", os.path.islink(cfg) and p.returncode == 0
+              and not warned(p, cfg) and "may take up to 600 s" in p.stdout, (p.returncode, p.stdout[-700:]))
+        old = own.replace(CLI, os.path.join(LAB, "bin", "vc"))          # a path earlier versions registered
+        write(kept, old)
+        p = go()
+        check("...and a registration in it that earlier versions made is left too, said, the step unfinished",
+              os.path.islink(cfg) and open(kept).read() == old and p.returncode == 1 and warned(p, "couldn't point"),
+              (os.path.islink(cfg), p.returncode, p.stdout[-700:]))
+        os.remove(cfg)
+        # The step's own Python, with something else happening once it has worked out the new file (before it writes that).
+        shim, prelude = os.path.join(t, "python3-shim"), os.path.join(t, "prelude.py")
+        write(shim, "#!/bin/sh\n"
+                    f'case " $* " in "-I - "*" settings "*|" -I - "*" settings "*) shift 2; exec "{sys.executable}" "{prelude}" "$@" ;; esac\n'
+                    f'exec "{sys.executable}" "$@"\n', 0o755)
+        trust = '\n[projects."/tmp/a-project"]\ntrust_level = "trusted"\n'
+        then = {"a change": f"open({cfg!r}, 'a').write({trust!r})", "a failure": "os.replace = full"}
+        for what, do in then.items():
+            write(prelude, "import os, sys, tomllib\n"
+                           "real = tomllib.loads\n\n\n"
+                           "def full(*a, **k):\n    raise OSError(28, 'No space left on device')\n\n\n"
+                           "def loads(s):\n"
+                           "    got = real(s)\n"
+                           "    if 'tool_timeout_sec = ' in s:\n"
+                           f"        {do}\n"
+                           "    return got\n\n\n"
+                           "tomllib.loads = loads\n"
+                           "exec(compile(sys.stdin.read(), '<stdin>', 'exec'))\n")
+            write(cfg, own)
+            p = go(MCOMP_BREW_PYTHON=shim)
+            if what == "a change":
+                check("Codex: what it saves in config.toml while the step changes that isn't lost: the file is left, said, to "
+                      "run again", open(cfg).read() == own + trust and len(warned(p, cfg, "changed", "./install.sh --only-codex")) == 1,
+                      (open(cfg).read(), p.stdout[-700:]))
+            else:
+                check("Codex: a config.toml that can't be replaced stays as it was, and nothing is left beside it",
+                      open(cfg).read() == own and len(warned(p, cfg, *lines)) == 1
+                      and [n for n in os.listdir(ch) if "config.toml" in n] == ["config.toml"], (os.listdir(ch), p.stdout[-700:]))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def test_agent_choices():
     """Each run sets up the agents installed on this Mac (Claude Code, Codex), and remembers --no-claude / --no-codex
     until --claude / --codex; with neither installed, the command is still linked and it says how to add one later."""
@@ -3707,6 +3781,7 @@ test_setup_in_checkout()
 test_codex_step()
 test_codex_skill_links()
 test_codex_config_edits()
+test_codex_config_file()
 test_agent_choices()
 test_build_vault_quiet()
 test_quiet_builds()
