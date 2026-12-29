@@ -1575,6 +1575,20 @@ def f21_checks():
         check(f"script {('checks/' + name)!r}: refused", got.startswith("refused: check a: script is a path"), got)
 
 
+def quoted_checks():
+    print("\nA contract's own words on the terminal")
+    b = TaskBox("quoted")
+    try:
+        for label, text in (("a key at the top", 'goal = "g"\n"evil\\u001b]52;c;QQ==\\u0007" = 1\n'),
+                            ("a check's key", 'goal = "g"\n[[check]]\nid = "a"\n"evil\\u001b]52;c;QQ==\\u0007" = 1\n')):
+            b.contract(text)
+            rc, out, err = b.cli("task", "start", "evil", "--expect", "contract.toml")
+            check(f"{label} with an escape sequence: the refusal shows it escaped", rc == 6 and "\x1b" not in out + err
+                  and "\x07" not in out + err and "evil\\x1b]52" in err, repr(err[-300:]))
+    finally:
+        b.close()
+
+
 def f22_f23_checks():
     print("\nF22, F23: task list reads any verdict file it finds, and prints a verdict's words escaped")
     b = TaskBox("f2223")
@@ -2107,7 +2121,7 @@ def reused_pid_checks():
 
 
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks, one_controller_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, quoted_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks, gate_checks, same_second_checks, whole_verdict_checks,
             reused_pid_checks, masked_checks, own_computer_checks]
 
 

@@ -99,7 +99,7 @@ class Taken(Exception):
 
 
 def err(text):
-    print(f"metacomputer: {text}", file=sys.stderr)
+    print(f"metacomputer: {esc(text)}", file=sys.stderr)      # (it can quote a contract, which an agent may have written)
 
 
 def esc(text):
