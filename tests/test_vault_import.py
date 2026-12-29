@@ -246,6 +246,14 @@ def waits_for_its_place(td):
         v.put_payload(p)
         got = load()
         check("...and a session of an earlier version, whose record doesn't say what its archive holds, loads", got == ["localhost"], got)
+        put(*google, MCOMP_VAULT_TEST_STOP_SAVING_AFTER="2")
+        os.chmod(folder, 0o500)
+        files = [os.path.join(folder, f) for f in sorted(os.listdir(folder))]
+        rc, out = v.own("session", "delete", "work")
+        os.chmod(folder, 0o700)
+        said = out.replace("\r\n", "")
+        check("session delete names each archive that it couldn't delete, one that waited too", rc == 1 and len(files) == 2
+              and "work" not in v.payload()["sessions"] and all(re.search(re.escape(f) + r"[,. ]", said) for f in files), (rc, said[-500:], files))
 
 
 def saved_meanwhile(td):

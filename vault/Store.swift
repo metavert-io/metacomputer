@@ -578,7 +578,7 @@ func savePayload(_ paths: Paths, _ key: VaultKey, _ payload: Payload, keeping la
 }
 
 /// Read, change and write the vault under its lock. `then`: once it's written, still under the lock.
-func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ change: (inout Payload) throws -> Void) throws {
+func updateVault(_ paths: Paths, _ key: VaultKey, then: ((Payload) -> Void)? = nil, _ change: (inout Payload) throws -> Void) throws {
     try withFileLock(paths.lock) {
         var (p, later) = try loadToSave(paths, key)
         settleSealed(paths, p)                                  // (what a command that was stopped left)
@@ -600,7 +600,7 @@ func updateVault(_ paths: Paths, _ key: VaultKey, then: (() -> Void)? = nil, _ c
             throw error
         }
         settleSealed(paths, p)
-        then?()
+        then?(p)
         if made, let k = p.auditKeyBytes { adoptSinkStates(paths, p, key: k) }
     }
 }
@@ -629,6 +629,11 @@ private func waitingSealed(_ paths: Paths, _ p: Payload, _ name: String? = nil) 
         let m = p.sessions[n]
         return (n, paths.sessions + "/" + file, m.map { ($0.gen ?? it[0]) == it[0] && digits($0.saved_at) == it[1] } ?? false)
     }
+}
+
+/// Deletes every archive of a session that the vault holds no more. Those that are still there.
+func removeSealed(_ paths: Paths, _ p: Payload, _ name: String) -> [String] {
+    ([sealedPath(paths, name)] + waitingSealed(paths, p, name).map(\.path)).filter { unlink($0) != 0 && errno != ENOENT }
 }
 
 /// The file that holds a session's archive.
