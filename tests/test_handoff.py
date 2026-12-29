@@ -4428,7 +4428,7 @@ def main():
         basic_checks()
         cancel_checks()
         text_checks()
-    limit_checks()
+        limit_checks()
         terminal_checks()
         controller_checks()
         unreadable_checks()
