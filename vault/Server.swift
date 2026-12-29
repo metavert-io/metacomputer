@@ -418,11 +418,13 @@ final class UnlockServer {
         if ["fill", "login"].contains(use) { rec["event"] = "login.request" }
         if use == "pay" { rec["event"] = "payment.request" }
         record(rec)
+        // (A load's kind also carries which computer and sites a grant for it is kept to: no words for a person.)
+        let op = kind.hasPrefix("session_load") ? "session_load" : kind
         dropEvent(type: "approval_waiting", severity: "warn", vm: vm,
-                  message: "Vault approval waiting: \(kind.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
+                  message: "Vault approval waiting: \(op.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
                     + " on VM \(vm), asked by \(who.describe)",
                   action: "Type \(name) in the vault's terminal to allow", project: who.project,
-                  data: ["op": kind, "name": name, "site": site ?? "", "request_id": id])
+                  data: ["op": op, "name": name, "site": site ?? "", "request_id": id])
         // A use that's only ever allowed for itself: its question offers nothing wider.
         let only = singleUse || identityProvider ? (use == "pay" ? "purchase" : "use") : nil
         // A purchase's question names every site that gets a card part, the total, what approving means and the rules.

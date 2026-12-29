@@ -502,6 +502,24 @@ def who_listens(td):
         check("...and one that takes 17 seconds is waited for", late[0][0] == 0 and not os.path.exists(slow), late)
 
 
+def told_waiting(td):
+    """The event for a session's load that waits for an answer names it in plain words, whatever computer it's for and however many of its
+    sites."""
+    spool = os.path.join(td, "told-spool")
+    with ts.OwnVault(td, "told", MCOMP_EVENTS_SPOOL=spool) as v:
+        p = v.payload()
+        p["sessions"] = {n: {"vm": vm, "profile": "prof1", "saved_at": "2026-12-01T00:00:00Z", "bytes": 1024, "loads": 0, "kind": "cookies",
+                             "sites": ["a.example", "b.example"], "approval": "each"} for n, vm in (("here", "vm"), ("away", "vm2"))}
+        v.put_payload(p)
+        v.unlock()
+        for args in (["here"], ["here", "--site", "a.example"], ["away"], ["away", "--site", "a.example", "--site", "b.example"]):
+            v.run("session", "load", *args, "--vm", "vm", says=(" to allow", "no"))
+        got = [json.load(open(os.path.join(spool, n))) for n in sorted(os.listdir(spool))]
+        told = [(e["message"].split(", asked by ")[0], e["data"]["op"]) for e in got if e["type"] == "approval_waiting"]
+        check("the event for a session's load that waits says so in plain words, for some of its sites and on another VM too",
+              told == [(f"Vault approval waiting: session load of {n} on VM vm", "session_load") for n in ("here", "here", "away", "away")], told)
+
+
 def later_fields(td):
     """What a later version adds to the vault stays there when this one saves it, whichever command does (an unlock process goes on after
     an update until it locks), with the record it's in and no longer than that. (Two of the names here are also words in the vault's own
@@ -575,7 +593,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (sealed_whole, cut_short, who_listens, later_fields):
+        for checks in (sealed_whole, cut_short, who_listens, told_waiting, later_fields):
             checks(td)
     finally:
         for p in procs:
