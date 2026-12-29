@@ -199,7 +199,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "capture"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add"]
 /// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
 /// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
 /// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
@@ -907,13 +907,14 @@ final class UnlockServer {
             return denied("this rule can't be shown whole in macOS's dialog (\(text.count) characters, at most \(maxConfirmText)), so it can't be "
                           + "confirmed there: add --passphrase to confirm it in your own terminal, where it's shown in full")
         }
+        let was = (try? load())?.named(by: rule)
         say("\(clockTime())  rule asked for: \(text) (from \(who.describe)); asking macOS for Touch ID or the login password")
         let la = startLocalAuth(text)
         let deadline = Moment().addingTimeInterval(TimeInterval(min(promptTimeout, max(1, remaining()))))
         while !la.done {
             checkVault()
             codeExpirySweep()
-            if receivedSignal != 0 || stopReason != nil || Moment() >= deadline { la.cancel(); break }
+            if requesterGone() || stopping || Moment() >= deadline { la.cancel(); break }
             serviceHeldDuringWait()
             var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
@@ -921,15 +922,23 @@ final class UnlockServer {
                 if c >= 0 { _ = fcntl(c, F_SETFD, FD_CLOEXEC); serviceDuringWait(c) }
             }
         }
-        guard la.ok else {
+        // A yes makes the rule only while the program that asked is still there (its command may have been stopped because the
+        // rule was wrong), the vault isn't locking and what the rule names is what it was: looked at again now, right before
+        // it's written.
+        let stopped: [String: Any]? = requesterGone() ? ["ok": false, "status": "cancelled", "reason": requesterLeftReason]
+            : stopping ? lockedResult("the vault locked before the rule was made")
+            : !la.ok ? denied("not confirmed: \(la.why). Add --passphrase to confirm with the vault passphrase in your own terminal instead")
+            : (try? load())?.named(by: rule) != was ? denied("\(secret ?? session ?? "it") was replaced, deleted or changed after this was asked for: ask again")
+            : nil
+        if let stopped {
             var rec = rule.record
             rec["op"] = "rule_add"
-            rec["result"] = "denied"
-            rec["reason"] = la.why
+            rec["result"] = stopped["status"]
+            rec["reason"] = stopped["status"] as? String == "denied" && !la.ok ? la.why : stopped["reason"]
             rec["requester"] = who.record
             record(rec)
-            say("          -> no rule (\(la.why))")
-            return denied("not confirmed: \(la.why). Add --passphrase to confirm with the vault passphrase in your own terminal instead")
+            say("          -> no rule (\(rec["reason"] ?? "not confirmed"))")
+            return stopped
         }
         do {
             try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }

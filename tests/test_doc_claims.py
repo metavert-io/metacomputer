@@ -6496,6 +6496,17 @@ CLAIMS = [
      lambda m: answers_for_the_secret_as_it_was()),
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
+     lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
+     and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
+     and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
+    ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed while the dialog waits gets no rule: ask again\.",
+     lambda m: 0 < raw(SERVER).find("let was = (try? load())?.named(by: rule)") < raw(SERVER).find("        let la = startLocalAuth(text)\n")
+     < raw(SERVER).find(": (try? load())?.named(by: rule) != was ? denied(") < raw(SERVER).find("p.rules = (p.rules ?? []).filter { $0.live } + [rule]")
+     and 'r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }' in raw("vault/Approvals.swift")),
+    ("SECURITY.md", r"and a yes that comes just then makes no rule\.",
+     lambda m: 0 < raw(SERVER).find("let stopped: [String: Any]? = requesterGone() ?") < raw(SERVER).find("p.rules = (p.rules ?? []).filter { $0.live } + [rule]")),
     ("SECURITY.md", r"The folder is one project's: `/`, your home folder and the folders above it are refused\.\s+The unlock process checks "
                     r"that itself",
      lambda m: "if !project.isEmpty, let why = ruleFolderProblem(project) { return failed(" in raw("vault/Server.swift")

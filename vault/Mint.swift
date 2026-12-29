@@ -1896,7 +1896,7 @@ func cmdMintRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     var req: [String: Any] = ["op": "rule_add", "use": "mint", "mint_kind": kind, "targets": targets, "names": names, "dests": dests,
                               "rotate": rotate, "unchecked": unchecked, "for_s": seconds, "project": project]
     if let l = lifetime { req["lifetime_s"] = l }
-    let res = try request(paths, req, timeout: 200)
+    let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), \(project.isEmpty ? "for any program that asks" : "for agent sessions in \(tildePath(project))"), until \(res["expires"] ?? "?").", max: 900))
         return Exit.ok

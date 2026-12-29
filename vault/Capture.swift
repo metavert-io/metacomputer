@@ -947,7 +947,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     }
     let req: [String: Any] = ["op": "rule_add", "use": "capture", "site": site, "names": names, "dests": dests, "rotate": rotate,
                               "unchecked": unchecked, "for_s": seconds, "project": ""]
-    let res = try request(paths, req, timeout: 200)
+    let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: 800))
         return Exit.ok

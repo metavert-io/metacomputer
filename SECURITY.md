@@ -3697,7 +3697,8 @@ metacomputer secrets rule list | rule remove ID
   expiry, and the rule is stored exactly as shown. A rule whose text is too long for the
   dialog to show whole (over 400 characters, a very long project path) is refused there:
   `rule add --passphrase` shows it in full in your terminal, with the expiry fixed when
-  it's shown, and refuses to store anything that differs.
+  it's shown, and refuses to store anything that differs. A secret or session replaced,
+  deleted or changed while the dialog waits gets no rule: ask again.
 - The audit log records each use it covers as `approval: rule:ID`, and the rule's
   making (`rule_add`, with how it was confirmed) and removal (`rule_remove`).
 - A rule that names a secret goes with it: `delete` removes it and says so, and so does
@@ -3931,9 +3932,9 @@ answer lists the fields filled, the site and a masked username.
 
 ### A request whose requester goes away stops
 
-While the unlock process serves a `fill`, `login`, `session save|load` or `token`
-request, it watches the requester's connection. If the requester closes its side or
-dies, the vault stops the request:
+While the unlock process serves a `fill`, `login`, `session save|load`, `token` or
+`rule add` request, it watches the requester's connection. If the requester closes its
+side or dies, the vault stops the request:
 
 - **What withdraws it.** The client closes its side when it gets SIGINT, SIGTERM or
   SIGHUP, when the program that ran it ends (the `metacomputer secrets` wrapper killed
@@ -3942,7 +3943,7 @@ dies, the vault stops the request:
   - A question still waiting is withdrawn: the dialog is cancelled and `approve ID` finds
     nothing.
   - No further step starts. A sign-in whose username is being typed never sends the
-    password.
+    password, and a yes that comes just then makes no rule.
   - A step in progress, the ssh to the VM, is killed with its process group.
   - A request still queued behind another's question never starts.
 - **The confirmation.** It then answers (`cancelled`), and records the request as

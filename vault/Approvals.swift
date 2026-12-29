@@ -224,6 +224,11 @@ extension Payload {
         }
     }
 
+    /// The secret or sealed session a rule names, as it is here (its generation); nil for a rule that names neither.
+    func named(by r: UnattendedRule) -> String? {
+        r.secret.map { secrets[$0].map(secretGen) ?? "-" } ?? r.session.map { sessionGen(sessions[$0]) }
+    }
+
     /// Take out the rules that name a secret or a sealed session that's gone, or whose name another account's has now: what
     /// was allowed for the one never covers the other. The ids of those that still held.
     mutating func dropRules(secret name: String? = nil, session: String? = nil) -> [String] {
@@ -779,6 +784,14 @@ func ruleFolderProblem(_ project: String) -> String? {
     return insideAny(home, [project]) ? "name the project's own folder, not your home folder or one above it" : nil
 }
 
+/// The unlock process's answer for a rule that Touch ID or the login password confirms. Stopping the command withdraws it, and a
+/// vault that locks meanwhile makes none.
+func requestRule(_ paths: Paths, _ req: [String: Any]) throws -> [String: Any] {
+    do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {
+        return ["ok": false, "status": "locked", "reason": "the vault locked before the rule was made"]
+    }
+}
+
 /// The rule a `rule add` command describes, checked against the vault: (rule, error).
 func buildRule(_ p: Payload, use: String, secret: String?, site: String?, session: String?, project: String, expires exp: Date,
                confirmed: String) -> (UnattendedRule?, String?) {
@@ -879,7 +892,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let s = a.last("secret") { req["secret"] = s }
         if let s = site { req["site"] = s }
         if let s = a.last("session") { req["session"] = s }
-        let res = try request(paths, req, timeout: 200)
+        let res = try requestRule(paths, req)
         if res["ok"] as? Bool == true {
             oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: 500))
             return Exit.ok
@@ -1002,7 +1015,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     var req: [String: Any] = ["op": "rule_add", "use": kind, "site": site, "for_s": seconds, "project": project]
     if let h = fromHost { req["from_host"] = h }
     if !linkHosts.isEmpty { req["link_hosts"] = linkHosts }
-    let res = try request(paths, req, timeout: 200)
+    let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
                      + ", until \(res["expires"] ?? "?").", max: 500))

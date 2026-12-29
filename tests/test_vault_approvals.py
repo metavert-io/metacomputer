@@ -1550,6 +1550,55 @@ def run(td, procs):
     check("settle with no unlock process: settled (nothing can be running), exit 0", r.returncode == 0 and js(r.stdout).get("unlock") == "none",
           r.stdout + r.stderr)
 
+    # A rule's dialog ends with the command that asked, and a yes that comes as the command is stopped or the vault locks makes no rule.
+    ended = {}
+    for how, dialog in (("stopped", "wait"), ("stopped as it's allowed", "allow-first-after:3"), ("locked as it's allowed", "allow-first-after:3")):
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH=dialog, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+        n = len(audit_recs())
+        proc = background("rule", "add", "--secret", "web-each", "--project", proj1, "--for", "1h")
+        u.expect("asking macOS")
+        t0 = time.time()
+        if dialog != "wait":
+            # The unlock process reads a client that never finishes its request: it sees the dialog's answer and what else happened
+            # at once, after that. (It answers a revoke or a lock meanwhile, which shows that it's there.)
+            slow = socket.socket(socket.AF_UNIX)
+            slow.connect(sock)
+            slow.sendall(b"{")
+            raw({"op": "lock"} if how.startswith("locked") else {"op": "revoke", "id": "00000000"})
+        if how.startswith("stopped"):
+            proc.send_signal(signal.SIGINT)
+        if dialog != "wait":
+            time.sleep(max(0, t0 + 4 - time.time()))
+            slow.close()
+        settled = js(client("settle", "--timeout", "20").stdout).get("settled")
+        try:
+            rc, out, err = finish(proc, 20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rc = 999
+        ended[how] = rc, [x.get("result") for x in audit_recs()[n:] if x.get("op") == "rule_add"], settled
+        u.wait(15) if how.startswith("locked") else lock(u)
+    u = start_unlock(["--for", "10m", *allow], T)
+    made = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])
+    lock(u)
+    check("rule add stopped with Ctrl-C takes macOS's dialog with it, and says so; a yes that comes as the command is stopped, or as the vault "
+          "locks, makes no rule", ended == {"stopped": (4, ["cancelled"], True), "stopped as it's allowed": (4, ["cancelled"], True),
+                                            "locked as it's allowed": (3, ["locked"], True)} and not made, (ended, made))
+    for secs in (6, 20, 50):                    # (longer when a busy Mac hadn't deleted it by the time the dialog was answered)
+        setpw("brief", [SITE])
+        u = start_unlock(["--for", "10m", *allow], dict(T, MCOMP_VAULT_TEST_LOCAL_AUTH=f"allow-first-after:{secs}", MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
+        proc = background("rule", "add", "--secret", "brief", "--project", proj1, "--for", "1h")
+        u.expect("asking macOS")
+        t0 = time.time()
+        deleted, in_time = secured("delete", "brief")[0], time.time() - t0 < secs - 1
+        rc, out, err = finish(proc)
+        made = rules_now()
+        lock(u)
+        if in_time:
+            break
+    check("rule add for a secret that's deleted while macOS's dialog waits: a yes makes no rule for whatever has its name next", in_time
+          and (deleted, rc) == (0, 2) and "ask again" in err and not made, (in_time, deleted, rc, out, err, made))
+
     # --- every output ----------------------------------------------------------------------------------------
     text = open(alog).read()
     check("the audit log holds no values and no unmasked username", not any(v in text for v in VALUES + [USERNAME]))
