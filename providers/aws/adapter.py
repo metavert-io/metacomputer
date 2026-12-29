@@ -80,6 +80,8 @@ MAC_MIN_VERSION = (15, 6)
 # A dedicated host's states (DescribeHosts): available (an instance can be launched on it), pending (EC2 is scrubbing
 # it after its last instance, up to hours on Apple silicon: nothing can be launched, nothing bills meanwhile).
 HOST_LIVE = ("available", "pending", "under-assessment", "configuring")
+# Why release_host leaves a host that isn't due yet (the time follows): every other reason of its is something to look at.
+NOT_DUE = "its 24 hours end at"
 QUOTA = ("HostLimitExceeded", "LimitExceeded")
 # A setup's claim on a dedicated host it's about to launch on (tag metacomputer-claim = "OPERATION TIME"): written as the
 # host is allocated (its tags), or before a free one is used (CreateTags, then read back after CLAIM_SETTLE_S: the last
@@ -1226,7 +1228,7 @@ class AWSAPI(API):
             return False, f"an instance runs on it ({', '.join(h['instances'])})"
         after = aws_time(h.get("release_after")) if h.get("release_after") else None
         if after is None or self._wall() < after:
-            return False, f"its 24 hours end at {h['release_after'] or 'an unknown time'}"
+            return False, f"{NOT_DUE} {h['release_after'] or 'an unknown time'}"
         if self.claimed(h, op):
             return False, f"a setup claimed it at {h['claim_at']} to launch on it"
         d = self.call("ReleaseHosts", {"HostId.1": hid}, missing_ok=True, what="to release the dedicated host")

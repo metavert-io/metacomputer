@@ -103,4 +103,6 @@ SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	
 SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	tell(release_due(R, ad.api, keep))
 SECURITY.md	once your\s+Mac released the host \(its record says so\)	machost.py	if rec.get("host") and not is_released(rec):\n                if api.dedicated_host(rec["host"]) is not None:
 docs/aws.md	gone only once a command here released it, which its record\s+says from then on	adapter.py	            if ok and released is not None:\n                released(h["id"])
+docs/aws.md	the command fails, says why and what may still run\s+and bill, and keeps the host's record	machost.py	if rec.get("abandon_error") and out["dedicated_host"] != "released":
+docs/aws.md	the command fails, says why and what may still run\s+and bill, and keeps the host's record	machost.py	if not rec.get("abandon_error"):\n            drop_rec(R, name)
 docs/aws.md	drops\s+the record and what your Mac keeps of the host; it's refused while anything of it shows	machost.py	if shown:\n            raise Refused(f"operation {op} ({name}) has

@@ -490,7 +490,9 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   Mac or another; once the instance is on it, EC2 lists the instance there, which keeps both away. A setup that ends or
   fails lets go of its claim; one cut off leaves it to lapse.
 - `metacomputer host remove ec2-mac-1` ends a host this checkout made that keeps none of its computers (a setup whose
-  VM build failed, say), the same way, and a setup that was cut off too, before its settings were written.
+  VM build failed, say), the same way, and a setup that was cut off too, before its settings were written. When what
+  the setup made can't be ended (EC2 refuses it, or doesn't answer), the command fails, says why and what may still run
+  and bill, and keeps the host's record: run it again, or the next command that asks EC2 tries again.
 - **A setup that's cut off** (a dropped terminal, a kill) leaves its record (`.run-hosts/NAME/remote.json`), which names
   its process (its pid, when it started, and your Mac). Once that process is gone, the next command that asks EC2, or
   `host remove NAME`, ends what it made, as for a setup that failed. While it runs, or when your Mac can't tell (another

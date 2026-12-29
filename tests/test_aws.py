@@ -3109,6 +3109,53 @@ def mh_lost_launch(td):
               and not machost.unresolved(rec), rec)
 
 
+def mh_not_ended(td):
+    # an end whose termination EC2 refuses, of a setup that was cut off and of one whose clean-up had failed before: the
+    # host isn't called ended, and the command fails, saying why and that it can run again
+    for state in ("making", "ended"):
+        h = StandIn()
+        with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+            fresh_records(R)
+            pick(R, allocate_host=True)
+            rec = machost.read_rec(R, "ec2-mac-1")
+            rec.update({"state": state, "pid": dead_pid(), "pstart": "Mon Jan  1 00:00:00 2024", "mac": machost.MAC_ID} if state == "making"
+                       else {"state": state, "abandon_error": "Amazon EC2 didn't answer"})
+            machost.write_rec(R, "ec2-mac-1", rec)
+            what = "a setup that was cut off" if state == "making" else "a clean-up that had failed before"
+            iid, hid = rec["instance"], rec["host"]
+            h.fail["TerminateInstances"] = (403, "UnauthorizedOperation", 10 ** 6)
+            for late in (False, True):
+                if late:
+                    h.now += datetime.timedelta(hours=25)
+                rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+                rec = machost.read_rec(R, "ec2-mac-1")
+                check(f"EC2 refuses the termination at the end of {what}{', and its 24 hours are over' if late else ''}: the command "
+                      "fails, says the instance may still run and why, and never that it's ended",
+                      rc == 1 and ans is None and "instance is ended" not in err and "stays allocated (and billed) until" not in err
+                      and "may still run" in err and f"an instance runs on it ({iid})" in err and "UnauthorizedOperation" in err
+                      and "run again" in err and h.ins[iid]["state"] == "running" and rec.get("abandon_error"), (rc, ans, err[-900:]))
+            del h.fail["TerminateInstances"]
+            rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+            check("...run again once EC2 takes it: its instance ended, its dedicated host released, and that's what is said",
+                  rc == 0 and ans == {"host": "ec2-mac-1", "instance": "terminated", "dedicated_host": "released"}
+                  and h.ins[iid]["state"] == "terminated" and h.hosts[hid]["state"] == "released"
+                  and not machost.read_rec(R, "ec2-mac-1"), (rc, ans, err[-500:]))
+    # its instance ended and its 24 hours over, and EC2 doesn't release the host: why, not a time that has passed
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        h.now += datetime.timedelta(hours=25)
+        real = api.release_host
+        api.release_host = lambda hid, op=None: (False, "Amazon EC2 didn't release it (Client.InvalidHost.Occupied: later)")
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        api.release_host = real
+        check("its instance ended, and EC2 doesn't release its dedicated host after its 24 hours: said with EC2's reason, and "
+              "that the next command tries again", rc == 0 and ans.get("dedicated_host") == "kept"
+              and "didn't release it" in err and "stays allocated (and billed) until" not in err and "tries again" in err,
+              (rc, ans, err[-700:]))
+
+
 def mh_lost_allocation(td):
     # AllocateHosts with no answer
     h = StandIn()
@@ -3899,7 +3946,7 @@ def mh_reservation_retry(td):
 
 
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_agent_check, mh_restart_step, mh_end_network,
-                   mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
+                   mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_not_ended, mh_lost_allocation, mh_handoff_hosted,
                    mh_sweep_region, mh_far_region, mh_far_forget, mh_other_account, mh_other_regions,
                    mh_launch_not_asked, mh_own_region_down, mh_release_noted, mh_malformed_host_remove, mh_hosted_billing,
                    mh_reservations, mh_reservation_retry)

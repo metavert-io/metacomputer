@@ -1029,6 +1029,8 @@ def abandon(R, ad, name, rec, wait=True, cut_off=False):
     lost_alloc = "allocation" in unresolved(rec)
     if is_released(rec):
         words = f"its dedicated host {rec['host']} was released already"
+    elif rec.get("host") and rec.get("abandon_error"):
+        words = f"Its dedicated host {rec['host']} in {rec['region']} bills until that's done, and for its 24 hours at least"
     elif rec.get("host"):
         words = release_words({"id": rec["host"], "release_after": rec.get("release_after")}, rec["region"])
     elif lost_alloc:
@@ -1053,8 +1055,9 @@ def abandon(R, ad, name, rec, wait=True, cut_off=False):
 # --- end: the last VM gone ------------------------------------------------------------------------------------------
 def release(R, api, name, rec, out):
     """The record's dedicated host released if it's due (else kept and said, the record saying when); an allocation
-    that got no answer looked for by its tag first. The record goes once nothing of it is left to look after; one whose
-    host isn't found, nor anything else of it (known_here), stays: refused, with why."""
+    that got no answer looked for by its tag first. The record goes once nothing of it is left to look after (never while
+    its clean-up isn't done); one whose host isn't found, nor anything else of it (known_here), stays: refused, with
+    why."""
     if not rec.get("host") and "allocation" in unresolved(rec):
         hs = api.hosts_of_op(rec["op"])
         if not hs:
@@ -1065,7 +1068,8 @@ def release(R, api, name, rec, out):
         rec.update(host=hs[0]["id"], host_state="allocated", release_after=hs[0]["release_after"])
         write_rec(R, name, rec)
     if not rec.get("host"):
-        drop_rec(R, name)
+        if not rec.get("abandon_error"):
+            drop_rec(R, name)
         return
     ok, why = (True, "released already") if is_released(rec) else api.release_host(rec["host"], op=rec.get("op"))
     if not ok and api.host_shown(rec["host"]) is None:
@@ -1088,7 +1092,11 @@ def release(R, api, name, rec, out):
         rec["release_after"] = h.get("release_after") or rec.get("release_after")
         write_rec(R, name, rec)
         out.update(dedicated_host="kept", release_after=rec["release_after"], why=why)
-        say(f"{name}'s instance is ended; {release_words(h, api.region)}")
+        if not rec.get("abandon_error") and why.startswith(A.NOT_DUE):
+            say(f"{name}'s instance is ended; {release_words(h, api.region)}")
+        else:
+            say(f"{name}'s dedicated host {rec['host']} in {api.region} isn't released, and bills ({why}): the next "
+                "metacomputer command for Amazon EC2 (or metacomputer cloud teardown aws) tries again")
 
 
 def cmd_unreserve(R, a):
@@ -1180,6 +1188,10 @@ def cmd_end(R, a):
     end_network(R, api, rec)            # after the record is saved and the host released or kept: never before
     swept(R, ad, ())
     tell(sweep_others(R, api.region))
+    if rec.get("abandon_error") and out["dedicated_host"] != "released":
+        raise Refused(f"the host {name} isn't all ended (above)"
+                      + (", and what's left of it may still run, and bill" if rec.get("host") else "")
+                      + ". Its record stays, so this can run again")
     return out
 
 
