@@ -1095,7 +1095,7 @@ extension UnlockServer {
             // Allowed, but the `approve` that asked has gone: the fill it would wait for isn't started (it stays approved
             // for `fill --request ID` until it expires).
             say("          -> not filled now: the `approve` that asked went away")
-            return ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id]
+            return codeResult(cr, ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id])
         }
         var out = codeAct(cr)
         if out["status"] as? String == "filled" || out["status"] as? String == "given" { out["ok"] = true; out["approved"] = true }

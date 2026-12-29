@@ -1235,20 +1235,23 @@ def run(td, procs):
     # Whoever approves one is told what came of it, also when it's approved and yet nothing was filled.
     LATER = "https://later.example"             # (no rule covers it)
 
-    def approved(kind, value, *where, computer="far-0001"):
-        """A request that waits for approval (asked for, then given from a pipe), and what `approve` says of it while the provider names
-        COMPUTER."""
+    def waiting(kind, value, *where):
+        """A request that waits for approval: asked for, then given from a pipe."""
         r = client("ask", "--vm", "farvm", "--site", LATER, "--kind", kind, "--why", "later", *where, "--json")
         rid = js(r.stdout).get("request_id", "00000000")
         client("give", rid, "--vm", "farvm", "--json", stdin=value + "\n")
+        return rid
+
+    def approved(rid, computer="far-0001"):
+        """What `approve` says of a request while the provider names COMPUTER."""
         if os.path.exists(asked):
             os.remove(asked)
         open(f"{says}-1", "w").write(json.dumps({"id": computer}))
         r = client("approve", rid, "--vm", "farvm")
         os.remove(f"{says}-1")
         return r.returncode, r.stdout.replace(rid, "ID"), r.stderr.replace(rid, "ID")
-    told = [approved("code", CODE, "--into", LATER + "/#otp", computer="far-9999"), approved("link", LATER + "/verify", "--human"),
-            approved("code", CODE)]
+    told = [approved(waiting("code", CODE, "--into", LATER + "/#otp"), "far-9999"), approved(waiting("link", LATER + "/verify", "--human")),
+            approved(waiting("code", CODE))]
     words = "mcomp-vault: request ID is approved, but the {} (`fill --request ID` can try again until it expires): {}"
     check("approve, when nothing was filled (its computer is refused, or its link has no browser that opens it): says that the request is "
           "approved, why nothing was filled and what can try again",
@@ -1257,6 +1260,33 @@ def run(td, procs):
           and told[1][2].startswith(words.format("sign-in link wasn't opened", "a sign-in link opens only in")), told[:2])
     check("...and of a request with no place to go yet, that it waits for one",
           told[2] == (0, "Approved request ID for this one use: it waits for `fill --request ID`.\n", ""), told[2])
+    # Stopped just after macOS said yes, before the vault has seen either: while its dialog waits the vault serves another client, whose
+    # half request keeps it busy until both have happened. (One more keeps it busy until those two wait behind it, in that order.)
+    def raw(line):
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(os.path.join(vdir, "vault.sock"))
+        s.sendall(line)
+        return s
+    rid = waiting("code", CODE, "--into", LATER + "/#otp")
+    for pause in (1, 4, 8):                     # (the yes comes after 0.3 s, or later on a busy Mac: the request still waits then)
+        shown = u.text().count(f"request {rid}: asking macOS")
+        first = raw(b'{"op": "sta')
+        stopped = raw(json.dumps({"op": "approve", "id": rid, "method": "local-auth", "vm": "farvm"}).encode() + b"\n")
+        half = raw(b'{"op": "sta')
+        first.close()
+        there = wait_for(lambda: u.text().count(f"request {rid}: asking macOS") > shown, 30)
+        stopped.shutdown(socket.SHUT_WR)
+        time.sleep(pause)
+        half.close()
+        stopped.settimeout(60)
+        j = js(stopped.makefile().readline())
+        stopped.close()
+        if not (state(rid) or {}).get("needs_approval"):
+            break
+    r = client("fill", "--request", rid, "--vm", "farvm")
+    check("...and of one whose `approve` is stopped just after macOS said yes, that it's approved: `fill --request` fills it",
+          there and (j.get("ok"), j.get("status"), j.get("state")) == (False, "cancelled", "given") and r.returncode == 0,
+          (there, j, r.returncode, r.stdout[-200:]))
     # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
     def held_at(ask, *argv, given=""):
         """A command to farvm, started, and whether it waits for the provider's answer number ASK (held back until hold is removed)."""
