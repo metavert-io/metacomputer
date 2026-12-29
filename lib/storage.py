@@ -2942,11 +2942,15 @@ def cmd_checkpoint(a):
         return 0
     if a.op == "save":
         vols = []
-        for e in safe_parse(env("VOLUMES"), "volume"):
+        for e in parse_list(env("VOLUMES"), "volume"):       # all of them, or it isn't saved: a restore rolls back what it has
             rec = reg_load("volume", e["name"])
-            if rec and rec.get("kind") == "disk":
+            if not rec:
+                raise StorageError(f"--with-volumes: VOLUMES lists {e['name']}, and there's no volume by that name, or its "
+                                   f"record can't be read ({reg_path('volume', e['name'])}); nothing was saved. If it's gone, "
+                                   "take it out of VOLUMES (metacomputer volume list shows the ones there are)")
+            if rec.get("kind") == "disk":
                 vols.append(rec)
-            elif rec:
+            else:
                 print(f"  ! volume '{e['name']}' is a {rec.get('kind')} volume: checkpoints hold disk volumes only",
                       file=sys.stderr)
         if not vols:

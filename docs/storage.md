@@ -94,7 +94,8 @@ metacomputer volume delete NAME [--yes] [--keep-image]   # asks first; its check
 - **Survives** `reset`, `restore`, `baseline` and `build --replace`.
 - **Checkpoints.** `metacomputer checkpoint NAME --with-volumes` also snapshots every
   disk volume in `VOLUMES` (an APFS clone when the image is on APFS, which is instant
-  and takes no space until either copy changes; a copy otherwise).
+  and takes no space until either copy changes; a copy otherwise). When one of them can't be
+  found, or its record can't be read, nothing is saved.
   `metacomputer restore NAME` then rolls those volumes back with the VM, and says so
   before it asks. Without `--with-volumes`, checkpoints leave volumes alone.
   `checkpoints` lists which volumes each one holds; `checkpoint --delete` removes

@@ -4122,6 +4122,42 @@ def test_checkpoint_list_damaged():
         os.environ["MCOMP_VOLUMES"] = ""
 
 
+def test_checkpoint_all_volumes():
+    """checkpoint --with-volumes holds every disk volume VOLUMES lists, or isn't saved: one it can't find or read, and a
+    VOLUMES it can't make sense of, are refused by name before anything is copied."""
+    a, b = make_volume("cwa"), make_volume("cwb")
+    entry, man_path = storage.reg_path("volume", "cwb"), storage.ckpt_manifest(storage.vm_name(), "all")
+    whole = open(entry).read()
+
+    def save(volumes):
+        os.environ["MCOMP_VOLUMES"] = volumes
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op="save", name="all"))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def made():
+        return [f for f in os.listdir(os.path.dirname(a["path"])) if ".cwa." in f or ".cwb." in f] + [man_path] * os.path.exists(man_path)
+    for what, volumes, text, says in (
+            ("isn't there", "cwa cwb", None, "cwb"), ("is damaged", "cwa cwb", whole[:20], entry),
+            ("is another volume's", "cwa cwb", json.dumps(a), entry)):
+        os.remove(entry)
+        if text is not None:
+            with open(entry, "w") as f:
+                f.write(text)
+        e = save(volumes)
+        check(f"checkpoint --with-volumes, where the record of one of them {what}: refused, saying which, with nothing copied",
+              e is not None and "CRASH" not in e and says in e and not made(), (e, made()))
+        with open(entry, "w") as f:
+            f.write(whole)
+    for volumes in ("cwa cwb:/etc", "cwa cwa", "cwa CWB"):
+        e = save(volumes)
+        check(f"...with VOLUMES={volumes!r}, which start refuses too: refused, saying what's wrong with it, not that it lists none",
+              e is not None and "VOLUMES: " in e and "no disk volumes" not in e and not made(), (e, made()))
+    e = save("cwa cwb")
+    check("(with both there, both are saved)", e is None and [v["name"] for v in json.load(open(man_path))["volumes"]] == ["cwa", "cwb"], e)
+
+
 def test_space_pools():
     """Recheck 2 N4: APFS volumes in one container share one claim; a long copy re-checks free space."""
     a, b = TMP, "/System/Volumes/VM"          # the Data volume and the VM volume: one container, two devices
@@ -4424,6 +4460,7 @@ def main():
         test_s3_staging()
         test_checkpoint_order()
         test_checkpoint_list_damaged()
+        test_checkpoint_all_volumes()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

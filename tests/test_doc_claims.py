@@ -7033,6 +7033,11 @@ CLAIMS = [
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
           < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
+                        r"be read, nothing is saved",
+     lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
+                and 0 < f.find("if not rec:\n                raise StorageError(") < f.find("return save_checkpoint("))(
+         py_top_fn("lib/storage.py", "cmd_checkpoint"))),
     ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
                         r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
      lambda m: checkpoint_lists_strict()),
