@@ -72,6 +72,8 @@ metacomputer has no server, account, telemetry or analytics; Metavert receives n
   Don't put anything in the VM you wouldn't show Claude.
 - **While installing:** downloads from GitHub, Go's module proxy, Homebrew, Ubuntu, Mozilla, rclone and, if you
   choose Chrome, Google. The programs metacomputer installs are pinned and checked against a checksum or signature.
+  Homebrew's own installer (run only if you agree) and its packages, and Ubuntu's, Firefox's and Chrome's signed
+  packages, are the current ones, and so are Claude Code in the VM and browser extensions, if you ask for them.
 - **Update check:** `metacomputer status` asks GitHub for the latest release tag at most once a day
   (`UPDATE_CHECK=off` turns it off).
 - **The VM** reaches the public internet through a gateway on your Mac, which refuses your Mac, your local network,

@@ -1161,11 +1161,8 @@ def full(self):
     log_close(self)
     raise OSError("disk full")
 vm_shell.Log.close = full
-try:
-    run()
-    out["a log that fails"] = "no error"
-except OSError:
-    out["a log that fails"] = back()
+res, code = run()
+out["a log that fails"] = [code, res.get("kind"), back()]
 print(json.dumps(out))
 '''
 
@@ -1222,7 +1219,7 @@ def handler_checks(td):
     check("...and one that comes later reaches the caller's handler", d.get("a later signal") == ["TERM"], d)
     check("one that comes while the result is logged doesn't cut that short; the caller is told", d.get(
         "while it was logged") == [0, "exited", [int(signal.SIGTERM)], [], True], d)
-    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") is True, d)
+    check("...and they're the caller's again when the log fails at its end", d.get("a log that fails") == [255, "log", True], d)
     ran = os.path.join(td, "ran-stopped")
     for name, sig in SIGNALS:
         for when, says, never in (("while the output is checked", "had already ended", "wasn't run"),
@@ -1268,6 +1265,47 @@ def handler_checks(td):
         got[name] = ended(p, 20)
         p.stdout.close()
     check("stopped while it prints into a pipe nobody reads: it ends, and waits for no reader", set(got.values()) == {130}, got)
+
+
+NO_ROOM = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import vm_shell, wholeline
+real, full = wholeline.append, []
+def append(fd, data):               # the disk has no room for the run's record of this type, nor for any after it
+    if full or f'"type":"{sys.argv[2]}"'.encode() in data:
+        full.append(1)
+        raise OSError(28, "No space left on device")
+    real(fd, data)
+wholeline.append = append
+sys.exit(vm_shell.main(sys.argv[3:]))
+'''
+
+
+def full_disk_checks(td):
+    """A disk with no room for the log of a run: what the command says, whether the script ran, and what the log is."""
+    logs, key = os.path.join(td, "full-actions"), os.path.join(td, "keys", "action-log")
+
+    def run(kind, **env):
+        ran, had = os.path.join(td, f"ran-without-{kind}"), actionlog.files(logs)
+        r = subprocess.run([sys.executable, "-c", NO_ROOM, os.path.join(LAB, "lib"), kind,
+                            *cmd(td, ["--json", "-c", f"touch {ran}; echo out"])[2:]], capture_output=True, text=True,
+                           timeout=60, env=env_for(td, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, **env))
+        path = [x for x in actionlog.files(logs) if x not in had][0]
+        d, v = js(r), actionlog.verify_file(path, logs, key + ".pub") if kind != "start" else {"ok": True, "final": False}
+        return (r.returncode, d.get("status"), d.get("kind"), d.get("stdout"), os.path.exists(ran), v["ok"], v["final"]), (
+            d.get("message") or "") + r.stderr[-300:]
+    got = {k: run(k) for k in ("start", "call", "checkpoint")}
+    check("no room for the log's start, for the run's call or for its signature: refused (125), saying so, and nothing runs",
+          all(x[:2] == (125, "refused") and not x[4] and "not running unlogged" in said for x, said in got.values()), got)
+    check("...and the log that's left reads as one that was cut short, not as changed", all(
+        x[5:] == (True, False) for x, _ in got.values()), got)
+    got = {k: run(k) for k in ("result", "end")}
+    check("no room for the run's result or for the log's end: exit 255 and says the run is unlogged; the output is still "
+          "shown", all(x == (255, "error", "log", "out\n", True, True, False) and "unlogged" in said for x, said in got.values()), got)
+    got = run("refused", MCOMP_VM_SHELL="off")
+    check("a refusal with no room for its record is still the refusal", got[0][:2] == (125, "refused") and "VM_SHELL=off" in got[1]
+          and not got[0][4], got)
 
 
 def signer_checks(td):
@@ -1425,6 +1463,7 @@ def main():
         lifecycle_checks(td)
         signal_checks(td)
         handler_checks(td)
+        full_disk_checks(td)
         signer_checks(td)
         refresh_checks(td)
         relay_owner_checks(td)

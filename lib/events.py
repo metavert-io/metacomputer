@@ -28,11 +28,12 @@ Delivery is best effort and at least once: synchronous with a 3 s timeout per si
 at the point of emission, then an on-disk backlog per sink retried with backoff by
 later emissions and by the watcher, in order. A failing sink never fails the
 command that emitted. At most RATE_CAP events per family per RATE_WINDOW reach the
-sinks (the rest are logged and summed up). Every event says which code path made it
-(`origin`). Stdlib only.
+sinks (the rest are logged and summed up); what a VM sets off by itself has a window
+of its own. Every event says which code path made it (`origin`). Stdlib only.
 """
 import base64
 import calendar
+import contextlib
 import fcntl
 import hashlib
 import http.client
@@ -57,6 +58,7 @@ import flockwait  # noqa: E402
 import sinkkit  # noqa: E402  (the kinds of sink: sinks/<kind>/, lib/sinkkit/)
 import sinkkit.manifests  # noqa: E402
 import sinkkit.registry  # noqa: E402
+import wholeline  # noqa: E402
 from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -93,6 +95,10 @@ RESERVED = {("needs_you", "in_use"), ("needs_you", "refused"), ("security", "chr
             ("lifecycle", "handoff_timed_out"), ("security", "hidden_text"), ("security", "net_allowlist_started"),
             ("security", "net_allowlist_changed"), ("security", "net_allowlist_lifted")}
 RESERVED_TYPES = {"suppressed"}
+# What a VM can set off by itself, as often as it likes: counted apart from its family's other events (limit_key), so a
+# flood of these holds back nothing else.
+SET_OFF_BY_VM = {("security", "blocked_connections"), ("security", "hidden_text"), ("security", "symlink_neutralized"),
+                 ("security", "special_file_removed"), ("security", "quarantine_restored")}
 ADMIN_TYPES = {"sink_added", "sink_removed", "sink_config_changed"}
 
 TIMEOUT = 3.0           # per request
@@ -108,7 +114,7 @@ NETGW_FIRST_CAP = (6, 3600)   # ... at most 6 times in any hour; past that it wa
 NETGW_POLL_S = 2          # between its cycles, the watcher looks at the gateway's log this often
 DEBOUNCE_S = 300
 EMIT_DUP_S = 60           # `events emit`: the same event again within a minute is dropped
-RATE_CAP, RATE_WINDOW = 10, 600   # per family: at most 10 events in any 10 minutes reach the sinks
+RATE_CAP, RATE_WINDOW = 10, 600   # per family (limit_key): at most 10 events in any 10 minutes reach the sinks
 # Per phone sink (a kind whose manifest says "phone"), whatever the family, tests and summaries included: at most 10 in
 # any 10 minutes
 # and 30 in any hour.
@@ -229,13 +235,20 @@ def write_private(path, text):
     os.replace(tmp, path)
 
 
-def append_private(path, data):
-    private_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+def append_lines(path, data):
+    """Add lines (bytes) to a file, all of them or none (OSError). When what's there ends in the middle of a line (whoever
+    wrote it was stopped right then), they start on a new one, so only that one is lost."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, data)
+        size = os.fstat(fd).st_size
+        wholeline.append(fd, (b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b"") + data)
     finally:
         os.close(fd)
+
+
+def append_private(path, data):
+    private_dir(os.path.dirname(path))
+    append_lines(path, data)
 
 
 def read_json(path, default):
@@ -286,24 +299,90 @@ def note_error(err):
         pass
 
 
+@contextlib.contextmanager
+def noting(what):
+    """What goes wrong in here is noted (note_error), and goes no further."""
+    try:
+        yield
+    except Exception as e:
+        note_error(f"{what}: {e!r}")
+
+
 # --- configuration ----------------------------------------------------------------
-def load_config():
+def read_config():
+    """events.json's bytes; None when there's none. Not one that's a link, another user's or no file at all (a pipe would
+    hold up whoever opens it)."""
     p = config_path()
     try:
         st = os.lstat(p)
     except FileNotFoundError:
-        return {"version": 1, "sinks": {}}
-    if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
-        raise EventsError(f"{p} is a link or not yours; not reading it")
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        raise EventsError(f"{p} is a link, isn't a file or isn't yours; not reading it")
     if st.st_mode & 0o077:
         os.chmod(p, 0o600)
-    with open(p, encoding="utf-8") as f:
-        cfg = json.load(f)
+    with open(p, "rb") as f:
+        return f.read()
+
+
+def is_sink(name, s):
+    """Whether an entry of events.json is a sink: a name its files can have, in their own folder (sink_file), a kind, a URL,
+    and families, headers and a lowest severity as `events sink add` writes them (a header's value may be a number).
+    Whatever else is wrong with a sink, its own deliveries say."""
+    def listed(key, ok):
+        v = s.get(key) or []
+        return isinstance(v, list) and all(ok(x) for x in v)
+
+    def header(h):
+        return isinstance(h, list) and len(h) == 2 and isinstance(h[0], str) and isinstance(h[1], (str, int))
+    return (not re.search("[/\0]", name) and not SURROGATE_RE.search(name) and 0 < len(name.encode()) <= 150
+            and isinstance(s, dict) and isinstance(s.get("kind"), str) and isinstance(s.get("url"), str)
+            and listed("families", lambda f: isinstance(f, str)) and listed("headers", header)
+            and not isinstance(s.get("min_severity"), (dict, list)))
+
+
+def parse_config(raw):
+    """events.json's bytes (None: there's none) as (the configuration with its sinks, {name: entry} of the entries that
+    aren't one). Such an entry, which only an edit by hand leaves, never keeps an event from the sinks; whoever shows
+    them, or announces a change of them, names it."""
+    try:
+        cfg = json.loads(raw.decode("utf-8")) if raw is not None else {}
+    except RecursionError:
+        cfg = None
     if not isinstance(cfg, dict) or not isinstance(cfg.get("sinks", {}), dict):
-        raise EventsError(f"{p}: not an events configuration")
+        raise EventsError(f"{config_path()}: not an events configuration")
     cfg.setdefault("version", 1)
-    cfg.setdefault("sinks", {})
-    return cfg
+    entries = cfg.get("sinks", {})
+    cfg["sinks"] = {n: s for n, s in entries.items() if is_sink(n, s)}
+    return cfg, {n: s for n, s in entries.items() if n not in cfg["sinks"]}
+
+
+def load_config():
+    return parse_config(read_config())[0]
+
+
+def known_config():
+    """The configuration as it was last remembered (remember_config), as parse_config gives it."""
+    try:
+        with open(_known_paths()[1], "rb") as f:
+            return parse_config(f.read())
+    except (EventsError, OSError, ValueError):
+        return parse_config(None)
+
+
+def entry_names(names):
+    """What the entries that aren't a sink (parse_config) are called wherever they're shown: by their names, cleaned like an
+    event's text. A name with a / may be a sink's address, which can be a secret: that one is said to be there."""
+    said = set()
+    for n in names:
+        shown = clean_str(n, 60)
+        said.add("one with a / in its name" if "/" in n + shown else shown or "one without a name")
+    return sorted(said)
+
+
+def not_sinks(names):
+    """What a person reads about those entries."""
+    return f"can't be used as a sink: {', '.join(entry_names(names))} (fix it in events.json, or take it out)"
 
 
 _config_cache = {"key": None, "cfg": None}
@@ -390,6 +469,7 @@ URL_START_RE = re.compile(
 USERINFO_RE = re.compile(rf"(?<![\w.%+-])([A-Za-z0-9._~%+!$'()*,;-]+):([^\s/?#@]*)@(?={HOST_RE})", re.I)
 QUERY_LIKE_RE = re.compile(r"\?[^?]*[=&]")
 PCT_RE = re.compile(r"%[0-9A-Fa-f]{2}")
+HIDDEN = "xredactedx"                    # what stands for a known secret that a link would be cut in, until the links are cut
 SECRET_KEY_RE = re.compile(
     r"pass(word|wd|phrase|code)?s?$|passcode|pwd|secret|token|cookie|header|credential|api_?key|private_?key|"
     r"session|jwt|bearer|(^|_)key$|(^|_)sig(nature)?($|_)|(^|_)auth(orization)?($|_)|_code$|"
@@ -411,6 +491,30 @@ def url_secret_parts(url):
     return [p for p in parts if len(p) >= 6]
 
 
+def _texts(v):
+    """Every text and number in a parsed JSON value, as text."""
+    out, todo = [], [v]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, (dict, list)):
+            todo.extend(x.values() if isinstance(x, dict) else x)
+        elif x is not None:
+            out.append(str(x))
+    return out
+
+
+def entry_secrets(s, usable=True):
+    """What no event may hold of an entry of events.json: a sink's header values, its signing key and the parts of its URL
+    that may be secret. Of one that isn't a sink, all that isn't in the place of something that's never one."""
+    if usable:
+        urls, held = [s["url"]], _texts([v for _, v in s.get("headers") or []] + [s.get("hmac_key")])
+    else:
+        plain = ("kind", "families", "min_severity", "ca_pem", "created", "generation")
+        urls = held = _texts([v for k, v in s.items() if k not in plain] if isinstance(s, dict) else s)
+    return (held + [p for v in held for p in v.split() if len(p) >= 8]      # (the token in "Bearer <token>")
+            + [p for u in urls for p in url_secret_parts(u)])
+
+
 def _config_stamp():
     """events.json as it is now, for known_secrets(): its path, inode, size and modification time (one lstat)."""
     p = config_path()
@@ -423,31 +527,28 @@ def _config_stamp():
 
 def known_secrets():
     """Values that must never appear in an event: sink header values, signing keys and secret URL parts, and
-    the live-view password when it's kept in a file ($SSH_DIR/vnc-pass). When it's kept in your own secret
+    the live-view password when it's kept in a file ($SSH_DIR/vnc-pass), each as it is and with its %XX decoded
+    (clean_str looks for them in a decoded text). When it's kept in your own secret
     store it is never fetched for this (nothing in the event code handles it). Kept for 30 s, but read again as soon
     as events.json changes (its stat is compared on every call), so a sink another process adds is hidden from a
-    long-running process's (the hub's, a bridge's) very next event."""
+    long-running process's (the hub's, a bridge's) very next event. While events.json can't be read, those of the
+    configuration it was last known as (the local log still gets its events then)."""
     stamp = _config_stamp()
     if time.time() - _known["at"] < 30 and stamp == _known["config"]:
         return _known["values"]
-    vals = []
     try:
-        for s in load_config().get("sinks", {}).values():
-            for _, v in s.get("headers") or []:
-                vals.append(v)
-                vals.extend(p for p in str(v).split() if len(p) >= 8)    # the token in "Bearer <token>"
-            if s.get("hmac_key"):
-                vals.append(s["hmac_key"])
-            vals.extend(url_secret_parts(s.get("url") or ""))
+        cfg, odd = parse_config(read_config())
     except Exception:
-        pass
+        cfg, odd = known_config()
+    vals = [v for s in cfg["sinks"].values() for v in entry_secrets(s)] + [
+        v for s in odd.values() for v in entry_secrets(s, usable=False)]
     try:
         p = os.path.join(os.environ.get("MCOMP_SSH_DIR") or os.path.expanduser("~/.ssh/metacomputer"), "vnc-pass")
         if os.path.getsize(p) < 256:
             vals.append(open(p).read().strip())
     except OSError:
         pass
-    _known.update(values=sorted({v for v in vals if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True),
+    _known.update(values=sorted({v for v in vals + [decode_words(v) for v in vals] if len(v) >= 6}, key=len, reverse=True),
                   at=time.time(), config=stamp)
     return _known["values"]
 
@@ -494,10 +595,10 @@ def decode_words(s):
 
 def clean_urls(s):
     """Links lose credentials, path parameters, the query and the fragment, up to the next space whatever
-    characters the query holds; every link in a word, also without a scheme. Words with %XX escapes are
-    decoded once first, so every decision below sees what a reader would (an encoded link, an encoded
+    characters the query holds; every link in a word, also without a scheme. s: with its %XX escapes decoded
+    once (clean_str), so every decision below sees what a reader would (an encoded link, an encoded
     "token=" after a query). Words right after a cut query that look like more of it (a = or &) go as well."""
-    s = USERINFO_RE.sub(_strip_userinfo, decode_words(s))
+    s = USERINFO_RE.sub(_strip_userinfo, s)
     out, in_query = [], False
     for tok in re.split(r"(\s+)", s):
         if not tok or tok.isspace():
@@ -512,11 +613,17 @@ def clean_urls(s):
 
 def clean_str(s, limit):
     s = SURROGATE_RE.sub("\N{REPLACEMENT CHARACTER}", str(s))
-    s = CTRL_RE.sub(" ", ANSI_RE.sub("", s))
+    s = decode_words(CTRL_RE.sub(" ", ANSI_RE.sub("", s)))
+    known = known_secrets()
+    for v in known:                         # a link cut inside one would keep its first part: hidden before, and cut there
+        cut = next((c for c in "?#;" if c in v), None)      # (where clean_urls() takes most away, first)
+        if cut and v in s:
+            s = s.replace(v, HIDDEN + cut)
     s = clean_urls(s)
-    for v in known_secrets():
+    for v in known:
         if v in s:
             s = s.replace(v, "[redacted]")
+    s = re.sub(HIDDEN + r"[?#;]?", "[redacted]", s)
     s = re.sub(r"  +", " ", s).strip()
     return s if len(s) <= limit else s[:limit - 1] + "\N{HORIZONTAL ELLIPSIS}"
 
@@ -693,11 +800,7 @@ def append_log(ev):
             os.replace(p, p + ".1")
     except OSError:
         pass
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.write(fd, (json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
-    finally:
-        os.close(fd)
+    append_lines(p, (dumps(ev) + "\n").encode())
 
 
 def appended(name, gen):
@@ -709,7 +812,7 @@ def appended(name, gen):
 
 def _window(path, key, limits, now, take):
     """A strict sliding window: may another event go in `key`, under every (count, seconds) in `limits`?
-    Records it when `take` and allowed. Returns (allowed, held back before this one). Hold the global lock."""
+    When `take`, counts it there, or as held back. Returns (allowed, held back before this one). Hold the global lock."""
     w = read_json(path, {})
     w = w if isinstance(w, dict) else {}
     b = w.get(key) if isinstance(w.get(key), dict) else {}
@@ -722,16 +825,16 @@ def _window(path, key, limits, now, take):
             times.append(now)
         else:
             b["held"] = held + 1
-    b["times"] = times
-    w[key] = b
-    write_private(path, json.dumps(w))
+        b["times"] = times
+        w[key] = b
+        write_private(path, json.dumps(w))
     return allowed, held
 
 
-def _clear_held(path, key):
+def _set_held(path, key, n):
     w = read_json(path, {})
     if isinstance(w, dict) and isinstance(w.get(key), dict):
-        w[key]["held"] = 0
+        w[key]["held"] = n
         write_private(path, json.dumps(w))
 
 
@@ -743,29 +846,48 @@ def phone_window():
     return os.path.join(state_dir(), "phonelimit.json")
 
 
-def suppressed_event(family, count, origin="cli"):
+def limit_key(ev):
+    """Which window of family_window() an event counts in: its family's, or, when it's one that a VM can set off by
+    itself, one of that VM's own ("security from NAME")."""
+    return ev["family"] + (f" from {ev['vm']}" if (ev["family"], ev["type"]) in SET_OFF_BY_VM else "")
+
+
+def suppressed_event(key, count, origin="cli"):
+    """The summary of what the window `key` (limit_key) held back."""
+    family, _, vm = key.partition(" from ")
     label = FAMILY_LABEL.get(family, family)
     limit = f"{RATE_CAP} per {RATE_WINDOW // 60} min"
-    return build_event(family, "suppressed", f"{count} more '{label}' event(s) weren't sent to the sinks (at most "
-                       f"{limit}; all are in the local log)", "info", data={"suppressed": count, "limit": limit},
-                       origin=origin)
+    return build_event(family, "suppressed", f"{count} more '{label}' event(s) " + (f"that the VM {vm} set off " if vm else "")
+                       + f"weren't sent to the sinks (at most {limit}; all are in the local log)", "info",
+                       data={"suppressed": count, "limit": limit}, vm=vm or None, origin=origin)
 
 
 def _put(ev, cfg, name, sink):
     """Append one event to a sink's current backlog. Hold the global lock."""
     gen = gen_of(sink)
     append_private(sink_file(name, gen, "queue"), (dumps(ev) + "\n").encode())
-    write_private(sink_file(name, gen, "appended"), str(appended(name, gen) + 1))
+    with noting(f"sink {name}: its count"):     # (it's queued without that too: compact() puts the count right)
+        write_private(sink_file(name, gen, "appended"), str(appended(name, gen) + 1))
 
 
 def _queue(ev, cfg, only_sinks):
-    """Queue an event for each sink it matches (or exactly `only_sinks`). Phone sinks get everything too:
-    their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. Hold the
-    global lock."""
+    """Queue an event for each sink it matches (or exactly `only_sinks`), and return those that have it now. Phone sinks
+    get everything too: their cap applies when sending (phone_slot), so nothing queued is dropped, it waits its turn. A
+    sink whose backlog can't be written doesn't get the event: that's noted, and holds up nothing else. Hold the global lock."""
+    given = []
     for name, sink in cfg.get("sinks", {}).items():
         if (only_sinks is not None and name not in only_sinks) or (only_sinks is None and not matches(sink, ev)):
             continue
-        _put(ev, cfg, name, sink)
+        with noting(f"sink {name}: {ev['family']}.{ev['type']} {ev.get('seq')} couldn't be queued"):
+            _put(ev, cfg, name, sink)
+            given.append((name, gen_of(sink)))
+    return given
+
+
+def was_given(name, sink, ev):
+    """Whether a sink was given an event that this process recorded. How far the sink got says nothing on that: one that
+    couldn't be given it goes on with the next."""
+    return (name, gen_of(sink)) in ev.get("given", ())
 
 
 def phone_slot(name, now=None):
@@ -784,42 +906,65 @@ def phone_slot(name, now=None):
 
 
 def record(ev, cfg, only_sinks=None, exempt=False):
-    """Number the event, log it and queue it, within its family's limit unless `exempt` (only code paths set
+    """Number the event, log it and queue it, within its limit (limit_key) unless `exempt` (only code paths set
     that: sink tests, the relay's actions events, the limit's own summaries). Hold the global lock.
-    Raises before using a number if the event can't be written."""
+    It's recorded once its line is in the log. If it can't be, that's raised, and it can be tried again; what can't be
+    written after that is noted, or the next try would record the same event again. Which sinks have it is kept with the event
+    (was_given), and never written."""
+    ev.pop("given", None)                       # (of a try before this one: flush_async)
     dumps(ev).encode("utf-8")                   # fails here, not after a number is taken
-    allowed, held = True, 0
+    allowed, held, key, now = True, 0, limit_key(ev), time.time()
     if not exempt:
-        allowed, held = _window(family_window(), ev["family"], ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
+        allowed, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=False)
     if allowed and held:                        # first say how many were held back since the last one sent
-        _clear_held(family_window(), ev["family"])
-        s_ev = suppressed_event(ev["family"], held, ev.get("origin", "cli"))
-        s_ev["seq"] = next_seq(cfg)
-        append_log(s_ev)
-        _queue(s_ev, cfg, None)
+        _tell_held(cfg, key, held, ev.get("origin", "cli"))
     ev["seq"] = next_seq(cfg)
     if not allowed:
         ev["rate_limited"] = True
     if ev["family"] != "actions":               # the signed action log already has those
         append_log(ev)
+    if not exempt:                              # (counted now that it's there: one that had to be tried again counts once)
+        _count(key, now)
     if allowed:
-        _queue(ev, cfg, only_sinks)
+        ev["given"] = _queue(ev, cfg, only_sinks)
     return ev
 
 
+def _count(key, now):
+    """Count a recorded event in its window (limit_key). When that can't be written, the event goes out all the same: better
+    one more than the limit than one that nobody hears of. Hold the global lock."""
+    with noting(f"the limit of {key}"):
+        _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=True)
+
+
+def _tell_held(cfg, key, held, origin):
+    """Record how many events a limit held back, and count from none again: that first, so they're never told twice. When it
+    can't be recorded, that's noted, and they stay counted until it can. Returns whether it was. Hold the global lock."""
+    ev = suppressed_event(key, held, origin)
+    try:
+        _set_held(family_window(), key, 0)
+        try:
+            ev["seq"] = next_seq(cfg)
+            append_log(ev)
+        except (EventsError, OSError):
+            _set_held(family_window(), key, held)
+            raise
+    except (EventsError, OSError) as e:
+        note_error(f"{ev['family']}.{ev['type']} ({held}): {e!r}")
+        return False
+    _queue(ev, cfg, None)
+    return True
+
+
 def flush_suppressed(cfg):
-    """A summary for each family that held events back and has room again. Hold the global lock."""
+    """A summary for each window (limit_key) that held events back and has room again. Hold the global lock."""
     w = read_json(family_window(), {})
-    for family, b in (w.items() if isinstance(w, dict) else []):
-        if family in FAMILIES and isinstance(b, dict) and int(b.get("held") or 0) > 0:
-            ok, held = _window(family_window(), family, ((RATE_CAP, RATE_WINDOW),), time.time(), take=False)
-            if ok and held:
-                _window(family_window(), family, ((RATE_CAP, RATE_WINDOW),), time.time(), take=True)
-                _clear_held(family_window(), family)
-                s_ev = suppressed_event(family, held, "watcher")
-                s_ev["seq"] = next_seq(cfg)
-                append_log(s_ev)
-                _queue(s_ev, cfg, None)
+    for key, b in (w.items() if isinstance(w, dict) else []):
+        if key.partition(" from ")[0] in FAMILIES and isinstance(b, dict) and int(b.get("held") or 0) > 0:
+            now = time.time()
+            ok, held = _window(family_window(), key, ((RATE_CAP, RATE_WINDOW),), now, take=False)
+            if ok and held and _tell_held(cfg, key, held, "watcher"):
+                _count(key, now)
 
 
 def debounced(key, seconds):
@@ -864,9 +1009,10 @@ def spool_event(obj, mtime):
 
 
 def _open_dir(name, dir_fd=None, create=False):
-    """A directory as a file descriptor: never through a link, and only if it's a directory of ours
-    (fixed to 0700). None if it isn't. Everything after works relative to this descriptor, so swapping the
-    path for something else afterwards changes nothing."""
+    """A directory as a file descriptor: never through a link, and only if it's a directory of ours, closed to
+    others (what they may do is taken away; what we may do stays as it is). None if it isn't, or can't be closed.
+    Everything after works relative to this descriptor, so swapping the path for something else afterwards
+    changes nothing."""
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
     try:
         fd = os.open(name, flags, dir_fd=dir_fd)
@@ -875,8 +1021,8 @@ def _open_dir(name, dir_fd=None, create=False):
             return None
         try:
             os.mkdir(name, 0o700, dir_fd=dir_fd)
-        except FileExistsError:
-            pass
+        except OSError:
+            pass                            # (there by now, or it can't be made: the next step says which)
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
         except OSError:
@@ -888,7 +1034,11 @@ def _open_dir(name, dir_fd=None, create=False):
         os.close(fd)
         return None
     if st.st_mode & 0o077:
-        os.fchmod(fd, 0o700)
+        try:
+            os.fchmod(fd, st.st_mode & 0o700)
+        except OSError:
+            os.close(fd)
+            return None
     return fd
 
 
@@ -995,13 +1145,14 @@ def drain_spool(cfg):
     """Turn spool files into events (oldest name first, at most 500 a pass) and delete them. Hold the global
     lock. Everything happens relative to a pinned descriptor of the spool folder. Before anything is deleted or moved,
     the spool is checked (spool_guard): one that is, holds or reaches a folder some VM uses isn't consumed at all. A
-    file that isn't a valid event, or can't be recorded, is moved to .quarantine and counted; one that can't be moved
+    file that isn't a valid event is moved to .quarantine and counted; one that can't be moved
     there (no .quarantine folder of ours) is left where it is, counted and said once, never deleted. It never stops
-    (or blocks) the others."""
+    (or blocks) the others. When an event can't be recorded now (a full disk), its file and those after it wait there."""
     dfd = _open_dir(spool_dir())
     if dfd is None:
         if os.path.lexists(spool_dir()):
-            note_error(f"spool {spool_dir()} is a link, not a folder, or not yours; not reading it")
+            note_once(f"spool-unusable:{spool_dir()}", f"spool {spool_dir()} isn't read: it's a link, not a folder of yours, "
+                      "can't be read, or is open to others and can't be closed to them")
         return 0, 0
     done = rejected = 0
     left = []
@@ -1021,6 +1172,8 @@ def drain_spool(cfg):
         if not names:
             return 0, 0
         why = spool_guard(dfd)
+        if not why and not os.access(".", os.W_OK, dir_fd=dfd):     # (or each look would record the same files again)
+            why = "it can't be written, so its files can't be taken"
         if why:
             note_once(f"spool-guard:{why}", f"spool {spool_dir()} isn't consumed: {why}")
             return 0, 0
@@ -1035,13 +1188,17 @@ def drain_spool(cfg):
                 except Exception:               # any parse failure, RecursionError and MemoryError included
                     ev = None
             if ev:
+                recorded = False
                 try:
                     record(ev, cfg)
+                    recorded = True
                     os.unlink(f, dir_fd=dfd)
                     done += 1
                     continue
                 except Exception as e:
                     note_error(f"spool {f}: {e!r}")
+                    if not recorded and isinstance(e, (EventsError, OSError)):
+                        break
             if quarantine(dfd, qfd, f):
                 rejected += 1
             else:
@@ -1065,7 +1222,8 @@ def drain_spool(cfg):
         if left:
             info["left"] = int(info.get("left", 0)) + len(left)
             info["last_left_at"] = now_iso()
-        write_private(s, json.dumps(info))
+        with noting("the spool's counts"):
+            write_private(s, json.dumps(info))
     if rejected:
         note_error(f"spool: {rejected} file(s) were not valid events; moved to {os.path.join(spool_dir(), '.quarantine')}")
     if left:
@@ -1093,11 +1251,14 @@ _version = {}
 
 
 def service_version():
+    """`git describe` of this checkout. git gets none of the caller's GIT_* variables: a git hook's GIT_DIR, say, would make
+    it another repository's."""
     if "v" not in _version:
         v = "unknown"
         try:
             r = subprocess.run(["git", "-C", LAB, "describe", "--tags", "--match", "v*", "--always", "--dirty"],
-                               capture_output=True, text=True, timeout=2)
+                               capture_output=True, text=True, timeout=2,
+                               env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
             v = r.stdout.strip() or v
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1128,13 +1289,27 @@ def tls_context(ca_pem):
 
 
 def short_error(e):
-    if isinstance(e, socket.timeout) or "timed out" in str(e):
+    """Why a delivery failed, in our own words or the system's (an errno's, OpenSSL's), never the exception's: its text can
+    quote the sink's URL, a header or the bytes a server sent, and `sink list` and `status` print this."""
+    if isinstance(e, (socket.timeout, TimeoutError)):
         return "timed out"
     if isinstance(e, ConnectionRefusedError):
         return "connection refused"
     if isinstance(e, ssl.SSLCertVerificationError):
-        return "TLS: " + (e.verify_message or "certificate not trusted")
-    return (type(e).__name__ + ": " + str(e))[:200]
+        return "TLS: " + (getattr(e, "verify_message", None) or "certificate not trusted")
+    if isinstance(e, ssl.SSLError):
+        return "TLS: " + (getattr(e, "reason", None) or "the connection failed").replace("_", " ").lower()
+    if isinstance(e, socket.gaierror):
+        return "its host's name can't be looked up"
+    if isinstance(e, http.client.RemoteDisconnected):
+        return "the connection was closed without an answer"
+    if isinstance(e, http.client.HTTPException):
+        return "the server's answer can't be read as HTTP"
+    if isinstance(e, OSError) and e.errno:
+        return os.strerror(e.errno)
+    if isinstance(e, ValueError):
+        return "the request can't be made (look at the sink's URL, headers and CA)"
+    return type(e).__name__
 
 
 def http_post(url, body, headers, ca_pem, timeout, track=None):
@@ -1253,10 +1428,17 @@ STATUS0 = {"sent_seq": 0, "delivered": 0, "failures": 0, "last_error": None, "la
            "rejected": 0, "last_rejection_at": None}
 
 
+def printable(text):
+    """An error or a log line kept in the state folder, as it may be printed: an earlier version kept them with the text of
+    whatever failed (a URL's path, a server's bytes)."""
+    return clean_str(text, 500) if text else text
+
+
 def load_status(name, gen):
     st = dict(STATUS0)
     got = read_json(sink_file(name, gen, "status.json"), {})
     st.update(got if isinstance(got, dict) else {})
+    st["last_error"] = printable(st["last_error"])
     return st
 
 
@@ -1270,17 +1452,28 @@ def backlog(name, gen, st=None):
     return max(0, appended(name, gen) - int(st.get("delivered") or 0) - int(st.get("dropped") or 0))
 
 
-def compact(name, gen, sent_seq):
-    """Drop the lines already sent. Hold the sink's lock; takes the global lock (appends happen under it)."""
+def compact(name, gen, st):
+    """Drop the lines already sent. When none is left, the counters start level again: an event that was queued and can't be
+    read back (a line cut short) is lost, so it's counted as dropped and said, not as waiting for ever. Hold the sink's lock
+    (st: its status); takes the global lock (appends happen under it)."""
     p = sink_file(name, gen, "queue")
     try:
         size = os.path.getsize(p)
     except OSError:
         return
     with global_lock():
-        rest = read_queue(name, gen, sent_seq)
+        rest = read_queue(name, gen, st["sent_seq"])
         if not rest:
             os.truncate(p, 0)
+            done = st["delivered"] + st["dropped"]
+            lost = appended(name, gen) - done
+            if lost > 0:
+                st["dropped"] += lost
+                save_status(name, gen, st)
+                note_error(f"{lost} event(s) queued for sink {name} couldn't be read back, so they weren't sent; the local "
+                           "log may have them")
+            elif lost < 0:                      # (queued, but there was no room to count it)
+                write_private(sink_file(name, gen, "appended"), str(done))
         elif size > 2**20:
             write_private(p, "".join(dumps(ev) + "\n" for ev in rest))
 
@@ -1361,7 +1554,7 @@ def flush_sink(name, sink, budget=EMIT_BUDGET, force=False, wait_lock=1.0):
                 break
             save_status(name, gen, st)
         if emptied or os.path.getsize(q) > 2**20:
-            compact(name, gen, st["sent_seq"])
+            compact(name, gen, st)
         return st
     finally:
         lock.__exit__()
@@ -1466,34 +1659,52 @@ def journal_announcement(type_, message, data, targets, cfg_for_seq, project=Non
     return ev, path
 
 
-def _config_file_hash():
+def config_now():
+    """events.json as it is now: (its bytes, its hash). (None, "absent") when there's none, and (None, "unreadable") for one
+    that isn't read (read_config, or no permission)."""
     try:
-        return hashlib.sha256(open(config_path(), "rb").read()).hexdigest()
-    except FileNotFoundError:
-        return "absent"
+        raw = read_config()
+    except (EventsError, PermissionError):
+        return None, "unreadable"
+    return raw, "absent" if raw is None else hashlib.sha256(raw).hexdigest()
+
+
+def known_hash():
+    """The hash of events.json as it was last remembered (remember_config), or None."""
+    try:
+        with open(_known_paths()[0], encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def finish_change(raw, cur):
+    """Finish what an interrupted sink change left (raw, cur: config_now's): a 'prepared' announcement is committed when its
+    change was written, and dropped when it never was. It was if events.json is what it meant to write, or was
+    remembered as that and changed since. Only compares hashes: the file may be broken. Hold the global lock. Returns
+    whether it committed one."""
+    known, committed = known_hash(), False
+    for p, rec in _admin_records():
+        if rec.get("state") != "prepared":
+            continue
+        ev, meant = rec["event"], rec.get("intended_hash")
+        if meant and meant in (cur, known):
+            if meant == cur:
+                remember_config(raw)            # (it may have been cut short before that)
+            rec["state"], committed = "committed", True
+            write_private(p, json.dumps(rec))
+            admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was written; announcing it")
+        else:
+            remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)
+            admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was never written; dropped")
+    return committed
 
 
 def recover_journal():
-    """Finish what an interrupted sink change left: a 'prepared' announcement whose configuration was
-    written is committed, one whose configuration never was is dropped. Only hashes the file; never loads
-    it (it may be broken). Takes the global lock."""
-    recs = [(p, r) for p, r in _admin_records() if r.get("state") == "prepared"]
-    if not recs:
-        return
-    with global_lock():
-        cur = _config_file_hash()
-        for p, rec in recs:
-            fresh = read_json(p, None)
-            if not isinstance(fresh, dict) or fresh.get("state") != "prepared":
-                continue                        # finished meanwhile
-            ev = fresh.get("event") or {}
-            if fresh.get("intended_hash") == cur:
-                fresh["state"] = "committed"
-                write_private(p, json.dumps(fresh))
-                admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was written; announcing it")
-            else:
-                remove_records(admin_dir(), [os.path.basename(p)], ADMIN_NAME)
-                admin_log(f"{ev.get('type')} {ev.get('seq')}: its change was never written; dropped")
+    """finish_change(), before the announcements are delivered. Takes the global lock."""
+    if any(r.get("state") == "prepared" for _, r in _admin_records()):
+        with global_lock():
+            finish_change(*config_now())
 
 
 def _coalesced(evs):
@@ -1591,7 +1802,7 @@ def admin_pending():
         for name, t in rec["targets"].items():
             if t.get("state") == "pending":
                 out.append({"type": rec["event"].get("type"), "sink": name, "attempts": t.get("attempts"),
-                            "error": t.get("error"), "state": rec.get("state", "committed")})
+                            "error": printable(t.get("error")), "state": rec.get("state", "committed")})
     return out
 
 
@@ -1599,11 +1810,14 @@ def _known_paths():
     return os.path.join(state_dir(), "config.sha256"), os.path.join(state_dir(), "config.good.json")
 
 
-def remember_config(text):
-    """The configuration as `events sink ...` last wrote it: its hash and a copy. Hold the global lock."""
+def remember_config(text, as_hash=None):
+    """The configuration as it's known: as `events sink ...` last wrote it, or as an edit left it once that's announced. A
+    copy, then its hash (as_hash: what config_now says instead of one). In that order: cut short in between, the next check
+    takes the file for changed, and compares it with this copy. Hold the global lock."""
     hp, gp = _known_paths()
-    write_private(hp, hashlib.sha256(text.encode() if isinstance(text, str) else text).hexdigest())
-    write_private(gp, text if isinstance(text, str) else text.decode("utf-8", "replace"))
+    data = text.encode() if isinstance(text, str) else text
+    write_private(gp, data.decode("utf-8", "replace"))
+    write_private(hp, as_hash or hashlib.sha256(data).hexdigest())
 
 
 def sink_brief(name, s):
@@ -1627,59 +1841,56 @@ def migrate_state():
 def _config_drift():
     """If events.json isn't what `events sink ...` last wrote: journal security.sink_config_changed to the
     sinks of the last known-good configuration FIRST, then take the new file as known (so a crash in between
-    announces it again rather than never). A broken file is announced too (and its sinks aren't used).
-    Hold the global lock. Returns True when it journaled an announcement."""
+    announces it again rather than never). A file that's broken, or isn't read at all, is announced too (and its sinks
+    aren't used); a change of our own that was cut short is finished first (finish_change), while what it meant to
+    write can still be told. Hold the global lock. Returns True when there's an announcement to deliver."""
     migrate_state()
-    hp, gp = _known_paths()
-    try:
-        raw = open(config_path(), "rb").read()
-        cur = hashlib.sha256(raw).hexdigest()
-    except FileNotFoundError:
-        raw, cur = None, "absent"
-    try:
-        known = open(hp).read().strip()
-    except OSError:
-        known = None
+    hp = _known_paths()[0]
+    raw, cur = config_now()
+    journaled = finish_change(raw, cur)
+    known = known_hash()
     if known is None:                       # first run with this version: take what's there as known
         if raw is not None:
             remember_config(raw)
-        return False
+        return journaled
     if known == cur:
-        return False
+        return journaled
     records = _admin_records()
-    if any(r.get("intended_hash") == cur for _, r in records):
-        write_private(hp, cur)              # our own change, written just before a crash: nothing to say
-        return False
-    good = read_json(gp, {})
-    good_sinks = good.get("sinks") if isinstance(good, dict) and isinstance(good.get("sinks"), dict) else {}
+    good, good_odd = known_config()
+    good_sinks, new_sinks = good["sinks"], None
     try:
-        new = json.loads(raw) if raw is not None else {"sinks": {}}
-        new_sinks = new.get("sinks") if isinstance(new, dict) and isinstance(new.get("sinks"), dict) else None
-    except ValueError:
-        new_sinks = None
+        if cur != "unreadable":
+            new, odd = parse_config(raw)
+            new_sinks = new["sinks"]
+    except (EventsError, ValueError):
+        pass
     keys = ("kind", "url", "headers", "families", "min_severity", "ca_pem", "hmac_key", "generation")
-    diff = {"readable": new_sinks is not None, "added": [], "removed": [], "changed": []}
+    diff = {"readable": new_sinks is not None, "added": [], "removed": [], "changed": [], "unusable": []}
     if new_sinks is not None:
         diff["added"] = [sink_brief(n, s) for n, s in new_sinks.items() if n not in good_sinks]
-        diff["removed"] = [sink_brief(n, s) for n, s in good_sinks.items() if n not in new_sinks]
-        diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks and isinstance(new_sinks[n], dict)
+        diff["removed"] = [sink_brief(n, s) for n, s in good_sinks.items() if n not in new_sinks and n not in odd]
+        diff["changed"] = [sink_brief(n, new_sinks[n]) for n in good_sinks if n in new_sinks
                            and any(good_sinks[n].get(k) != new_sinks[n].get(k) for k in keys)]
-    quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"])
-    journaled = False
-    if not quiet and not any(r.get("config_hash") == cur for _, r in records):
+        diff["unusable"] = entry_names(n for n, s in odd.items() if n not in good_odd or good_odd[n] != s)
+    quiet = diff["readable"] and not (diff["added"] or diff["removed"] or diff["changed"] or diff["unusable"])
+    # (journaled already, when the process that did it ended before the new file was taken as known)
+    if not quiet and not any(r.get("config_hash") == cur and r.get("known_hash", known) == known for _, r in records):
         parts = ([f"added {', '.join(d['sink'] for d in diff['added'])}"] if diff["added"] else []) + \
                 ([f"removed {', '.join(d['sink'] for d in diff['removed'])}"] if diff["removed"] else []) + \
-                ([f"changed {', '.join(d['sink'] for d in diff['changed'])}"] if diff["changed"] else [])
+                ([f"changed {', '.join(d['sink'] for d in diff['changed'])}"] if diff["changed"] else []) + \
+                ([f"can't be used as a sink: {', '.join(diff['unusable'])}"] if diff["unusable"] else [])
         what = "; ".join(parts) if diff["readable"] else "it can't be read, so nothing is sent until it's fixed"
         journal_announcement("sink_config_changed",
                              f"The event sinks were changed outside 'metacomputer events sink': {what}", diff,
                              good_sinks, {"sinks": good_sinks},
                              action="If you didn't do this, check ~/.config/metacomputer/events.json and "
-                                    "metacomputer events sink list", config_hash=cur)
+                                    "metacomputer events sink list", config_hash=cur, known_hash=known)
         journaled = True
-    write_private(hp, cur)                  # now this version is the known one (announced, or nothing to say)
-    if new_sinks is not None and raw is not None:
-        write_private(gp, raw.decode("utf-8", "replace"))
+    # Now this version is the known one (announced, or nothing to say); the sinks of one that can't be read aren't known.
+    if new_sinks is None:
+        write_private(hp, cur)
+    else:
+        remember_config(raw if raw is not None else render_config({"version": 1, "sinks": {}}), cur)
     return journaled
 
 
@@ -1720,7 +1931,7 @@ def emit(family, type_, message, severity=None, action=None, data=None, vm=None,
 
 def emit_built(ev, debounce=None, debounce_s=DEBOUNCE_S, deliver_now=True, only_sinks=None, budget=EMIT_BUDGET,
                exempt=False):
-    """Record an event that build_event made (keeping its id), then try to deliver it."""
+    """Record an event that build_event made (keeping its id), then try to deliver it. Raises only when it isn't recorded."""
     config_guard()
     key = f"{ev['family']}.{ev['type']}:{debounce}" if debounce else None
     with global_lock():
@@ -1730,10 +1941,12 @@ def emit_built(ev, debounce=None, debounce_s=DEBOUNCE_S, deliver_now=True, only_
         drain_spool(cfg)
         record(ev, cfg, only_sinks, exempt)
         if key:
-            mark_debounce(key)                  # only once the event is safely recorded
+            with noting("the mark of a repeat"):
+                mark_debounce(key)              # only once the event is safely recorded
     if deliver_now:
-        flush_all(cfg, budget)
-        flush_admin(budget)
+        with noting("delivery"):
+            flush_all(cfg, budget)
+            flush_admin(budget)
     return ev
 
 
@@ -2125,6 +2338,15 @@ def health_events(st, h, vm=None, now=None):
     return evs
 
 
+def health_untold(st, was, k):
+    """An event of health_events couldn't be recorded: its condition is as it was before it (was: st's "health" then), so
+    the next probe tells it."""
+    if k in was:                                # it cleared
+        st["health"][k] = was[k]
+    else:                                       # it started
+        del st["health"][k], st["health_told"][k]
+
+
 def probe_health():
     r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "_health"], capture_output=True, text=True,
                        timeout=240)
@@ -2144,9 +2366,13 @@ def blocked_step(st, tail, vm, deliver_now=False, lock=None):
     not at the cycle's delivery step."""
     with (lock if lock is not None else _NoLock()):
         add_blocked(st, tail.poll())
+        was = dict(st)
         ev = blocked_event(st, vm)
-        if ev:
-            emit_dict(ev, origin="watcher")
+        if ev and not emit_dict(ev, origin="watcher"):      # not recorded (emit noted why): the next look tells it
+            for k in set(st) - set(was):
+                del st[k]
+            st.update(was)
+            ev = None
     # A first report goes out now whichever reader recorded it: the cycle's own read would otherwise leave it queued
     # behind the cycle's health probe and deliveries, and the poller wouldn't see it again (the log didn't grow).
     if ev and (deliver_now or (ev.get("data") or {}).get("first") is True):
@@ -2187,9 +2413,10 @@ def watch_cycle(st, tail, vm, health=False, lock=None):
             st["health_last"] = time.time()
         h = probe_health()                      # up to minutes: the gateway's log is watched meanwhile (watch())
         with lk:
-            evs = health_events(st, h, vm)
-        for e in evs:
-            emit_dict(e, origin="watcher")
+            was = st.get("health")
+            for e in health_events(st, h, vm):
+                if not emit_dict(e, origin="watcher"):
+                    health_untold(st, was if isinstance(was, dict) else {}, e["data"]["condition"])
     step("configuration", config_guard)
     step("spool", spool)
     step("blocked connections", blocked)
@@ -2436,10 +2663,13 @@ def check_url(kind, url):
     try:
         u = urlsplit(url)
         u.port                                  # raises for a port outside 0-65535
-    except ValueError as e:
-        raise EventsError(f"not a usable URL ({e})")
+    except ValueError:
+        raise EventsError("not a usable URL (its host or port can't be read; a port is from 1 to 65535)")
     if u.username or u.password:
         raise EventsError("put credentials in --header, not in the URL")
+    if re.search(r"[^!-~]", u.path + u.query):      # (no request can be made with it: every delivery would fail)
+        raise EventsError("the URL's path or query has a space, or a character that isn't ASCII, in it: paste it again, or "
+                          "write that character as %XX")
     if u.fragment:
         raise EventsError("the URL can't have a #fragment")
     if u.port == 0:
@@ -2570,19 +2800,19 @@ def change_sink(name, new_sink, expect, project=None):
         with global_lock():
             _config_drift()                     # a hand edit before this gets its own announcement first
             try:
-                cfg = load_config()
+                cfg, odd = parse_config(read_config())
             except Exception as e:
                 raise EventsError(f"events.json can't be read ({e}); fix it, or move it away, first")
             old = cfg["sinks"].get(name)
-            if (gen_of(old) if isinstance(old, dict) else None) != expect:
+            if (None if old is None else gen_of(old)) != expect:
                 raise EventsError("the event sinks changed while you were answering; run the command again")
-            prior = {n: s for n, s in cfg["sinks"].items() if isinstance(s, dict)}
+            prior = dict(cfg["sinks"])
             subject = new_sink if new_sink is not None else old
             if new_sink is None:
                 cfg["sinks"].pop(name, None)
             else:
                 cfg["sinks"][name] = new_sink
-            text = render_config(cfg)
+            text = render_config({**cfg, "sinks": {**odd, **cfg["sinks"]}})     # (what isn't a sink stays as it is)
             type_ = "sink_removed" if new_sink is None else "sink_added"
             data = {**sink_brief(name, subject), "min_severity": subject.get("min_severity") or "info",
                     "from_terminal": True, "replaced": old is not None and new_sink is not None}
@@ -2607,12 +2837,12 @@ def change_sink(name, new_sink, expect, project=None):
 
 
 def cmd_sink(a):
-    cfg = load_config()
+    cfg, odd = parse_config(read_config())
     sinks = cfg["sinks"]
     if a.sub == "add":
         if not NAME_RE.fullmatch(a.name):
             raise EventsError("sink names: lowercase letters, digits, - and _ (max 32)")
-        if a.name in sinks and not a.replace:
+        if (a.name in sinks or a.name in odd) and not a.replace:
             raise EventsError(f"a sink named {a.name} exists (--replace to overwrite it)")
         check_url(a.kind, a.url)
         headers = [parse_header(h) for h in a.header or []] + [parse_header_env(h) for h in a.header_env or []]
@@ -2653,6 +2883,8 @@ def cmd_sink(a):
         return 0
     if a.sub == "list":
         rows = [sink_summary(n, s) for n, s in sorted(sinks.items())]
+        if odd:
+            print(f"metacomputer events: {not_sinks(odd)}", file=sys.stderr)
         if a.json:
             print(json.dumps(rows, indent=2))
             return 0
@@ -2672,6 +2904,8 @@ def cmd_sink(a):
                 print(f"{'':14} refused by the receiver in accepted requests ({partial_words()}; dropped, "
                       f"not retried): {r['rejected']} event(s)")
         return 0
+    if a.name in odd:
+        raise EventsError(not_sinks([a.name]))
     if a.name not in sinks:
         raise EventsError(f"no sink named {a.name} (metacomputer events sink list)")
     sink = sinks[a.name]
@@ -2681,7 +2915,7 @@ def cmd_sink(a):
             if sink["kind"] not in sinkkit.manifests.signed():
                 raise EventsError(f"only {sinkkit.manifests.in_words(sinkkit.manifests.signed())} sinks sign their "
                                   "requests")
-            r["hmac_key"] = sink["hmac_key"]
+            r["hmac_key"] = sink.get("hmac_key")        # (one added by hand may have none)
         if a.json:
             print(json.dumps(r, indent=2))
             return 0
@@ -2699,6 +2933,9 @@ def cmd_sink(a):
     if a.sub == "test":
         ev = emit("lifecycle", "test", f"Test event for sink '{a.name}' from metacomputer on {host_name()}",
                   only_sinks={a.name}, deliver_now=False, project=caller_project(), raise_errors=True, exempt=True)
+        if not was_given(a.name, sink, ev):
+            print(f"FAILED: {a.name}: the test event {NOT_QUEUED}")
+            return 1
         gen = gen_of(sink)
         end, st = time.time() + 60, load_status(a.name, gen)
         while time.time() < end and st["sent_seq"] < ev["seq"]:
@@ -2753,6 +2990,9 @@ def cmd_tail(a):
     return 0
 
 
+NOT_QUEUED = "couldn't be queued (metacomputer events status says why)"
+
+
 def delivery_report(cfg, ev):
     out = []
     for name, sink in sorted(cfg.get("sinks", {}).items()):
@@ -2762,9 +3002,14 @@ def delivery_report(cfg, ev):
         if ev.get("rate_limited"):
             out.append((name, "held back (rate limit)"))
             continue
-        out.append((name, "delivered" if st["sent_seq"] >= ev["seq"] else
+        out.append((name, NOT_QUEUED if not was_given(name, sink, ev) else "delivered" if st["sent_seq"] >= ev["seq"] else
                     f"queued ({st['last_error'] or 'retried later'})"))
     return out
+
+
+def nobody_has(rep):
+    """Whether not one of the sinks that take an event (rep: delivery_report's) could be given it."""
+    return bool(rep) and all(said == NOT_QUEUED for _, said in rep)
 
 
 def content_key(*parts):
@@ -2790,7 +3035,7 @@ def cmd_emit(a, family, type_, message, severity, action, data, origin):
         print(f"event {ev['seq']} ({family}.{type_}): " + "; ".join(f"{n} {s}" for n, s in rep))
     else:
         print(f"event {ev['seq']} ({family}.{type_}) recorded in {log_path()}; no sink takes it, so nothing was sent")
-    return 0
+    return 1 if nobody_has(rep) else 0
 
 
 def cmd_notify(a):
@@ -2806,12 +3051,15 @@ def cmd_notify(a):
         return 0
     cfg = load_config()
     rep = delivery_report(cfg, ev)
-    if rep:
+    if nobody_has(rep):
+        print("Nobody was notified: it couldn't be queued for a sink (metacomputer events status says why). Say it in your "
+              "reply, and wait for the user.")
+    elif rep:
         print("notified: " + "; ".join(f"{n} {s}" for n, s in rep))
     else:
         print("No event sink takes needs_you events, so nobody was pinged (it's in the local log: metacomputer "
               "events tail). Say it in your reply too, and wait for the user.")
-    return 0
+    return 1 if nobody_has(rep) else 0
 
 
 def status_info():
@@ -2819,13 +3067,14 @@ def status_info():
            "watcher": {"running": False, "pid": None}, "backlog": 0, "failing": [], "spool_waiting": 0, "errors": [],
            "announcements_pending": admin_pending()}
     try:
-        cfg = load_config()
+        cfg, odd = parse_config(read_config())
     except Exception as e:
         out["config_error"] = f"events.json can't be read ({e}); nothing is sent until it's fixed"
         out["errors"].append(out["config_error"])
         return out
     out["sinks"] = len(cfg["sinks"])
     out["names"] = sorted(cfg["sinks"])
+    out["unusable"] = entry_names(odd)
     for n, s in sorted(cfg["sinks"].items()):
         st = load_status(n, gen_of(s))
         b = backlog(n, gen_of(s), st)
@@ -2848,14 +3097,12 @@ def status_info():
         for k, b in (w.items() if isinstance(w, dict) else []):
             if isinstance(b, dict) and int(b.get("held") or 0):
                 out["rate_limited"][label + k] = int(b["held"])
-    try:
-        out["errors"] = open(os.path.join(state_dir(), "errors.log")).read().splitlines()[-3:]
-    except OSError:
-        pass
-    try:
-        out["announcements_log"] = open(os.path.join(state_dir(), "admin.log")).read().splitlines()[-3:]
-    except OSError:
-        out["announcements_log"] = []
+    for key, name in (("errors", "errors.log"), ("announcements_log", "admin.log")):
+        try:
+            with open(os.path.join(state_dir(), name), encoding="utf-8", errors="replace") as f:
+                out[key] = [printable(x) for x in f.read().splitlines()[-3:]]
+        except OSError:
+            out[key] = []
     return out
 
 
@@ -2863,10 +3110,11 @@ def status_line(s):
     if s.get("config_error"):
         return s["config_error"] + (f"; {len(s['announcements_pending'])} sink-change announcement(s) still being "
                                     "delivered" if s.get("announcements_pending") else "")
+    odd = f"; {not_sinks(s['unusable'])}" if s.get("unusable") else ""
     if not s["sinks"]:
-        return "off (no sinks; metacomputer events sink add)"
+        return "off (no sinks; metacomputer events sink add)" + odd
     line = (f"{s['sinks']} sink{'s' if s['sinks'] != 1 else ''}, watcher "
-            f"{'running' if s['watcher']['running'] else 'not running'}, backlog {s['backlog']}")
+            f"{'running' if s['watcher']['running'] else 'not running'}, backlog {s['backlog']}{odd}")
     if s["failing"]:
         line += "; failing: " + ", ".join(f"{f['sink']} ({f['error']})" for f in s["failing"])
     if s.get("rejected"):

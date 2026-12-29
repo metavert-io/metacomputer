@@ -6,15 +6,20 @@
 #       1. Prepare. Refuses unless: you're on main, up to date with origin/main, with a clean tree; the CHANGELOG
 #          has an [Unreleased] section with entries; scripts/check-public.sh -a passes; every generator's --check
 #          passes (GENERATOR_CHECKS below: the files made from the manifests and the listing's words are current);
-#          and every no-VM test suite passes (NO_VM_SUITES below, the list in CLAUDE.md). Then it moves [Unreleased] to [VERSION] - DATE
+#          and every no-VM test suite passes (NO_VM_SUITES below, the list in CLAUDE.md): several run side by side, and one
+#          that fails runs once more on its own (the pull request names one that passed only then). Then it moves
+#          [Unreleased] to [VERSION] - DATE
 #          (a new, empty [Unreleased] above it), sets gemini-extension.json's version to VERSION, builds the MCP Bundle
 #          (scripts/build-mcpb.py, at VERSION, from the files this commit holds) and pins it in server.json (its
 #          version, and packages[0]: the release asset's URL, its SHA-256, stdio), commits that on a branch
 #          release-vVERSION, pushes the branch,
 #          opens a pull request against main (gh) and switches back to main. Merging the PR is up to you.
+#          (Its text has the version's list of changes, as the draft release's has; where GitHub wouldn't take one that
+#          long, the text says where to read it.)
 #
 #   scripts/release.sh VERSION --tag [--draft-release] [--dry-run]
-#       2. After the PR is merged: builds the MCP Bundle again from the merge commit's own files (git archive) and
+#       2. After the PR is merged: runs scripts/check-public.sh -a on the merge commit's own files and history (this
+#          checkout needn't have them), builds the MCP Bundle again from its files (git archive) and
 #          refuses unless it's the one that commit's server.json pins, byte for byte; then tags the merge commit
 #          vVERSION (annotated), pushes the tag, and runs get.sh's
 #          dry run (the get.sh on origin/main, which the one-line install downloads) in a temporary HOME to
@@ -36,13 +41,15 @@
 # Nothing here asks for or handles a credential: pushing and gh use your own git and gh setup.
 set -uo pipefail
 
-NO_VM_SUITES=(test_actionlog test_recording test_vm_shell test_vm_claude test_ssh_options test_hub test_hub_parity test_hubguards test_secrets test_vault_ops
-  test_vault_tokens test_vault_approvals test_vault_import test_secret_fill test_guest_import test_termsafe test_key_pinning
-  test_build_refusals test_owners test_bench_workdir test_bench_checks test_vm_runner test_vm_stop test_reset_sync test_tasks
-  test_plugin test_mcpb test_learn test_storage test_vm_storage test_install test_events test_doc_claims test_release test_handoff
-  test_hidden_text test_multi_vm test_vault_codes test_secret_capture test_secret_mint test_guest_profiles test_guests test_macos test_netpolicy test_botcheck test_browsers
-  test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites test_payments
-  test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws test_any_folder)
+# (The longest first, so that the last ones to end are short.)
+NO_VM_SUITES=(test_vm_storage test_help test_secrets test_install test_multi_vm test_remote test_hosts test_recording test_handoff
+  test_vault_payments test_macos test_hub test_acting test_secret_capture test_vault_approvals test_events test_plugin test_tasks
+  test_storage test_vm_claude test_guests test_build_refusals test_vault_ops test_agent_setup test_sprites test_any_folder
+  test_vm_shell test_vm_runner test_bench_workdir test_vm_stop test_secret_mint test_session_guard test_vault_tokens
+  test_guest_import test_doc_claims test_vault_codes test_hub_parity test_aws test_actionlog test_vault_import test_update
+  test_cloudflare test_learn test_secret_fill test_release test_payments test_mcpb test_netpolicy test_owners test_hidden_text
+  test_vercel test_agents test_termsafe test_page_guest test_key_pinning test_hubguards test_ssh_options test_browsers
+  test_cloud_adapters test_bench_checks test_guest_profiles test_traces test_reset_sync test_botcheck)
 # Every generator's check (each SCRIPT --check changes nothing and fails when what it makes isn't current), run before
 # the release PR is opened and again, as a report, on the tagged commit's files.
 GENERATOR_CHECKS=(scripts/sync-plugin.py scripts/gen-providers.py scripts/gen-agents.py scripts/gen-sinks.py
@@ -64,7 +71,7 @@ would() { printf '%s\n' "  would run: $*"; }
 SA_DEFER=1
 if ! sa_check release.sh "scripts/release.sh VERSION [--tag [--draft-release]] [--dry-run [--skip-tests]]" 1 1 \
        "--tag --dry-run --skip-tests --draft-release" "" "$@"; then usage; exit 0; fi
-VERSION="" TAG_STEP=0 DRY=0 SKIP_TESTS=0 DRAFT=0
+VERSION="" TAG_STEP=0 DRY=0 SKIP_TESTS=0 DRAFT=0 ALONE=""
 for a in "$@"; do
   case "$a" in
     --tag) TAG_STEP=1 ;;
@@ -111,13 +118,23 @@ tag_free() {
   fi
   ok "$TAG is free and newer than ${last:-every tag (there are none)}"
 }
-check_public() { # standalone, gated on its exit code (never piped)
-  say "  scripts/check-public.sh -a"
-  if "$ROOT/scripts/check-public.sh" -a; then
+check_public() { # [COMMIT]: this checkout, or COMMIT's own files and history; standalone, gated on its exit code (never piped)
+  local where=()
+  if [ -n "${1:-}" ]; then
+    # In a clone of its own, checked out there: this checkout may not have that commit in any of its branches.
+    { git clone -q --shared --no-checkout "$ROOT" "$TMP/tagged" && git -C "$TMP/tagged" checkout -q --detach "$1"; } \
+      || die "couldn't lay out ${1:0:12}'s files for the publish check"
+    if [ -e local/publish-denylist.txt ] || [ -L local/publish-denylist.txt ]; then      # (your own words: no commit has them)
+      { mkdir -p "$TMP/tagged/local" && cp local/publish-denylist.txt "$TMP/tagged/local/"; } || die "couldn't read local/publish-denylist.txt"
+    fi
+    where=(-r "$TMP/tagged")
+  fi
+  say "  scripts/check-public.sh -a${1:+, on the files and history of ${1:0:12}}"
+  if "$ROOT/scripts/check-public.sh" ${where[@]+"${where[@]}"} -a; then
     ok "check-public: nothing found"
   else
-    die "scripts/check-public.sh -a found something (above), so nothing was released" \
-      "Fix it, commit through a PR, and run this again."
+    die "scripts/check-public.sh -a didn't pass (above), so nothing was released" \
+      "Put it right (a file's change through a PR), and run this again."
   fi
 }
 gen_checks() { # DIR die|warn: each of GENERATOR_CHECKS on DIR's files, standalone, each gated on its own exit status
@@ -144,6 +161,11 @@ sys.stdout.write(m.group(1).strip() + "\n" if m else "")
 PY
 }
 
+notes_within() { # BYTES WHERE: the version's CHANGELOG section (notes.md), or WHERE it is when GitHub wouldn't take a text that long
+  if [ "$(($(wc -c < "$TMP/notes.md")))" -le "$1" ]; then cat "$TMP/notes.md"
+  else printf 'The list of changes is too long to show here. Read it in %s.\n' "$2"; fi
+}
+
 # --- step 2: tag the merged release ----------------------------------------------------------------------------
 if [ "$TAG_STEP" = 1 ]; then
   step "Tagging $TAG$([ "$DRY" = 1 ] && echo "  (dry run: nothing changes)")"
@@ -167,8 +189,9 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
   grep -qE "^## \[$VERSION\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" "$TMP/CHANGELOG.md" \
     || die "the CHANGELOG at ${sha:0:12} has no '## [$VERSION] - DATE' section"
   section_of "$TMP/CHANGELOG.md" "$VERSION" > "$TMP/notes.md"
+  notes_within 120000 "CHANGELOG.md at $TAG" > "$TMP/release.md"      # (GitHub's limit is 125,000 characters)
   ok "the CHANGELOG at ${sha:0:12} has [$VERSION]"
-  check_public
+  check_public "$sha"
   # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
   # commit's server.json pins, byte for byte (its build is reproducible), or nothing is tagged.
   git show "$sha:server.json" > "$TMP/server.json" 2>/dev/null || die "no server.json in ${sha:0:12}"
@@ -229,7 +252,7 @@ PY
     [ "$DRAFT" = 0 ] || would gh release create "$TAG" --draft --verify-tag --title "\"metacomputer $VERSION\"" --notes-file NOTES \
                                 "metacomputer-$VERSION.mcpb"
     channels
-    say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/notes.md"
+    say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/release.md"
     exit 0
   fi
 
@@ -250,7 +273,7 @@ PY
       "Look into it before announcing the release."
   fi
   if [ "$DRAFT" = 1 ]; then
-    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/notes.md" \
+    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/release.md" \
              "$BUNDLE")" \
       || die "gh couldn't draft the release (the tag is pushed): gh release create $TAG --draft --notes-file NOTES FILE.mcpb"
     ok "drafted a GitHub Release (a draft, not published), with the bundle attached (metacomputer-$VERSION.mcpb): $rel"
@@ -306,24 +329,54 @@ gen_checks "$ROOT" die
 if [ "$SKIP_TESTS" = 1 ]; then
   warn "test suites left out (--skip-tests, dry run only)"
 else
-  step "No-VM test suites (${#NO_VM_SUITES[@]}; logs in $TMP/tests until this ends)"
-  mkdir -p "$TMP/tests"; failed=()
-  for s in ${NO_VM_SUITES[@]+"${NO_VM_SUITES[@]}"}; do
-    t0=$SECONDS
-    if [ ! -f "tests/$s.py" ]; then failed+=("$s (missing)"); printf '  %s %s: missing\n' "${r}✗${o}" "$s"; continue; fi
-    # standalone, each gated on its own exit status; its output goes to a file, not through a pipe. Session records
-    # (lib/sessionvm.py) of the bridges and claims a suite makes go to a folder of the run's own, never the account's.
-    if env -u MCOMP_CONFIG -u CLAUDECODE MCOMP_SESSIONS_DIR="$TMP/sessions" python3 "tests/$s.py" > "$TMP/tests/$s.log" 2>&1 < /dev/null; then
-      printf '  %s %s (%ss)\n' "${g}✓${o}" "$s" "$((SECONDS - t0))"
-    else
-      printf '  %s %s (%ss): failed\n' "${r}✗${o}" "$s" "$((SECONDS - t0))"
-      failed+=("$s")
-    fi
-  done
-  if [ "${#failed[@]}" -gt 0 ]; then
+  SUITES_AT_ONCE=$(( $(/usr/sbin/sysctl -n hw.ncpu 2>/dev/null || echo 6) / 3 ))   # (a third of the processors, 2 to 6)
+  [ "$SUITES_AT_ONCE" -ge 2 ] || SUITES_AT_ONCE=2
+  [ "$SUITES_AT_ONCE" -le 6 ] || SUITES_AT_ONCE=6
+  step "No-VM test suites (${#NO_VM_SUITES[@]}, $SUITES_AT_ONCE side by side; logs in $TMP/tests until this ends)"
+  mkdir -p "$TMP/tests"
+  # Each is standalone and gated on its own exit status; its output goes to a file, not through a pipe. Session records
+  # (lib/sessionvm.py) of the bridges and claims a suite makes go to a folder of its own, never the account's. A suite that
+  # fails runs once more, on its own, when the others are done (one that waits a fixed time can fail on a busy Mac); that run
+  # decides, and ALONE names it for the pull request.
+  python3 -I - "$TMP/tests" "$SUITES_AT_ONCE" "${g}✓${o}" "${r}✗${o}" ${NO_VM_SUITES[@]+"${NO_VM_SUITES[@]}"} <<'PY'
+import concurrent.futures, os, subprocess, sys, time
+out, at_once, good, bad, names = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5:]
+env = {k: v for k, v in os.environ.items() if k not in ("MCOMP_CONFIG", "CLAUDECODE")}
+
+
+def run(name, again=""):
+    start, own = time.monotonic(), os.path.join(out, name + again)
+    if not os.path.isfile(f"tests/{name}.py"):
+        print(f"  {bad} {name}: missing", flush=True)
+        return False
+    with open(own + ".log", "wb") as log:
+        rc = subprocess.run(["python3", f"tests/{name}.py"], env=dict(env, MCOMP_SESSIONS_DIR=own + ".sessions"),
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode
+    print(f"  {bad if rc else good} {name}{' on its own' if again else ''} ({time.monotonic() - start:.0f}s)"
+          f"{': failed' if rc else ''}", flush=True)
+    return rc == 0
+
+
+pool = concurrent.futures.ThreadPoolExecutor(at_once)
+try:
+    passed = dict(zip(names, pool.map(run, names)))
+    failed = [n for n in names if not passed[n]]
+    alone = [n for n in failed if run(n, "-again")]
+except KeyboardInterrupt:                    # (Ctrl-C reaches the suites that run as well: nothing more starts)
+    pool.shutdown(wait=True, cancel_futures=True)
+    sys.exit(130)
+for name, what in (("failed", [n for n in failed if n not in alone]), ("alone", alone)):
+    with open(os.path.join(out, name), "w") as f:
+        f.write(" ".join(what))
+PY
+  rc=$?
+  [ "$rc" = 0 ] && [ -f "$TMP/tests/failed" ] && [ -f "$TMP/tests/alone" ] || die "the test suites didn't run to their end (exit $rc)"
+  failed="$(cat "$TMP/tests/failed")" ALONE="$(cat "$TMP/tests/alone")"
+  if [ -n "$failed$ALONE" ]; then
     keep="$(mktemp -d "${TMPDIR:-/tmp}/mcomp-release-logs.XXXXXX")" && cp "$TMP"/tests/*.log "$keep/" 2>/dev/null
-    die "${#failed[@]} suite(s) failed: ${failed[*]}" "Their logs: ${keep:-(not kept)}"
   fi
+  [ -z "$failed" ] || die "$(wc -w <<< "$failed" | tr -d ' ') suite(s) failed: $failed" "Their logs: ${keep:-(not kept)}"
+  [ -z "$ALONE" ] || warn "passed only on its own, after failing beside the others: $ALONE (the logs: ${keep:-(not kept)})"
   ok "all ${#NO_VM_SUITES[@]} suites passed"
 fi
 
@@ -384,10 +437,11 @@ section_of "$TMP/CHANGELOG.new" "$VERSION" > "$TMP/notes.md"
 {
   printf 'Release %s: moves the CHANGELOG'"'"'s [Unreleased] entries to [%s] - %s.\n\n' "$VERSION" "$VERSION" "$DATE"
   printf 'Checked before this PR was opened: main at %s, a clean tree, `scripts/check-public.sh -a`, the %s generator checks, and the %s no-VM suites%s.\n\n' \
-    "$(git rev-parse --short=12 HEAD)" "${#GENERATOR_CHECKS[@]}" "${#NO_VM_SUITES[@]}" "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")"
+    "$(git rev-parse --short=12 HEAD)" "${#GENERATOR_CHECKS[@]}" "${#NO_VM_SUITES[@]}" \
+    "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")${ALONE:+ (passed only on its own, after failing beside the others: $ALONE)}"
   printf 'The MCP Bundle, metacomputer-%s.mcpb, is pinned in server.json: sha256 %s.\n\n' "$VERSION" "$BUNDLE_SHA"
   printf 'After merging: `scripts/release.sh %s --tag` builds the bundle again from the merge commit (it must match), tags it %s, pushes the tag, checks that get.sh installs it, and prints every channel to refresh.\n\n' "$VERSION" "$TAG"
-  printf '## %s\n\n' "$VERSION"; cat "$TMP/notes.md"
+  printf '## %s\n\n' "$VERSION"; notes_within 60000 "CHANGELOG.md, among this pull request's changes"   # (GitHub's: 65,536)
 } > "$TMP/pr.md"
 
 if [ "$DRY" = 1 ]; then
@@ -421,7 +475,7 @@ ok "committed the CHANGELOG on $BRANCH ($(git rev-parse --short=12 HEAD))"
 say "  scripts/check-public.sh -a, again, before the push"
 if ! "$ROOT/scripts/check-public.sh" -a; then
   back
-  die "check-public found something after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
+  die "check-public didn't pass after the commit (above); nothing was pushed" "The commit stays on $BRANCH for you to look at."
 fi
 git push -q -u "$REMOTE" "HEAD:refs/heads/$BRANCH" || { back; die "couldn't push $BRANCH (it stays here)"; }
 ok "pushed $BRANCH to $REMOTE"

@@ -124,6 +124,9 @@ How it resists tampering:
 - **Final signature.** The final signature is the file's last record: anything
   after it was added once the log was closed, and fails verification. A file
   without one is still open, or was cut short.
+- **Whole records.** A record goes into the file whole or not at all, so a disk
+  that fills up doesn't make a log read as changed. A call whose record has no
+  room isn't sent, and its connection ends there.
 - **However the connection ends.** The relay signs the end when its client
   closes the connection. When it's cut off (killed, told to end, or the VM's
   side closes), a second process finishes the log: the follower, which the relay
@@ -242,15 +245,20 @@ code".
 - An edit to `events.json` made any other way is noticed when it can be
   (metacomputer keeps a hash and a copy of the last configuration it wrote),
   journaled and announced as `security.sink_config_changed` to the sinks of that
-  last known configuration. A file that can't be read stops sending until it's
-  fixed; `events status` and the local log say why. A program that also edits
-  the state folder can hide its change.
+  last known configuration. An entry in it that isn't a sink is named in that
+  announcement and keeps no event from the sinks. A file that can't be read, or
+  that is a link, stops sending until it's fixed; that's announced too, and `events
+  status` and the local log say why. A program that also edits the state folder can
+  hide its change.
 
 **Noise limits:** at most 10 events per family in any 10 minutes reach the
-sinks (a strict sliding window); the rest are in the local log and summed up in
-one `suppressed` event. Each phone (ntfy) sink gets at most 10 messages in any
-10 minutes and 30 in any hour, whatever they are (tests, summaries, retries and
-sink-change announcements included), checked right before each send; what has
+sinks (a strict sliding window); what a VM can set off by itself (blocked
+connections, marked page text, what the folder watcher undoes) counts apart, with
+the same limit for each VM, so a flood of it holds back no other alert. The rest
+are in the local log and summed up in one `suppressed` event. Each phone (ntfy)
+sink gets at most 10 messages in any 10 minutes and 30 in any hour, whatever they
+are (tests, summaries, retries and sink-change announcements included), checked
+right before each send; what has
 to wait isn't dropped, it goes as slots free up. Only metacomputer's own code
 paths can put an event outside the family limit; `events emit` and spool files
 can't. The first blocked connection after 5 quiet minutes is reported at once (within a few
@@ -421,8 +429,8 @@ those names for that long:
   if the Mac was asleep). Events `security.net_allowlist_started`, `net_allowlist_changed`
   and `net_allowlist_lifted` carry counts and minutes, never the names. A list that a
   computer elsewhere has at its provider sends the same events when it changes, once
-  each; a change whose answer was lost, or that was made at the provider, at the latest
-  with the next `net` command that reads the list.
+  each; a change whose answer was lost, whose event couldn't be recorded, or that was
+  made at the provider, at the latest with the next `net` command that reads the list.
 - **It fails closed.** The rules file the gateway reads (`RUN_DIR/netgw-rules.json`:
   config/netgw-rules.json plus the list) is checked with the gateway's own
   `-check-rules` before it replaces the one in force; a list file that can't be read
@@ -1208,7 +1216,7 @@ notice (`--say` cleaned like every event) and writes a record,
   `metacomputer` and our scripts run them, or by hand with their own settings: `lib/remote.py` (`exec`, `create`,
   `wake`, `sleep`, `delete`, `abort`, `checkpoint create|restore|delete`, `allow` but `--show`, `egress --set`,
   `resolvers`), `lib/storage.py` (`kill-vm`, `volume sync`, `attach`, `prepare`, `started`, `release`, `checkpoint
-  save|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
+  save|clear|saved|restore|delete`, and the folder watcher, `watch`), `lib/netpolicy.py` (`allow`, `remove`, `clear`, `render`),
   `lib/guest_put.py` and `lib/recording.py save` (the recorder's stream); so do `start`, a checkpoint on this Mac
   (`checkpoint NAME`, `checkpoint --delete`), `net allow|remove|clear` and `vm delete` (`--force` or not). Each looks
   right after its command line, before it asks a provider anything, runs anything in the guest or writes anything
@@ -1883,8 +1891,8 @@ Settings:
   `SHELL_LOG=off` keeps shell runs out of the log; with `ACTION_LOG=off`
   nothing is logged either way. Refused runs and malformed answers are logged
   too. The call is signed before anything runs, and a run whose log can't be
-  opened or signed is refused; if the final signature fails, the command
-  exits 255 and says the run is unlogged.
+  opened, written or signed is refused; if its result can't be logged or the
+  final signature fails, the command exits 255 and says the run is unlogged.
 
 `metacomputer security` shows both settings and what they come to.
 
@@ -2424,7 +2432,7 @@ Common to every kind:
   (APFS, HFS+): there, one with another number is another file. There's no re-binding in place, the folders holding images
   can't be shared, a new image's folder (`--dir` or `STORAGE_DIR` alike) may not be inside a
   folder any VM has read-write, and after the VM starts every attached path must still lead,
-  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore, checkpoint delete,
+  through the same walk, to the file or folder that was checked. Operations on a volume (checkpoint, restore,
   resize, delete, an S3 sync) hold it until every change is made, so no VM can attach it, or
   a read-write folder around it, halfway through. Whether something is held is read strictly: a lock record, the
   locks folder or an image's lock file that's there but can't be read or parsed refuses a start, an operation or a

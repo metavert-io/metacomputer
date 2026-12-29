@@ -250,6 +250,109 @@ def made_files_told():
             and "unlink_walked(rec[\"path\"], rec)" in st("delete_disk") and "is_stage(rec, fd)" in st("open_stage"))
 
 
+def checkpoint_lists_strict():
+    """lib/storage.py reads a checkpoint's manifest in one place, strictly (ckpt_read: none is {}, one that can't be read raises),
+    and bin/metacomputer ends a restore, or a checkpoint's delete, that can't have the list, before it asks."""
+    read = py_top_fn("lib/storage.py", "ckpt_read")
+    return ("read_json_strictly(path" in read and "if man is ABSENT:\n        return {}" in read and "raise ckpt_unknown(path" in read
+            and all("ckpt_read(" in f and "read_json(" not in f for f in (
+                py_top_fn("lib/storage.py", n) for n in ("cmd_checkpoint", "snapshots_of", "delete_disk")))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$name")" || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_restore"))
+            and (lambda f: 0 < f.find('vols="$(storage_py checkpoint list "$2")" || rc=$?')
+                 < f.find('[ $rc = 0 ] || [ $rc = 3 ] || die "checkpoint ') < f.find("confirm "))(
+                fn_src("bin/metacomputer", "do_checkpoint")))
+
+
+def checkpoint_saved_first():
+    """A checkpoint saved again keeps the old one until the new snapshots are listed: lib/storage.py's save_checkpoint names what
+    it makes in the manifest that's there, copies, writes the new manifest and only then removes the old snapshots; and
+    bin/metacomputer deletes the old VM copy after that."""
+    save, cmd = py_top_fn("lib/storage.py", "save_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    return (0 < save.find("atomic_json(man_path, dict(old or ") < save.find("clone_or_copy(rec[") < save.find(
+                "atomic_json(man_path, dict(man, unfinished=gone))") < save.find("except BaseException") < save.find("settle(man_path, man, gone)")
+            and "unlink" not in save
+            and 0 < cmd.find("storage_py checkpoint save ") < cmd.rfind('runner_delete "$CKPT_PREFIX$name"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_deleted_whole():
+    """A checkpoint's delete: lib/storage.py looks at every snapshot, and at the manifest, before any goes, holding the checkpoint and
+    none of its volumes; bin/metacomputer has it do that before the runner deletes the VM's copy, and ends where it can't. A
+    checkpoint saved without volumes does the same with what's there by its name."""
+    st = py_top_fn("lib/storage.py", "cmd_checkpoint")
+    st = st[st.find('if a.op in ("clear", "delete"):'):st.find('if a.op == "saved":')]
+    cmd = fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('with reserved([], "checkpoint-delete", [ckpt_item(vm, a.name)]):' in st and st.count("reserved(") == 1
+            and 0 < st.find('unlink_walked(v["snapshot"], of=volume_of(v), look=True)')
+            < st.find("unlink_walked(os.path.realpath(man_path), look=True)") < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            < st.find("os.unlink(man_path)")
+            and st.find("look=True)") < st.find('if a.op == "clear":') < st.find('unlink_walked(v["snapshot"], of=volume_of(v))\n')
+            and "said = settle(man_path, man, snaps)" in py_top_fn("lib/storage.py", "clear_checkpoint")
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            and 0 < rest.find('storage_py checkpoint clear "$name" || {') < rest.find('runner_delete "$CKPT_PREFIX$name"')
+            < rest.find('"$LUME" clone'))
+
+
+def checkpoint_not_whole():
+    """From the write that has a checkpoint's list name other snapshots, or none, until bin/metacomputer has copied (or deleted) the
+    VM, the list says that it isn't whole: lib/storage.py's `list` ends with a code of its own, which `checkpoints` tells, and a
+    restore is refused, by the command before it asks and by lib/storage.py before it holds a volume. Saved without volumes, the
+    list goes then, whatever is in it."""
+    ops, cmd = py_top_fn("lib/storage.py", "cmd_checkpoint"), fn_src("bin/metacomputer", "do_checkpoint")
+    first, rest = cmd[:cmd.find("local name=")], cmd[cmd.find("local name="):]
+    return ('"volumes": new, "half": True}' in py_top_fn("lib/storage.py", "save_checkpoint")
+            and '"volumes": [], "half": True}, snaps)\n                return 0' in ops
+            and 'if not man.get("half"):\n        return None' in py_top_fn("lib/storage.py", "ckpt_half")
+            and "NOT_WHOLE = 3 " in raw("lib/storage.py") and "return NOT_WHOLE if why else 0" in ops
+            and 0 < ops.find('if a.op == "restore":') < ops.find("why = ckpt_half(man, a.name)\n            if why:\n                "
+                                                                "raise StorageError(why)") < ops.find('"restore-volumes"')
+            and 0 < first.find('storage_py checkpoint clear "$2" || die ') < first.find('runner_delete "$CKPT_PREFIX$2"')
+            < first.find('storage_py checkpoint delete "$2" || die ')
+            and 0 < rest.find('runner_delete "$CKPT_PREFIX$name"') < rest.find('"$LUME" clone') < rest.find(
+                'if [ $withvol = 1 ]; then\n    storage_py checkpoint saved "$name"\n  else\n    storage_py checkpoint delete "$name"\n'
+                "  fi || die ")
+            and '3) echo "$n   (not whole' in fn_src("bin/metacomputer", "do_checkpoints"))
+
+
+def checkpoint_left_shown():
+    """What there is of a checkpoint without a VM is found by its list of volumes alone (lib/storage.py checkpoints: the names of the
+    lists, whatever they hold): bin/metacomputer's `checkpoint --delete` goes ahead on it, and `checkpoints` has a line for it."""
+    names, delete, shown = (py_top_fn("lib/storage.py", "cmd_checkpoints"), fn_src("bin/metacomputer", "do_checkpoint"),
+                            fn_src("bin/metacomputer", "do_checkpoints"))
+    return ("for f in os.listdir(d) if f.endswith(" in names and "ckpt_read(" not in names and "raise ckpt_unknown(d" in names
+            and 0 < delete.find('left="$(storage_py checkpoints)" || die ') < delete.find('[[ " $left " == *" $2 "* ]] || die "no checkpoint')
+            < delete.find("confirm ") and delete.count('die "no checkpoint') == 1
+            and 0 < shown.find('left="$(storage_py checkpoints)" || die ') < shown.find('[ -n "$names$left" ] || { echo "no checkpoints')
+            < shown.find("for n in $left; do") < shown.find('echo "$n   (no VM: '))
+
+
+def checkpoint_restored_whole():
+    """A restore makes the copy of every snapshot (lib/storage.py restore_checkpoint) before the first goes in an image's place
+    (swap_image, which alone renames one), and bin/metacomputer rolls the volumes back before it deletes the VM."""
+    st, swap = py_top_fn("lib/storage.py", "restore_checkpoint"), py_top_fn("lib/storage.py", "swap_image")
+    cmd = fn_src("bin/metacomputer", "restore_from")
+    return (0 < st.find("raise StorageError(f\"volume '{v['name']}' is now another volume") < st.find('unlink_walked(v["path"], look=True)')
+            < st.find("for v, copy in zip(vols, copies):") < st.find('clone_or_copy(v["snapshot"], copy)')
+            < st.rfind("for v, copy in zip(vols, copies):") < st.find("swap_image(v, copy)")
+            and "rename(" not in st and swap.count("os.rename(") == 1
+            and 0 < cmd.find("storage_py checkpoint restore ") < cmd.find('runner_delete "$VM_NAME"') < cmd.find('"$LUME" clone'))
+
+
+def checkpoint_restore_recorded():
+    """A restore's last step before an image is replaced is the registry's: each volume's record names the copy that's to be its
+    image (lib/storage.py expect_image), and what a file is known by (by_numbers) takes that one or the one there was. One that's
+    stopped goes by the files that are there for which of the two it is, not by a note it may not have come to."""
+    st, numbers = (py_top_fn("lib/storage.py", n) for n in ("restore_checkpoint", "by_numbers"))
+    return (0 < st.find('clone_or_copy(v["snapshot"], copy)') < st.find("expect_image(v, rec, copy)") < st.find("swap_image(v, copy)")
+            and 'reg_save("volume", {**new, "next": made}' in py_top_fn("lib/storage.py", "expect_image")
+            and st.find("expect_image(v, rec, copy)") < st.find("placing = True ") < st.find("swap_image(v, copy)")
+            and st.count("done = ") == 1 and "done.append(" not in st
+            and st.find("except BaseException as e:") < st.find('done = [v["name"] for v, copy in zip(vols, copies) if placing and '
+                                                                "not os.path.lexists(copy)]") < st.find('reg_save("volume", rec)')
+            and 'for r in (dict(rec, next=None), rec["next"])]' in numbers and "return True if True in either" in numbers)
+
+
 def guest_mounts_held():
     """The guest's storage-helper: every mount is made at STAGE, under a 0700 folder, and goes from there onto the
     descriptor open_mountpoint opened (put_mount); undo takes them off by their own descriptors; no step opens a mount
@@ -936,6 +1039,22 @@ def replace_asks():
             < build.index("ssh-keygen -q -t ed25519") < build.index('> "$KNOWN_HOSTS"'))
 
 
+def replace_asks_who():
+    """build --replace looks for another session in the VM before its question, and again after the downloads, before anything is
+    saved, stopped or deleted; only --override, or nobody there, goes on (tests/test_build_refusals.py runs it)."""
+    build, look = raw("scripts/build-vm.sh"), fn_src("scripts/build-vm.sh", "build_owners_check")
+    calls = [m.start() for m in re.finditer(r"^build_owners_check$", build, re.M)]
+    return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
+            and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
+            and 0 < look.find('was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0\n')
+            < look.find('"$PY" "$LAB_ROOT/lib/owners.py" check --besides-handoff || rc=$?\n')
+            < look.find("[ $rc != 0 ] || return 0\n") < look.find('die "another session is using $VM_NAME')
+            and look.count("return 0") == 2
+            and (lambda f: 0 < f.find('if "--besides-handoff" in argv:\n            found = [o for o in found if o["kind"] != "handoff"]\n')
+                 < f.find('found.append({**h, "kind": "session", "active": True,') < f.find('busy = [o for o in found if o["active"]]'))(
+                     py_top_fn("lib/owners.py", "main")))
+
+
 def unfinished_goes_on():
     """The VM of a build that didn't finish is one that's marked, never called built, and there without a baseline. Only from it
     does build --replace give up what can't be copied, trying the copy all the same, and its question says so; `reset`
@@ -1152,6 +1271,123 @@ def hidden_event_has_no_text():
     blob = json.dumps([msg, data]).lower()
     return (set(data) == {"tool", "hidden", "instruction_like", "signals", "patterns", "host", "complete"}
             and not any(w in blob for w in ("secretword", "assistants reading", "ignore previous", "do not tell")), data)
+
+
+def unlogged_run_said():
+    """A run whose log can't be written or signed is refused before anything is sent, and said to be unlogged once the script
+    ran, with its output (tests/test_vm_shell.py full_disk_checks and signer_checks)."""
+    return (said_in_turn(function_src("lib/vm_shell.py", "run_guarded"), "        log.call(args)\n", "if not log.sign_now():",
+                         "msg = msg or f\"the action log couldn't be written (", "res, code = execute(o, transport", "log.result(int(",
+                         'why = "signed (ACTION_LOG_KEY)"', 'why = f"written (', "treat this run as unlogged")
+            and all(x in raw("tests/test_vm_shell.py") for x in (
+                "no room for the log's start, for the run's call or for its signature: refused (125)",
+                "no room for the run's result or for the log's end: exit 255")))
+
+
+def vm_events_apart():
+    """What a VM sets off by itself counts in a window of that VM's own, and the rest of its family in the family's. Only
+    metacomputer's own code may emit the former, so nothing else gets the use of a second window."""
+    def key(t, vm):
+        return events.limit_key({"family": "security", "type": t, "vm": vm})
+    return (events.SET_OFF_BY_VM <= events.RESERVED and key("actions_verify_failed", "a") == "security"
+            and all(len({key(t, "a"), key(t, "b"), "security"}) == 3 for _, t in events.SET_OFF_BY_VM)
+            and "limit_key(ev)" in function_src("lib/events.py", "record"))
+
+
+def said_in_turn(text, *parts):
+    """Each of the parts is in the text, the first one of each after the one before it."""
+    at = [text.find(p) for p in parts]
+    return -1 not in at and at == sorted(at)
+
+
+def sinks_file_known():
+    """An events.json that isn't a file of the user's isn't read (nor does a command's action log look for a sink in it),
+    which counts as a change of it; what a change that can be read left is remembered whole, for the next one to be compared
+    with."""
+    return ("if not stat.S_ISREG(st.st_mode)" in function_src("lib/events.py", "read_config")
+            and said_in_turn(function_src("lib/actionlog.py", "_actions_sink"), "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK",
+                             "if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():", "json.load(")
+            and 'return None, "unreadable"' in function_src("lib/events.py", "config_now")
+            and "parse_config(read_config())" in function_src("lib/events.py", "load_config")
+            and "remember_config(raw if raw is not None else" in function_src("lib/events.py", "_config_drift"))
+
+
+def untold_is_kept():
+    """A blocked connection and a health condition whose event can't be recorded are told at the next look, a spool file waits
+    where it is, and a count of held-back events that can't be told is put back. An event counts against its limit once it's
+    recorded, however often it was tried."""
+    from types import SimpleNamespace
+    real, st, seen = events.emit_dict, {}, [[{"dst": "192.0.2.1:22"}]]
+    events.emit_dict = lambda *a, **kw: None
+    try:
+        lost = events.blocked_step(st, SimpleNamespace(poll=lambda: seen.pop() if seen else []), "vm")
+    finally:
+        events.emit_dict = real
+    ill, health = {"vm": "stopped"}, {}
+    evs = [events.health_events(health, ill, "vm"), events.health_untold(health, {}, "vm_off"),
+           events.health_events(health, ill, "vm"), events.health_events(health, ill, "vm")]
+    return (lost is None and events.blocked_event(st, "vm")["data"]["count"] == 1 and [len(e or ()) for e in evs] == [1, 0, 1, 0]
+            and "health_untold(st, " in function_src("lib/events.py", "watch_cycle")
+            and said_in_turn(function_src("lib/events.py", "_tell_held"), "_set_held(family_window(), key, 0)", "append_log(ev)",
+                             "except (EventsError, OSError):", "_set_held(family_window(), key, held)")
+            and said_in_turn(function_src("lib/events.py", "record"), "append_log(ev)", "_count(key, now)")
+            and said_in_turn(function_src("lib/events.py", "drain_spool"), "record(ev, cfg)", "if not recorded and isinstance(e, ",
+                             "break", "if quarantine(dfd, qfd, f):"))
+
+
+def recorded_is_final():
+    """Once an event is in the local log, a sink's backlog and a limit's count that can't be written are noted: whoever
+    recorded it isn't told that it wasn't, and the other sinks get it. The same for the mark of a repeat and the sending."""
+    from unittest import mock
+    log, got, noted, sink = [], [], [], {"kind": "webhook", "url": "https://h.example/x"}
+
+    def full():
+        raise OSError(28, "No space left on device")
+    with mock.patch.multiple(events, append_log=log.append, note_error=noted.append, next_seq=lambda cfg: 7,
+                             _window=lambda path, key, limits, now, take: full() if take else (True, 0),
+                             _put=lambda ev, cfg, name, sink: full() if name == "shut" else got.append(name)):
+        ev = events.record(events.build_event("task", "finished", "x"), {"sinks": {"shut": sink, "well": sink}})
+    return ((log, got, len(noted)) == ([ev], ["well"], 2) and "sink shut: task.finished 7 couldn't be queued" in noted[1]
+            and said_in_turn(function_src("lib/events.py", "emit_built"), "record(ev, cfg, ", 'noting("the mark of a repeat")',
+                             "mark_debounce(key)", 'noting("delivery")', "flush_all(", "flush_admin("))
+
+
+def odd_entry_named():
+    """An entry of events.json that isn't a sink is left out of the configuration, beside it, and named wherever that is
+    shown or announced; a file whose sinks aren't an object can't be read."""
+    web = {"kind": "webhook", "url": "https://h.example/x"}
+    cfg, odd = events.parse_config(json.dumps({"sinks": {"web": web, "z": "junk", "y": {**web, "families": "task"},
+                                                         "../x": web, "": web}}).encode())
+    said = events.not_sinks(["z", "y"])
+    return (cfg["sinks"] == {"web": web} and sorted(odd) == ["", "../x", "y", "z"] and ": y, z (" in said
+            and all(said in events.status_line({"sinks": n, "unusable": ["y", "z"], "watcher": {"running": True}, "backlog": 0,
+                                                "failing": []}) for n in (0, 1))
+            and events.entry_names(["y", "https://h.example/x", "%2Fx", ""]) == ["one with a / in its name", "one without a name", "y"]
+            and "not_sinks(odd)" in function_src("lib/events.py", "cmd_sink")
+            and 'out["unusable"] = entry_names(odd)' in function_src("lib/events.py", "status_info")
+            and "**odd, **cfg[\"sinks\"]" in function_src("lib/events.py", "change_sink")
+            and said_in_turn(function_src("lib/events.py", "_config_drift"), 'diff["unusable"] = entry_names(',
+                             "', '.join(diff['unusable'])"))
+
+
+def odd_entry_hidden():
+    """What such an entry holds counts as a sink's secrets do, and while the file can't be read, the last known one's."""
+    src = function_src("lib/events.py", "known_secrets")
+    return ({"in-its-path", "in-its-header"} <= set(events.entry_secrets(["https://h.example/in-its-path"], usable=False)
+                                                    + events.entry_secrets({"headers": {"X": "in-its-header"}}, usable=False))
+            and "for s in odd.values() for v in entry_secrets(s, usable=False)" in src and "cfg, odd = known_config()" in src)
+
+
+def failure_words_fixed():
+    """Why a delivery failed, from exceptions whose text quotes a URL, a header or a server's bytes: none of it comes out."""
+    import http.client
+    import socket
+    import ssl
+    said = "quoted-in-its-text"
+    made = [http.client.InvalidURL(said), http.client.BadStatusLine(said), http.client.UnknownProtocol(said),
+            ValueError(said), UnicodeError(said), ssl.SSLError(1, said), socket.gaierror(8, said), OSError(54, said),
+            OSError(said), RuntimeError(said)]
+    return all(events.short_error(e) and said not in events.short_error(e) for e in made)
 
 
 def hidden_note_in_field():
@@ -1489,20 +1725,33 @@ def profiles_deleted_in_the_vm():
 
 
 def replaces_only_unchanged():
-    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (O_EXCL, no
-    link followed, the target's mode), the target read again right before the rename (_still: its content through a
-    descriptor that follows no link, and the same file before, after and at the path now), which comes last."""
-    f = function_src("lib/agent_setup.py", "replace_if_unchanged")
+    """lib/agent_setup.py replace_if_unchanged: a target that is a link never replaced, a new file beside it (put_whole: a
+    name of its own, O_EXCL, no link followed, the target's mode, every byte), the target read again right before the rename (_still: its
+    content through a descriptor that follows no link, and the same file before, after and at the path now), which comes
+    last."""
+    f, put = function_src("lib/agent_setup.py", "replace_if_unchanged"), function_src("lib/agent_setup.py", "put_whole")
     still = function_src("lib/agent_setup.py", "_still")
-    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in f
+    return ("os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW" in put
+            and 'tmp, done = f"{path}{NEW}-{os.urandom(8).hex()}", False' in put
             and 'if st is not None and stat.S_ISLNK(st.st_mode):\n            return "link"' in f
-            and f.index('return "link"') < f.index("os.open(tmp,")
-            and "if not _still(path, data):" in f and f.index("if not _still(path, data):") < f.index("os.replace(tmp, path)")
-            and f[f.index("if not _still(path, data):"):f.index("os.replace(tmp, path)")].count("\n") <= 3
+            and f.index('return "link"') < f.index("put_whole(path, new, mode, lambda: _still(path, data))")
+            and "f.write(new)" in put and "os.write(fd" not in put
+            and put.index("f.write(new)") < put.index("        if still():\n            os.replace(tmp, path)")
             and 'with open(path, "rb", opener=_nofollow) as f:' in still
             and "return again == data and stat.S_ISREG(now.st_mode) and _identity(before) == _identity(after) == _identity(now)" in still
             and "return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns" in function_src("lib/agent_setup.py", "_identity")
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
+
+
+def codex_config_kept():
+    """coding-agents/codex/setup.sh: config.toml is replaced only by replace_if_unchanged, over exactly what was read, and
+    its answers for a link and a changed file each say what to do."""
+    edit = raw("coding-agents/codex/setup.sh").split("\ncodex_config_edit() {", 1)[1].split("\nPY\n", 1)[0]
+    says = sh_function("coding-agents/codex/setup.sh", "codex_server_settings")
+    return ('got = replace_if_unchanged(path, data, new.encode("utf-8"))\n    if got != "ok":\n        fail(got)' in edit
+            and "os.replace(" not in edit and "write(" not in edit
+            and '    link)\n      warn "$CODEX_DIR/config.toml is a link' in says
+            and '    changed)\n      warn "$CODEX_DIR/config.toml changed while the install ran' in says)
 
 
 def shop_waits_for_required_sinks():
@@ -2030,31 +2279,41 @@ def list_events_elsewhere():
 
 
 def list_changes_told_late():
-    """A change of such a list whose answer is lost, then one made at the provider: what each of three commands sends."""
+    """A change of such a list whose answer is lost, then one made at the provider and the end of the list, whose events can't
+    be recorded at first: what each of seven commands sends."""
     import tempfile
     import netpolicy
     told, real, there = [], netpolicy.emit, {"outside": "internet"}
-    netpolicy.emit = lambda type_, _message, data, severity=None, vm=None: told[-1].append((type_, severity, data))
+
+    def emit(type_, _message, data, severity=None, vm=None):
+        told[-1].append((type_, severity, data))
+        return len(told) not in (2, 5)
+    netpolicy.emit = emit
     adapter = type("Adapter", (), {"egress": lambda self, vm: dict(there)})()
 
     def taken():
         there.update(outside="allowlist", allow=["a.example.com"])
         raise TimeoutError("no answer")
+
+    def ends():
+        there.update(outside="off")             # (EGRESS=off: a list without names lets out as much)
+        return dict(there)
     try:
         with tempfile.TemporaryDirectory() as td:
-            for make in (taken, None, None):
+            for make in (taken, None, None, None, ends, None, None):
                 told.append([])
                 net = netpolicy.Elsewhere(td, "box", "id", adapter)
                 net.read()
                 if make:
                     try:
-                        net.change(make)
+                        net.change(make, ended=make is ends)
                     except TimeoutError:
                         there["allow"].append("b.example.com")
     finally:
         netpolicy.emit = real
-    return told == [[("net_allowlist_started", "info", {"names": 1})],
-                    [("net_allowlist_changed", "warn", {"names": 2, "added": 1})], []]
+    changed = [("net_allowlist_changed", "warn", {"names": 2, "added": 1})]
+    lifted = [("net_allowlist_lifted", "info", {"why": "cleared"})]
+    return told == [[("net_allowlist_started", "info", {"names": 1})], changed, changed, [], lifted, lifted, []]
 
 
 def one_public_key():
@@ -2739,6 +2998,9 @@ CLAIMS = [
      lambda m: copied_only_here() and unfinished_goes_on()),
     ("docs/install.md", r"A running VM's recordings are copied to this Mac first, and it stops there if that copy isn't whole "
                         r"\(not for a VM whose build didn't finish\)", lambda m: replace_vm_saves()),
+    *[(doc, r"`baseline`,\s+`build --replace`(?:,| and) `test`.{0,140}refuse (?:while another session is using the VM; "
+            r"`--override` proceeds anyway|unless given `--override`)", lambda m: replace_asks_who())
+      for doc in ("docs/commands.md", "docs/guide.md")],
     ("docs/commands.md", r"it names them and asks first \(`--yes` skips the question; without a terminal it needs `--yes`\)",
      lambda m: replace_asks()),
     ("docs/commands.md", r"Before it deletes anything it finishes a running desktop recording, copies a running VM's recordings and "
@@ -2978,6 +3240,13 @@ CLAIMS = [
     ("SECURITY.md", r"\(SIGTERM, (\d+) s later SIGKILL; the action log is signed to its end either way\)",
      lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S
      and "log = actionlog.ActionLog(session_info(), followed=True)" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"A record goes into the file whole or not at all, so a disk\s+that fills up doesn't make a log read as changed\. A "
+                    r"call whose record has no\s+room isn't sent, and its connection ends there\.",
+     lambda m: "self.f = _File(fd, \"a\")" in raw("lib/actionlog.py")
+     and "wholeline.append(self.fileno(), " in function_src("lib/actionlog.py", "_File.write")
+     and 0 < raw("lib/mcp_relay.py").index("                log.call(msg[\"id\"], name, ") < raw("lib/mcp_relay.py").index(
+         "sent = to_vm(line, answers=True)") < raw("lib/mcp_relay.py").index("        if not to_vm(line):\n")
+     and "a connection whose log has no more room ends, and its log verifies" in raw("tests/test_actionlog.py")),
     # The follower: it outlives the relay, hears of each record before it's written, and signs nothing else
     ("SECURITY.md", r"the follower, which the relay\s+started with it and which outlives it\. It hears each record's number and hash\s+"
      r"right before the relay writes that record, on a pipe that closes once the relay\s+is gone, however it went\.",
@@ -2995,7 +3264,7 @@ CLAIMS = [
     ("SECURITY.md", r"It signs\s+only a file whose chain is whole and that ends with the last record it heard\s+of, or with the one "
      r"before it \(then the end says `unwritten`: the last one never\s+reached the file, or only part of it did\)\. A file that was "
      r"changed or added to\s+in between, or that lost more than that, is left as it is, without a final\s+signature\.",
-     lambda m: "heads, said, part, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
+     lambda m: "heads, said, at, got = collections.deque(maxlen=2)," in raw("lib/actionlog.py")
      and 'if (r["seq"], r["prev"]) != (head[0] + 1, head[1]) or r["hash"] != record_hash(r):\n                return False'
      in raw("lib/actionlog.py")
      and 'except (ValueError, KeyError):              # (not its writer\'s)\n            return False' in raw("lib/actionlog.py")
@@ -3242,6 +3511,35 @@ CLAIMS = [
                        r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
+    ("docs/events.md", r"these are replaced by `\[redacted\]` wherever they appear, as they were given or with their `%XX` escapes "
+                       r"decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs",
+     lambda m: "[decode_words(v) for v in vals]" in function_src("lib/events.py", "known_secrets")
+     and "a sink's secret written with %XX is hidden from events and from the local log" in raw("tests/test_events.py")),
+    ("docs/events.md", r"It's recorded once it's in the local log\. One that couldn't be is noted in `events-state/errors\.log`, when "
+                       r"there's room for that line; what the watcher found \(blocked connections, the VM's health\), the files in the "
+                       r"spool and the counts of what a limit held back are kept then, and told at a later look\.",
+     lambda m: untold_is_kept()),
+    ("docs/events.md", r"One that was recorded isn't recorded again: a sink whose backlog couldn't be written doesn't get that event, "
+                       r"later either, which is noted there \(`events status` shows it\) and holds up neither the other sinks nor what "
+                       r"comes after\. An event whose place in its limit couldn't be written is sent all the same\.",
+     lambda m: recorded_is_final()),
+    ("docs/events.md", r"isn't consumed at all \(said once; checked again after a minute\)\. Nor is one that can't be written, or "
+                       r"is open to others and can't be closed to them, until it can: other events are recorded meanwhile\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "drain_spool"), "why = spool_guard(dfd)",
+                            'if not why and not os.access(".", os.W_OK, dir_fd=dfd):', "return 0, 0\n        qfd = _open_dir(")
+     and said_in_turn(function_src("lib/events.py", "_open_dir"), "        except OSError:\n            pass ",
+                      "            os.fchmod(fd, st.st_mode & 0o700)\n        except OSError:\n            os.close(fd)\n"
+                      "            return None\n")),
+    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all\. .{0,900}? If a backlog holds an "
+                       r"event that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
+                       r"there too\.",
+     lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
+     and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
+     and "couldn't be read back" in function_src("lib/events.py", "compact")),
+    ("docs/events.md", r"`service\.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_\*` "
+                       r"variables name\.",
+     lambda m: 'if not k.startswith("GIT_")' in function_src("lib/events.py", "service_version")
+     and '_attr("service.version", E.service_version())' in raw("sinks/otlp/sink.py")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
@@ -3250,8 +3548,37 @@ CLAIMS = [
     ("SECURITY.md", r"The health report's numbers don't either", lambda m: health_categories_only()),
     ("docs/events.md", r"At most (\d+) events of a family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),
-    ("docs/guide.md", r"\(10 per family in 10 minutes; a phone also (\d+) an hour\)",
-     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS),
+    ("docs/guide.md", r"\(10 per family in 10 minutes, counted apart for what a VM sets off by itself; a phone also (\d+) an hour\)",
+     lambda m: (int(m[1]), 3600) in events.PHONE_LIMITS and (10, 600) in events.PHONE_LIMITS and vm_events_apart()),
+    # Sink changes: one that was cut short, an edit by hand, and a file that isn't read
+    ("docs/events.md", r"an interruption either announces what was written \(before anything else is done with the sinks\) or drops "
+                       r"what wasn't\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "_config_drift"), "finish_change(raw, cur)", "known = known_hash()")
+     and said_in_turn(function_src("lib/events.py", "change_sink"), "_config_drift()", "save_config(cfg, text)")),
+    ("docs/events.md", r"The edited configuration is used from then on, and the next edit is compared with it\.",
+     lambda m: sinks_file_known()),
+    ("docs/events.md", r"If the file can't be read, or is a link, nothing is sent until it's fixed: events still reach the local log, "
+                       r"`events status` says why, and that is announced too\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"An entry in it that isn't a sink \(it has no kind or URL, say, its families aren't a list, or its name has "
+                       r"a `/` in it\) is named in that announcement, by `events status` and by `events sink list`, and left alone: "
+                       r"the sinks go on getting their events\. A name with a `/` may be a sink's address, so it's said to be there, "
+                       r"not shown\.", lambda m: odd_entry_named()),
+    ("SECURITY.md", r"An entry in it that isn't a sink is named in that announcement and keeps no event from the sinks\.",
+     lambda m: odd_entry_named()),
+    ("docs/events.md", r"What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last "
+                       r"known configuration held", lambda m: odd_entry_hidden()),
+    ("SECURITY.md", r"A file that can't be read, or that is a link, stops sending until it's fixed; that's announced too, and `events "
+                    r"status` and the local log say why\.", lambda m: sinks_file_known()),
+    ("docs/events.md", r"show each sink's backlog and last error, in metacomputer's own words or the system's: it never quotes the "
+                       r"sink's URL, a header or what the server sent \(but for a collector's message about records it refused, "
+                       r"below, which is cleaned like an event\)",
+     lambda m: failure_words_fixed() and "E.clean_str(msg, 160)" in raw("sinks/otlp/sink.py")),
+    ("docs/events.md", r"What a VM can set off by itself \(([^)]*)\) counts apart, with the same limit for each VM, so a flood of it "
+                       r"holds back no other event\.",
+     lambda m: {("security", t) for t in re.findall(r"`(\w+)`", m[1])} == events.SET_OFF_BY_VM and vm_events_apart()),
+    ("SECURITY.md", r"what a VM can set off by itself \(blocked connections, marked page text, what the folder watcher undoes\) "
+                    r"counts apart, with the same limit for each VM, so a flood of it holds back no other alert\.",
+     lambda m: vm_events_apart()),
     # Blocked connections: the first after a quiet spell at once, the rest batched (lib/events.py)
     ("SECURITY.md", r"The first blocked connection after (\d+) quiet minutes is reported at once \(within a few seconds; at "
                     r"most (\d+) such reports in any hour\); what follows it is batched, at most once a minute, and "
@@ -3359,6 +3686,13 @@ CLAIMS = [
      lambda m: claude_env_allowlist()),
     ("docs/shell.md", r"The VM's half reads the header with a 1 MB cap before it parses it", lambda m: claude_env_allowlist()),
     ("SECURITY.md", r"the request header isn't logged, even with `ACTION_LOG_TEXT=keep`", lambda m: claude_header_unlogged()),
+    ("SECURITY.md", r"a run whose log can't be opened, written or signed is refused; if its result can't be logged or the final "
+                    r"signature fails, the command exits (\d+) and says the run is unlogged\.",
+     lambda m: int(m[1]) == vm_shell.EXIT_FAILED and unlogged_run_said()),
+    ("docs/shell.md", r"otherwise the run is refused \((\d+)\) rather than run unlogged\. If its result can't be logged \(the disk is "
+                      r"full, say\) or the final signature fails, the command exits (\d+) and says the run is unlogged, though the "
+                      r"script did run and its output is shown\.",
+     lambda m: (int(m[1]), int(m[2])) == (vm_shell.EXIT_REFUSED, vm_shell.EXIT_FAILED) and unlogged_run_said()),
     ("SECURITY.md", r"never in the session record on the Mac \(`RUN_DIR/claude/NAME\.json`: the id, the secret's name, the "
                     r"expiry, the folder asked for\)\. What the VM's half reports back is checked field by field against "
                     r"fixed shapes", lambda m: claude_record_without_token()),
@@ -3912,7 +4246,8 @@ CLAIMS = [
      and "        delete_inventory(td)\n" in raw("tests/test_multi_vm.py")
      and all(f in raw(p) for p, f in (("scripts/fetch-artifacts.sh", 'safe-rmtree.sh" "$R/x"'),
                                       ("guests/ubuntu/build.sh", 'safe-rmtree.sh" "$SEED"'),
-                                      ("lib/storage.py", "safedelete.rmtree(d)"), ("install.sh", "safe-rmtree.sh")))),
+                                      ("lib/storage.py", 'safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)'),
+                                      ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
      and "tuple(c.casefold() for c in parts[k:j])" in raw("lib/vms.py") and "*physical(v, home" in raw("lib/vms.py")),
@@ -3955,6 +4290,16 @@ CLAIMS = [
                                                   'lib/owners.py" check', '[ "$force" != 1 ]',
                                                   'elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then'))
      and "if ! mc_read_default; then\n    why+=(" in vm_delete_src()),
+    ("docs/commands.md", r"One of this checkout's \(`config/local\.env`, `config/vms/NAME\.env`\) is that VM's own file, however it's spelled: it or its folder in another case, or its folder through a link",
+     lambda m: 'mc_given_config "$cfg"; cfg="$MC_GIVEN"' in load_settings_src()
+     and 'export MCOMP_CONFIG="$MC_GIVEN"' in raw("scripts/lib.sh")
+     and 'for d in "$MC_VMS_DIR" "$LAB_ROOT/config"; do' in fn_src("scripts/lib.sh", "mc_given_config")
+     and all(s in fn_src("scripts/lib.sh", "mc_given_config") for s in (
+         '"${p:-/}" -ef "$d"', 'set -- "$MC_MAIN_CONFIG"; [ "$d" != "$MC_VMS_DIR" ] || set -- "$d"/*.env',
+         '[ ! "$e" -ef "$MC_GIVEN" ] || { MC_GIVEN="$e"; return 0; }'))
+     and all(s in py_top_fn("lib/labconfig.py", "_given_config") for s in ('_same_file(p or "/", d)', '_same_file(f"{d}/{n}", given)'))
+     and "os.path.samefile(a, b)" in py_top_fn("lib/labconfig.py", "_same_file")
+     and all("_given_config(" in py_top_fn("lib/labconfig.py", f) for f in ("_selection", "_selected_file", "strict_choice"))),
     # The default computer (scripts/lib.sh, lib/labconfig.py, scripts/vm-commands.sh vm_default)
     ("docs/commands.md", r"the VM it names, exactly as `--vm NAME` would choose it, so every refusal of `--vm` applies",
      lambda m: '[ -z "$MC_DEFAULT_PTR" ] || { mc_sel_name="$MC_DEFAULT_PTR"; MC_FROM_DEFAULT=1; }' in raw("scripts/lib.sh")
@@ -5205,11 +5550,13 @@ CLAIMS = [
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
     ("SECURITY.md", r"A list that a\s+computer elsewhere has at its provider sends the same events when it changes, once\s+each; a change "
-                    r"whose answer was lost, or that was made at the provider, at the latest\s+with the next `net` command that reads the list",
+                    r"whose answer was lost, whose event couldn't be recorded, or that was\s+made at the provider, at the latest with "
+                    r"the next `net` command that reads the list",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     ("docs/events.md", r"A list that a computer elsewhere has at its provider sends the same events \(`net egress` ends it too\), once "
-                       r"each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command "
-                       r"that reads the list\. A command that leaves the list as it was sends none of its own",
+                       r"each; a change whose answer was lost, whose event couldn't be recorded, or that was made at the provider, at "
+                       r"the latest with the next `net` command that reads the list\. A command that leaves the list as it was "
+                       r"sends none of its own",
      lambda m: list_events_elsewhere() and list_changes_told_late()),
     # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
     ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
@@ -5797,6 +6144,11 @@ CLAIMS = [
      lambda m: (lambda f: 'printf "%s (line %d)", why, NR' in f and not re.search(r"\bno\([^\n]*(\$0|\bv\b)", f)
                 and all(f'"{what}' in f for what in ("a whole number", "a port number", "a size like", "a time like")))
      (sh_function("get.sh", "env_is_data"))),
+    ("docs/install.md", r"which computer is your default and the records of Mac hosts and their computers "
+                        r"\(`config/default-vm`, `config/hosts/`, `\.hosted/`, `\.run-hosts/`\)",      # (accepted: nothing runs or sources them)
+     lambda m: "config/default-vm|config/default-vm-*|config/.default-vm.*|config/hosts/*|.hosted/*|.run-hosts/*) ;;" in sh_function("get.sh", "data_problems")
+     and not any(re.search(r"(?:^|[;&|{(])\s*(?:\.|source|mc_source_strict)\s[^\n]*(?:hosts/|default-vm|DEFAULT_FILE|\.hosted)", raw(p), re.M)
+                 for p in ("install.sh", "scripts/lib.sh", "scripts/vm-commands.sh", "bin/metacomputer"))),
     ("docs/install.md", r"Setup from the plugin compares every file with a new copy of the repository \(about 5 MB, in a temporary folder\) "
                         r"before anything in the checkout runs",
      lambda m: (lambda f, c: 0 < f.find('\n    switch_ref "$DIR"\n    [ "$CONFIRM" = 1 ] || return 0\n    why="$(copy_problems "$DIR")" || die ')
@@ -5811,6 +6163,24 @@ CLAIMS = [
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
      and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
      and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
+    # What isn't pinned (the makers' own installers and repositories)
+    ("PRIVACY.md", r"The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature\. These aren't "
+                   r"pinned: they're the ones current when they're installed\. - Homebrew's own installer, which get\.sh downloads whole from Homebrew's "
+                   r"repository on GitHub and runs only if you agree, and the packages Homebrew installs",
+     lambda m: 'HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"' in raw("get.sh")
+     and (lambda f: 0 < f.find('elif ask "Run Homebrew\'s installer now?" Y; then') < f.find('-o "$brew_inst" "$HOMEBREW_INSTALL_URL" || [ ! -s "$brew_inst" ]; then')
+          < f.find('/bin/bash "$brew_inst" </dev/tty'))(sh_function("get.sh", "prereqs"))),
+    ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
+     lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
+                         r"current ones, and so are Claude Code in the VM and browser extensions, if you ask for them",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs") and D["BROWSER_EXTENSIONS"] == ""
+     and raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("README.md", r"what the build downloads is pinned or signed, and checked",      # (signed: the VM's packages, by the repositories' pinned keys)
+     lambda m: 'image_ok "$U/$UBUNTU_IMAGE" || {' in raw("guests/ubuntu/build.sh") and re.fullmatch(r"[0-9a-f]{64}", D["UBUNTU_IMAGE_SHA256"])
+     and '"$MOZILLA_KEY_FPR" "$M/pinned-key.asc"' in raw("guests/ubuntu/build.sh") and '"$GOOGLE_KEY_FPR" "$G/pinned-key.asc"' in raw("guests/ubuntu/build.sh")
+     and "\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n" in raw("guests/ubuntu/provision/rootfs/etc/apt/sources.list.d/mozilla.sources")
+     and "\nSigned-By: /etc/apt/keyrings/google-chrome.asc\n" in raw("guests/ubuntu/provision/provision.sh")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
@@ -5827,7 +6197,8 @@ CLAIMS = [
      and 'CMD_LINK="$HOME/.local/bin/metacomputer"' in install_steps()),
     ("docs/commands.md", r"anything else: never removed or changed, at a terminal or not, with `--yes` or without",
      lambda m: re.search(r"\n    foreign\)\n(\s+warn [^\n]*\n)+\s+REG_LEFT=other; return 1 ;;\n", sh_function("coding-agents/claude-code/setup.sh", "register_server")) is not None
-     and len(re.findall(r'\|\| ask "Claude Code.*" N; then :$', install_steps(), re.M)) == 1
+     and [q.split(" another checkout")[0] for q in re.findall(r'\|\| ask "Claude Code(.*)" N; then :$', install_steps(), re.M)]
+     == ["'s skill link is", "'s MCP server metacomputer runs"]
      and re.search(r"\n    checkout\)\n      if \[ \"\$SWITCH\" = 1 \] \\\n\s+\|\| ask ", install_steps()) is not None
      and "add-json" not in install_steps()),
     ("docs/commands.md", r"Only metacomputer's own registration is ever removed, and it's read again right before that and left as it is when it changed since \(variables included",
@@ -5846,7 +6217,7 @@ CLAIMS = [
      lambda m: install_steps().count("if register_server; then") == 4
      and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n\s+plugin_server_check", install_steps()) is not None
      and re.search(r"if register_server; then\n\s+plugin_switch \|\| sw=\$\?", install_steps()) is not None
-     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\) remove_plugin \|\| CLAUDE_FAILED=1", install_steps()) is not None
+     and re.search(r"if register_server; then\n\s+retire_old_servers \|\| CLAUDE_FAILED=1\n(\s+#[^\n]*\n)+\s+if \[ \"\$PLUGIN\" = 0 \][^\n]*\n\s+case [^\n]*\n[^\n]*\n\s+on:ours\|off:ours\)\n\s+if \[ \"\$linked\" = 1 \]; then remove_plugin \|\| CLAUDE_FAILED=1\n", install_steps()) is not None
      and re.search(r'directory"\$TAB"\*\)\n(\s+#[^\n]*\n)+\s+case "\$\(plugin_state\)" in\n\s+on\|absent\) return 4 ;;\n\s+off\)[^\n]*\n[^\n]*return 2 ;;\n\s+\*\)[^\n]*\n[^\n]*return 5 ;;', install_steps()) is not None
      and re.search(r"\n      5\) #[^\n]*\n\s+#[^\n]*\n\s+CLAUDE_FAILED=1 ;;", install_steps()) is not None
      and 'isinstance(p.get("enabled"), bool)' in install_steps()
@@ -5909,6 +6280,9 @@ CLAIMS = [
      and "metacomputer's tools are missing in new Claude Code sessions until this is fixed" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and "(metacomputer update tries this step again)" in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")
      and '[ "$plug" != present ] || return 0' in sh_function("coding-agents/claude-code/setup.sh", "tools_missing_note")),
+    ("docs/codex.md", r"The install never replaces a `config\.toml` that is a link \(a\s+file you keep elsewhere\) or that changed while it "
+                      r"ran: it leaves the file as it is and says what to do",
+     lambda m: replaces_only_unchanged() and codex_config_kept()),
     ("docs/codex.md", r"The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude Code's",
      lambda m: (lambda f: 'if kind == "stdio" and args == mcp_entry.MCP_ARGS:' in f
                 and 'if cmd in (os.path.join(root, "bin", "metacomputer"), link):' in f
@@ -6768,7 +7142,8 @@ CLAIMS = [
                             r"is added next to it.*?Only a run that adds the server adds the rule.*?`--uninstall` takes out exactly "
                             r"that rule once metacomputer's server is gone.*?and only when this install added it: the install notes that "
                             r"it did in\s+`~/.local/share/metacomputer/antigravity-rule.json`. The same rule written by you \(before the "
-                            r"install, or after you\s+took it out\) stays",
+                            r"install, or after you\s+took it out\) stays.*?When it can't take the rule out \(a file with "
+                            r"comments, a link\), it says which line to take out yourself, and ends with exit status 1 until that line is gone",
      lambda m: 'allow = f"mcp({NAME}/*)"' in raw("coding-agents/antigravity/setup.py")
      and "d = json.loads(data.decode(\"utf-8\"))" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and 'x == "mcp(*)" or x.startswith(f"mcp({NAME}/") or x == f"mcp({NAME})"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
@@ -6780,7 +7155,11 @@ CLAIMS = [
      and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
      < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
-     and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
+     and function_src("lib/agent_setup.py", "_unregister").count("return agent.removed(env, out)") == 2
+     and 'tell = self.settings(env), self.allow, "say" if add else "warn"' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and 'if not add and self._without_rule(data):\n                    return "there"'
+     in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
+     and "if got is None:\n            return False" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
      and "if not self._recorded(env):" in function_src("coding-agents/antigravity/setup.py", "Antigravity.removed")
      and function_src("coding-agents/antigravity/setup.py", "Antigravity.removed").split("if not self._recorded(env):", 1)[1]
@@ -6790,9 +7169,11 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+    ("docs/install.md", r"Codex's `config\.toml` \(its timeout and approval mode\), Antigravity CLI's and Cursor's\s+files read again "
+                        r"and compared right before they're replaced\. One that is a link \(a file you keep elsewhere\) is never\s+"
+                        r"replaced: the install says what to change yourself\. Reading again\s+narrows "
                         r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
-     lambda m: replaces_only_unchanged()
+     lambda m: replaces_only_unchanged() and codex_config_kept()
      and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),
@@ -7113,11 +7494,120 @@ CLAIMS = [
      lambda m: made_files_told() and "why = stays_put(st, dfd)" in py_top_fn("lib/storage.py", "unlink_walked")
      and "& LOCKED" in py_top_fn("lib/storage.py", "stays_put")
      and (lambda f: 0 < f.find('unlink_walked(rec["path"], rec, look=True)')
-          < f.find("for path in sorted({s for _, s in snaps if s}) + [sidecar_path(rec)]:\n        unlink_walked(path, look=True)")
+          < f.find('for path in sorted({s for _, s in snaps if s}) + [restoring_path(rec["path"]), sidecar_path(rec)]:\n'
+                   "        try:\n            unlink_walked(path, of=here, look=True)")
           < f.find('for path in sorted({m for m, _ in snaps}) + [reg_path("volume", a.name)]:') < f.find("(os.path.realpath(path), look=True)")
           < f.find("confirm(f\"Remove") < f.find("confirm(f\"Delete") < f.find('unlink_walked(rec["path"], rec)\n')
-          < f.find('unlink_walked(v["snapshot"])') < f.find("unlink_walked(sidecar_path(rec))"))(
+          < f.find('unlink_walked(v["snapshot"], of=here)') < f.find('for path in (restoring_path(rec["path"]), sidecar_path(rec)):'))(
          py_top_fn("lib/storage.py", "delete_disk"))),
+    ("docs/storage.md", r"Nor is anything while their drive isn't connected: a file that isn't there counts as gone only when its drive is "
+                        r"there \(its folder, for an item that doesn't name its drive yet\)",
+     lambda m: py_top_fn("lib/storage.py", "unlink_walked").count("except FileNotFoundError:\n        return look_away(path, item, kind)") == 2
+     and "if not drive or drive_of(fd)[0] == drive:\n                return\n" in py_top_fn("lib/storage.py", "look_away")
+     and "except Away:\n            if not keep:\n                raise\n" in py_top_fn("lib/storage.py", "delete_disk")),
+    ("docs/storage.md", r"While the drive its image is on isn't connected, `refdisk delete` refuses; with `--keep-image` it removes the "
+                        r"reference disk and leaves the image file",
+     lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
+                < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
+    ("docs/storage.md", r"It asks first, and says how many older versions of files are in the backups: they may be nowhere else",
+     lambda m: (lambda f: 0 < f.find("kept = kept_versions(a.name)") < f.find("confirm(f\"Remove volume '{a.name}'? \"")
+                < f.find("remove_stage(rec)") < f.find('"delete-generic-password"') < f.find("safedelete.rmtree("))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and 'os.path.join(s3_dir(name), "backup")' in py_top_fn("lib/storage.py", "kept_versions")),
+    ("docs/storage.md", r"a deletion goes across unless the other side changed the file, and only once the file has been looked for again",
+     lambda m: (lambda f: 0 < f.find("if any(b[k] and s[k] is None and not self.gone(k, rel) for k in (1, 2)):\n"
+                                     "                self.skipped.append(rel)")
+                < f.find("src = 2 if s[1] is None else 1") < f.find("if self.delete(dst, rel, s[dst]):"))(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])),
+    ("docs/storage.md", r"a file or folder renamed that way, in the VM or in the bucket, is renamed on the other side in the same sync\. "
+                        r"With both copies on disks that keep two such names apart, each is a file of its own\. "
+                        r"What can't go across \([^)]*\) is left as it is, a folder with all that's in it\. A sync says how many files "
+                        r"that is, `volume sync` names them \(up to twenty\), and the next sync tries again",
+     lambda m: (lambda f: 0 < f.find("left = self.respell(scan, dirs)") < f.find("| set(B[2])) - left\n") < f.find("for rel in sorted(taken,")
+                and "rename_excl(d, old, d, new)\n            return True\n        except OSError:\n            return False\n" in f
+                and "for k in (1, 2)}\n            if not any(is_one.values()):\n                continue\n" in f
+                and "return os.path.samestat(*found)" in f
+                and "not self.rename(old, at, name[old], name[new]):\n                stuck.add(fold(one))\n                continue\n"
+                    "            now_[old][rel[old]] = " in f and f.count("now_[old]") == 1
+                and "self.skipped += sorted(rel for rel in left " in f
+                and f.count("self.copy(") == 1 and f.count("self.carry(") == 2
+                and "        elif not self.gone(src, rel):\n            self.skipped.append(rel)\n" in f
+                and "                else:\n                    self.skipped.append(rel)\n            else:\n                self.carry(" in f)(
+         raw("lib/storage.py").split("\nclass Exchange:\n")[1].split("\ndef ")[0])
+     and (lambda f: '"--fix-case"' in f and "skipped = list(dict.fromkeys(ex.skipped + back.skipped))" in f
+          and 'out["skipped"] = skipped[:20]' in f and "{len(skipped)} file(s) not synced" in f)(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'for c in r.get("skipped", []):' in py_top_fn("lib/storage.py", "cmd_volume_sync")),
+    ("docs/storage.md", r"Nothing in the VM cuts that off, and the Mac waits 15 minutes and, on top, as long as reading the volumes once at "
+                        r"64 MB/s takes\. `start` says when it's still at it",
+     lambda m: (lambda f: f.count("timeout=None)") == 4 == sum(f.count(f'run(["{p}"') for p in ("mkfs.ext4", "e2fsck", "resize2fs"))
+                == f.count("run(["))(
+         py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "attach_disk"))
+     and 'return 900 + sum(d["size"] for d in disks) // ATTACH_RATE' in py_top_fn("lib/storage.py", "attach_seconds")
+     and re.search(r"^ATTACH_RATE = 64 << 20\b", raw("lib/storage.py"), re.M) is not None
+     and (lambda f: "timeout=attach_seconds(disks))" in f and "slow.start()" in f)(py_top_fn("lib/storage.py", "cmd_attach"))),
+    ("docs/storage.md", r"a sync lists the bucket's names first and, when two of them are one here, stops before rclone changes anything "
+                        r"and says which two",
+     lambda m: (lambda f: 0 < f.find('run_rclone(["lsf", "-R", "--files-only"') < f.find('twice = one_name_twice(text.split("\\n"), sync)')
+                < f.find("raise StorageError(f\"the bucket has two names that this Mac's disk takes for one")
+                < f.find("rc, text = run(base_args + extra") and "whole=True" in f and f.count("run(base_args") == 2)(
+         py_top_fn("lib/storage.py", "s3_sync"))
+     and "name = os.path.dirname(name)" in py_top_fn("lib/storage.py", "one_name_twice")),
+    ("docs/storage.md", r"the first sync of a local copy that already holds files waits for the same command, unless the bucket is "
+                        r"empty \([^)]*\)\. A sync that finds no file on either side leaves nothing to go by, so the one after it is a "
+                        r"first sync again",
+     lambda m: (lambda f: 0 < f.find('first = nothing_recorded(os.path.join(d, "bisync"))') < f.find('run_rclone(["lsf", "-R"')
+                < f.find('if first and not resync and text.strip("\\n") and not folder_empty(sync):\n'
+                         '                            raise StorageError(')
+                < f.find("rc, text = run(base_args + extra"))(py_top_fn("lib/storage.py", "s3_sync"))
+     and 'if not lines or not all(ln.startswith("#") for ln in lines):\n                return False\n'
+         in py_top_fn("lib/storage.py", "nothing_recorded")),
+    ("docs/storage.md", r"Without a prefix, an older copy in the bucket is lost, unless versioning is on there \(`volume test` says "
+                        r"whether it is\): the message that asks for a resync says which of the two it is",
+     lambda m: 'if b.get("prefix"):\n                            extra += ["--backup-dir2"' in py_top_fn("lib/storage.py", "s3_sync")
+     and py_top_fn("lib/storage.py", "s3_sync").count("({resync_keeps(rec)})") == 2 == raw("lib/storage.py").count("({resync_keeps(rec)})")
+     and (lambda f: 0 < f.find('.get("prefix"):\n        return "the older one goes to the backup folders"')
+          < f.find("an older one in the bucket is lost, unless versioning is on there"))(
+         py_top_fn("lib/storage.py", "resync_keeps"))),
+    ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
+                        r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
+                        r"volume isn't made while the private folder of an earlier one by that name is still there",
+     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)')
+                < f.find("except OSError as e:\n                    raise StorageError(") < f.rfind('reg_delete("volume", a.name)'))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and (lambda f: 0 < f.find("kept = s3_dir(a.name)\n    if os.path.lexists(kept):\n        raise StorageError(") < f.find("with reserved("))(
+         py_top_fn("lib/storage.py", "create_s3"))),
+    ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
+                        r"be read, nothing is saved",
+     lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f
+                and 0 < f.find("if not rec:\n                raise StorageError(") < f.find("return save_checkpoint("))(
+         py_top_fn("lib/storage.py", "cmd_checkpoint"))),
+    ("docs/storage.md", r"Saved again \(`--replace`\), the new snapshots are made before the old ones go: when one can't be, the "
+                        r"checkpoint there is stays as it was\. Where they're copies, there has to be room for both",
+     lambda m: checkpoint_saved_first()),
+    ("docs/storage.md", r"`checkpoint --delete` removes their snapshots first, then the VM's copy, also while the computer runs\. When "
+                        r"one of them can't go \(its drive isn't connected, say\), the checkpoint stays\. A checkpoint saved without "
+                        r"volumes removes the snapshots that are "
+                        r"still there under its name",
+     lambda m: checkpoint_deleted_whole()),
+    ("docs/storage.md", r"The snapshots change before the VM's copy does, so a delete, or a save over a checkpoint that's there, leaves "
+                        r"one that isn't whole when it's stopped in between or the old copy can't be deleted: `checkpoints` says so, and "
+                        r"`restore` refuses it until it's saved again or deleted\. \(To go back to its VM alone,[^)]* then move the "
+                        r"checkpoint's list, `~/\.local/share/metacomputer/storage/checkpoints/VM/NAME\.json`, away",
+     lambda m: checkpoint_not_whole()
+     and 'os.path.join(state_home(), "checkpoints", vm, name + ".json")' in py_top_fn("lib/storage.py", "ckpt_manifest")),
+    ("docs/storage.md", r"What a save that was killed leaves with no VM, a list of volumes and the snapshots it had made, is in "
+                        r"`checkpoints` too, and goes with `checkpoint --delete NAME` or the next save by that name",
+     lambda m: checkpoint_left_shown()),
+    ("docs/storage.md", r"a restore checks that each volume is still the one in the checkpoint before it changes anything, and copies "
+                        r"every snapshot before one replaces an image: while one can't be copied, no volume is rolled back",
+     lambda m: checkpoint_restored_whole()),
+    ("docs/storage.md", r"A restore that's stopped or killed part way leaves every volume usable, with the files it had or with the "
+                        r"checkpoint's",
+     lambda m: checkpoint_restore_recorded()),
+    ("docs/storage.md", r"A manifest that's there and can't be read stops each of them, `restore` before it asks, and every `volume "
+                        r"delete` \(it may name that volume too\): it's never taken for a checkpoint without volumes",
+     lambda m: checkpoint_lists_strict()),
     ("docs/storage.md", r"On a computer that's running already, `start` only looks\. With all of its storage still attached as it "
                         r"started, nothing changes; with none of it mounted \(its system was restarted from inside\), it's mounted "
                         r"again; anything else, and whatever keeps `start` from looking \(a computer that doesn't answer, "
@@ -7395,7 +7885,7 @@ def volume_users_strict():
             py_top_fn("lib/storage.py", "_related")
             and "users_check=same_users" in sy and 'handoff_gate.refuse(f"volume' in sy
             and s3.index("if users_check:\n                    users_check()") < s3.index("root1 = open_copy_root(rec)")
-            and s3.index("if users_check:\n                        users_check()") < s3.index("after = Exchange("))
+            and s3.index("if users_check:\n                        users_check()") < s3.index("after = back.run()"))
 
 
 def config_computer():
