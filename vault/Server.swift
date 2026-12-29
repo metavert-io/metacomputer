@@ -954,17 +954,19 @@ final class UnlockServer {
             say("          -> no rule (\(rec["reason"] ?? "not confirmed"))")
             return stopped
         }
-        if let q = try? load() { writeCaptureSites(paths, q) }
+        let untold = tellHubSites(paths, load)
         var rec = rule.record
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         rec["requester"] = who.record
         record(rec)
         say("          -> rule \(rule.id) made")
+        if let untold { say("  " + untold) }
         flushSinks(force: true)
         var out = rule.listing
         out["ok"] = true
         out["status"] = "ok"
+        if isCapture, let untold { out["sites_untold"] = untold }
         return out
     }
 
@@ -988,7 +990,7 @@ final class UnlockServer {
             }
             guard gone != nil else { return failed("no rule \(id)") }
         } catch { return failed("cannot write the vault") }
-        if let q = try? load() { writeCaptureSites(paths, q) }
+        if let untold = tellHubSites(paths, load) { say("  " + untold) }
         record(["op": "rule_remove", "result": "ok", "rule_id": id, "requester": who.record])
         say("\(clockTime())  rule \(id) removed (from \(who.describe))")
         flushSinks(force: true)
@@ -1226,7 +1228,7 @@ final class UnlockServer {
         guard listen(fd, 8) == 0 else { close(fd); unlink(paths.socket); throw VaultError("cannot listen on \(paths.socket)") }
         listenFD = fd
         importActivePurchases()             // an earlier unlock's masks still in their window stay listed
-        if let p = try? load() { writeCaptureSites(paths, p) }   // the capture rules' sites, for the hub (Capture.swift)
+        let untold = tellHubSites(paths, load)      // the capture rules' sites, for the hub (Capture.swift)
 
         let h: @convention(c) (Int32) -> Void = { sig in receivedSignal = sig }
         signal(SIGINT, h)
@@ -1237,6 +1239,7 @@ final class UnlockServer {
         say("metacomputer secrets: unlocked until \(clockTime(expires))" + (mins > 0 ? " (\(mins) min)" : "")
             + (confirmEach ? "; every use asks here first" : "; secrets and sessions set to 'each' ask here first"))
         say("  Requests and their outcomes appear here (never values). Ctrl-C locks the vault.")
+        if let untold { say("  " + untold) }
         reconcilePendingSpend()                 // completions a locked or stopped vault couldn't record (PaymentServer.swift)
         if let m = multiplexer {
             say("  WARNING: this terminal runs inside \(m). Any program of yours can type into it (for example")

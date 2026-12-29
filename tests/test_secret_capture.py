@@ -8139,6 +8139,58 @@ vm_copy_video() { echo "COPY $*" >> "$TD/calls"; [ -z "${FAKE_COPY_DELAY:-}" ] |
 '''
 
 
+def sites_untold_checks(v):
+    """capture-sites.json can't be written (a folder is in its place): the rule is made, and the owner is told that the hub
+    doesn't know its site, by the command that made it, at the unlock terminal and at the next unlock."""
+    path = os.path.join(VDIR, "capture-sites.json")
+    late = ["https://late1.example.com", "https://late2.example.com", "https://late3.example.com"]
+
+    def add(site, *more):
+        rc, out = v.tty(["rule", "add", "capture", "--site", site, "--names", "late/X_*", "--to", "keys", *more],
+                        [("Vault passphrase", PASS + "\n")] if more else [("Rule ", None)])
+        return rc, " ".join(out.split())
+    os.rename(path, path + ".aside")
+    os.mkdir(path)
+    try:
+        rc, out = add(late[0], "--passphrase")
+        check("a capture rule made with the passphrase whose site the hub can't be told: made, and said so",
+              rc == 0 and "Rule " in out and "couldn't be told the capture rules' sites" in out and "secrets unlock" in out, out[-900:])
+        v.start_unlock()
+        try:
+            check("...an unlock that can't tell it says so in its terminal", until(
+                lambda: "couldn't be told the capture rules' sites" in v.unlock.text()), v.unlock.text()[-900:])
+            n = v.unlock.text().count("couldn't be told")
+            rc, out = add(late[1])
+            check("...and a rule confirmed in macOS's dialog: the command that made it says so, and the unlock terminal too",
+                  rc == 0 and "Rule " in out and "couldn't be told the capture rules' sites" in out
+                  and until(lambda: v.unlock.text().count("couldn't be told") > n), (out[-900:], v.unlock.text()[-500:]))
+            os.rmdir(path)
+            rc, out = add(late[2])
+            sites = json.load(open(path))["sites"]
+            check("...once it can be written again: nothing to say, and every rule's site is in it", rc == 0
+                  and "couldn't be told" not in out and set(late) <= set(sites), (out[-400:], sites))
+        finally:
+            v.unlock.send("\x03")
+            v.unlock.wait(15)
+    finally:
+        if os.path.isdir(path):
+            os.rmdir(path)
+        if os.path.exists(path):
+            os.unlink(path + ".aside")
+        else:
+            os.rename(path + ".aside", path)
+
+
+def until(fn, secs=20):
+    """Whether fn becomes true within secs."""
+    stop = time.time() + secs
+    while not fn():
+        if time.time() > stop:
+            return False
+        time.sleep(0.05)
+    return True
+
+
 def rec_function(src, name):
     import re as _re
     m = _re.search(r"^%s\(\) \{.*?^\}\n" % _re.escape(name), src, _re.S | _re.M)
@@ -8914,6 +8966,7 @@ def main():
               rc == 0 and "https://more.example.com" in sites and "capture rule" in v.unlock.text(), out[-300:])
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
+        safe("a capture rule whose site the hub can't be told", lambda: sites_untold_checks(v))
         record_cli_fix_checks()
         safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)

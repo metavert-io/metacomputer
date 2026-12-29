@@ -10295,6 +10295,12 @@ def capture_claims():
         ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards \(when the answer says it couldn't be, put something else on it with `clipboard_write`\)",
          lambda m: 'text = self.read_clipboard(window)\n        said["clipboard_cleared"] = self.clear_clipboard(window, pid)\n' in hub
          and 'if act in ("clipboard", "selection") and res.get("clipboard_cleared") is False else "")' in capcli),
+        ("SECURITY.md", r"`capture-sites\.json` \(the capture rules' sites, for\s+the hub's stronger masking there: sites only; when it can't be written, what made the rule and the unlock terminal\s+say so, and locking and unlocking the vault writes it again\)",
+         lambda m: "try writeFileAtomic(paths.dir + \"/capture-sites.json\"" in cap
+         and cap.count("if let untold { eprint(clean(untold, max: 1200)) }") == 1
+         and "if let untold = res[\"sites_untold\"] as? String { eprint(clean(untold, max: 1200)) }" in cap
+         and raw("vault/Server.swift").count("tellHubSites(paths, load)") == 3
+         and raw("vault/Server.swift").count('if let untold { say("  " + untold) }') == 2),
         ("SECURITY.md", r"A clipboard that couldn't be overwritten may still hold what was copied: the answer says so, whether the\s+capture was stored or refused \(`clipboard_cleared` with `--json`\)",
          lambda m: 'answer({"ok": False, "status": status, "reason": why, **said, **extra})' in hub
          and 'out.update({"source": action, "window_id": window, **said})' in hub

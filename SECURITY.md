@@ -6231,7 +6231,8 @@ uses, on stderr.
 - **Vault folder:** `~/Library/Application Support/metacomputer/` (0700), or
   `MCOMP_VAULT_DIR`. It holds `vault.json`, `vault.sock`, `audit.jsonl`,
   `sessions/*.sealed`, `sinks/` (each sink's delivery state) and `capture-sites.json` (the capture rules' sites, for
-  the hub's stronger masking there: sites only). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
+  the hub's stronger masking there: sites only; when it can't be written, what made the rule and the unlock terminal
+  say so, and locking and unlocking the vault writes it again). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
   were withheld (times and window ids only; once it's long, what's older than two days leaves it, unless an unfinished
   recording needs it), which `record stop`, `shot` and the action-log relay read when no hub
   answers, `capture-quarantine.jsonl`, the folders of driver recordings a shield stopped (paths only), and

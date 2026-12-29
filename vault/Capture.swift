@@ -131,15 +131,17 @@ func newCaptureID() -> String { "c" + randomBytes(6).map { String(format: "%02x"
 
 /// The capture rules' sites, for the hub's stronger masking there (lib/secretmask.py reads it): capture-sites.json in
 /// the vault folder, 0600, written whenever the rules change and at unlock. Sites only (never a name or a destination).
-func writeCaptureSites(_ paths: Paths, _ p: Payload) {
-    let sites = Array(Set((p.rules ?? []).filter { $0.use == "capture" && $0.live }.compactMap(\.site))).sorted()
-    let path = paths.dir + "/capture-sites.json"
-    let tmp = path + ".tmp-\(getpid())"
-    let fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return }
-    let ok = writeAll(fd, Array((jsonLine(["v": 1, "sites": sites]) + "\n").utf8))
-    close(fd)
-    if !ok || rename(tmp, path) != 0 { unlink(tmp) }
+/// What to tell the owner when it can't be written: the hub goes by the one it has, so a new rule's site is masked like any other.
+func tellHubSites(_ paths: Paths, _ load: () throws -> Payload) -> String? {
+    do {
+        let sites = Array(Set((try load().rules ?? []).filter { $0.use == "capture" && $0.live }.compactMap(\.site))).sorted()
+        try writeFileAtomic(paths.dir + "/capture-sites.json", Array((jsonLine(["v": 1, "sites": sites]) + "\n").utf8))
+        return nil
+    } catch {
+        return "WARNING: the hub couldn't be told the capture rules' sites (\(tildePath(paths.dir))/capture-sites.json couldn't be written; is the disk full?): "
+            + "until it is, keys on a new rule's site are masked only as on any other site. Put that right, then lock and unlock the vault: "
+            + "`metacomputer secrets lock`, `metacomputer secrets unlock`"
+    }
 }
 
 // MARK: - capture rules (UnattendedRule with use "capture")
@@ -964,12 +966,13 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
         guard let rule else { throw VaultError(why ?? "can't make that rule") }
         guard rule.confirmText == shown else { throw VaultError("the rule to be stored isn't the one shown; nothing was saved") }
         try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
-        if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
+        let untold = tellHubSites(paths) { try loadPayload(paths, key) }
         var rec = rule.record
         rec["op"] = "rule_add"
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
         oprint(clean("Rule \(rule.id): \(rule.what), for any program that asks, until \(rule.expires).", max: 800))
+        if let untold { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }
     let req: [String: Any] = ["op": "rule_add", "use": "capture", "site": site, "names": names, "dests": dests, "rotate": rotate,
@@ -977,6 +980,7 @@ func cmdCaptureRuleAdd(_ paths: Paths, _ a: Args) throws -> Int32 {
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? ""), for any program that asks, until \(res["expires"] ?? "?").", max: 800))
+        if let untold = res["sites_untold"] as? String { eprint(clean(untold, max: 1200)) }
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 600))
