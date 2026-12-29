@@ -221,7 +221,9 @@ full disk, an error), naming it. (A VM built before this takes any failure for a
   alone that the watcher got stuck in or that another VM has by now; that's said, and
   the check waits, through starts without the folder too, for one that attaches it
   read-write. `start` refuses that while the check can't be made. If another folder is in
-  its place by then, that's named.
+  its place by then, that's named. The check is kept for this computer and this folder:
+  another computer that shares it, or a share of a folder above or below it, doesn't make
+  it.
   After a crash, `start` waits for its last pass before it looks at what's in the folder,
   and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
