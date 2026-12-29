@@ -146,13 +146,17 @@ class Receiver(http.server.BaseHTTPRequestHandler):
     server.slow wait 4 s first, paths in server.partial answer 200 with an OTLP partial success, paths in
     server.counts (path: JSON text) answer 200 with a partial success whose rejectedLogRecords is that text, paths in
     server.bodies (path: bytes) answer 200 with those bytes, paths in server.long (path: megabytes) answer 200 with that
-    much, as far as it's taken (server.took: how much was)."""
+    much, as far as it's taken (server.took: how much was), paths in server.refuse (path: text) answer 503 to a body with
+    that text (server.refused: those paths, as they came)."""
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         if any(self.path.startswith(p) for p in self.server.slow):
             time.sleep(4)
-        if any(self.path.startswith(p) for p in self.server.down):
+        refused = any(self.path.startswith(p) and t in body for p, t in list(self.server.refuse.items()))
+        if refused:
+            self.server.refused.append(self.path)
+        if refused or any(self.path.startswith(p) for p in self.server.down):
             self.send_response(503)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -263,7 +267,7 @@ class ThreadingHTTPServer6(http.server.ThreadingHTTPServer):
 def http_server(handler, host="127.0.0.1"):
     srv = (ThreadingHTTPServer6 if ":" in host else http.server.ThreadingHTTPServer)((host, 0), handler)
     srv.got, srv.down, srv.slow, srv.partial, srv.counts, srv.bodies = [], set(), set(), set(), {}, {}
-    srv.long, srv.took = {}, {}
+    srv.long, srv.took, srv.refuse, srv.refused = {}, {}, {}, []
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -1793,6 +1797,7 @@ def run(td, procs):
     before_ = [json.loads(l) for l in slines()]
     with open(slog, "w") as f:
         f.write("".join(canon(e) + "\n" for e in before_[:-2]))
+    listed = client("audit-sink", "list", extra=senv).stdout
     rs = [client("audit-sink", "test", "hook", extra=senv) for _ in range(2)]
     after_ = [json.loads(l) for l in slines()][len(before_) - 2:]
     got = all_had("audit_sink_test", before_[-1]["seq"] + 1)
@@ -1801,6 +1806,85 @@ def run(td, procs):
           and [e["seq"] for e in after_] == list(range(before_[-1]["seq"] + 1, before_[-1]["seq"] + 1 + len(after_)))
           and got and su.text().count("AUDIT LOG CHANGED: the log was cut back") == 1,
           ([r.stdout + r.stderr for r in rs], [(e["seq"], e["op"]) for e in after_], before_[-1]["seq"], got, su.text()[-600:]))
+    slock(su)
+
+    # What each sink had last, by its number and its hash, is held against the log as it is now.
+    def places():
+        return {n_: json.load(open(os.path.join(sdir, "sinks", n_ + ".state"))) for n_ in ("hook", "otel", "sys")}
+
+    def gone(n_):
+        return f"the local log no longer has record {n_} as it was: it was cut back, changed or replaced"
+
+    def notices():
+        """The reasons of the notices each sink got (the log's own record of one, which goes to them too, has a target_seq)."""
+        return [[e["reason"] for e in evs if e["op"] == "audit_tamper" and "target_seq" not in e] for evs in had().values()]
+
+    def told_of(n_):
+        return [reasons.count(gone(n_)) for reasons in notices()]
+    whole, sent = slines(), [s["delivered"] for s in places().values()]
+    top_ = json.loads(whole[-1])["seq"]
+    with open(slog, "w") as f:
+        f.write("\n".join(whole[:3]) + "\n")
+    listed = [listed, client("audit-sink", "list", extra=senv).stdout]
+    check("audit-sink list says of each sink that the log ends before where it got to, while the vault is locked too",
+          [t.count("audit.jsonl ends at record %d, before where this sink got to: it was cut back or replaced" % n_)
+           for t, n_ in zip(listed, (max(e["seq"] for e in before_[:-2]), 3))] == [3, 3], listed)
+    os.unlink(slog)
+    client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
+    first = json.loads(slines()[0])
+    su = sunlock()
+    got = {n_: [(e["op"], e["seq"]) for e in evs if e["seq"] > top_ or e.get("reason") == gone(top_)] for n_, evs in all_had("unlock", top_).items()}
+    check("the log is deleted while the vault is locked: the records after that reach every sink, after a notice that the last one it had "
+          "is gone, and the terminal says so", sent == [top_] * 3 and (first["seq"], first["prev"]) == (top_ + 1, "0" * 64)
+          and got and all(evs[:3] == [("audit_tamper", top_), ("fill", top_ + 1), ("unlock", top_ + 2)] for evs in got.values())
+          and su.text().count("AUDIT LOG CHANGED: " + gone(top_)) == 1, (sent, top_, first, got, su.text()[-400:]))
+    slock(su)
+    last_, kept = json.loads(slines()[-1]), slines()[:-1]
+    with open(slog, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    other = made_record()
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("...so is a record they had that was replaced by another with its number; nobody is told twice",
+          other["seq"] == last_["seq"] and got and told_of(last_["seq"]) == [1] * 3 and told_of(top_) == [1] * 3, (other, last_, got))
+    slock(su)
+
+    def as_before():
+        """The sinks' places as an earlier version saved them: the last record's number, without its hash."""
+        whole_ = places()
+        for n_, s in whole_.items():
+            with open(os.path.join(sdir, "sinks", n_ + ".state"), "w") as f:
+                json.dump({k: v for k, v in s.items() if k not in ("record", "record_mac")}, f)
+        return all(s.get("record") and s.get("record_mac") for s in whole_.values())
+    old_, last_ = as_before(), json.loads(slines()[-1])
+    so_far = notices()
+    su = sunlock()
+    on = all_had("unlock", last_["seq"])
+    quiet = notices() == so_far and "AUDIT LOG CHANGED" not in su.text()
+    slock(su)
+    old_, last_ = old_ and as_before(), json.loads(slines()[-1])
+    os.unlink(slog)
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a place that an earlier version saved goes on without a notice, and one is sent when the log was deleted",
+          old_ and on and quiet and got and told_of(last_["seq"]) == [1] * 3, (old_, on, quiet, got, su.text()[-400:]))
+    slock(su)
+    hook_, last_ = places()["hook"], json.loads(slines()[-1])
+    with open(os.path.join(sdir, "sinks", "hook.state"), "w") as f:
+        json.dump({**hook_, "record": "0" * 64}, f)
+    su = sunlock()
+    got = all_had("unlock", last_["seq"])
+    check("a saved place whose record was changed isn't trusted", got and "audit sink hook: its saved delivery state doesn't check out" in su.text(),
+          (hook_, got, su.text()[-400:]))
+    slock(su)
+    odd = made_record(prev="0" * 64)            # a notice goes before it: it isn't linked to the one before
+    rx2.refuse["/hook"] = odd["id"]
+    su = sunlock()
+    tried = wait_for(lambda: rx2.refused, 20)
+    noticed = [e for e in hooked()[1] if e["seq"] == odd["seq"]]
+    rx2.refuse.clear()
+    check("a sink that takes a notice, and not the record after it, gets that record once it takes it", tried and [e["op"] for e in noticed] == ["audit_tamper"]
+          and wait_for(lambda: any(e["id"] == odd["id"] for e in hooked()[1]), 20), (odd, noticed, su.text()[-400:]))
     slock(su)
 
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------

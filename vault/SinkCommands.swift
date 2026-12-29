@@ -145,9 +145,9 @@ func sinkList(_ paths: Paths, _ only: String?, json: Bool) throws -> Int32 {
         detailed = false
         list = savedSinkStates(paths).map { n, s in
             var d: [String: Any] = ["name": n, "delivered": s.delivered]
-            let waiting = sinkBacklog(paths, from: s.delivered, macKey: nil)
+            let (waiting, problem) = sinkBacklog(paths, from: s.delivered, macKey: nil)
             if let w = waiting { d["backlog"] = w }
-            if let e = waiting == nil ? auditUnreadable : s.error { d["error"] = e }
+            if let e = problem ?? s.error { d["error"] = e }
             if let at = s.attempt { d["last_attempt"] = at }
             return d
         }
@@ -196,6 +196,6 @@ func sinkTest(_ paths: Paths, _ name: String) throws -> Int32 {
     }
     for t in d.tampered { eprint("mcomp-vault: AUDIT LOG CHANGED: \(clean(t.e["reason"] as? String ?? "a record failed its checks", max: 300))") }
     if let why = d.problem { throw VaultError("\(name): \(why)", code: Exit.error) }
-    oprint("Sent: \(name) has every event through #\(d.delivered).")
+    oprint("Sent: \(name) has every event through #\(d.place.seq).")
     return Exit.ok
 }

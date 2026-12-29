@@ -590,7 +590,7 @@ metacomputer secrets audit-sink add phone --kind ntfy --url ask     # the topic 
 ```
 
 - `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (a Shop checkout's too, before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
-- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`.
+- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`. They're told the same way when the log no longer has the last record they had: it was cut back, replaced or deleted.
 - `scripts/verify-audit.py --key KEY FILE...` checks what a sink received: signatures, hashes, chain and gaps (`--require-verified` also fails on records a locked client wrote).
 - Adding or removing a sink needs your terminal and the passphrase. `audit-sink list` works from anywhere, though while the vault is locked it shows only each sink's delivery state, not its settings. `audit-sink test NAME` works from anywhere while the vault is unlocked; while it's locked, it asks for the passphrase in your terminal.
 
@@ -1409,7 +1409,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
-| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks, or the log was cut back, replaced or deleted. The sinks got an `audit_tamper` notice. `metacomputer secrets audit --verify` names what it finds; your sinks' copies show what's missing. |
 | `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |

@@ -5793,6 +5793,11 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
   audit key, and one that fails it is ignored: delivery starts again from the sink's
   first event (receivers drop what they have by `id`) and the terminal says so.
+  It's the number and the hash of the last event the sink had. When the log doesn't have
+  that event any more (it was cut back, replaced or deleted, while the vault was locked
+  too), the sink gets an `audit_tamper` notice before the next one and the terminal says
+  `AUDIT LOG CHANGED`; what's left of the log isn't sent again. Until there is a next
+  event, `audit-sink list` says when the log ends before the last one a sink had.
 - **`--required` fails closed.** With a required sink, each use is first recorded as
   `begin` (what, which secret, the VM, the requester), and the unlock process must see
   every required sink accept that very record (its id and hash, as it wrote it) before

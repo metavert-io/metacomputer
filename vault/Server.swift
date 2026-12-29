@@ -262,7 +262,7 @@ final class UnlockServer {
     var known: [Int: String] = [:]
     var topUsed = 0                 // the highest seq this process wrote or a sink of its got to: the next is above it, whatever became of the log
     let sinkLock = NSLock()
-    var cursors: [String: Int] = [:]             // setCursor writes it
+    var cursors: [String: SinkPlace] = [:]       // setCursor writes it
     var sinkNext: [String: Moment] = [:]
     var sinkShown: [String: String] = [:]
     var sinkFailures: [String: Int] = [:]
@@ -1040,20 +1040,20 @@ final class UnlockServer {
 
     /// This process's own place for a sink (sinkLock held). Starts from the saved state, whose
     /// MAC must check out; otherwise from the sink's first event.
-    func cursor(_ name: String, _ sink: AuditSink) -> Int {
+    func cursor(_ name: String, _ sink: AuditSink) -> SinkPlace {
         let k = sinkKey(name, sink)
         if let c = cursors[k] { return c }
         let (st, trusted) = loadSinkState(paths, name, sink, key: auditKey)
         if !trusted {
             say("\(clockTime())  audit sink \(name): its saved delivery state doesn't check out (changed outside the vault?); sending again from its first event")
         }
-        setCursor(k, st.delivered)
-        return st.delivered
+        setCursor(k, st.place)
+        return st.place
     }
 
-    func setCursor(_ k: String, _ place: Int) {
+    func setCursor(_ k: String, _ place: SinkPlace) {
         cursors[k] = place
-        knownLock.withLock { topUsed = max(topUsed, place) }
+        knownLock.withLock { topUsed = max(topUsed, place.seq) }
     }
 
     /// Deliver to one sink (sinkLock held); notes tamper notices and acknowledged begins (by
@@ -1063,7 +1063,7 @@ final class UnlockServer {
         let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
-        setCursor(k, d.delivered)
+        setCursor(k, d.place)
         for g in d.genuine {
             let id = "\(g.id)|\(g.hash)"
             if waitingBegins.contains(id) { ackedBegins[k, default: []].insert(id) }
@@ -1105,7 +1105,7 @@ final class UnlockServer {
             if onlyRequired && !sink.required { continue }
             // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
             // (a log that couldn't be read, and can be now).
-            if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }
+            if let last, cursor(name, sink).seq >= last, sinkNext[k] == nil { continue }
             if !force, let next = sinkNext[k], next > Moment() {
                 behind.append((name, sinkShown[k] ?? "retrying", sink.required))
                 continue
@@ -2252,12 +2252,12 @@ final class UnlockServer {
         let list: [[String: Any]] = (p.audit_sinks ?? [:]).keys.sorted().map { n in
             let s = p.audit_sinks![n]!
             let st = loadSinkState(paths, n, s).0
-            let place = cursor(n, s)
+            let place = cursor(n, s).seq
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
                                     "headers": s.headers.compactMap { $0.first }, "delivered": place]
-            let waiting = sinkBacklog(paths, from: place, macKey: auditKey)
+            let (waiting, problem) = sinkBacklog(paths, from: place, macKey: auditKey)
             if let w = waiting { d["backlog"] = w }
-            if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
+            if let e = problem ?? sinkShown[sinkKey(n, s)] ?? st.error { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
             if s.ca_pem != nil { d["ca"] = true }
             return d
@@ -2285,7 +2285,7 @@ final class UnlockServer {
         sinkNext[k] = incomplete ? Moment() : nil
         sinkFailures[k] = 0
         if incomplete { return ["ok": false, "status": "error", "reason": "more to send than fits one go; it goes on in the background"] }
-        return ["ok": true, "status": "ok", "delivered": cursor(name, s)]
+        return ["ok": true, "status": "ok", "delivered": cursor(name, s).seq]
     }
 
     /// Every record's creation MAC and the chain, checked by the one process holding the audit

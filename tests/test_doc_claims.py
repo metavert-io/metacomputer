@@ -2088,9 +2088,21 @@ def numbered_above_all():
     before its first record."""
     u, s = raw("vault/Util.swift"), raw("vault/Server.swift")
     return ('r["seq"] = max(end.seq, above, highestSent(paths, macKey: macKey)) + 1' in u and s.count("audit(paths, rec, macKey: auditKey, above: topUsed)") == 1
-            and s.count("cursors[k] = ") == 1 and "        cursors[k] = place\n        knownLock.withLock { topUsed = max(topUsed, place) }" in s
+            and s.count("cursors[k] = ") == 1 and "        cursors[k] = place\n        knownLock.withLock { topUsed = max(topUsed, place.seq) }" in s
             and "        known[s] = h\n        topUsed = s\n" in s
             and 0 < s.find("for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) }") < s.find("        record(unlockRec)\n"))
+
+
+def sink_places_held():
+    """A sink's place is its last record's number and hash, saved with a MAC over both; the first record sent after it is preceded by a
+    notice unless the log still has that one, and only a record, never a notice before one, moves the place. audit-sink list, locked
+    or not, takes a log that ends before the place for a problem."""
+    s = raw(SINKS)
+    return ("m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s) { return (s, true) }" in s
+            and "place: SinkPlace(seq: seq, record: h)))" in s and "seq == after, from.record == nil || from.record == h {" in s
+            and "        if !there && last == after {\n            out.append(tamperEvent(after, " in s
+            and "d.place = ev.place ?? d.place" in s and s.count("d.place = ") == 1 and "last < from ? " in s
+            and "problem ?? sinkShown[sinkKey(n, s)] ?? st.error" in raw(SERVER) and "problem ?? s.error" in raw("vault/SinkCommands.swift"))
 
 
 def audit_lines_exact():
@@ -7120,6 +7132,11 @@ CLAIMS = [
      and re.search(r"if unlinked \{\n\s+say\(\"\\\(clockTime\(\)\)  AUDIT LOG CHANGED: [^\n]*\n[^\n]*\n\s+return nil", raw(SERVER)) is not None),
     ("SECURITY.md", r"Lines whose number was used before get one such\s+notice, before the next record",
      lambda m: "if there || last > after { again.append((seq, h)) }" in raw(SINKS) and "if let a = again.first {" in raw(SINKS)),
+    ("SECURITY.md", r"It's the number and the hash of the last event the sink had\. When the log doesn't have\s+that event any more \(it was cut "
+                    r"back, replaced or deleted, while the vault was locked\s+too\), the sink gets an `audit_tamper` notice before the next one and "
+                    r"the terminal says\s+`AUDIT LOG CHANGED`; what's left of the log isn't sent again\. Until there is a next\s+event, "
+                    r"`audit-sink list` says when the log ends before the last one a sink had",
+     lambda m: sink_places_held()),
     ("SECURITY.md", r"treats a log that isn't there, one that's\s+empty or doesn't start at its first record, and a line that isn't a "
                     r"record as failures;\s+it says \"checks out\" only when the check ran and found nothing",
      lambda m: audit_start_and_end()),
@@ -7950,7 +7967,7 @@ CLAIMS = [
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")
      and "d.problem = auditUnreadable" in raw("vault/Sinks.swift") and "let auditReadMax = 1 << 30" in raw("vault/Util.swift")
-     and "if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
+     and "if let last, cursor(name, sink).seq >= last, sinkNext[k] == nil { continue }" in raw("vault/Server.swift")
      and "let last = lastAuditSeq(paths.audit, macKey: auditKey)" in raw("vault/Server.swift")
      and "if size != auditSize || readable != auditWasReadable || " in raw("vault/Server.swift")
      and "start_seq: try sinkStart(paths, p))" in raw("vault/SinkCommands.swift")),
