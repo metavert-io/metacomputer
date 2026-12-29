@@ -691,6 +691,13 @@ class SetupBox(MacBox):
         t.read(90, "turn on CuaDriver")
         return t
 
+    def kill_approval(self, t):
+        """The approval at T killed outright, while it waits for a line. (Killed just as it forks, what it forked can still
+        take the terminal's hang-up as the approval would, and switch the account off.)"""
+        t.read(1)
+        os.kill(json.load(open(self.sitting))["pid"], signal.SIGKILL)
+        t.finish()
+
     def agent(self):
         """What an agent's read gets: its exit code and words (4: the computer is held)."""
         r = self.run("--vm", "mac1", "sh", "--read-only", "-c", "true")
@@ -857,8 +864,7 @@ def approver_checks():
         b.off()
         t = b.approve()
         old = said()
-        os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
-        t.finish()
+        b.kill_approval(t)
         left = b.guest.account()
         t = b.approve()
         now = b.guest.account()
@@ -906,8 +912,7 @@ def approver_checks():
             b.guest.reset()
             t = b.approve()
             if help_ != "none":
-                os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
-                t.finish()
+                b.kill_approval(t)
                 write(env, open(env).read().replace("MACOS_SETUP_HELP=none", "MACOS_SETUP_HELP=" + help_))
                 b.off()
                 t = b.approve()
