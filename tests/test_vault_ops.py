@@ -455,6 +455,53 @@ def cut_short(td):
         check("...and one that ran out of time", got == (4, "the VM didn't finish in time", "error", "the VM didn't finish in time"), got)
 
 
+def requester_left(td):
+    """A session's save or load whose requester goes away after ssh has ended well, with more of its output still to come: what came by then
+    is never saved. A load that the VM had finished is recorded as one, marked. A load with more output than an answer may have is an error, whatever ssh ended with."""
+    with ts.OwnVault(td, "left") as v:
+        whole = ts.tarball([("prof1", "dir", None), ("prof1/Cookies", "file", b"jar")])
+        with open(os.path.join(v.stubdir, "archive.tgz"), "wb") as f:
+            f.write(whole)
+        v.unlock()
+        allow = ("Type work to allow", "work")
+        saved = v.run("session", "save", "work", "--vm", "vm", "--profile", "prof1", says=allow)
+
+        def left(op, *argv):
+            """The command, killed once its ssh has ended: what the audit log says of it."""
+            before = len([x for x in v.audit() if x["op"] == op])
+            open(os.path.join(v.stubdir, "half-next"), "w").close()
+            c = subprocess.Popen([v.bin, "session", *argv, "--vm", "vm"], env=v.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            v.unlocked.expect(allow[0])
+            v.unlocked.send(allow[1] + "\n")
+
+            def ended():
+                pid = next((x["pid"] for x in reversed(v.calls()) if x.get("kind") == "session:held"), None)
+                return pid and subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.startswith("Z")
+            held = wait_for(ended, 60)
+            c.kill()
+            c.wait()
+            wait_for(lambda: len([x for x in v.audit() if x["op"] == op]) > before, 60)
+            return held, [x["result"] for x in v.audit() if x["op"] == op][before:]
+        was = v.payload()["sessions"]["work"]
+        got = left("session_save", "save", "work", "--profile", "prof1", "--replace")
+        now = v.payload()["sessions"]["work"]
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        loaded = os.path.join(v.stubdir, "loaded.tgz")
+        check("session save --replace whose requester went away before all of the profile had come: the saved login stays as it was",
+              saved.returncode == 0 and got == (True, ["cancelled"]) and now == was and r.returncode == 0
+              and open(loaded, "rb").read() == whole, (saved.stderr, got, was, now, r.stdout))
+        loads = v.payload()["sessions"]["work"]["loads"]
+        got = left("session_load", "load", "work")
+        check("...and a load that the VM had finished by then is recorded and counted as one, and the record says that its requester left",
+              got == (True, ["ok"]) and loads == 1 and v.payload()["sessions"]["work"]["loads"] == 2 and v.audit()[-1].get("requester_left") is True,
+              (got, loads, v.audit()[-1]))
+        open(os.path.join(v.stubdir, "long-answer-next"), "w").close()
+        r = v.run("session", "load", "work", "--vm", "vm", says=allow)
+        check("a load with more output than an answer may have: an error (exit 4), not a refusal", r.returncode == 4
+              and [x["result"] for x in v.audit() if x["op"] == "session_load"][-1] == "error", (r.returncode, r.stdout))
+
+
 def who_listens(td):
     """What a look at who listens on the VM's port has said counts only when it ran to its end: one that was cut short, or couldn't be started,
     can't tell (an error that says so). A busy Mac's look gets the time it needs."""
@@ -612,7 +659,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (sealed_whole, cut_short, who_listens, told_waiting, later_fields, later_fields_early):
+        for checks in (sealed_whole, cut_short, requester_left, who_listens, told_waiting, later_fields, later_fields_early):
             checks(td)
     finally:
         for p in procs:

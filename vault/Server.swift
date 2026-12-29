@@ -2414,10 +2414,10 @@ final class UnlockServer {
         var archive = r.stdout
         defer { wipe(&archive) }
         if let why = sealedSessionRefusal(r) { return finish("session_save", fields, failed(why), who, approval: approval) }
-        if r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
+        if r.cancelled || r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
             // The VM's own words never go into a result or the audit log here: only what this process knows.
             // (The exit status of a run that was cut short says nothing: ssh may have ended before a program it started did.)
-            let cut = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large" : nil
+            let cut = r.cancelled ? requesterLeftReason : r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large" : nil
             let why = cut ?? sessionFailure(r.status, profile: profile, saving: true)
             return finish("session_save", fields, cut == nil && r.status == 4 ? denied(why) : failed(why), who, approval: approval)
         }
@@ -2581,7 +2581,9 @@ final class UnlockServer {
     /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
     private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
         if let why = sealedSessionRefusal(r) { return failed(why) }
-        if r.interrupted || r.timedOut { return failed(r.interrupted ? "interrupted" : "the VM didn't finish in time") }     // (as in a save)
+        // (One that ended well although its requester had left by then did load it, and is recorded so: `finish` marks it.)
+        if r.interrupted || r.timedOut { return failed(r.interrupted ? "interrupted" : "the VM didn't finish in time") }
+        if r.tooLarge { return failed("the VM's answer was too long") }
         guard r.status != 0 else { return nil }
         let why = sessionFailure(r.status, profile: profile, saving: false)
         return r.status == 4 || r.status == 5 ? denied(why) : failed(why)

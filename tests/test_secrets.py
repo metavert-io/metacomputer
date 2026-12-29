@@ -307,6 +307,26 @@ elif flag("held-open-next"):
     subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     log()
     sys.exit(4)
+elif flag("half-next"):
+    # A step that ends well once half of the session has come, while a program that ssh started still holds its output.
+    import subprocess
+    rec["kind"], rec["pid"] = "session:held", os.getpid()
+    if "-czf -" in remote:
+        whole = open(os.path.join(d, "archive.tgz"), "rb").read()
+        sys.stdout.buffer.write(whole[:len(whole) // 2])
+        sys.stdout.flush()
+    else:
+        sys.stdin.buffer.read()
+    subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log()
+elif flag("long-answer-next"):
+    # A step that finds a Chrome on the profile, while a program that ssh started writes more than an answer may have.
+    import subprocess
+    rec["kind"] = "session:long"
+    log()
+    subprocess.Popen(["/bin/sh", "-c", "while kill -0 $0 2>/dev/null && [ $(ps -o stat= -p $0 | cut -c1) != Z ]; do sleep 0.05; done; "
+                      "exec head -c 2000000 /dev/zero", str(os.getpid())], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.exit(4)
 elif flag("remember-session-next"):
     # A sealed-session save or load (or a cookie check) that the VM answers with a remembered password on stderr, and an
     # exit status no step uses.
