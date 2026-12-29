@@ -486,11 +486,28 @@ def media_in_spans(top, env=None, margin=5.0, why=None, untold=None):
     return hits
 
 
-def left_out(rows, most=20):
-    """Lines for a person: each (name, why) of what a copy leaves out, the names escaped (the computer chose them)."""
+NOT_SHOWN = "(not shown: whether it holds a secret can't be told now)"
+
+
+def quoted(texts, most=None, env=None):
+    """The computer's own words (an error it sent, its files' names) as a message on this Mac may show them: secrets masked
+    as in `metacomputer sh`'s output, then the last `most` characters, escaped for a terminal. Where that can't be told,
+    NOT_SHOWN for each: the words are never passed on unchecked."""
     from termsafe import escape_for_terminal  # noqa: E402
+    texts = [str(t) for t in texts]
+    if not texts:
+        return []
+    try:
+        texts, _n = mask_text(texts, env)
+    except Exception:      # noqa: BLE001  (Unknown, or whatever else kept it from being checked)
+        return [NOT_SHOWN] * len(texts)
+    return [escape_for_terminal(t if most is None else t[-most:]) for t in texts]
+
+
+def left_out(rows, most=20):
+    """Lines for a person: each (name, why) of what a copy leaves out, the names as quoted gives them."""
     rows = list(rows)
-    lines = [f"  {escape_for_terminal(name)} ({why})" for name, why in rows[:most]]
+    lines = [f"  {name} ({why})" for name, (_name, why) in zip(quoted(name for name, _why in rows[:most]), rows)]
     return "\n".join(lines + ([f"  ... and {len(rows) - most} more"] if len(rows) > most else []))
 
 

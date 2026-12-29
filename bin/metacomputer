@@ -3023,8 +3023,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
   local irc=0
-  gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
-    | guest_import "$stage" || irc=$?
+  vm_tar_copy "$stage" "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" || irc=$?
   # What arrived is checked before any of it reaches HOST_DIR (whole files of a copy cut short too, as before).
   if [ "$owner" = 0 ] && ! capture_gate media-sweep "$stage" >/dev/null; then
     "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"

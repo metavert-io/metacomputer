@@ -4833,7 +4833,9 @@ handle) and the detectors, every byte of it (output that isn't UTF-8 is checked 
 characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side; a
 command line that `inspect` cuts in the VM ends before the word it's cut in), and
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
-`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
+`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the
+commands that copy files (`get`, `put`, `recordings --sync`, `task finish`) with what their messages quote from the VM:
+its errors, and the names of files left out. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose

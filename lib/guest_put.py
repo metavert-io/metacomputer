@@ -239,7 +239,13 @@ def remote(ssh, cmd, stdin=None, timeout=600):
         raise PutError(f"the VM sent more than {MAX_REPLY >> 20} MB in answer; the copy was stopped")
     except boundedrun.Timeout:
         raise PutError(f"the VM didn't answer within {timeout} s; the copy was stopped")
-    return rc, out.decode("utf-8", "replace"), err[:4096].decode("utf-8", "replace")
+    return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def vm_said(err):
+    """What the VM's command said on its stderr, for a message: secrets masked, a short piece of it, escaped."""
+    from capture_gate import quoted
+    return quoted([err.strip()])[0][:200]
 
 
 def last_json(text):
@@ -252,6 +258,7 @@ def last_json(text):
 
 
 def put(ssh, files, to, overwrite, user):
+    from capture_gate import quoted      # what a message shows of the VM's words
     dest = guest_dir(to, user)
     for f in files:
         if not os.path.lexists(f):
@@ -267,7 +274,7 @@ def put(ssh, files, to, overwrite, user):
     rc, out, err = remote(ssh, f"mkdir -p -- {shlex.quote(dest)} && mktemp -d {shlex.quote(dest + '/.mcomp-put.XXXXXX')}")
     tmp = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
     if not tmp or os.path.dirname(tmp) != dest or not re.fullmatch(r"\.mcomp-put\.[A-Za-z0-9]{6}", os.path.basename(tmp)):
-        raise PutError(f"cannot create {dest} in the guest ({esc(err.strip()[:200])})")
+        raise PutError(f"cannot create {dest} in the guest ({vm_said(err)})")
     done = False
     try:
         for f, (folder, name) in zip(files, items):
@@ -277,12 +284,12 @@ def put(ssh, files, to, overwrite, user):
             rc, _, err = remote(ssh, f"tar -C {shlex.quote(tmp)} --no-same-owner -xf -", stdin=tar.stdout)
             tar.stdout.close()
             if tar.wait() != 0 or rc != 0:
-                raise PutError(f"copy failed: {f}" + (f" ({esc(err.strip()[:200])})" if err.strip() else ""))
+                raise PutError(f"copy failed: {f}" + (f" ({vm_said(err)})" if err.strip() else ""))
         rc, out, err = remote(ssh, f"python3 -I -c {shlex.quote(HASH_SCRIPT)} {shlex.quote(tmp)}")
         problems = compare(hashes, last_json(out) if rc == 0 else None)
         if problems:
             raise PutError("the copy in the VM doesn't match (nothing was put in place):\n  "
-                           + "\n  ".join(esc(p) for p in problems[:20]))
+                           + "\n  ".join(quoted(problems[:20])))
         # From here the move script removes the staging folder. When its answer is lost it may still be at work, with what
         # it replaces in there: this Mac deletes nothing then.
         done = True
@@ -294,16 +301,16 @@ def put(ssh, files, to, overwrite, user):
         res = last_json(out)
         if not isinstance(res, dict) or not isinstance(res.get("items"), list):
             raise PutError(f"no answer from the VM on putting the files in place in {dest}"
-                           + (f" ({esc(err.strip()[:200])})" if err.strip() else "") + ": each is there now or what was "
+                           + (f" ({vm_said(err)})" if err.strip() else "") + ": each is there now or what was "
                            f"there still is. Look in {dest}; the copies may still be in {tmp} there")
         left = [str(p) for p in res.get("left") or [] if isinstance(p, str)] if isinstance(res.get("left"), list) else []
         if left:
             print("metacomputer: not everything that was to go could be deleted; what's left is in the VM: "
-                  + ", ".join(esc(p) for p in left[:20]), file=sys.stderr)
+                  + ", ".join(quoted(left[:20])), file=sys.stderr)
         if res.get("ok") is not True:
             there = [str(i.get("dest", "")) for i in res["items"] if isinstance(i, dict)]
-            raise PutError(f"could not put the files in place in {dest}: {esc(str(res.get('error')))}"
-                           + (" (in place before that: " + ", ".join(esc(p) for p in there[:20]) + ")" if there else ""))
+            raise PutError(f"could not put the files in place in {dest}: {quoted([res.get('error')])[0]}"
+                           + (" (in place before that: " + ", ".join(quoted(there[:20])) + ")" if there else ""))
         return res["items"], len(hashes)
     finally:
         if not done:

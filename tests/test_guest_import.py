@@ -333,6 +333,7 @@ def run(td):
     spelled_apart_checks(td)
     any_names(td)
     task_folder_checks(td)
+    vm_words_checks(td)
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
     return 1 if FAILS else 0
@@ -593,7 +594,7 @@ def same_name_checks(td):
     def get(stream):
         r = tr.run_bash(tr.cli_script(box, ["abs_host_path", "dest_mkdir", "guest_import", "do_get"],
                                       'guest_path() { printf "%s" "$1"; }; capture_gate() { return 0; }\n'
-                                      'gssh() { cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
+                                      'vm_tar_copy() { guest_import "$1" -- cat "$TD/$STREAM"; }\ndo_get /home/u/notes "$TD/got/$STREAM"'), {"STREAM": stream})
         return r, files_under(os.path.join(box, "got", stream))
     r, got = get("two")
     check("get: with one of them left out it fails, saying what it did copy and where",
@@ -932,6 +933,69 @@ def task_folder_checks(td):
               and stat.S_IMODE(os.stat(os.path.join(results, mine)).st_mode) == 0o700, (rc, said))
     finally:
         shutil.rmtree(os.path.join(results, mine), ignore_errors=True)
+
+
+def vm_words_checks(td):
+    """What a message quotes from the VM (its command's errors, its files' names): secrets masked, as in `sh`'s output."""
+    print("\nthe VM's words in messages about a copy")
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"           # (made up)
+    box = os.path.join(td, "words")
+    os.makedirs(os.path.join(box, "run"))
+    env = dict(os.environ, MCOMP_RUN_DIR=os.path.join(box, "run"))
+    b = io.BytesIO()
+    with tarfile.open(fileobj=b, mode="w") as tf:
+        link = tarfile.TarInfo(f"links/{key}")
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/hosts"
+        tf.addfile(link)
+        for name, data in ((f"d/{key}.TXT", b"one"), (f"d/{key}.txt", b"two"), (f"turn-1/{key}", b"new text")):
+            add_file(tf, name, data)
+    stream = os.path.join(box, "stream.tar")
+    with open(stream, "wb") as f:
+        f.write(b.getvalue())
+    dest = os.path.join(box, "dest")
+    os.makedirs(os.path.join(dest, "turn-1"))
+    with open(os.path.join(dest, "turn-1", key), "w") as f:
+        f.write("old")
+    r = subprocess.run([sys.executable, IMPORT, dest, "--keep-existing", "turn-", "--", "/bin/sh", "-c",
+                        'echo "tar: the server said $2" >&2; cat "$1"', "x", stream, key], capture_output=True, text=True, env=env)
+    check("a copy's messages (the VM's error, what's left out, what the Mac kept): said, without the key in them",
+          "the VM said: tar: the server said" in r.stderr and "links/" in r.stderr and "differ in the VM now" in r.stderr
+          and ("has the name" in r.stderr or not os.path.exists(IMPORT.upper())) and key not in r.stderr + r.stdout, r.stderr.replace(key, "<THE KEY>"))
+    u = unsynced(dest, (f"new/{key}.png", 5))
+    check("...nor in what `recordings --sync` says isn't on the Mac", u.returncode == 1 and "new/" in u.stderr
+          and key not in u.stderr, u.stderr.replace(key, "<THE KEY>"))
+    env = fake_vm(box, b.getvalue())
+    with open(os.path.join(box, "bin", "ssh"), "w") as f:
+        f.write('#!/bin/sh\nfor a in "$@"; do last="$a"; done\n'
+                f'case "$last" in *tar*) echo "tar: the server said {key}" >&2; exit 2 ;; *) exit 0 ;; esac\n')
+    r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "get", "/home/u/notes", os.path.join(box, "got")],
+                       capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=120)
+    check("`metacomputer get`: the VM's error is said, without the key in it, and the copy failed", r.returncode != 0
+          and "tar: the server said" in r.stderr and "could not copy" in r.stderr and key not in r.stderr + r.stdout,
+          (r.returncode, r.stderr.replace(key, "<THE KEY>")[-600:]))
+    import capture_gate
+    import guest_put
+    with open(os.path.join(box, "note.txt"), "w") as f:
+        f.write("x")
+    try:
+        guest_put.put(["/bin/sh", "-c", f'echo "mkdir: {key}: no room" >&2; exit 1'], [os.path.join(box, "note.txt")], "up",
+                      False, "u")
+        said = ""
+    except guest_put.PutError as e:
+        said = str(e)
+    check("`put`: likewise", "mkdir: " in said and "no room" in said and key not in said, said.replace(key, "<THE KEY>"))
+    real = capture_gate.ask
+
+    def unknown(*_a, **_k):
+        raise capture_gate.Unknown("no answer")
+    capture_gate.ask = unknown
+    try:
+        got = capture_gate.quoted(["tar: a word", "a-name"])
+        rows = capture_gate.left_out([("a-name", "why")])
+    finally:
+        capture_gate.ask = real
+    check("where it can't be told what's a secret, none of the VM's words are shown", got == [capture_gate.NOT_SHOWN] * 2
+          and "a-name" not in rows and "(why)" in rows, (got, rows))
 
 
 def keep_checks(td):

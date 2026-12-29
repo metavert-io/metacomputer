@@ -7544,7 +7544,7 @@ def unit_fix_checks():
         get_src = src[src.index("do_get() {"):src.index("\ndo_shot()")]
         check("metacomputer get asks the hub first (nothing copied while a value is held or shown), leaves quarantined "
               "recordings and pictures made while a secret showed out (but at your own terminal)",
-              get_src.index("capture_gate check") < get_src.index("gssh ops") and "in-quarantine" in get_src
+              get_src.index("capture_gate check") < get_src.index("vm_tar_copy") and "in-quarantine" in get_src
               and "media-sweep" in get_src and "user_tty" in get_src)
         fin = src[src.index("    finish)\n"):src.index("verdicts", src.index("    finish)\n"))]
         check("task finish: refused while a value is held or shown; quarantined recordings left out; pictures swept",
