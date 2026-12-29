@@ -1644,14 +1644,17 @@ def run(td, procs):
     r = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
     first = [x for x in audit_recs() if x.get("op") == "begin"][-1]
     acked_by_req2 = any(json.loads(g["body"])["data"].get("id") == first["id"] for g in rx.got if g["path"] == "/second")
-    keep = [l for l in open(alog).read().splitlines() if json.loads(l)["seq"] < first["seq"]]
+    whole_ = open(alog).read().splitlines()
+    keep = [l for l in whole_ if json.loads(l)["seq"] < first["seq"]]
+    cut_out = [json.loads(l)["seq"] for l in whole_[len(keep):]]
     open(alog, "w").write("".join(l + "\n" for l in keep))           # cut the log back before that begin
     rx.down.discard("/req")
     rx.down.add("/second")
     r2 = client("fill", "web-login", "--vm", "opsvm", "--field", "password")
+    began = [x["seq"] for x in audit_recs() if x.get("op") == "begin" and x["seq"] >= first["seq"]]
     check("a stale acknowledgement can't authorize another use: with req down, req2 acked begin seq N; the log is cut back; "
-          "with req2 down, a new use at the same seq N is refused", r.returncode == 2 and acked_by_req2 and r2.returncode == 2
-          and len(calls()) == n, (r.stdout[:120], r2.stdout[:200]))
+          "with req2 down, a new use is refused, and none is numbered N again", r.returncode == 2 and acked_by_req2 and r2.returncode == 2
+          and len(calls()) == n and first["seq"] not in began, (r.stdout[:120], r2.stdout[:200], first["seq"], began))
     check("...and the terminal says the log was cut back", "the log was cut back" in u.text(), u.text()[-300:])
     rx.down.discard("/second")
     for _ in range(3):
@@ -2812,7 +2815,9 @@ def run(td, procs):
             return True
     check("...and its ssh tunnels are stopped", wait_for(lambda: all(gone(x) for x in tunnel_pids), 10))
     r = subprocess.run([sys.executable, "-I", verify, alog], capture_output=True, text=True)
-    check("verify-audit.py: the whole local log, after everything", r.returncode == 0, r.stdout)
+    bad = re.findall(r"^BAD  (.*)$", r.stdout, re.M)
+    check("verify-audit.py: the whole local log, after everything: nothing's wrong but the gap where records were cut out of it above",
+          r.returncode == 1 and len(bad) == 1 and bad[0].endswith(f"seq {cut_out[0]}..{cut_out[-1]} missing"), r.stdout)
 
     # Locked: a forged saved place for a sink isn't trusted
     hst = os.path.join(vdir, "sinks", "hook.state")
