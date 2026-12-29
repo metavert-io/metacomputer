@@ -27,9 +27,11 @@ It checks that:
   than the VM does now, is that file while its contents are the same, for the copy and for that check.
 """
 import contextlib
+import glob
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -660,6 +662,14 @@ def harness_run_ids(td):
                   and not os.path.exists(os.path.join(vm, "ran")), (asked[-2:], os.listdir(vm)))
     finally:
         harness.GUEST_RUNS, harness.LAB_ROOT, harness.guest, harness.collect_guest, harness.mcomp_sdk.Hub = saved
+    raw = []
+    for p in [os.path.join(LAB, "lib", "harness.py"), *sorted(glob.glob(os.path.join(LAB, "tests", "test_[a-f]_*.py")))]:
+        text = open(p).read()
+        held = {"guest_dir"} | set(re.findall(r"(\w+) = f\"\{t\.guest_dir\}", text))
+        for call in re.findall(r"(?:guest|SSH \+ \[)\(?f([\"'].*)", text):
+            raw += [f"{os.path.basename(p)}: {call[:80]}" for h in held if re.search(r"\{(?:\w+\.)?" + h + r"\}", re.sub(
+                r"\{shlex\.quote\((?:[^()]|\([^()]*\))*\)\}", "", call))]
+    check("...and no test puts its folder unquoted into a command for the VM's shell", not raw, raw)
     ran, real = [], run_tests.subprocess.run
     run_tests.subprocess.run = lambda *a, **_k: ran.append(a) or types.SimpleNamespace(stdout="{}")
     try:

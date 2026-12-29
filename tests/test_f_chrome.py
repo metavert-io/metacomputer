@@ -14,6 +14,7 @@ Every result is read back from a fresh page snapshot or from the guest's disk.
 """
 import os
 import re
+import shlex
 import subprocess
 import time
 
@@ -109,17 +110,18 @@ def _run(t):
     t.shot("form submitted", pid, wid)
 
     # 2. download into the run folder, renamed from the link's address
-    guest(f"mkdir -p {t.guest_dir}/files", check=True)
+    files = f"{t.guest_dir}/files"
+    guest(f"mkdir -p {shlex.quote(files)}", check=True)
     m = refs(snapshot(t, tgt))
     dl = t.call("browser_download", {**tgt, "ref": m["Download report"],
-                                     "destination_root": f"{t.guest_dir}/files"}).structured or {}
+                                     "destination_root": files}).structured or {}
     dom = snapshot(t, tgt, fmt="dom_refs_v1")
     href = next((re.search(r"href=(\S+)", r.get("label") or "").group(1) for r in dom.get("refs") or []
                  if "id=dl" in (r.get("label") or "")), "download.bin")
     name = os.path.basename(href)
     ren = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "rename",
-                          f"{t.guest_dir}/files/{dl.get('download_id')}", name], capture_output=True, text=True)
-    content = guest(f"cat {t.guest_dir}/files/{name}").stdout.strip()
+                          f"{files}/{dl.get('download_id')}", name], capture_output=True, text=True)
+    content = guest(f"cat {shlex.quote(f'{files}/{name}')}").stdout.strip()
     t.evidence["download"] = {"result": dl, "renamed_to": ren.stdout.strip(), "content": content}
     t.check("download saved, renamed from the link's address, content right",
             dl.get("status") == "completed" and content == "quarterly report: 42", f"{name}: {content!r}")
