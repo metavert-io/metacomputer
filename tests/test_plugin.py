@@ -39,7 +39,7 @@ Mac's own Claude Code setup is never touched.
   its arguments, variables or URL and says how to remove it yourself); a failed lookup changes nothing; once
   metacomputer's own was removed the add always runs, and a failed add or read-back says the server is missing and the
   command that adds it; a failed remove changes nothing; local and project servers are reported, never changed; any of
-  these ends with exit status 1. --no-plugin: the skill link + the same server,
+  these ends with exit status 1. --no-plugin: the skill link (in place of metacomputer's own only) + the same server,
   this checkout's plugin removed; no `claude plugin` falls back to the skill link + server; the project's own
   GitHub marketplace is kept, one named metacomputer from any other source is refused (its plugin isn't
   installed); another checkout's marketplace is replaced; a plugin turned off is left so, and no server is added
@@ -798,6 +798,7 @@ def test_install(real=False):
         b.close()
 
     test_ownership()
+    test_skill_link_owner()
     test_registration_failures()
     test_plugin_list_failures()
     test_scopes()
@@ -1065,6 +1066,74 @@ def test_ownership():
             p, calls = b.install("--uninstall")
             check(f"... and so does the plugin {'from GitHub' if src else 'whose marketplace is gone'}, which runs that one too",
                   p.returncode == 0 and "metacomputer@metacomputer" in b.plugins() and not mutations(calls), (calls, p.stdout[-400:]))
+    finally:
+        b.close()
+
+
+def test_skill_link_owner():
+    """~/.claude/skills/metacomputer is replaced (--no-plugin) or removed (with the plugin) only when it's metacomputer's:
+    this checkout's, however it's written, or a checkout's that's gone (said where it led). Another checkout's moves here
+    with --switch, or a yes at a terminal. A link to a copy of your own and a folder stay, said, the step unfinished; the
+    MCP server is set up all the same."""
+    name, ours = ".claude/skills/metacomputer", os.path.join(LAB, "skills", "metacomputer")
+    b = Box()
+    at, say = os.path.join(b.home, name), "~/.claude/skills/metacomputer"
+    try:
+        fork, other = os.path.join(b.t, "fork", "skills", "metacomputer"), other_checkout(b.t)
+        os.makedirs(fork)
+        os.makedirs(os.path.join(other, "skills", "metacomputer"))
+        os.makedirs(os.path.dirname(at))
+        for why, to in (("a link to a copy of the skill of your own", fork),
+                        ("...and one written from its own folder", "../../../fork/skills/metacomputer")):
+            os.symlink(to, at)
+            p, _ = b.install("--only-claude", "--no-plugin")
+            check(f"{why}: left as it is, said, exit 1; the MCP server registered all the same", b.link(name) == to
+                  and p.returncode == 1 and f"{say} is already there and isn't metacomputer's" in p.stdout
+                  and "didn't finish" in p.stderr and b.registered(), (b.link(name), p.returncode, p.stdout[-600:]))
+            os.remove(at)
+            os.symlink(to, at)
+            p, _ = b.install("--only-claude")
+            check("...and it stays where the plugin brings the skill", b.link(name) == to and p.returncode == 0,
+                  (b.link(name), p.returncode, p.stdout[-600:]))
+            if os.path.lexists(at):
+                os.remove(at)
+        os.makedirs(at)
+        write(os.path.join(at, "SKILL.md"), "mine\n")
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("a folder of that name: left as it is, said, exit 1", os.listdir(at) == ["SKILL.md"] and p.returncode == 1
+              and f"{say} is already there and isn't metacomputer's" in p.stdout, (p.returncode, p.stdout[-600:]))
+        shutil.rmtree(at)
+        theirs = os.path.join(other, "skills", "metacomputer")
+        os.symlink(theirs, at)
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("another checkout's: left as it is without --switch, which it names, exit 1", b.link(name) == theirs
+              and p.returncode == 1 and "another checkout's" in p.stdout
+              and "./install.sh --only-claude --no-plugin --switch" in p.stdout, (b.link(name), p.returncode, p.stdout[-600:]))
+        p, _ = b.install("--only-claude", "--no-plugin", "--switch")
+        check("...and moved here with it", b.link(name) == ours and p.returncode == 0, (b.link(name), p.stdout[-600:]))
+        for answer, left in (("n\n", theirs), ("y\n", ours)):
+            os.remove(at)
+            os.symlink(theirs, at)
+            rc, out, _ = install_pty(b, ["--only-claude", "--no-plugin"], "Point it at this one?", lambda: None, answer)
+            check(f"...at a terminal, it's asked about: {answer.strip()}", b.link(name) == left and rc == (left != ours),
+                  (b.link(name), rc, out[-600:]))
+        gone = os.path.join(b.t, "moved-away", "skills", "metacomputer")
+        os.remove(at)
+        os.symlink(gone, at)
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("one into a checkout that's gone: points here, said where it led, exit 0", b.link(name) == ours
+              and p.returncode == 0 and gone in p.stdout, (b.link(name), p.returncode, p.stdout[-600:]))
+        os.remove(at)
+        os.symlink(os.path.relpath(ours, os.path.realpath(os.path.dirname(at))), at)
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("one into this checkout, written another way: put right, exit 0", b.link(name) == ours and p.returncode == 0,
+              (b.link(name), p.returncode, p.stdout[-600:]))
+        # A command of yours by a name metacomputer's had before, linked from its own folder, isn't an old name of its.
+        write(os.path.join(b.home, "tools", "bin", "vc"), "#!/bin/sh\n", 0o755)
+        os.symlink("../../tools/bin/vc", os.path.join(b.home, ".local", "bin", "vc"))
+        p, _ = b.install("--only-claude", "--no-plugin")
+        check("a command of yours named vc, a link written from its own folder, stays", b.link(".local/bin/vc") == "../../tools/bin/vc"
+              and p.returncode == 0, (b.link(".local/bin/vc"), p.stdout[-600:]))
     finally:
         b.close()
 

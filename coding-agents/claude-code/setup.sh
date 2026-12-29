@@ -1,8 +1,8 @@
 # Claude Code's part of install.sh (sourced by it; defines functions only, ag_claude_HOOK, and its settings): the plugin
 # (skills) or, before plugins and with --no-plugin, a skill link; and a user-scope MCP server (read by claude_mcp.py,
 # beside this file, by lib/agentkit/mcp_entry.py's rule); and what --uninstall removes of them. Each runs in
-# install.sh, with its helpers (ok, warn, ask, tildify, old_target, link_command, link_points_here, keep_cmd_for,
-# agent_record).
+# install.sh, with its helpers (ok, warn, ask, tildify, old_target, link_target, link_command, link_points_here,
+# keep_cmd_for, agent_record).
 MKT=metacomputer; PLUGIN_ID=metacomputer@metacomputer
 PLUGIN=1           # --no-plugin: 0 (a skill link instead of the plugin, and the same server)
 SERVER_ADDED=0     # 1 once this run registered Claude Code's MCP server (a restart, or /mcp, loads its tools)
@@ -118,10 +118,21 @@ shadow_note() {
   warn "in $(tildify "$PWD"), Claude Code uses an MCP server named metacomputer from its $(prog_name "${scope%% *}") config"
   warn "instead of the user-scope one ($what); left as it is"
 }
-# An earlier install's skill link, removed only when it is this checkout's (or a moved checkout's that no longer
-# exists), so the skill isn't listed twice.
+# Whose ~/.claude/skills/metacomputer is: "ours" (a link into this checkout, or into one that no longer exists: moved or
+# renamed), "checkout<US>FOLDER" (a link into another checkout), "absent", or "theirs" (anything else: a link to a copy of
+# your own, a folder).
+skill_link_owner() {
+  local to od=""
+  if [ ! -L "$SKILL_LINK" ]; then if [ -e "$SKILL_LINK" ]; then echo theirs; else echo absent; fi; return 0; fi
+  to="$(link_target "$SKILL_LINK")"
+  case "$to" in ?*/skills/metacomputer) od="$(real_dir "${to%/skills/metacomputer}" || true)" ;; esac
+  if old_target "$to" || { [ -n "$od" ] && [ "$od" = "$(real_dir "$ROOT")" ]; }; then echo ours
+  elif [ -n "$od" ] && is_checkout "$od"; then printf 'checkout%s%s\n' "$US" "$od"
+  else echo theirs; fi
+}
+# An earlier install's skill link, removed only when it's metacomputer's (skill_link_owner), so the skill isn't listed twice.
 remove_skill_link() {
-  if [ -L "$SKILL_LINK" ] && old_target "$(readlink "$SKILL_LINK")"; then
+  if [ "$(skill_link_owner)" = ours ]; then
     rm "$SKILL_LINK" && ok "removed the skill link $SKILL_LINK (the plugin brings the skill)"
   fi
   return 0
@@ -262,13 +273,28 @@ plugin_switch() {
   ok "marketplace $MKT: this checkout"
   plugin_enable
 }
-skill_link() { # without the plugin: the skill as a link into this checkout
+# Without the plugin: the skill as a link into this checkout. It takes the place only of metacomputer's own
+# (skill_link_owner); another checkout's moves here with --switch or a yes at a terminal. Anything else stays, and the
+# step counts as unfinished.
+skill_link() {
+  local own od was="" again="./install.sh --only-claude"
+  [ "$PLUGIN" = 1 ] || again="$again --no-plugin"
+  IFS=$US read -r own od <<<"$(skill_link_owner)"
+  case "$own" in
+    ours) [ -e "$SKILL_LINK" ] || was=" (in place of a link to $(tildify "$(link_target "$SKILL_LINK")"), which is gone)" ;;
+    checkout)
+      if [ "$SWITCH" = 1 ] || ask "Claude Code's skill link is another checkout's, $(tildify "$od"). Point it at this one?" N; then :
+      else
+        warn "$(tildify "$SKILL_LINK") is another checkout's, $(tildify "$od"); left as it is (to point it at this one: $again --switch)"
+        CLAUDE_FAILED=1; return 0
+      fi ;;
+    theirs)
+      warn "$(tildify "$SKILL_LINK") is already there and isn't metacomputer's (not a link into this checkout's skills); left"
+      warn "alone, so Claude Code won't get the metacomputer skill: move it away, then $again"
+      CLAUDE_FAILED=1; return 0 ;;
+  esac
   mkdir -p "$HOME/.claude/skills"
-  if [ -e "$SKILL_LINK" ] && [ ! -L "$SKILL_LINK" ]; then
-    warn "$SKILL_LINK exists and isn't a link; left alone (move it away and run this again to install the skill)"
-  else
-    ln -sfn "$ROOT/skills/metacomputer" "$SKILL_LINK" && ok "skill: metacomputer"
-  fi
+  ln -sfn "$ROOT/skills/metacomputer" "$SKILL_LINK" && ok "skill: metacomputer$was"
 }
 # Claude Code's MCP server `metacomputer`, at user scope (every project): ~/.local/bin/metacomputer mcp-lazy, so it runs
 # the checkout the command runs (--switch moves both). Only metacomputer's own registration is ever removed or rewritten
@@ -433,7 +459,7 @@ ag_claude_step() {
   # The skill name used by earlier versions, virtual-computer (their server names: retire_old_servers, after the server)
   local old rc=0 sw=0
   old="$HOME/.claude/skills/virtual-computer"
-  if [ -L "$old" ] && old_target "$(readlink "$old")"; then rm -f "${old:?}" && ok "removed the old name $old"; fi
+  if [ -L "$old" ] && old_target "$(link_target "$old")"; then rm -f "${old:?}" && ok "removed the old name $old"; fi
   if [ "$PLUGIN" = 1 ] && has_plugin_cli; then
     plugin_install || rc=$?
     case "$rc" in

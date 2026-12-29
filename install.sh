@@ -169,6 +169,10 @@ resolve_link() { # PATH -> where it ends up, following links (relative ones from
   done
   printf '%s\n' "$p"
 }
+link_target() { # LINK -> what it points at, a relative target read from the link's own folder
+  local t; t="$(readlink "$1")"
+  case "$t" in /*) printf '%s\n' "$t" ;; *) printf '%s/%s\n' "$(dirname "$1")" "$t" ;; esac
+}
 real_dir() { (cd "$1" 2>/dev/null && pwd -P); }
 is_checkout() { [ -f "$1/install.sh" ] && [ -f "$1/bin/metacomputer" ]; }   # a metacomputer checkout, as install.sh tells one
 # Is $1 (a link target or a command path) one of an earlier version's: inside this
@@ -295,7 +299,7 @@ link_command() { # ~/.local/bin/metacomputer and mcomp (every install, whichever
   local old
   for old in "$HOME/.local/bin/vc" "$HOME/.local/bin/cua-lab" "$HOME/.local/bin/virtual-computer" \
              "$HOME/.local/bin/vcomp"; do
-    if [ -L "$old" ] && old_target "$(readlink "$old")"; then
+    if [ -L "$old" ] && old_target "$(link_target "$old")"; then
       rm -f "${old:?}" && ok "removed the old name $old"
     fi
   done

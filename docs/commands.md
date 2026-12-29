@@ -626,7 +626,10 @@ prefix need the short one, for example
 `metacomputer learn` accept both. `./install.sh --no-plugin` sets up the same server
 with a skill link at `~/.claude/skills/metacomputer` instead of the plugin; an earlier
 install's skill link is removed when it points at the same checkout and the plugin is
-there, so the skill isn't listed twice.
+there, so the skill isn't listed twice. The link takes the place only of
+metacomputer's own (this checkout's, or one whose checkout is gone); another
+checkout's moves here with `--switch`. Anything else of that name, a link to your own
+copy of the skill or a folder, is left as it is, and the step counts as unfinished.
 
 **Updates.** Installed from the checkout, the plugin loads in place: after a
 `git pull`, new sessions pick up the new skills. Installed from GitHub
