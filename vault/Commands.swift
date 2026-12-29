@@ -1007,7 +1007,7 @@ let withdrawAckSeconds: TimeInterval = 40
 
 /// One request to the unlock process; .locked when nothing is serving.
 ///
-/// cancellable (fill, login, session, token): the request is withdrawn when this process gets SIGINT, SIGTERM or
+/// cancellable (for the ops in withdrawableOps): the request is withdrawn when this process gets SIGINT, SIGTERM or
 /// SIGHUP, when its parent process ends (a wrapper killed), or at `timeout`. Withdrawing closes this side of the connection for writing; the unlock process takes that as
 /// "stop": it stops before its next step, ends a step in progress (its ssh's process group) and withdraws a question,
 /// then answers (status "cancelled", or the outcome if it had finished). That answer is the confirmation, waited for

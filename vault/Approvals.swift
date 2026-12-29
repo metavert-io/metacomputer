@@ -241,7 +241,7 @@ extension Payload {
     }
 
     /// The rules still holding that name a secret or a sealed session that's gone, or that were made before the one which has
-    /// the name now: versions before this one left them when they deleted what a rule named.
+    /// the name now: v0.10.0 and earlier left them when they deleted what a rule named.
     var rulesLeftBehind: [String] {
         #if MCOMP_VAULT_TESTING
         if testKeepsRules { return [] }
@@ -257,7 +257,7 @@ extension Payload {
 }
 
 #if MCOMP_VAULT_TESTING
-/// Whether rules stay when what they name is deleted, as versions before this one left them.
+/// Whether rules stay when what they name is deleted, as v0.10.0 and earlier left them.
 var testKeepsRules: Bool { ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_KEEP_RULES"] == "1" }
 #endif
 

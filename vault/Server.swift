@@ -1470,7 +1470,7 @@ final class UnlockServer {
 
     /// Whether the requester of the request being served has gone away or withdrawn it: its connection hung up, or
     /// reads as ended (it closed its side for writing), or sent anything more (a request is one line). Sticky for the
-    /// request. Only ever true for a fill, sign-in, session or token request (dispatch registers those).
+    /// request. Only ever true for the requests in withdrawableOps (dispatch registers those).
     func requesterGone() -> Bool {
         if requesterWithdrew { return true }
         guard requesterFD >= 0 else { return false }
