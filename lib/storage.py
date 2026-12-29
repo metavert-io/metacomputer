@@ -4546,6 +4546,8 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             os.makedirs(d, mode=0o700, exist_ok=True)
             lockf = open_sync_lock(name)
             fcntl.flock(lockf, fcntl.LOCK_EX)
+            if os.fstat(lockf).st_nlink == 0:        # (a delete had its turn first: this file went with the private folder)
+                raise StorageError(f"volume '{name}' was deleted meanwhile")
             locked = True
             os.makedirs(os.path.join(d, "bisync"), mode=0o700, exist_ok=True)
             base = read_json(stage_base_path(name)) or {}
@@ -4683,7 +4685,8 @@ def s3_sync(rec, reason="manual", force=False, rclone=None, security=None, resyn
             except OSError:
                 pass                      # (the next sync begins with it, and fails while it can't be done)
         try:
-            atomic_json(os.path.join(d, "last-sync.json"), out)
+            if os.path.isdir(d):          # (not made again for a volume that was deleted meanwhile)
+                atomic_json(os.path.join(d, "last-sync.json"), out)
         except OSError:
             pass
         if out["conflicts"]:

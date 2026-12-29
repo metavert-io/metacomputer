@@ -3521,6 +3521,41 @@ def test_s3_turns_file():
         os.environ.pop("MCOMP_S3_BACKUP_MAX_GB", None)
 
 
+def test_s3_sync_meets_delete():
+    """A sync of an S3 volume that was waiting for its turn, or about to ask for it, when the volume was deleted: it fails, and makes
+    neither the volume nor its private folder again (which a new volume by that name would be refused for)."""
+    flock, turn = storage.fcntl.flock, storage.open_sync_lock
+    for name, what in (("sdwait", "waits for its turn"), ("sdask", "is about to ask for its turn")):
+        rec, _, _ = s3_stage(name)
+        r, _ = sync_with(rec, "exit 0\n")
+        d, stage, told = storage.s3_dir(name), storage.stage_folder(rec), []
+        check("(the volume has synced)", r["ok"] and os.path.isdir(d) and os.path.isdir(stage), r.get("summary"))
+
+        def deleted():
+            storage.fcntl.flock, storage.open_sync_lock = flock, turn
+            told.append(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
+
+        def waits(fd, how):
+            if os.path.samestat(os.fstat(fd), os.stat(os.path.join(d, "sync.lock"))):
+                deleted()
+            return flock(fd, how)
+
+        def asks(n):
+            deleted()
+            return turn(n)
+        if name == "sdwait":
+            storage.fcntl.flock = waits
+        else:
+            storage.open_sync_lock = asks
+        try:
+            r, ran = sync_with(rec, "exit 0\n")
+        finally:
+            storage.fcntl.flock, storage.open_sync_lock = flock, turn
+        left = [bool(storage.reg_load("volume", name)), os.path.lexists(d), os.path.lexists(stage)]
+        check(f"an S3 volume is deleted while a sync of it {what}: the sync fails, and nothing of the volume comes back",
+              told == [None] and r["ok"] is False and left == [False] * 3, (told, r.get("summary"), left))
+
+
 def test_s3_backups_unread():
     """The folder of the older versions that an S3 volume's syncs keep can't be read, so they can't be kept to their limit: a sync
     that finds it so fails; one that finds it so at the end has gone through; and a computer that stops lets go of its storage."""
@@ -6058,6 +6093,7 @@ def main():
         test_guest_mounts()
         test_s3_deleted_whole()
         test_s3_turns_file()
+        test_s3_sync_meets_delete()
         test_s3_backups_unread()
         test_s3_delete_asks()
         test_s3_two_stages()
