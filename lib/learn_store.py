@@ -11,7 +11,7 @@ $MCOMP_LESSONS_DIR (LESSONS_DIR in the config), else ~/.local/share/metacomputer
 
 The files are read only when they are private: a regular file (not a link) owned by this user and
 not writable by the group or others, in a folder of the user's that the group and others can't write
-either. Lessons are delivered only when lessons.json matches the last store_hash in approvals.jsonl and that
+either (when that folder is a link, the one it leads to). Lessons are delivered only when lessons.json matches the last store_hash in approvals.jsonl and that
 entry has its own lesson event (same change id and store hash), the latest for this store in the event log; so
 a lessons.json written some other way, an entry appended by hand or a record cut back isn't sent (`metacomputer
 learn reseal` accepts it, at the user's terminal). Best-effort detection, not prevention: any program running
@@ -116,7 +116,7 @@ def _check_dir(d):
     except FileNotFoundError:
         return False
     if not stat.S_ISDIR(st.st_mode):
-        raise NotPrivate(f"{d} is not a folder (or is a link)")
+        raise NotPrivate(f"{d} is not a folder")
     if st.st_uid != os.getuid():
         raise NotPrivate(f"{d} belongs to another user")
     if st.st_mode & 0o022:
@@ -124,11 +124,23 @@ def _check_dir(d):
     return True
 
 
+def _no_dead_link(d):
+    """Refuses a folder reached through a link whose target is missing (a drive that isn't connected, say): the lessons
+    in it are out of reach, which isn't the same as none."""
+    p = d
+    while p != os.path.dirname(p):
+        if os.path.islink(p) and not os.path.exists(p):
+            raise NotPrivate(f"{p} is a link, and what it leads to isn't there")
+        p = os.path.dirname(p)
+
+
 def read_private(path, max_bytes=MAX_FILE_BYTES):
     """A store file's bytes, or None when it (or its folder) doesn't exist. Raises NotPrivate when the
-    folder or the file isn't private, or the file is too large."""
+    folder or the file isn't private, or the file is too large. The folder may be a link the user made: it's the
+    folder it leads to that has to be private."""
     d = os.path.realpath(os.path.dirname(path))
     if not _check_dir(d):
+        _no_dead_link(os.path.dirname(path))
         return None
     p = os.path.join(d, os.path.basename(path))
     try:
@@ -504,8 +516,10 @@ def status_line(s):
 
 # --- writing (lib/learn.py) ----------------------------------------------------------------------
 def ensure_dir(env=None):
-    """The store folder, made 0700 if missing; refuses one that isn't the user's or is a link."""
+    """The store folder, made 0700 if missing; refuses one that isn't the user's (a link's: the folder it leads to), or
+    a link that leads nowhere."""
     d = store_dir(env)
+    _no_dead_link(d)
     os.makedirs(d, mode=0o700, exist_ok=True)
     real = os.path.realpath(d)
     st = os.lstat(real)

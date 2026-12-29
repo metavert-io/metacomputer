@@ -2069,7 +2069,7 @@ persistence that you can audit, not an approval you can prove.
 - **Only a private store is loaded.** `lessons.json` is read only when it's a
   regular file (opened without following links) owned by you and not writable by
   the group or others, in a folder of yours the group and others can't write
-  either. Otherwise nothing is sent, and `status`, `security` and `learn list`
+  either (when that folder is a link, the one it leads to). Otherwise nothing is sent, and `status`, `security` and `learn list`
   say why. The store is outside the checkout and the plugin cache
   (`~/.local/share/metacomputer/lessons/`, or `LESSONS_DIR`).
 - **Lessons are advice, not authority.** No guard reads them: the hub reads them

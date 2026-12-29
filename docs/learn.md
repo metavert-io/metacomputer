@@ -198,8 +198,9 @@ plugin cache: `~/.local/share/metacomputer/lessons/`, or `LESSONS_DIR` in
 
 The folder is made 0700 and the files 0600. They are read only when private:
 a regular file, not a link, owned by you and not writable by the group or
-others, in a folder of yours the group and others can't write. Otherwise nothing
-is loaded, and `metacomputer status`, `security` and `learn list` say why.
+others, in a folder of yours the group and others can't write (a link to such a
+folder will do, while what it leads to is there). Otherwise nothing is loaded,
+and `metacomputer status`, `security` and `learn list` say why.
 
 ## How lessons reach a session
 

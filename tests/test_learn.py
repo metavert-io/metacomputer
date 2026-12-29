@@ -705,6 +705,33 @@ def test_store_permissions():
           "never override a guard or a refusal" in good and "user's own instructions" in good)
 
 
+def linked_store():
+    print("a store folder that is a link")
+    real, link = os.path.join(TD, "drive", "lessons"), os.path.join(TD, "linked")
+    env = dict(os.environ, MCOMP_LESSONS_DIR=link)
+    os.makedirs(real, mode=0o700)
+    os.symlink(real, link)
+    learn_store.write_json(os.path.join(learn_store.ensure_dir(env), "lessons.json"), {"lessons": []})
+    check("a link to a private folder of the user's works", learn_store.summary(env)["problem"] is None)
+    os.chmod(real, 0o777)
+    check("...what counts is the folder it leads to", "group or others" in (learn_store.summary(env)["problem"] or ""))
+    os.chmod(real, 0o700)
+    os.rename(os.path.join(TD, "drive"), os.path.join(TD, "unplugged"))
+    got = [learn_store.summary(dict(env, MCOMP_LESSONS_DIR=d))["problem"] for d in (link, os.path.join(link, "sub"))]
+    check("a link that leads nowhere is a problem that's said, not a store with no lessons in it",
+          all("what it leads to isn't there" in (g or "") for g in got), got)
+    try:
+        learn_store.ensure_dir(env)
+        got = "no error"
+    except learn_store.NotPrivate as e:
+        got = str(e)
+    except OSError as e:
+        got = repr(e)
+    check("...and nothing is written through it", "what it leads to isn't there" in got, got)
+    check("a store that was never made is still just empty",
+          learn_store.summary(dict(env, MCOMP_LESSONS_DIR=os.path.join(TD, "none-yet")))["problem"] is None)
+
+
 def test_full_disk():
     """A change's records on a disk with no room for them: whoever makes the change hears of it, and nothing of one stays
     for the next to be glued to."""
@@ -2192,6 +2219,7 @@ def main():
         test_terminal_rules()
         test_approval_flow(shot)
         test_store_permissions()
+        linked_store()
         test_full_disk()
         test_escaping()
         test_bench_switch()
