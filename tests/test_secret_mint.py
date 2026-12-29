@@ -2396,6 +2396,14 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
               "has the earlier one", "odd may have the new one" in flat.split("Type yes")[0] and "the vault keeps no copy" in flat
               and "`metacomputer secrets mint cut-key --for spy --as odd/GIVE --rotate`" in flat and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"]
               and "may be in odd" in row("odd/GIVE"), (flat[-900:], e, row("odd/GIVE")))
+        odd("drop", "5")
+        cut_mint("odd/GIVE", "--rotate")
+        between = entry_of(v, "odd/GIVE")
+        rc, out = resolve("odd/GIVE")
+        e = entry_of(v, "odd/GIVE")
+        check("...and still named after another rotation that ends the same way, while it lasts and once it's given up", rc == 0
+              and between.get("old_key_id") == first and between.get("old_dests") == ["keys", "odd"] and e.get("key_id") == first
+              and e.get("dests") == ["keys"] and e.get("may_hold") == ["odd"], (between, out[-300:], e))
         rc, j = retry("odd/GIVE")
         rc2, j2 = cut_mint("odd/GIVE", "--rotate")
         check("...a retry has nothing to send it and says so, and the next rotation gives every destination a new key", rc == 2 and "no copy" in j.get("reason", "")

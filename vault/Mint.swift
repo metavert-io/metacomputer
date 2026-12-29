@@ -1284,7 +1284,7 @@ extension UnlockServer {
             entry.old_key_id = okid
             entry.old_target = o.target
             entry.old_kind_gen = o.kind_gen
-            entry.old_dests = Array(Set(o.dests + (o.reached ?? [:]).keys)).sorted()
+            entry.old_dests = Array(Set(o.dests + o.mayHold + (o.reached ?? [:]).keys)).sorted()
         }
         // A rotation's reservation keeps the entry it replaces whole: if the vault stops before the vendor's answer is
         // recorded, resolving the name puts that key (and its destinations) back, never loses it.
@@ -1938,7 +1938,7 @@ func mintGiveUp(_ ctx: MintCtx, _ name: String, _ start: MintedEntry, _ old: Min
     var e = start, back = old
     let has = e.targets.filter { e.dests.contains($0) || e.reached?[$0] != nil }, may = e.mayHold.filter { !has.contains($0) }
     back.dests = old.dests.filter { !has.contains($0) && !may.contains($0) }
-    let unsure = may.filter { old.dests.contains($0) }
+    let unsure = old.targets.filter { old.mayHold.contains($0) && !has.contains($0) || old.dests.contains($0) && may.contains($0) }
     back.given = unsure.isEmpty ? nil : unsure
     let was = old.key_id ?? "?"
     oprint(clean("  a rotation that isn't finished: the new key, \(e.key_id ?? "?"), is deleted at the vendor, and the earlier one, \(was), is \(name)'s again"
