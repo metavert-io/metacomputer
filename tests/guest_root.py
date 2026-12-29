@@ -13,11 +13,16 @@ what's root's alone (macOS's sandbox-exec holds it to that, where a guest has fi
 planted there gets them nothing; root's commands follow it, as in a guest. by_root lists what root itself made, changed
 or deleted on the user's side, whatever did it: that side is compared around every program run as the user. Owners are
 kept in a table (chown, install -o, and who made what), since nothing here can really change one.
+
+A script can end at any moment (a full disk, a power cut). After keep_states, what the computer starts sshd and its
+network with is copied whenever it changed, before each call and in the middle of each file that cp and install write:
+states() is what would be there if the script had ended then.
 """
 import fcntl
 import json
 import os
 import re
+import shutil
 import signal
 import stat as st_
 import subprocess
@@ -48,6 +53,8 @@ LOGGED = ("adduser addgroup apt apt-cache apt-get apt-mark dconf deluser dpkg dp
           "google-chrome-stable certutil xauth crontab debconf-set-selections fc-cache sprite-env unshare").split()
 SPECIAL = ("chown chgrp convert cp date dbus-run-session find flock getent hostname id install jq nsenter rm runuser sed setsid "
            "sha256sum sshd stat uname useradd Xvfb").split()
+# What a computer starts sshd and its network with (keep_states).
+STARTS_WITH = "etc/ssh/sshd_config.d etc/systemd/system etc/metacomputer opt/metacomputer/bin".split()
 
 
 class GuestRoot:
@@ -183,6 +190,20 @@ class GuestRoot:
         with _State(self.d) as s:
             got = [c for c in s["calls"] if c[0] == "root" and c[1] in (*CHANGERS, "chown", "chgrp", "cp", "install", "sed")]
         return [" ".join(c[1:]).replace(self.d, "") for c in got if any(_user_side(self.d, a) for a in c[2:])]
+
+    def keep_states(self):
+        """From now on, a copy of what the computer starts sshd and its network with, each time it changed (states)."""
+        os.makedirs(self.p("/standin/states"), exist_ok=True)
+
+    def states(self):
+        """Those copies in order: each one's folder (at), its files, by path, with their inode, size and time, and the
+        calls it's between (after, next)."""
+        out = []
+        for n in sorted(os.listdir(self.p("/standin/states"))):
+            at = self.p("/standin/states/" + n)
+            with open(os.path.join(at, "state.json")) as f:
+                out.append(dict(json.loads(f.read().replace(self.d + "/", "/")), at=at))
+        return out
 
     # --- running ---------------------------------------------------------------------------------------------------
     def env(self, **extra):
@@ -384,6 +405,33 @@ def _compare(d, s):
     s["seen"] = now
 
 
+def _keep(d, coming=None):
+    """While a test keeps the states: what the computer would start with if the script ended here, when it changed.
+    coming: what this call still has to do, when it's asked in the middle of one."""
+    at = os.path.join(d, "standin", "states")
+    if not os.path.isdir(at):
+        return
+    with _State(d) as s:
+        now = {}
+        for dp, _dns, fns in (x for top in STARTS_WITH for x in os.walk(os.path.join(d, top))):
+            for n in fns:
+                f = os.path.join(dp, n)
+                i = os.lstat(f)
+                now["/" + os.path.relpath(f, d)] = [i.st_ino, i.st_size, i.st_mtime_ns]
+        if now == s.get("state"):
+            return
+        s["state"] = now
+        to = os.path.join(at, f"{len(os.listdir(at)):04d}")
+        os.makedirs(to)
+        for f in now:
+            os.makedirs(os.path.dirname(to + f), exist_ok=True)
+            shutil.copy2(d + f, to + f, follow_symlinks=False)
+        did = ["", *(" ".join(c[1:]) for c in s["calls"])]
+        after, coming = (did[-1], coming) if coming else (did[-2], did[-1])
+        with open(os.path.join(to, "state.json"), "w") as f:
+            json.dump({"after": after, "next": coming, "files": now}, f)
+
+
 def _settle(d):
     """Root asks about the user's side: what changed there since the last look is root's doing, unless a program of the
     user's runs now."""
@@ -475,6 +523,7 @@ def standin(d, name, a):
     line = " ".join([name, *a])
     with _State(d) as s:
         s["calls"].append([_who(), name, *a])
+    _keep(d)
     away = [x for x in a if _elsewhere(d, x) and not (name == "sed" and re.search(r"/[a-z]?$", x))]
     away = away if name in (*CHANGERS, *SPECIAL) else []
     if away:                        # a path that wasn't moved: never one of this Mac's
@@ -645,6 +694,7 @@ def do_install(d, a):
                 if os.path.lexists(t):
                     os.unlink(t)
                 with open(t, "wb") as out:
+                    _keep(d, f"the rest of install's {t}")
                     out.write(b)
                 os.chmod(t, mode)
                 done.append(os.path.join(os.path.realpath(os.path.dirname(t)), os.path.basename(t)))
@@ -682,6 +732,7 @@ def do_cp(d, a):
                 os.chmod(dst, st_.S_IMODE(os.stat(src).st_mode))
         else:
             with open(src, "rb") as f, open(dst, "wb") as g:
+                _keep(d, f"the rest of cp's {dst}")
                 g.write(f.read())
             if keep or not os.path.exists(dst):
                 os.chmod(dst, st_.S_IMODE(os.stat(src).st_mode))

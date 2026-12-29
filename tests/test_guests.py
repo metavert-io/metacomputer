@@ -2732,6 +2732,136 @@ def owner_again_checks(td):
           and not os.path.exists(s2.g.p("/etc/cloud")), p2[1][-400:])
 
 
+# What sshd and the network start with on a computer elsewhere: sshd's settings, the firewall the network waits for (its
+# service, its program, the ports it leaves open) and what makes it wait.
+SSHD_READS = re.compile(r"/etc/ssh/sshd_config\.d/[^/]*\.conf")
+FIREWALL = ("/etc/systemd/system/metacomputer-firewall.service", "/opt/metacomputer/bin/guest-firewall",
+            "/etc/metacomputer/ssh-ports")
+WAITS = "10-metacomputer-firewall.conf"
+
+
+def interrupted_checks(td):
+    """The setup of a computer elsewhere can end at any moment (a full disk, a connection that drops, the power), and
+    what's there then is what sshd and the network start with next. Whatever it is, the server's owner can still sign in
+    (on a provider's computer, the maintenance account): sshd takes its settings, with that account on its list and its
+    keys read from where they were, and a network that waits for the firewall finds it whole."""
+    print("\nyour own server: the setup ends at any moment, and its owner still gets in")
+    homes, lists = ".ssh/authorized_keys .ssh/authorized_keys2", "/etc/ssh/metacomputer-keys/%u"
+
+    def shut_out(g, state, who, keys):
+        """Why an account couldn't sign in once the computer starts with a state (None when it could)."""
+        conf = os.path.join(state["at"], "sshd_config")
+        with open(g.p("/etc/ssh/sshd_config")) as f, open(conf, "w") as out:
+            out.write(f.read().replace(g.p("/etc/ssh/sshd_config.d/"), state["at"] + "/etc/ssh/sshd_config.d/"))
+        r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", conf, "-C", f"user={who},host=localhost,addr=127.0.0.1"],
+                           capture_output=True, text=True)
+        said = r.stdout.replace(g.d, "").splitlines()
+        users = [ln for ln in said if ln.startswith("allowusers ")]
+        if r.returncode:
+            return "sshd doesn't take its settings"
+        if users and f"allowusers {who}" not in users:
+            return f"{who} isn't on sshd's list"
+        if f"authorizedkeysfile {keys}" not in said:
+            return f"sshd doesn't read {who}'s keys"
+        if any(f.endswith("/" + WAITS) for f in state["files"]):
+            for f in FIREWALL:
+                if f not in state["files"] or open(state["at"] + f).read() != open(g.p(f)).read():
+                    return f"the network waits for a firewall whose {os.path.basename(f)} isn't there, or not whole"
+        return None
+
+    def in_place(states, calls):
+        """The files among those that were written under their own name, or given it before they were on the disk: cut
+        short, half of one is what the next start finds."""
+        out = []
+        for was, now in zip(states, states[1:]):
+            for f in now["files"]:
+                if now["files"][f] == was["files"].get(f) or not (SSHD_READS.fullmatch(f) or f in FIREWALL or f.endswith("/" + WAITS)):
+                    continue
+                m = re.fullmatch(rf"mv -f (\S+) {re.escape(f)}", now["after"])
+                if not m or f"root: sync {m.group(1)}" not in calls:
+                    out.append((f, now["after"][:80]))
+        return out
+
+    ten = "/etc/ssh/sshd_config.d/10-metacomputer.conf"
+
+    def run(kind, *names, files=None):
+        """A computer set up once for each name: {name: (the server, how each step ended, the states of that time, the
+        setup's list of who signs in as the first step left it)}."""
+        s, out = WholeSetup(td, kind), {}
+        for f, text in (files or {}).items():
+            s.g.write(f, text)
+        for name in names:
+            was = len(s.g.states()) if out else 0
+            if kind == "own":
+                s.g.keep_states()
+            got = [s.bootstrap()]
+            s.g.keep_states()       # (a provider's computer has its maintenance account once its first step is over)
+            list_then = s.g.read(ten)
+            got += [s.provision(), s.finalize()]
+            out[name] = (s, got, s.g.states()[was:], list_then)
+        return out
+
+    def cut_off():
+        """A server on which an earlier version's setup ended between its list of who signs in and the owner's access."""
+        s, got = WholeSetup(td, "own"), []
+        s.bootstrap()
+        with open(os.path.join(guest_root.UBUNTU, "provision", "rootfs", ten[1:])) as f:
+            text = s.g.moved(f.read())
+        for left in (text, text.replace(" mcproxy", " mcproxy jon")):
+            s.g.write(ten, left)
+            rc = s.bootstrap()[0]
+            calls = s.g.calls()
+            got.append((rc, s.g.read(ten), s.keys_from("jon"), f"root: rm -f {ten}" in calls[:calls.index("root: systemctl reload ssh")]))
+        return got, s.provision()
+
+    def refused(answer):
+        """sshd says that the owner couldn't get in, of the new settings put together or once they're in place."""
+        s = WholeSetup(td, "own")
+        s.bootstrap()
+        s.g.answers[answer] = f"port 22\nallowusers cuaadmin\nauthorizedkeysfile {homes}\n"
+        s.g.keep_states()
+        rc, said, _root = s.provision()
+        went_in = [f for x in s.g.states() for f in x["files"] if re.search(r"/1\d-metacomputer[^/]*\.conf$", f)]
+        left = [f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if re.match("1\\d-metacomputer", f)]
+        return dict(rc=rc, said=said, went_in=went_in, left=left, calls=s.g.calls())
+
+    mine = "Port 2222\nAuthorizedKeysFile /etc/ssh/keys/%u\n"
+    first, again = "a first setup", "one that's set up again"
+    own, made = "a server with a port of its own and its keys in a folder of root's", "a provider's computer"
+    who_with = {first: ("jon", homes), again: ("jon", homes), own: ("jon", "/etc/ssh/keys/%u"), made: ("cuaadmin", lists)}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(6) as pool:
+        jobs = [pool.submit(run, "own", first, again), pool.submit(run, "made", made),
+                pool.submit(run, "own", own, files={"/etc/ssh/sshd_config.d/50-mine.conf": mine})]
+        half, no = pool.submit(cut_off), [pool.submit(refused, x) for x in ("sshd -T -f", "sshd -T -C user=jon")]
+        done = {k: v for j in jobs for k, v in j.result().items()}
+        (half, after_half), (before, late) = half.result(), [x.result() for x in no]
+    for what, (s, got, states, _list) in done.items():
+        who, keys = who_with[what]
+        bad = [(x["after"][:90], x["next"][:90], why) for x in states for why in [shut_out(s.g, x, who, keys)] if why]
+        check(f"{what}: wherever it's cut off, {who} can sign in at the next start",
+              [x[0] for x in got] == [0, 0, 0] and len(states) > 8 and not bad,
+              ([x[0] for x in got], len(states), len(bad), bad[:4], next((x[1][-400:] for x in got if x[0]), "")))
+        wrote = in_place(states, s.did)
+        check(f"{what}: what sshd and the network start with is written beside its place, and is on the disk before it takes "
+              "its name", not wrote, wrote[:6])
+        if s.kind == "own":
+            check(f"{what}: {who}'s keys are read from where they were after it too", s.keys_from(who) == keys, s.keys_from(who))
+    check(f"{again}: the setup's SSH settings stay in force until the new ones take their place",
+          "PasswordAuthentication no" in (done[again][3] or ""), done[again][3])
+    check("one that an earlier version's setup was cut off on, without its owner on the list of who signs in, or without "
+          "their keys: that list goes before sshd reads its settings again, and the setup goes through",
+          half == [(0, None, homes, True)] * 2 and after_half[0] == 0, (half, after_half[0], after_half[1][-400:]))
+    check("sshd says of the new settings that the owner couldn't sign in: none of them goes in, and the setup stops and says so",
+          before["rc"] != 0 and not before["went_in"] and "would lock jon out" in before["said"]
+          and before["said"].count("PROVISION FAILED") == 1, (before["rc"], before["went_in"], before["said"][-500:]))
+    calls = late["calls"]
+    out = f"root: rm -f -- {ten}"
+    check("...and when it says so only once they're in place, they come out again before sshd is told to read its settings",
+          late["rc"] != 0 and late["went_in"] and not late["left"] and "would lock jon out" in late["said"]
+          and out in calls[:calls.index("root: systemctl reload ssh")], (late["rc"], late["left"], calls[-30:]))
+
+
 # The image step of Ubuntu's build hooks (guests/ubuntu/build.sh), run by itself with stand-ins for what it downloads: the
 # image is in the cache already, and gpg and gpgv say more after what's looked for than fits in a pipe.
 IMAGE_STEP = """set -Eeuo pipefail
@@ -2792,6 +2922,7 @@ def root_checks():
         stale_lock_checks(td)
         first_look_checks(td)
         owner_again_checks(td)
+        interrupted_checks(td)
         early_reader_checks(td)
         home_checks(td)
     finally:

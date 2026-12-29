@@ -74,9 +74,13 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   3. signs in again with a fresh connection of your own, to check your access survived, then uses only the new keys:
      uploads the payload and runs the same setup as every VM (below).
 - **Your access is kept and checked.** Before any of its SSH settings can apply, the setup saves your server's own
-  `sshd_config.d` (to `/var/lib/metacomputer/rollback`), writes your account's access (`AllowUsers` lists it; a
-  `Match` block keeps its own `authorized_keys`) and checks it with `sshd -t` and `sshd -T`; if the new settings would
-  lock your account out, it puts the server's own back and stops. After the setup and again after its reboot, a fresh
+  `sshd_config.d` (to `/var/lib/metacomputer/rollback`), puts its settings together with yours in a folder that sshd
+  doesn't read, your account's access among them (`AllowUsers` lists it; a `Match` block keeps its keys where sshd reads
+  them now, usually `~/.ssh/authorized_keys`), and checks them there with `sshd -t` and `sshd -T`; if the new settings
+  would lock your account out, it puts the server's own back and stops. Then they go in, each file whole and on the disk
+  before the next, your account's access before the list that turns other accounts away, and the firewall before what
+  makes the network wait for it: a setup that's cut off (a full disk, the power) leaves you your access, and can be
+  run again. After the setup and again after its reboot, a fresh
   connection of yours is checked; if it can't sign in, the setup's SSH settings and firewall are taken back off
   (`/opt/metacomputer/bin/remote-uninstall rollback`) and the build stops, saying so. A fresh connection is a new ssh
   process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over your own ssh config), so

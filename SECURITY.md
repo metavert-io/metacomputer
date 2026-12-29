@@ -2821,7 +2821,9 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Your own server keeps your access.** Setup keeps every port sshd listens on open, saves the server's own SSH
   settings first, checks your account's access before its settings apply and with a fresh connection of yours after
   the bootstrap, the setup and the reboot, and takes its SSH settings and firewall back off if your account can't sign
-  in. A fresh connection is never one shared with a connection you have open (`ControlMaster=no`, `ControlPath=none`):
+  in. What sshd and the network start with goes in one file after the other, each whole and on the disk before the next,
+  in an order that lets your account in at every step, so a setup that's cut off (a full disk, the power) leaves you your
+  access. A fresh connection is never one shared with a connection you have open (`ControlMaster=no`, `ControlPath=none`):
   it authenticates on its own. And no connection as your account forwards anything of your Mac's to the server, even
   if your ssh config would (no agent, X11, port forwardings, tunnel, local or remote command, delegated credentials):
   your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall

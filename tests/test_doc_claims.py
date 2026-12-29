@@ -4490,6 +4490,12 @@ CLAIMS = [
      and 'owner_check "after the reboot' in raw("scripts/remote-build.sh")
      and "remote-uninstall rollback" in raw("scripts/remote-build.sh").split("  owner_check() {", 1)[1].split("\n  }\n", 1)[0]
      and "sshd -T -C" in raw("guests/ubuntu/provision/provision.sh")),
+    ("SECURITY.md", r"What sshd and the network start with goes in one file after the other, each whole and on the disk before the next,\s+"
+                    r"in an order that lets your account in at every step, so a setup that's cut off", lambda m: owner_cut_off()),
+    ("docs/remote.md", r"puts its settings together with yours in a folder that sshd\s+doesn't read, your account's access among them "
+                       r"\(`AllowUsers` lists it; a `Match` block keeps its keys where sshd reads\s+them now", lambda m: owner_cut_off()),
+    ("docs/remote.md", r"each file whole and on the disk\s+before the next, your account's access before the list that turns other accounts "
+                       r"away, and the firewall before what\s+makes the network wait for it", lambda m: owner_cut_off()),
     ("SECURITY.md", r"VNC server listens on the computer's own `127.0.0.1:5900` only",
      lambda m: '[ "$(head -n 1 /etc/metacomputer/vnc-listen 2>/dev/null)" = 127.0.0.1 ] && LISTEN=127.0.0.1'
      in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
@@ -8930,6 +8936,29 @@ def owner_keeps():
     at[5] = s.find("\nfi\n", at[4])         # the end of the snaps' step
     return (-1 not in at and at == sorted(at) and len(re.findall(r"\bpurge (?:snapd|light)|autoremove|rm -rf /snap|full-upgrade", code)) == 5
             and '[ -n "$OWNER" ] || rm -f /var/lib/cloud/instance/user-data.txt' in fin and '[ -n "$OWNER" ] || apt-get -y clean' in fin)
+
+
+def owner_cut_off():
+    """Wherever the setup of your own server ends, you can still sign in: provision.sh asks sshd about its new settings and
+    yours together, in a folder of the payload's, before one goes in; what sshd and the network start with goes in by put
+    alone (written beside its place, on the disk, then under its name), your account's access before the list of who signs
+    in, the firewall before what makes the network wait for it, and none of it with the rest of the guest tree
+    (tests/test_guests.py interrupted_checks ends a setup everywhere and asks a real sshd)."""
+    f = "guests/ubuntu/provision/provision.sh"
+    fn = fn_src(f, "remote_ssh_and_firewall")
+    at = [fn.find(x) for x in (
+        "| put /dev/stdin /etc/metacomputer/ssh-ports\n", 'cp "$f" "$new/sshd_config.d/"\n', 'rm -rf "$PAYLOAD/rootfs/etc/ssh" "$tree/etc/ssh" ',
+        '    keys="$(sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | sed -n ', '"Match User $OWNER" "\tAuthorizedKeysFile $keys"',
+        'lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in\n',
+        'in "$new"/sshd_config.d/1[1-9]-metacomputer*.conf "$new/sshd_config.d/10-metacomputer.conf"; do put "$f" "$live/${f##*/}"; done\n',
+        'lets_in "$who" "$keys" || no_way_in\n', "systemctl reload ssh ", 'put "$tree/opt/metacomputer/bin/guest-firewall" ',
+        'put "$tree/etc/systemd/system/metacomputer-firewall.service" ', "/opt/metacomputer/bin/guest-firewall apply\n",
+        'put "$tree/etc/systemd/system/systemd-networkd.service.d/', 'put "$tree/etc/systemd/system/NetworkManager.service.d/',
+        'cp -r --preserve=mode,timestamps "$tree/." /\n')]
+    whole = raw(f)
+    return (-1 not in at and at == sorted(at) and 'new="$PAYLOAD/ssh"' in fn
+            and ' "$new" && sync "$new" && mv -f "$new" "$2" && sync "$(dirname "$2")" ' in fn_src(f, "put")
+            and 0 < whole.find("then remote_ssh_and_firewall; fi\n") < whole.find('\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /\n'))
 
 
 def owner_looked_first():

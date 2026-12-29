@@ -163,9 +163,15 @@ look_first() {
 # The guest firewall, before anything else (provision.sh installs its service, which loads it at every boot).
 CHANGED=yes
 install -d -m 0755 /etc/metacomputer /opt/metacomputer/bin /var/lib/metacomputer
-printf '%s\n' "$EGRESS" > /etc/metacomputer/egress
-printf '%s\n' $ports "$PORT" | sort -un > /etc/metacomputer/ssh-ports
-install -o root -g root -m 0755 "$DIR/guest-firewall" /opt/metacomputer/bin/guest-firewall
+# What sshd and, on a server that's set up again, the network start with is written beside its place, and is on the disk
+# before it takes its name: whatever ends this script, and whenever, they find it whole.
+put() { # MODE TO, its text on standard input
+  local new; new="$(dirname "$2")/.$(basename "$2").new"
+  install -o root -g root -m "$1" /dev/stdin "$new" && sync "$new" && mv -f "$new" "$2" || { rm -f "$new"; return 1; }
+}
+printf '%s\n' "$EGRESS" | put 0644 /etc/metacomputer/egress
+printf '%s\n' $ports "$PORT" | sort -un | put 0644 /etc/metacomputer/ssh-ports
+put 0755 /opt/metacomputer/bin/guest-firewall < "$DIR/guest-firewall"
 /opt/metacomputer/bin/guest-firewall mark-setup   # being set up: EGRESS=off lets apt's downloads out (this boot, 3 h)
 if ! command -v nft >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get -y -q update >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get -y -q install nftables >/dev/null \
@@ -197,7 +203,7 @@ install -o root -g root -m 0644 "$DIR/keys-guest" "/etc/ssh/metacomputer-keys/$G
 install -o root -g root -m 0644 "$DIR/keys-admin" "/etc/ssh/metacomputer-keys/$AUSER"
 CONF=/etc/ssh/sshd_config.d/09-metacomputer-bootstrap.conf
 printf '%s\n' "# metacomputer bootstrap: $AUSER's keys, until the setup ends (finalize.sh removes this file)." \
-  "Match User $AUSER" "	AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "Match all" > "$CONF"
+  "Match User $AUSER" "	AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "Match all" | put 0644 "$CONF"
 sshd -T -C "user=$AUSER,host=localhost,addr=127.0.0.1" | grep -x 'authorizedkeysfile /etc/ssh/metacomputer-keys/%u' >/dev/null \
   || { rm -f "$CONF"; fail "sshd doesn't take $AUSER's keys from $CONF: /etc/ssh/sshd_config needs its line 'Include /etc/ssh/sshd_config.d/*.conf' at the top, as Ubuntu's has it"; }
 
@@ -208,6 +214,14 @@ printf '%s\n' "# metacomputer setup (bootstrap.sh): removed by finalize.sh when 
 chmod 0440 /etc/sudoers.d/89-metacomputer-setup
 visudo -cf /etc/sudoers.d/89-metacomputer-setup >/dev/null
 [ -z "$OWNER" ] || printf '%s\n' "$OWNER" > /etc/metacomputer/owner
+# A setup that was cut off can have left its list of who signs in without your account, or without your keys: sshd would
+# go by it from here on. It goes, and comes back whole with the setup.
+if [ -n "$OWNER" ] && ! sshd -T -C "user=$OWNER,host=localhost,addr=127.0.0.1" | awk -v me="$OWNER" '
+     $1 == "allowusers" { list = 1; if ($2 == me) on = 1 }
+     $1 == "authorizedkeysfile" && /metacomputer-keys/ { theirs = 1 }
+     END { exit theirs || list && !on }'; then
+  rm -f /etc/ssh/sshd_config.d/10-metacomputer.conf
+fi
 # sshd reads the maintenance account's list from here on.
 sshd -t
 systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true

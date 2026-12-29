@@ -474,15 +474,17 @@ def fail_closed():
     check("bootstrap.sh loads the firewall before it makes any account (review item 6)",
           in_order(boot, "/opt/metacomputer/bin/guest-firewall apply", "useradd"))
     prov = readf("guests", "ubuntu", "provision", "provision.sh")
-    check("provision.sh: SSH settings and the firewall go in before the guest tree's sshd settings can take effect "
-          "and before anything is upgraded (review item 5)",
-          in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", 'step "apt: update + full upgrade"')
-          and in_order(prov, "11-metacomputer-owner.conf", 'step "apt: update + full upgrade"'))
+    check("provision.sh: SSH settings and the firewall go in before the rest of the guest tree and before anything is "
+          "upgraded (review item 5)",
+          in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", '\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /',
+                   'step "apt: update + full upgrade"'))
     fn = prov.split("remote_ssh_and_firewall() {", 1)[1].split("\n}\n", 1)[0] if "remote_ssh_and_firewall() {" in prov else ""
-    check("...the server's own SSH settings saved first, and put back when the new ones would lock the owner out",
-          in_order(fn, "/var/lib/metacomputer/rollback/sshd_config.d", 'cp -r --preserve=mode,timestamps "$PAYLOAD/remote/rootfs/." /',
-                   "if ! sshd -t") and in_order(fn[fn.find("if ! sshd -t"):], "if ! sshd -t", "remote-uninstall rollback",
-                                                "systemctl reload ssh"))
+    check("...the server's own SSH settings saved first; sshd is asked about the new ones before any goes in and again before "
+          "it's told to read them, and either no puts the server's own back (tests/test_guests.py interrupted_checks runs it)",
+          in_order(fn, "/var/lib/metacomputer/rollback/sshd_config.d", "no_way_in() {")
+          and in_order(fn[fn.find("no_way_in() {"):], "remote-uninstall rollback",
+                       'lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in', '"$new/sshd_config.d/10-metacomputer.conf"; do put ',
+                       'lets_in "$who" "$keys" || no_way_in', "systemctl reload ssh"))
     un = readf("guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")
     check("remote-uninstall (review item 13): the service disabled, the network's dependency removed, only its own "
           "table deleted, the server's SSH settings put back, sshd checked before reload",
