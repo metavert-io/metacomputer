@@ -179,6 +179,17 @@ def egress_of(rules):
     return "other"
 
 
+def lists_let_out(rules):
+    """What a subnet's security lists let out (SDK.security_rules), in words with what to do about it; "" when it's
+    nothing, as metacomputer sets them."""
+    to = [r["destination"] for r in rules if r["direction"] == "EGRESS"]
+    if not to:
+        return ""
+    return (f"its subnet's security lists let out {', '.join(sorted(set(to))[:4])} ({len(to)} rule{'s'[:len(to) != 1]}) "
+            "whatever a computer's own group says: metacomputer cloud setup oci sets the network's own list right; take "
+            "any other list off the subnet in Oracle Cloud's console")
+
+
 class SDK:
     """The calls the adapter makes, on Oracle's Python SDK. Each takes and returns plain values (dicts, strings), so
     a stand-in can take its place in the tests. Nothing in it prints a credential."""
@@ -432,16 +443,35 @@ class SDK:
                 pass
         return [ln for ln in text.splitlines() if ln.strip()][-lines:]
 
-    def security_rules(self):
-        n = self.network()
-        if not n:
-            return None
-        sl = self.net.get_security_list(n["security_list"]).data
-        return [{"protocol": r.protocol, "source": r.source,
-                 "ports": (r.tcp_options.destination_port_range.min, r.tcp_options.destination_port_range.max)
-                 if r.tcp_options and r.tcp_options.destination_port_range else None,
-                 "icmp": (r.icmp_options.type, r.icmp_options.code) if r.icmp_options else None}
-                for r in sl.ingress_security_rules]
+    def security_rules(self, iid=None):
+        """Every rule, in and out, of the security lists on the subnet the instance's network card is in or, without an
+        instance, on metacomputer's own subnet (None: there's no network): OCI adds them up with the rules of the card's
+        groups, so what a list lets out is let out whatever the groups say."""
+        if iid is None:
+            n = self.network()
+            if not n:
+                return None
+            subnets = [n["subnet"]] if n["subnet"] else []
+            lists = [] if subnets else [n["security_list"]]     # (no subnet yet: the list its subnet will have)
+        else:
+            subnets = [self.net.get_vnic(a.vnic_id).data.subnet_id
+                       for a in self._all(self.compute.list_vnic_attachments, self.compartment, instance_id=iid)
+                       if a.lifecycle_state == "ATTACHED"]
+            lists = []
+        for s in dict.fromkeys(subnets):
+            lists += self.net.get_subnet(s).data.security_list_ids or []
+        out = []
+        for lid in dict.fromkeys(lists):
+            sl = self.net.get_security_list(lid).data
+            for direction, rules in (("INGRESS", sl.ingress_security_rules), ("EGRESS", sl.egress_security_rules)):
+                out += [{"direction": direction, "protocol": r.protocol,
+                         "source": r.source if direction == "INGRESS" else None,
+                         "destination": r.destination if direction == "EGRESS" else None,
+                         "ports": (r.tcp_options.destination_port_range.min, r.tcp_options.destination_port_range.max)
+                         if r.tcp_options and r.tcp_options.destination_port_range else None,
+                         "icmp": (r.icmp_options.type, r.icmp_options.code) if r.icmp_options else None}
+                        for r in rules or []]
+        return out
 
     def _gone(self, get, rid, timeout=600):
         """Wait until a deleted resource is TERMINATED or not found (it can be gone before the first look)."""
@@ -876,6 +906,9 @@ class OCI(RemoteVM):
             who = api.nsg_owner(gid) if api and gid else None
             rules = api.nsg_rules(gid) if who and who[0] == name and who[1] and who[1] == st.get("op") else None
             out["outside"] = None if rules is None else egress_of(rules)
+            more = lists_let_out(api.security_rules(st["instance"])) if rules is not None else ""
+            if more:                 # neither off nor public addresses only, whatever its group says
+                out.update(outside="other", why=more)
         return out
 
     def status(self, name):
@@ -916,17 +949,23 @@ class OCI(RemoteVM):
         if rules is None:
             out.append({"check": "network", "ok": True, "detail": "none yet (made with the first computer)"})
         else:
+            into = [r for r in rules if r["direction"] == "INGRESS"]
             ok = all((r["protocol"] == "6" and r["ports"] == (22, 22)) or (r["protocol"] == "1" and r["icmp"] == (3, 4))
-                     for r in rules)
-            out.append({"check": "network lets in SSH only", "ok": ok, "detail": str(rules)})
+                     for r in into)
+            out.append({"check": "network lets in SSH only", "ok": ok, "detail": str(into)})
+            more = lists_let_out(rules)
+            out.append({"check": "network lets nothing out (each computer's own security group says what goes out)",
+                        "ok": not more, "detail": more or "no rule"})
             for i in api.instances():
-                # The groups OCI applies to its network card (reported, never changed here).
+                # The groups OCI applies to its network card, and its own subnet's lists (reported, never changed here).
                 gids = api.instance_nsgs(i["id"])
                 rs = [r for g in gids for r in api.nsg_rules(g)]
                 bad = [r for r in rs if r["direction"] != "EGRESS" or r["destination"] not in public_v4()]
+                more = lists_let_out(api.security_rules(i["id"]))
                 out.append({"check": f"{i['name']}: its own security group lets out public addresses only",
-                            "ok": len(gids) == 1 and not bad,
-                            "detail": f"{len(rs)} rules" if len(gids) == 1 else f"{len(gids)} groups"})
+                            "ok": len(gids) == 1 and not bad and not more,
+                            "detail": (f"{len(rs)} rules" if len(gids) == 1 else f"{len(gids)} groups")
+                            + (f"; {more}" if more else "")})
         out.append({"check": "instances", "ok": True, "detail": str(len(api.instances()))})
         return out
 

@@ -1748,6 +1748,8 @@ def cmd_egress(s, args):
         out = net.change(change, ended=True, setup=args.setup) if net else change()
     else:
         out = a.egress(s["VM_NAME"])
+    if out.get("why"):              # why it isn't what the setting says, when the adapter can tell
+        print(f"metacomputer: {s['VM_NAME']}'s egress outside it: {out['why']}", file=sys.stderr)
     print(out.get("outside") or "unknown")
     return 0
 

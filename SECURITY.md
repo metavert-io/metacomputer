@@ -2784,7 +2784,9 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Out, outside the VM (only where the provider enforces it).** On Oracle Cloud the subnet's security list lets
   nothing out, and each computer's own network security group lets out public IPv4 addresses only (`EGRESS=internet`)
   or nothing (`EGRESS=off`, from the end of its setup: while it's set up it lets out public addresses, for the
-  packages); nothing in the guest can change that. **What it can't do:** OCI applies no security rule
+  packages); nothing in the guest can change that. OCI adds the two up, so `net status` and `cloud doctor oci` read
+  every security list on the computer's subnet as well as its group, and say so when a list lets anything out.
+  **What it can't do:** OCI applies no security rule
   to 169.254.0.0/16, so the instance metadata service (and the VCN's resolver and clock there) stays reachable at the
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly

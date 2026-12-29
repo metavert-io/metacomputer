@@ -363,7 +363,7 @@ The idle stop still ends the desktop and everything running in it when nobody ha
 size, stop or delete it when you're done.
 
 `metacomputer cloud status oci` (instances, network, boot volumes metacomputer made), `cloud doctor oci` (the
-credentials, the network's rules), `cloud setup oci` (makes the network) and `cloud teardown oci` (deletes the
+credentials, the network's rules and each computer's), `cloud setup oci` (makes the network) and `cloud teardown oci` (deletes the
 network when no instance is left and no computer is being made in it: its security group there without an instance
 yet; a group no computer's record on this Mac names, another Mac's or one whose record is gone, is never deleted on
 its name: teardown says so, and you delete it in OCI's console once you know it's no one's; one another Mac makes
@@ -417,7 +417,10 @@ nothing that's already right:
 - **Out, in two layers**, each said for what it is:
   - **Outside the VM, where the provider enforces it.** On Oracle Cloud, the computer's own network security group
     (above): public addresses only with `EGRESS=internet`, nothing with `EGRESS=off`. Nothing in the guest can change
-    it, but it can't refuse link-local addresses, so the metadata service stays reachable at the network level. On
+    it, but it can't refuse link-local addresses, so the metadata service stays reachable at the network level. OCI adds
+    its rules up with those of the security lists on the computer's subnet: when a list lets anything out (metacomputer
+    sets none that does), `net status` says `other`, `net egress` says it isn't as you asked, `cloud doctor oci` says what
+    the list lets out, and `cloud setup oci` sets metacomputer's own list right again. On
     Hetzner Cloud and DigitalOcean, the computer's own firewall does the same (public addresses only, or nothing), and
     the metadata service isn't refused by it either (Hetzner answers it past its firewalls; DigitalOcean doesn't say).
     On Vultr there's no outside egress layer: its firewall filters only what comes in. Your own server gets no outside

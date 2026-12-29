@@ -574,9 +574,10 @@ class FakeOCI:
     def network(self):
         return self.net
 
-    def security_rules(self):
-        return [{"protocol": "6", "source": "0.0.0.0/0", "ports": (22, 22), "icmp": None},
-                {"protocol": "1", "source": "0.0.0.0/0", "ports": None, "icmp": (3, 4)}] if self.net else None
+    def security_rules(self, iid=None):
+        return [dict({"direction": "INGRESS", "source": "0.0.0.0/0", "destination": None}, **r) for r in (
+            {"protocol": "6", "ports": (22, 22), "icmp": None}, {"protocol": "1", "ports": None, "icmp": (3, 4)})
+                ] if self.net else None if iid is None else []
 
     def launch(self, name, ad, shape, ocpus, mem, image_id, subnet_id, user_data, nsg_id=None, op=None):
         self.launches.append((name, ad, shape, ocpus, mem, subnet_id, user_data, nsg_id, op))
@@ -3152,7 +3153,8 @@ def abort_scoped():
 class OracleStandIn:
     """Oracle's own clients (VirtualNetworkClient, ComputeClient, IdentityClient), in memory, under
     providers/oci/adapter.py's real SDK facade: groups and instances by OCID with freeform tags, rules per group, VNICs
-    with their groups. Every change to a group's rules is recorded (rule_changes), and every group deleted (deleted)."""
+    with their groups, a subnet with its security lists (the VCN's own is Oracle's default until it's set: SSH in,
+    everything out). Every change to a group's rules is recorded (rule_changes), and every group deleted (deleted)."""
 
     class ServiceError(Exception):
         def __init__(self, status, code="", message=""):
@@ -3174,6 +3176,9 @@ class OracleStandIn:
         self.net_deleted = []     # the network's parts deleted (subnet, gateway, VCN)
         ns = types.SimpleNamespace
         st = self
+        self.subnet_lists = {"subnet-1": ["sl-1"]}
+        self.lists = {"sl-1": {"in": [self.rule(protocol="6", source="0.0.0.0/0", tcp_options=ns(
+            destination_port_range=ns(min=22, max=22)))], "out": [self.rule(protocol="all", destination="0.0.0.0/0")]}}
 
         class Models:
             def __getattr__(self, name):
@@ -3194,7 +3199,7 @@ class OracleStandIn:
             def _part(self, rid):
                 if rid in st.net_deleted:
                     raise OracleStandIn.ServiceError(404, "NotAuthorizedOrNotFound")
-                return ns(data=ns(id=rid, lifecycle_state="AVAILABLE"))
+                return ns(data=ns(id=rid, lifecycle_state="AVAILABLE", security_list_ids=st.subnet_lists.get(rid)))
 
             def delete_subnet(self, rid):
                 st.net_deleted.append(rid)
@@ -3224,7 +3229,8 @@ class OracleStandIn:
                 pass
 
             def update_security_list(self, sl, d):
-                pass
+                st.lists[sl] = {"in": [st.rule(**vars(r)) for r in d.ingress_security_rules],
+                                "out": [st.rule(**vars(r)) for r in d.egress_security_rules]}
 
             def create_network_security_group(self, d):
                 st.n += 1
@@ -3271,7 +3277,7 @@ class OracleStandIn:
                 return ns(data=ns(**st.vnics[vid]))
 
             def get_security_list(self, sl):
-                return ns(data=ns(ingress_security_rules=[]))
+                return ns(data=ns(ingress_security_rules=st.lists[sl]["in"], egress_security_rules=st.lists[sl]["out"]))
 
         class Compute:
             def list_shapes(self, compartment, availability_domain=None):
@@ -3285,7 +3291,8 @@ class OracleStandIn:
                     raise OracleStandIn.ServiceError(500, "InternalError", "Out of host capacity.")
                 st.n += 1
                 iid, vid = f"ocid1.instance.{st.n}", f"ocid1.vnic.{st.n}"
-                st.vnics[vid] = {"id": vid, "public_ip": "198.51.100.7", "nsg_ids": list(d.create_vnic_details.nsg_ids or [])}
+                st.vnics[vid] = {"id": vid, "public_ip": "198.51.100.7", "subnet_id": getattr(d.create_vnic_details, "subnet_id", "subnet-1"),
+                                 "nsg_ids": list(d.create_vnic_details.nsg_ids or [])}
                 st.instances[iid] = {"id": iid, "compartment_id": d.compartment_id, "lifecycle_state": "RUNNING",
                                      "shape": d.shape, "availability_domain": d.availability_domain,
                                      "freeform_tags": dict(d.freeform_tags or {}), "time_created": "t", "vnic": vid}
@@ -3314,6 +3321,13 @@ class OracleStandIn:
             def list_availability_domains(self, tenancy):
                 return ns(data=[ns(name="AD-1"), ns(name="AD-2")])
         self.net, self.compute, self.identity = Net(), Compute(), Identity()
+
+    @staticmethod
+    def rule(**k):
+        """A security list's rule as the SDK gives it: what wasn't set is None."""
+        import types
+        return types.SimpleNamespace(**dict(dict.fromkeys(("protocol", "source", "destination", "tcp_options",
+                                                           "udp_options", "icmp_options")), **k))
 
     def sdk(self):
         s = object.__new__(oci.SDK)
@@ -3419,6 +3433,51 @@ def oci_groups():
         check("(OCI groups) doctor reads the group on the instance's own network card, not one found by its name (a "
               "same-named group of another operation with a private rule is not this computer's), and changes nothing",
               row.get("ok") is True and len(o.rule_changes) == n, (row, o.rule_changes[n:]))
+        # 3b. Oracle adds up the rules of the subnet's security lists and of the groups on the network card: what a list
+        #     lets out is out, whatever the computer's own group says. The network as made, then a rule added to its list,
+        #     a second list put on its subnet, and a computer moved to another subnet.
+        def seen():
+            """What doctor says of the network and of the computer, and what `net egress` says of it outside."""
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                remote_mod.cmd_egress(s1, args())
+            c = {k["check"]: k for k in oci.OCI(api=o.sdk(), env={}).doctor()}
+            return ((c.get("network lets in SSH only") or {}).get("ok"), next((v["ok"] for k, v in c.items()
+                    if k.startswith("network lets nothing out")), None),
+                    c["box: its own security group lets out public addresses only"]["ok"], out.getvalue().strip(), c)
+        o.rules[theirs] = []
+        got = seen()
+        check("(OCI groups) the network as it's made: SSH in only, its security list lets nothing out, and the computer's "
+              "egress is what its own group says", got[:4] == (True, True, True, "off"), got)
+        n = len(o.rule_changes)
+        o.lists["sl-1"]["out"] = [o.rule(protocol="all", destination="0.0.0.0/0")]
+        got = seen()
+        check("(OCI groups) the network's security list lets everything out: doctor says so, of the network and of the "
+              "computer, and what to run", got[:3] == (True, False, False) and any("cloud setup oci" in v["detail"]
+                                                                                    for v in got[4].values()), got)
+        check("(OCI groups) ...and its egress outside doesn't read as off any more, nor as internet", got[3] == "other", got[3])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            remote_mod.cmd_egress(s1, args(set="internet"))
+            remote_mod.cmd_egress(s1, args(set="off"))
+        check("(OCI groups) ...net egress reads back other than what was asked, so the command says it isn't so",
+              out.getvalue().split() == ["other", "other"], out.getvalue())
+        quiet(oci.OCI(api=o.sdk(), env={}).setup)
+        got = seen()
+        check("(OCI groups) ...cloud setup oci sets it right again", got[:4] == (True, True, True, "off"), got)
+        o.lists["sl-2"] = {"in": [o.rule(protocol="all", source="0.0.0.0/0")],
+                           "out": [o.rule(protocol="6", destination="10.0.0.0/8")]}
+        o.subnet_lists["subnet-1"] = ["sl-1", "sl-2"]
+        got = seen()
+        check("(OCI groups) a second list on the network's subnet that lets anything in and a private range out: both seen",
+              got[:4] == (False, False, False, "other"), got)
+        o.subnet_lists.update({"subnet-1": ["sl-1"], "subnet-2": ["sl-2"]})
+        card = o.vnics[o.instances[remote_mod.read_state(s1["RUN_DIR"])["instance"]]["vnic"]]
+        card["subnet_id"] = "subnet-2"
+        got = seen()
+        check("(OCI groups) a computer whose network card is in another subnet: that subnet's lists are the ones read for "
+              "it", got[:4] == (True, True, False, "other"), got)
+        card["subnet_id"] = "subnet-1"
         # 4. vm delete: its instance and its own group go; the same-named group of another operation stays.
         rc = quiet(remote_mod.cmd_delete, s1, args())
         check("(OCI groups) vm delete deletes the computer's own group (by its recorded id, checked) and never a "
