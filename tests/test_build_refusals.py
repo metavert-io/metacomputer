@@ -199,11 +199,18 @@ class Old:
             write(self.marker, f"started=20261201-120000\nvm={self.name}\n")
         shutil.rmtree(os.path.join(self.b.co, "recordings"), ignore_errors=True)
 
-    def used_by(self, bridge):
-        """The claim of another session that acts in the VM now, held by the process BRIDGE: its path."""
-        path, now = os.path.join(self.run_dir, "owners", f"{bridge.pid}.json"), time.time()
+    def used_by(self, bridge, ago=0):
+        """The claim of another session that acts in the VM now, or did AGO seconds ago, held by the process BRIDGE: its path."""
+        path, now = os.path.join(self.run_dir, "owners", f"{bridge.pid}.json"), time.time() - ago
         write(path, json.dumps({"bridge_pid": bridge.pid, "claude_pid": 999999, "cwd": "/another/project", "started": now,
                                 "last_call": now, "last_tool": "click"}))
+        return path
+
+    def handed_over(self, by=None):
+        """The user has the VM: an open handoff (as lib/handoff.py writes one), for which the session BY waits, if any: its path."""
+        path, now = os.path.join(self.run_dir, "owners", "handoff.state"), time.time()
+        write(path, json.dumps({"v": 1, "id": "h-0123456789ab", "status": "open", "why": "login", "say": "sign in", "opened": now,
+                                "deadline": now + 1800, "timeout_s": 1800, "cwd": "/its/project", "claude_pid": by}), 0o600)
         return path
 
     def watch(self):
@@ -318,6 +325,24 @@ def replace_checks(td):
             rc, out, asked = old.build("--replace", "--yes", "--override")
             check("--override goes ahead, and saves what's in the VM as always", in_order(asked, "ssh copy", "ssh poweroff", *gone),
                   (rc, asked, out[-700:]))
+            # During a handoff only the user's own build gets this far: past the handoff, not past a session at work.
+            for who, by, ago, its in (("another session at work", None, 0, "/another/project"),
+                                      ("the session that waits for them, which hasn't acted for 20 minutes", other.pid, 1200, "/its/project")):
+                old.set()
+                handoff, claim = old.handed_over(by), old.used_by(other, ago)
+                rc, out = at_terminal(old.cmd("build", "--replace", "--yes"), old.env())
+                check(f"at the user's own terminal while they have the VM (a handoff), with {who}: refused all the same, with its name",
+                      rc != 0 and old.asked() == [] and old.untouched() and its in out and "another session is using mainvm" in out
+                      and "build --replace --override" in out and "the user has the computer" not in out, (rc, old.asked(), out[-700:]))
+            old.handed_over()
+            rc, out = at_terminal(old.cmd("build", "--replace", "--yes"), old.env())
+            check("...one that isn't at work any more, nor waits for them, doesn't stop it", in_order(old.asked(), "ssh copy", *gone)
+                  and "the user has the computer" not in out, (rc, old.asked(), out[-700:]))
+            old.set()
+            old.used_by(other)
+            rc, out = at_terminal(old.cmd("build", "--replace", "--yes", "--override"), old.env())
+            check("...and --override goes ahead then too", in_order(old.asked(), "ssh copy", *gone), (rc, old.asked(), out[-700:]))
+            os.remove(handoff)
             os.remove(claim)
         finally:
             other.kill()

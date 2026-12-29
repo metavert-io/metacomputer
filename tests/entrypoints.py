@@ -161,6 +161,7 @@ PROGRAMS = {
     "lib/mcp_relay.py": P("py", [["ssh", "-T", "h", "req"]]),
     "lib/netpolicy.py": P("py", [["status", "--json"], ["allow", "x.com", "--for", "1h"], ["render"]], synth=True),
     "lib/owners.py": P("py", [["check"], ["who", "--json"], ["release"], ["at-terminal", "--stderr"], ["sitting"],
+                              ["check", "--besides-handoff"],        # build --replace's
                               # _vnc-install's, _build-save's and _vnc-push's checks (bin/metacomputer)
                               ["internal-caller", "--user", "script:build-vm.sh", "script:remote-build.sh"],
                               ["internal-caller", "--user", "script:build-vm.sh"],

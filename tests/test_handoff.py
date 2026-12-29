@@ -217,6 +217,10 @@ def basic_checks():
                        capture_output=True, text=True, timeout=30)
     check("owners.py check: exit 4 while the user has it, and says so", r.returncode == 4
           and "the user has the computer" in r.stderr, (r.returncode, r.stderr))
+    r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "owners.py"), "check", "--besides-handoff"], env=env(),
+                       capture_output=True, text=True, timeout=30)
+    check("...and --besides-handoff asks only for others: nobody, exit 0, and nothing said", r.returncode == 0
+          and not r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr))
     r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "owners.py"), "release"], env=env(),
                        capture_output=True, text=True, timeout=30)
     check("release never drops it", "not released" in r.stdout and owners.open_handoff(), r.stdout)

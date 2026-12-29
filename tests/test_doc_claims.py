@@ -1004,9 +1004,12 @@ def replace_asks_who():
     return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
             and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
             and 0 < look.find('was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0\n')
-            < look.find('said="$(trap - ERR; "$PY" "$LAB_ROOT/lib/owners.py" check 2>&1)" || rc=$?\n') < look.find("[ $rc != 4 ] || return 0 ")
+            < look.find('"$PY" "$LAB_ROOT/lib/owners.py" check --besides-handoff || rc=$?\n')
             < look.find("[ $rc != 0 ] || return 0\n") < look.find('die "another session is using $VM_NAME')
-            and look.count("return 0") == 3)
+            and look.count("return 0") == 2
+            and (lambda f: 0 < f.find('if "--besides-handoff" in argv:\n            found = [o for o in found if o["kind"] != "handoff"]\n')
+                 < f.find('found.append({**h, "kind": "session", "active": True,') < f.find('busy = [o for o in found if o["active"]]'))(
+                     py_top_fn("lib/owners.py", "main")))
 
 
 def unfinished_goes_on():

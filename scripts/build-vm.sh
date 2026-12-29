@@ -97,14 +97,13 @@ for vm in "$VM_NAME" "$BASELINE_NAME"; do
   found="$found$vm "
 done
 was_found() { case "$found" in *" $1 "*) return 0 ;; esac; return 1; }
-# Another session may be at work in the VM that --replace deletes: refused, as reset does. (4: the user has the VM, and
-# then only a build at their own terminal got past the handoff check above.) Looked at again after the downloads.
+# Another session may be at work in the VM that --replace deletes: refused, as reset does. (Besides the handoff: while the
+# user has the VM, only a build at their own terminal got past the check above, and it needn't wait for them.) Looked at
+# again after the downloads.
 build_owners_check() {
-  local rc=0 said
+  local rc=0
   was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0
-  said="$(trap - ERR; "$PY" "$LAB_ROOT/lib/owners.py" check 2>&1)" || rc=$?
-  [ $rc != 4 ] || return 0             # (what it says then is for everyone but the user)
-  [ -z "$said" ] || printf '%s\n' "$said"
+  "$PY" "$LAB_ROOT/lib/owners.py" check --besides-handoff || rc=$?
   [ $rc != 0 ] || return 0
   BUILD_QUIET_EXIT=1
   die "another session is using $VM_NAME ($(mc_cmd) who); nothing was deleted. Ask before taking over; then run: $(mc_cmd) build --replace --override"

@@ -2247,7 +2247,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   goes on, with no second question, and the first one says so; a finished VM behind the mark of such a build is saved like
   any other. A baseline that appears during the downloads, which nobody was
   asked about, stops it. While another session uses the VM it's refused, with `--yes` too, before it asks and once more
-  after the downloads; `--override` goes ahead. For a VM in `config/vms/`, every command it says to run names that VM.
+  after the downloads; `--override` goes ahead. So it is during a handoff at the user's own terminal, where the handoff
+  itself doesn't stop it, but the session that waits for it does. For a VM in `config/vms/`, every command it says to
+  run names that VM.
   The build's end, with a VM that is made and set up at once: one that doesn't stop, or can't be copied, gets no baseline, and the build says so
   and what makes it, but what the Mac keeps of a finished VM is there (its features file, which version built it) and its
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
@@ -2266,7 +2268,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   reach the top, a process table that can't be read, and any for a record that can't be read) while the user's at a
   terminal goes ahead,
   one at a time, refused while another session acts (unless `--override` or a person at
-  a terminal), `owners.py check` exit 4, `release` leaving it, garbage, links and records
+  a terminal), `owners.py check` exit 4 (0 when asked who else is at work, and nobody is), `release` leaving it,
+  garbage, links and records
   with a field of the wrong type failing closed for at most 2 hours (from the kernel's change time, so a
   future modification time doesn't stretch it, or from the first failure when nothing about the file can be
   read), `sh` refused with or without `--override` and also when the handoff opens after its admission check
