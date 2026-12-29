@@ -1540,7 +1540,7 @@ func cmdMintInfo(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         let may = m["may_hold"] as? [String] ?? []
         let miss = (m["missing"] as? [String] ?? []).filter { !may.contains($0) }
         if !miss.isEmpty { line += "; not yet in \(miss.joined(separator: ", ")) (mint retry)" }
-        if !may.isEmpty { line += "; may be in \(may.joined(separator: ", ")), which got it and didn't say it's stored" + (m["state"] as? String == "delivering" ? " (mint retry)" : "") }
+        if !may.isEmpty { line += "; may be in \(may.joined(separator: ", ")): nothing says whether it's stored there" + (m["state"] as? String == "delivering" ? " (mint retry)" : "") }
         if let o = m["old_key_id"] { line += "; old key \(o) still active, in \((m["old_dests"] as? [String] ?? []).joined(separator: ", ")) (mint \(m["state"] as? String == "revoked" ? "revoke" : "retry") deletes it)" }
         if m["state"] as? String == "revoked" {
             line += "; revoked \(m["revoked"] ?? "")" + ((m["dests"] as? [String] ?? []).isEmpty ? "" : ": its destinations still hold the deleted key's value")

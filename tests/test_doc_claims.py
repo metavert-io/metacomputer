@@ -10153,7 +10153,7 @@ def capture_claims():
         ("SECURITY.md", r"The fingerprint is an HMAC under a key derived from the vault's data\s+key \((\d+) hex digits\), of the name and the value, and only a stored value has one",
          lambda m: f'String(hmacSHA256Hex(key: k, data: Array("mcomp-capture|2|".utf8) + Array(name.utf8) + [0] + value).prefix({m[1]}))' in cap
          and 'hkdf32(key.bytes, salt: Array("mcomp-vault".utf8), info: "mcomp-vault|capture-fingerprint|1")' in cap
-         and 'let cid = newCaptureID()' in cap and 'if !stored.isEmpty || !reached.isEmpty { out["fingerprint"] = fp }' in cap),
+         and 'let cid = newCaptureID()' in cap and 'if kept { out["fingerprint"] = fp }' in cap),
         ("SECURITY.md", r"refuses without a terminal or under an agent session \(the vault's `requireTTY`, as `set` uses\)",
          lambda m: 'try requireTTY("rule add capture")' in cap and 'try requireTTY("dest add")' in cap
          and 'try requireTTY("capture-policy")' in cap and 'try requireTTY("capture rollback")' in cap),
@@ -10181,11 +10181,18 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch {\n            if unchanged { _ = saveCaptured(paths, key, name, old) }")
+         < cap.index("return refuse(\"the vault's record of captures couldn't be written, so nothing was sent\")") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"That record names every\s+destination that is about to get the value as one that may have it, and what each came to is written down before the next\s+"
+                        r"one gets anything, in a rollback too: a vault stopped halfway leaves none unnamed",
+         lambda m: cap.index("entry.given = sent + targets.filter { !sent.contains($0) }") < cap.index("if unchanged { c[name] = entry; q.captured = c }")
+         and "if i + 1 < targets.count { _ = saveCaptured(paths, key, name, entry) }" in cap
+         and cap.index("e.given = holders.filter { sent.contains($0) || targets.contains($0) }") < cap.index("guard targets.isEmpty || saveCaptured(paths, key, name, e) else {")
+         < cap.index("for t in targets where receivedSignal == 0 {") < cap.index("if t != targets.last { _ = saveCaptured(paths, key, name, e) }")),
         ("SECURITY.md", r"One capture or rollback of a name runs at a time: a rollback waits for a capture of it\s+in progress and goes by what that one left, and a "
                         r"capture is refused while either runs",
          lambda m: cap.index("guard let lock = MintLock.take(paths, name, wait: 0) else {") < cap.index("        let old = p.captured?[name]\n")
-         and cap.index('let lock = try ownerMintLock(paths, name, "capture")') < cap.index("    let p = try loadPayload(paths, key)\n    guard let e = p.captured?[name]")),
+         and cap.index('let lock = try ownerMintLock(paths, name, "capture")') < cap.index("    let p = try loadPayload(paths, key)\n    guard var e = p.captured?[name]")),
         ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
          lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
          < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
@@ -10205,6 +10212,14 @@ def capture_claims():
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
         ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
+        ("SECURITY.md", r"One whose program was given the value\s+and then failed, was stopped \(its 60 seconds, the vault locking, too much output\) or was killed may have it all the\s+same: "
+                        r"the answer, the audit log and `secrets capture --rules` name it \(`may_hold` with `--json`\)\. The vault then keeps\s+the new value, with the one a "
+                        r"rotation replaced, so a rollback can put that one back; only a new name whose first\s+destination said it failed keeps no record",
+         lambda m: "let ok = got.ok, may = !ok && (got.may || sent.contains(t))" in cap and 'if may { one["may_hold"] = true }' in cap
+         and cap.count('if let m = r["may_hold"] { one["may_hold"] = m }') == 1 and 'd["may_hold"] = g' in cap
+         and "let kept = !stored.isEmpty || !reached.isEmpty || unsure || (old != nil && !may.isEmpty)" in cap
+         and "saveCaptured(paths, key, name, kept ? entry : old)" in cap
+         and "previous: replacing ? (rotate ? old?.lastKnown : nil) : old?.previous," in cap),
         ("SECURITY.md", r"A key read from no one window \(a script's result, the clipboard, a batch\) puts\s+every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
         ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",

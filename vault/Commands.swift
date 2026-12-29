@@ -379,8 +379,8 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     return Exit.ok
 }
 
-/// Test builds only: a mint record written as given (FILE: its JSON), or the Python a kind was set up with (PATH, as
-/// named; --no-prefix: without its installation), as another version of the vault might have left it. With --same:
+/// Test builds only: a mint record written as given (FILE: its JSON; --captured: a capture's), or the Python a kind was set up
+/// with (PATH, as named; --no-prefix: without its installation), as another version of the vault might have left it. With --same:
 /// whether each setup in OTHER.json is the same as KIND.json's for a mint for TARGET (sameForMint), a line for each.
 func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if argv.count >= 4 && argv[0] == "--same" {
@@ -390,10 +390,11 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     let bare = argv.count == 4 && argv[3] == "--no-prefix"
     let kind = (argv.count == 3 || bare) && argv[0] == "--python" ? argv[1] : nil
-    guard kind != nil || argv.count == 2 && validCaptureName(argv[0]) else {
-        throw usageError("usage: test-mint-record NS/NAME FILE.json | --python KIND PATH [--no-prefix] | --same TARGET KIND.json OTHER.json ...")
+    let captured = argv.count == 3 && argv[1] == "--captured" ? try JSONDecoder().decode(CapturedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[2]))) : nil
+    guard kind != nil || (argv.count == 2 || captured != nil) && validCaptureName(argv[0]) else {
+        throw usageError("usage: test-mint-record NS/NAME [--captured] FILE.json | --python KIND PATH [--no-prefix] | --same TARGET KIND.json OTHER.json ...")
     }
-    let e = kind != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    let e = kind != nil || captured != nil ? nil : try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
     try requireTTY("test-mint-record")
     installPromptSignalHandlers()
     _ = try readHeader(paths)
@@ -406,6 +407,7 @@ func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             if bare { p.mint_kinds?[k]?.prefix = nil }
             return
         }
+        if let captured { var c = p.captured ?? [:]; c[argv[0]] = captured; p.captured = c; return }
         var m = p.minted ?? [:]
         m[argv[0]] = e
         p.minted = m

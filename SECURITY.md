@@ -4603,13 +4603,19 @@ rules that name it are removed, which is said and recorded.
 - **Checked first:** every destination a capture would reach (defined, as pinned, the value in a form it takes, a name
   the vault can store), before the first gets anything; one that fails refuses the capture with nothing sent. The name
   is reserved in the vault's record before anything is sent, so a record that can't be written stops it, and one that
-  can't be written afterwards leaves the name reserved and the capture said to have failed.
+  can't be written afterwards leaves the name reserved and the capture said to have failed. That record names every
+  destination that is about to get the value as one that may have it, and what each came to is written down before the next
+  one gets anything, in a rollback too: a vault stopped halfway leaves none unnamed.
 - **What comes back:** whether it exited 0 within 60 seconds, and within 180 seconds for all of a capture's checks and
   deliveries (the hub waits longer than an approval and those together). Its output and error output are read and
   dropped, since a program may echo what it got.
 - **Fan-out:** the first destination first; when it fails, nothing goes on to the next. A later one that fails is
   named in the answer and the audit log; the value is in the ones that took it, and the same value captured again
-  under the same name goes only to the ones that didn't (it isn't a replacement).
+  under the same name goes only to the ones that didn't (it isn't a replacement). One whose program was given the value
+  and then failed, was stopped (its 60 seconds, the vault locking, too much output) or was killed may have it all the
+  same: the answer, the audit log and `secrets capture --rules` name it (`may_hold` with `--json`). The vault then keeps
+  the new value, with the one a rotation replaced, so a rollback can put that one back; only a new name whose first
+  destination said it failed keeps no record.
 - **The agent only names one.** `--to DEST` must be a destination you defined and one the rule names. Nothing an
   agent sends can define, change or pass a program or an argument: the capture request carries a destination's name,
   and the vault looks up the rest in itself.

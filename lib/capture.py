@@ -219,8 +219,8 @@ def log_capture(req, res):
     went, the rule), never the value (there is none here). Never fails the command."""
     try:
         import actionlog  # noqa: E402
-        dests = ",".join(str(d.get("name")) + ("" if d.get("ok") else ":failed") for d in res.get("dests") or []
-                         if isinstance(d, dict))
+        dests = ",".join(str(d.get("name")) + ("" if d.get("ok") else ":may_hold" if d.get("may_hold") else ":failed")
+                         for d in res.get("dests") or [] if isinstance(d, dict))
         actionlog.record_event("secrets_capture", {
             "ok": bool(res.get("ok")), "status": str(res.get("status") or ""), "name": str(res.get("name") or req.get("name") or ""),
             "fingerprint": str(res.get("fingerprint") or ""), "looks_like": str(res.get("kind") or ""), "site": str(res.get("site") or ""),

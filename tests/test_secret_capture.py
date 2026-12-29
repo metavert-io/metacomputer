@@ -8185,12 +8185,15 @@ def sites_untold_checks(v):
 
 
 def delivery_checks(v, store, deploy):
-    """A capture and a rollback of one name at once."""
+    """What a capture and its rollback write down of each destination, and what they say: a destination that was sent a value and
+    never said it has it, a stop between two of them, a record that can't be written, and both of one name at once."""
     one, two, three = TURNS
-    do, hold = (os.path.join(TD, x) for x in ("told-do", "told-hold"))
+    do, hold, full = (os.path.join(TD, x) for x in ("told-do", "told-hold", "record-fail"))
 
     def told(*what):
-        """What the destination `told` does with the next value it gets, once it stored it: `wait` (until told-hold is gone)."""
+        """What the destination `told` does with the next value it gets: stores it (not with `drop`), then `full` (no record can be
+        written from then on), `wait` (until told-hold is gone), `flood` (its output passes what the vault reads, so it's stopped
+        there), or a number, its exit code."""
         open(do, "w").write(" ".join(what))
 
     def in_(dest, name):
@@ -8210,8 +8213,16 @@ def delivery_checks(v, store, deploy):
         ans = json.loads(line or "{}")
         return ans, ans.get("reason", ""), {x["name"]: x for x in ans.get("dests", [])}
 
+    def entry(name):
+        info = json.loads(v.run("capture-info", "--json").stdout or "{}")
+        return next((c for c in info.get("captured", []) if c["name"] == name), {})
+
+    def line(name):
+        return next((x for x in v.run("capture-info").stdout.splitlines() if x.startswith(f"  {name} ")), "")
+
     def rollback(name, *more):
-        rc, out = v.tty(["capture-rollback", name, *more], [("Vault passphrase", PASS + "\n")])
+        rc, out = v.tty(["capture-rollback", name, *more], [("Vault passphrase", PASS + "\n")],
+                        extra={"MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL": full})
         outputs.append(out)
         return rc, " ".join(out.split())
 
@@ -8222,15 +8233,15 @@ def delivery_checks(v, store, deploy):
         return th, box
 
     def unlock():
-        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], v.env)
+        p = ts.Pty([v.bin, "unlock", "--for", "30m", "--allow-multiplexer"], dict(v.env, MCOMP_VAULT_TEST_CAPTURE_RECORD_FAIL=full))
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
         p.expect("unlocked until")
         until(lambda: os.path.exists(os.path.join(VDIR, "vault.sock")))
         v.unlock = p
 
-    def end():
-        os.kill(v.unlock.pid, signal.SIGINT)
+    def end(sig=signal.SIGINT):
+        os.kill(v.unlock.pid, sig)
         try:
             v.unlock.wait(20)
         finally:
@@ -8244,17 +8255,202 @@ value, do = sys.stdin.read(), []
 if os.path.exists({do!r}):
     do = open({do!r}).read().split()
     os.remove({do!r})
-open(path, "w").write(value)
+if "drop" not in do:
+    open(path, "w").write(value)
+if "full" in do:
+    open({full!r}, "w").close()
 if "wait" in do:
     open({hold!r}, "w").close()
     while os.path.exists({hold!r}):
         time.sleep(0.02)
+if "flood" in do:
+    sys.stdout.write("x" * 200000)
+    sys.stdout.flush()
+    time.sleep(60)
+sys.exit(next((int(x) for x in do if x.isdigit()), 0))
 """)
-    rcs = [v.tty(args, [("Vault passphrase", PASS + "\n")])[0] for args in (
-        ["dest", "add", "told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value"],
-        ["rule", "add", "capture", "--site", TOLD_SITE, "--names", "turn/*", "--to", "told", "--to", "keys", "--rotate", "--passphrase"])]
-    check("(a destination that does what it's told, first under a rotation rule)", rcs == [0, 0], rcs)
+    rcs = [v.tty(["dest", "add", *args], [("Vault passphrase", PASS + "\n")])[0] for args in (
+        ["told", "--run", prog, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}", "--stdin", "value"],
+        ["toldvault", "--vault", "--kind", "text", "--origin", TOLD_SITE])]
+    for names, to in (("new/*", ["told", "keys"]), ("turn/*", ["told", "keys", "--rotate"]), ("back/*", ["keys", "told", "--rotate"]),
+                      ("land/*", ["told", "toldvault"])):
+        args = [x for d in to if d != "--rotate" for x in ("--to", d)] + [x for x in to if x == "--rotate"]
+        rcs.append(v.tty(["rule", "add", "capture", "--site", TOLD_SITE, "--names", names, *args, "--passphrase"],
+                         [("Vault passphrase", PASS + "\n")])[0])
+    check("(a destination that does what it's told, first and second, for new names and under rotation rules)", rcs == [0] * 6, rcs)
     unlock()
+
+    def _given():
+        # A destination that got the value and never said it's stored: it may have it, and the vault keeps what it sent.
+        told("flood")
+        ans, why, d = cap("new/MAY", one)
+        e, row = entry("new/MAY"), line("new/MAY")
+        check("a first destination stopped after it stored the value: the answer, the record and capture --rules say it may have it",
+              ans.get("ok") is False and in_("told", "new/MAY") == "value 1" and d.get("told", {}).get("may_hold") is True
+              and "told may have it" in why and "no destination took it" not in why and e.get("may_hold") == ["told"] and not e.get("dests")
+              and "may be in told" in row and "keys" not in d, (ans, e, row))
+        ans, why, d = cap("new/MAY", one)
+        check("...the same value again, for new names only: the one that has the name isn't sent it again, and the answer says it may have been "
+              "sent this value", ans.get("status") == "denied" and "told, which may have been sent this value before" in why, ans)
+        ans, why, d = cap("new/MAY", one, "keys")
+        e = entry("new/MAY")
+        check("...and the other one gets it when it's named: the record goes on naming both", ans.get("ok") is True
+              and in_("keys", "new/MAY") == "value 1" and e.get("dests") == ["keys"] and e.get("may_hold") == ["told"], (ans, e))
+        told("drop", "flood")
+        cap("new/LOST", one)
+        ans, why, d = cap("new/LOST", one)
+        e = entry("new/LOST")
+        check("...one that was stopped before it stored it: the same value again reaches both", ans.get("ok") is True
+              and [in_(x, "new/LOST") for x in ("told", "keys")] == ["value 1"] * 2 and e.get("dests") == ["told", "keys"] and "may_hold" not in e,
+              (ans, e))
+        told("5")
+        ans, why, d = cap("new/NO", one)
+        check("a new name whose destination stored the value and then failed: no record is kept, and the answer names who may have it",
+              ans.get("ok") is False and "told had it before it failed" in why and d.get("told", {}).get("may_hold") is True
+              and in_("told", "new/NO") == "value 1" and not entry("new/NO"), (ans, entry("new/NO")))
+
+        cap("turn/ONE", one)
+        told("5")
+        ans, why, d = cap("turn/ONE", two)
+        e, row = entry("turn/ONE"), line("turn/ONE")
+        check("a rotation whose first destination stored the new value and then failed: said, and both values are kept", ans.get("ok") is False
+              and in_("told", "turn/ONE") == "value 2" and in_("keys", "turn/ONE") == "value 1" and "told may have it" in why
+              and "secrets capture rollback turn/ONE" in why and ans.get("previous_kept") is True and e.get("may_hold") == ["told"]
+              and e.get("previous_kept") is True and "may be in told" in row, (ans, e, row))
+        rc, out = rollback("turn/ONE")
+        check("...so your rollback puts the earlier value back there", rc == 0 and in_("told", "turn/ONE") == "value 1"
+              and in_("keys", "turn/ONE") == "value 1" and "may_hold" not in entry("turn/ONE"), out[-400:])
+        cap("turn/TWO", one)
+        told("5")
+        cap("turn/TWO", two)
+        ans, why, d = cap("turn/TWO", three)
+        rc, out = rollback("turn/TWO")
+        check("a value that no destination said it has is replaced: the one kept for a rollback is the one before it", ans.get("ok") is True
+              and rc == 0 and [in_(x, "turn/TWO") for x in ("told", "keys")] == ["value 1"] * 2, (ans, out[-400:]))
+        cap("turn/THREE", one)
+        told("drop", "5")
+        cap("turn/THREE", two)
+        ans, why, d = cap("turn/THREE", two)
+        e = entry("turn/THREE")
+        check("a rotation finished by capturing the same value again: the one it replaced is still kept", ans.get("ok") is True
+              and ans.get("rotated") is True and ans.get("previous_kept") is True and [in_(x, "turn/THREE") for x in ("told", "keys")] == ["value 2"] * 2
+              and e.get("previous_kept") is True and "may_hold" not in e, (ans, e))
+    safe("a destination that was sent a value and never said it has it", _given)
+
+    def _stopped():
+        # The unlock process killed between two destinations.
+        cap("back/CUT", one)
+        told("wait")
+        th, box = background(cap, "back/CUT", two)
+        up = until(lambda: os.path.exists(hold))
+        end(signal.SIGKILL)
+        os.remove(hold)
+        th.join(30)
+        unlock()
+        e, row = entry("back/CUT"), line("back/CUT")
+        rc, out = rollback("back/CUT")
+        check("a rotation cut off between two destinations: the record names the one that has it and the one that may, and your rollback "
+              "sends the earlier value to both", up and e.get("dests") == ["keys"] and e.get("may_hold") == ["told"] and "in keys" in row
+              and "may be in told" in row and rc == 0 and [in_(x, "back/CUT") for x in ("keys", "told")] == ["value 1"] * 2,
+              (e, row, out[-400:]))
+
+        # A rollback killed at its first destination.
+        cap("turn/CUT", one)
+        cap("turn/CUT", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "turn/CUT"], v.env)
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        up = until(lambda: os.path.exists(hold))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(20)
+        p.close()
+        os.remove(hold)
+        e = entry("turn/CUT")
+        ans, why, d = cap("turn/CUT", two)
+        check("a rollback cut off at its first destination: the record says that one may have either value, and the current one captured again "
+              "is sent there (never 'had it already')", up and e.get("may_hold") == ["told", "keys"] and ans.get("ok") is True
+              and "reason" not in d.get("told", {"reason": 1}) and in_("told", "turn/CUT") == "value 2", (e, ans))
+        cap("back/HALF", one)
+        cap("back/HALF", two)
+        told("wait")
+        p = ts.Pty([v.bin, "capture-rollback", "back/HALF"], v.env)
+        p.expect("Vault passphrase")
+        p.send(PASS + "\n")
+        up = until(lambda: os.path.exists(hold))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(20)
+        p.close()
+        os.remove(hold)
+        e = entry("back/HALF")
+        ans, why, d = cap("back/HALF", two)
+        rc, out = rollback("back/HALF")
+        check("...cut off after its first: that one is recorded, no capture of the name goes ahead, and the next rollback sends the rest", up
+              and e.get("rollback_reached") == ["keys"] and e.get("may_hold") == ["told"] and ans.get("status") == "denied" and "rollback" in why
+              and rc == 0 and [in_(x, "back/HALF") for x in ("keys", "told")] == ["value 1"] * 2
+              and "rollback_reached" not in entry("back/HALF"), (e, ans, out[-400:]))
+    safe("a capture and a rollback, cut off", _stopped)
+
+    def _full():
+        # The disk is full when a rollback starts, then when it ends.
+        cap("back/FULL", one)
+        cap("back/FULL", two)
+        open(full, "w").close()
+        rc, out = rollback("back/FULL")
+        os.remove(full)
+        check("a rollback while no record can be written: nothing is sent, and it says so", rc != 0 and "nothing was sent" in out
+              and [in_(x, "back/FULL") for x in ("keys", "told")] == ["value 2"] * 2, out[-400:])
+        told("full")
+        rc, out = rollback("back/FULL")
+        os.remove(full)
+        e = entry("back/FULL")
+        rc2, out2 = rollback("back/FULL")
+        check("...one that reaches every destination while its record can't be written: said, and the next one finishes it", rc != 0
+              and "couldn't be written" in out and "Rolled back/FULL back" not in out and e.get("rollback_reached") == ["keys"] and rc2 == 0
+              and [in_(x, "back/FULL") for x in ("keys", "told")] == ["value 1"] * 2, (out[-500:], e, out2[-300:]))
+        told("wait")
+        th, box = background(cap, "land/KEY", one)
+        up = until(lambda: os.path.exists(hold))
+        os.chmod(VDIR, 0o300)           # (a write fails once the new file is in place: its folder can't be opened to flush it)
+        try:
+            os.remove(hold)
+            th.join(60)
+        finally:
+            os.chmod(VDIR, 0o700)
+        ans = box.get("r", ({},))[0]
+        e, listed = entry("land/KEY"), v.run("list", "--json").stdout
+        check("a value and a record that were written though the vault's folder couldn't be flushed count as written", up and ans.get("ok") is True
+              and e.get("dests") == ["told", "toldvault"] and not e.get("pending") and "land.KEY" in listed, (ans, e))
+    safe("a full disk", _full)
+
+    def _older():
+        # What an earlier version's capture and rollback left: no word of who may have what.
+        def wrote(name, **more):
+            cap(name, one)
+            f = os.path.join(TD, "told-record.json")
+            json.dump(dict({"value": two, "previous": one, "fingerprint": "0" * 16, "kind": "a secret", "site": TOLD_SITE, "dests": [],
+                            "created": "2026-12-01T00:00:00Z", "rotated": "2026-12-01T00:00:00Z"}, **more), open(f, "w"))
+            rc = v.tty(["test-mint-record", name, "--captured", f], [("Vault passphrase", PASS + "\n")])[0]
+            os.remove(f)
+            return rc
+        rc0 = wrote("turn/OLDCUT", pending=True)
+        row = line("turn/OLDCUT")
+        rc, out = rollback("turn/OLDCUT")
+        ans, why, d = cap("turn/OLDCUT", two)
+        rc2, out2 = rollback("turn/OLDCUT")
+        check("an earlier version's record of a rotation cut off: it doesn't say where the value went, so a rollback sends nothing until the "
+              "value is captured again", rc0 == 0 and "where it went isn't recorded" in row and rc != 0 and "nothing was sent" in out
+              and "capture it again first" in out and ans.get("ok") is True and rc2 == 0
+              and [in_(x, "turn/OLDCUT") for x in ("told", "keys")] == ["value 1"] * 2, (row, out[-300:], ans, out2[-300:]))
+        rc0 = wrote("turn/OLDHALF", dests=["told", "keys"], rolled=["told"])
+        for x in (os.path.join(deploy, "told__turn__OLDHALF"), os.path.join(store, "turn__OLDHALF")):
+            open(x, "w").write(two)
+        ans, why, d = cap("turn/OLDHALF", two)
+        rc, out = rollback("turn/OLDHALF")
+        check("...and of a rollback that reached one of two: the next one sends the other", rc0 == 0 and ans.get("status") == "denied" and rc == 0
+              and [in_(x, "turn/OLDHALF") for x in ("told", "keys")] == ["value 2", "value 1"] and "rollback_reached" not in entry("turn/OLDHALF"),
+              (ans, out[-300:]))
+    safe("an earlier version's records", _older)
 
     def _together():
         # A rollback and a capture of one name at the same time: the one that began first finishes, and the other goes by what it left.
@@ -8296,7 +8492,7 @@ if "wait" in do:
               and ans2.get("ok") is True and rc2 == 0 and [in_(x, "turn/TURN") for x in ("told", "keys")] == ["value 1"] * 2,
               (ans, ans2, out[-300:]))
     safe("a rollback and a capture of one name at once", _together)
-    for f in (do, hold):
+    for f in (do, hold, full):
         if os.path.exists(f):
             os.remove(f)
     end()
@@ -9088,7 +9284,7 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         safe("a capture rule whose site the hub can't be told", lambda: sites_untold_checks(v))
-        safe("a capture and a rollback of one name at once", lambda: delivery_checks(v, store, deploy))
+        safe("what a capture and its rollback write down", lambda: delivery_checks(v, store, deploy))
         record_cli_fix_checks()
         safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)
