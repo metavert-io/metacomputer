@@ -5137,12 +5137,19 @@ CLAIMS = [
      and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
      lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
-    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
-     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES) and raw(CODES).count("deadline: cr.expires") == 2),
+    ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "
+                    r"the\s+request expires\)",
+     lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES)
+     and len(re.findall(r"try runner\.(?:human|fill|read)\([^\n]*deadline: cr\.expires", raw(CODES))) == len(re.findall(r"try runner\.\w+\(", raw(CODES))) == 3
+     and raw(CODES).count("runner.listenerProblem(t, deadline: cr.expires)") == raw(CODES).count("listenerProblem(") == 2
+     and "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
+     and "let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)" in raw("vault/Guest.swift")
+     and raw(CODES).count("        if let out = over() { return out }          // it ended while the page was read") == 1),
     ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
      lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
      and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
-     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
+     and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b, deadline: deadline) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"requests expire on\s+time even while the unlock process waits on a question or a dialog, or on a step in the VM",
      lambda m: "codeExpirySweep()               // one-time code requests expire on time, even while this question waits" in raw(SERVER)),
@@ -5894,7 +5901,7 @@ CLAIMS = [
     ("SECURITY.md", r"Every operation \(the network policy, checkpoints,\s+restore, `sprite exec`, each SSH connection, the vault's binding\) checks against Fly's API that the Sprite of that\s+name has that id",
      lambda m: raw("providers/sprites/adapter.py").count("self._live(name)") >= 6
      and "check_sprite(R, args, ep)" in raw("providers/sprites/remote.py")
-     and "if let problem = providerProblem(t.binding) { return problem }" in raw("vault/Guest.swift")
+     and "if let problem = providerProblem(t.binding, deadline: deadline) { return problem }" in raw("vault/Guest.swift")
      and 'body["labels"] = list(labels)' in raw("providers/sprites/cli.py") and "if OP_LABEL + op in labels" in raw("providers/sprites/adapter.py")),
     ("SECURITY.md", r"it's read with a byte cap on each stream \(4 MB of\s+output, 1 MB for `exec`, 64 KB of errors\)",
      lambda m: "MAX_STDOUT = 4 << 20" in raw("providers/sprites/cli.py") and "MAX_STDERR = 64 << 10" in raw("providers/sprites/cli.py")
@@ -5926,7 +5933,7 @@ CLAIMS = [
      and '< <("$PY" "$LAB_ROOT/lib/remote.py" tunnel' not in raw("bin/metacomputer")
      and 'raise Refused(f"the {ep[\'transport\']} transport gives the vault no provider id to check: nothing to bind")' in raw("lib/remote.py")),
     ("SECURITY.md", r"The vault pins the id and asks before every connection it makes \(each\s+step's, and each tunnel its API proxy opens\)",
-     lambda m: "if let problem = providerProblem(b) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
+     lambda m: "if let problem = providerProblem(b, deadline: deadline) {" in raw("vault/Guest.swift").split("func ssh(", 1)[1].split("runProcess(sshPath", 1)[0]
      and "if let problem = providerProblem(t.binding) {" in raw("vault/Proxy.swift").split("func startTunnel(", 1)[1].split("posix_spawn(", 1)[0]),
     ("SECURITY.md", r"so do a Fly Sprite's `checkpoint NAME` and\s+`checkpoint --delete`",
      lambda m: all(
@@ -6142,7 +6149,7 @@ CLAIMS = [
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
      and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
-     and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
+     and raw("vault/Guest.swift").index("if let problem = providerProblem(b, deadline: deadline) {") < raw("vault/Guest.swift").index("if let why = release() {")
      < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)")
      and 'let rel = value == nil ? nil : release' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Ending a\s+purchase is exactly `pay --purchase KEY --done`, with at most `--vm` naming its own VM",

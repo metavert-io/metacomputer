@@ -806,7 +806,7 @@ extension UnlockServer {
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
             return denied(why)
         }
-        if let problem = runner.listenerProblem(t) { return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason)) }
+        if let problem = runner.listenerProblem(t, deadline: cr.expires) { return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason)) }
         if cr.kind == "link" && target.human {
             return denied("a sign-in link opens only in page-mode Chrome for now (human-mode browsers take codes)")
         }
@@ -942,7 +942,14 @@ extension UnlockServer {
         let p: Payload
         do { p = try load() } catch { codeFinish(cr, state: "refused", reason: "cannot read the vault"); return codeResult(cr) }
         guard let t = target(p, cr.vm) else { codeFinish(cr, state: "refused", reason: "the VM isn't bound"); return codeResult(cr) }
-        if let problem = runner.listenerProblem(t) {
+        /// What ended it before its code was read, if the vault is locking or the request's time is up by now.
+        func over() -> [String: Any]? {
+            if stopping { return lockedResult("the vault locked before the code was read") }
+            if !cr.final, Moment() >= cr.expires { codeFinish(cr, state: "expired", reason: "it expired before it was filled") }
+            return cr.final ? codeResult(cr) : nil
+        }
+        if let problem = runner.listenerProblem(t, deadline: cr.expires) {
+            if let out = over() { return out }
             codeFinish(cr, state: "refused", reason: problem.reason)
             return codeResult(cr)
         }
@@ -955,12 +962,11 @@ extension UnlockServer {
         guard readTime >= 1 else { codeFinish(cr, state: "expired", reason: "it expired before it was filled"); return codeResult(cr) }
         codeInFlight = cr.id
         defer { codeInFlight = nil }
-        do { read = try runner.read(t, request: rq, timeout: readTime) } catch let e as VaultError {
-            codeFinish(cr, state: "refused", reason: e.message)
-            return codeResult(cr)
-        } catch { codeFinish(cr, state: "refused", reason: "reading the page failed"); return codeResult(cr) }
+        do { read = try runner.read(t, request: rq, timeout: readTime, deadline: cr.expires) } catch {
+            read = GuestRead(ok: false, origin: nil, text: "", links: [], reason: (error as? VaultError)?.message ?? "reading the page failed")
+        }
         codeInFlight = nil
-        if cr.final { return codeResult(cr) }       // it ended while the page was read: nothing read is kept
+        if let out = over() { return out }          // it ended while the page was read: nothing read is kept
         guard read.ok, read.origin == fromOrigin else {
             codeFinish(cr, state: "refused", reason: read.reason ?? "the VM reported a page outside --from's site")
             return codeResult(cr)

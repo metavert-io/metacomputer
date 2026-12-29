@@ -108,6 +108,11 @@ elif user == "mcfill":
         elif req.get("what") == "links":
             out = {{"ok": True, "mode": "read", "origin": origin, "links": json.loads(val("read-links", "[]"))}}
         else:
+            if flag("slow-read-next"):
+                # A page that takes a while to answer (it says so once it has, unless somebody ends it first).
+                import time
+                time.sleep(float(val("slow-read-s", "5")))
+                open(os.path.join(d, "slow-read-done"), "w").write("done")
             out = {{"ok": True, "mode": "read", "origin": origin, "text": val("read-text", "")}}
     elif mode == "check" and flag("slow-check-next"):
         import time
@@ -1027,7 +1032,7 @@ def run(td, procs):
 
     def clear_flags():
         """One-shot stub flags a step didn't use (an older vault makes other calls) never carry over to the next."""
-        for f in ("deny-next", "deny-check-next", "deny-after-value-next", "slow-check-next", "slow-fill-next", "echo-next",
+        for f in ("deny-next", "deny-check-next", "deny-after-value-next", "slow-check-next", "slow-fill-next", "slow-read-next", "echo-next",
                   "human-echo-next", "human-deny-next", "slow-started", "slow-done"):
             sunflag(f)
 
@@ -1159,6 +1164,52 @@ def run(td, procs):
     check("...nor when the rule that let it go ahead ends then: the request waits for you", went == 0 and rc == 7
           and (state(j.get("request_id")) or {}).get("needs_approval") is True, (rc, j, went))
     client("deny", j.get("request_id", "00000000"))
+    # Every step ends with the request, however long the provider took before it: here one that never answers, and then the read of a
+    # relay that nothing covers, whose page would answer once the request has expired.
+    def cut_at_its_end(ask, before, *argv, given=""):
+        """A command to farvm with a request that lasts some seconds, the provider's answer number ASK held back until BEFORE seconds
+        before its end (None: until the command is done): its exit code, its answer and how long after that end it came. (The
+        request lasts longer when a busy Mac hadn't got that far by then.)"""
+        for life in (6, 14, 40):
+            clear_flags()
+            sflag("slow-read-next")
+            if os.path.exists(asked):
+                os.remove(asked)
+            open(hold, "w").write(str(ask))
+            t0 = time.time()
+            p = subprocess.Popen([BIN, *argv, "--vm", "farvm", "--ttl", f"{life}s", "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            p.stdin.write(given)
+            p.stdin.close()
+            p.stdin = None
+            there = wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == ask, 60) and p.poll() is None
+            if before is not None:
+                time.sleep(max(0, t0 + life - before - time.time()))
+                there = there and time.time() < t0 + life - before + 0.5
+                os.remove(hold)
+            o, e = p.communicate(timeout=120)
+            late = time.time() - t0 - life
+            outputs.append(o + e)
+            if os.path.exists(hold):
+                os.remove(hold)
+            if there:
+                return p.returncode, js(o), late
+        return None, {}, None
+    n = len(calls())
+    ends = [cut_at_its_end(k, None, "code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n") for k in (1, 3)]
+    ends.append(cut_at_its_end(1, None, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3))
+    check("a request whose provider doesn't answer, before its first step or right before the value would go: the question to it ends "
+          "with the request, which is expired",
+          all(rc == 6 and j.get("state") == "expired" and late < 10 for rc, j, late in ends) and not value_calls(n, CODE), ends)
+    sunflag("slow-read-done")
+    sflag("slow-read-s", "4")
+    sflag("read-text", "Your code is 482913")
+    rc, j, late = cut_at_its_end(2, 2, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3)
+    told = [x for x in events() if "approval_waiting" in x.get("type", "") and (x.get("data") or {}).get("request_id") == j.get("request_id")]
+    check("a relay whose page answers after the request's end: the read ends with the request, which is expired, and nobody is asked to approve it",
+          rc == 6 and j.get("state") == "expired" and not os.path.exists(os.path.join(stubdir, "slow-read-done")) and not told
+          and not (state(j.get("request_id")) or {}).get("needs_approval"), (rc, j, late, told))
+    clear_flags()
     # A request is used once its value was sent, not when it never got that far.
     tried = {}
     for said, why in (('{"id": "far-9999"}', "isn't the one bound"), ("", "couldn't be asked")):

@@ -302,7 +302,7 @@ final class GuestRunner {
         listenerNames = names
     }
 
-    func listenerProblem(_ t: GuestTarget) -> (reason: String, denied: Bool)? {
+    func listenerProblem(_ t: GuestTarget, deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
         // A computer reached over SSH elsewhere has no gateway on this Mac: ssh's check of its pinned host key is the
         // check (and a binding without a valid alias for it is refused before any connection).
         if t.binding.isRemote {
@@ -312,7 +312,7 @@ final class GuestRunner {
             // Its provider's tunnel: the program pinned at bind, unchanged (as the gateway's is checked), and the
             // provider's own id for the computer still the bound one.
             if let why = tunnelProblem(t.binding) { return (why, true) }
-            if let problem = providerProblem(t.binding) { return problem }
+            if let problem = providerProblem(t.binding, deadline: deadline) { return problem }
             // The computer it was bound to must still be the one of that name: deleted, or made again, it isn't,
             // and the old server (which may still exist, and accept these keys) must get nothing.
             guard let want = t.binding.computer_id,
@@ -330,7 +330,7 @@ final class GuestRunner {
     /// ssh to the pinned endpoint as user with key, running `remote`, with `input` on its stdin. `release`, when given, is
     /// asked last, after every slow step (the provider's check included), right before `input` goes to ssh: a reason
     /// stops it there, with nothing sent (a purchase whose time ran out meanwhile). ssh ends at `timeout` from when it
-    /// starts, or at `deadline` when that's sooner (the provider's check counts against it).
+    /// starts, or at `deadline` when that's sooner, and so does the provider's check.
     func ssh(_ t: GuestTarget, user: String, key: String, remote: String, input: [UInt8], timeout: TimeInterval,
              deadline: Moment? = nil, maxStdout: Int = 1 << 20, release: (() -> String?)? = nil) throws -> ProcResult {
         let b = t.binding
@@ -342,7 +342,7 @@ final class GuestRunner {
         }
         // A computer behind its provider's tunnel: the provider is asked right before every connection, not only before
         // a step's first (a check and its fill are two connections, and the computer of that name can change between).
-        if let problem = providerProblem(b) {
+        if let problem = providerProblem(b, deadline: deadline) {
             throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)
         }
         if let release = release {
@@ -441,13 +441,14 @@ final class GuestRunner {
     /// A relay's source (Codes.swift): the text of one element of the tab on `origins`, or the links in it, as the fill
     /// account reads them in the browser's isolated world. What comes back is held to a fixed form and size, kept in this
     /// process's memory only for the code check, and never printed, logged or recorded.
-    func read(_ t: GuestTarget, request: [String: Any], timeout: TimeInterval) throws -> GuestRead {
+    func read(_ t: GuestTarget, request: [String: Any], timeout: TimeInterval, deadline: Moment? = nil) throws -> GuestRead {
         guard let user = t.binding.fill_user, let key = t.binding.fill_key_path else {
             return GuestRead(ok: false, origin: nil, text: "", links: [],
                              reason: "VM \(t.vm) was bound by an earlier version without the fill account: run `metacomputer secrets bind` again")
         }
         guard let encoded = try? JSONSerialization.data(withJSONObject: request) else { throw VaultError("cannot encode the request", code: Exit.error) }
-        let r = try ssh(t, user: user, key: key, remote: secretFillCommand, input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 256 << 10)
+        let r = try ssh(t, user: user, key: key, remote: secretFillCommand, input: Array(encoded) + [0x0A], timeout: timeout, deadline: deadline,
+                        maxStdout: 256 << 10)
         if r.cancelled { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: requesterLeftReason) }
         if r.timedOut || r.interrupted { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM didn't answer in time") }
         if r.tooLarge { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM's answer was too large") }
@@ -656,7 +657,7 @@ func stagedTunnel(_ b: VMBinding) -> String? {
 /// Whether the provider still names the bound computer: the tunnel's program (its staged copy), asked with the
 /// binding's check arguments, answers JSON whose "id" is the one pinned at bind. nil when it does, or when the binding
 /// has no provider id; (reason, denied) otherwise (denied: another computer; not denied: it couldn't be asked).
-func providerProblem(_ b: VMBinding) -> (reason: String, denied: Bool)? {
+func providerProblem(_ b: VMBinding, deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
     guard let want = b.tunnel_id else { return nil }
     guard let cargs = b.tunnel_check_args, !cargs.isEmpty, cargs.allSatisfy(validTunnelArg) else {
         return ("the binding's provider check isn't one this vault runs: bind it again", true)
@@ -665,7 +666,7 @@ func providerProblem(_ b: VMBinding) -> (reason: String, denied: Bool)? {
         return ("the tunnel program isn't the one pinned at bind (its contents changed, or it's gone): nothing was sent. "
                 + "If you updated it, run `metacomputer secrets bind` again", true)
     }
-    let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, maxStdout: 1 << 20)
+    let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)
     guard r.status == 0, !r.tooLarge, !r.timedOut,
           let obj = try? JSONSerialization.jsonObject(with: Data(r.stdout)) as? [String: Any] else {
         return ("the provider couldn't be asked whether the computer is still the bound one", false)
