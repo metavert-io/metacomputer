@@ -1116,8 +1116,9 @@ extension UnlockServer {
         let k = plan.k
         if let prob = ctx.sinkProblem(["name": name, "kind": kind, "mint_id": mid]) { return refuse(prob) }
         // The record, reserved before the vendor is asked (pending: a key may exist at the vendor once it's asked), and only
-        // while the kind is still set up as it was read: the checks since took minutes at most, and nothing is made with an
-        // adapter, a credential or a template you've replaced.
+        // while the kind is still set up as it was read, and a new key's names are still free in the vault: the checks since took
+        // minutes at most, and nothing is made with an adapter, a credential or a template you've replaced, or that a vault
+        // destination couldn't take.
         let now = Date()
         let old = plan.old
         var entry = MintedEntry(kind: kind, target: target, state: "pending", id_name: idName, targets: plan.targets, created: isoTime(now))
@@ -1136,8 +1137,11 @@ extension UnlockServer {
         // A rotation's reservation keeps the entry it replaces whole: if the vault stops before the vendor's answer is
         // recorded, resolving the name puts that key (and its destinations) back, never loses it.
         if plan.replacing, let o = old, let data = try? JSONEncoder().encode(o) { entry.previous = String(decoding: data, as: UTF8.self) }
-        guard ctx.save(name, &entry, expect: old?.rev, when: { q in q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true }) else {
-            return refuse("the vault's record of \(name) couldn't be written (or it, or \(kind)'s setup, changed meanwhile), so nothing was made")
+        guard ctx.save(name, &entry, expect: old?.rev, when: { q in
+            q.mint_kinds?[kind].map { sameForMint($0, k, target: target) } == true
+                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })
+        }) else {
+            return refuse("the vault's record of \(name) couldn't be written (or it, a secret of that name or \(kind)'s setup changed meanwhile), so nothing was made")
         }
         rec["dests"] = plan.targets
         rec["approval"] = plan.how

@@ -316,6 +316,12 @@ func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secr
 }
 
 extension Payload {
+    /// Whether the vault is one of these destinations and has a secret under the name this value would get there.
+    func hasSecret(for name: String, in targets: [String]) -> Bool {
+        guard let v = captureVaultName(name), secrets[v] != nil else { return false }
+        return targets.contains { capture_dests?[$0]?.kind == "vault" }
+    }
+
     /// Stores a captured or minted value in a vault destination, made from the secret of that name as it is now. Why it can't
     /// be (without `replace`, another one stored there since the caller looked stays), and the unattended rules that went: those
     /// that named the secret when it was another account's (recordRulesOfAnother).
@@ -533,7 +539,8 @@ extension UnlockServer {
         if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite, "capture_id": cid], who) { return refuse(prob) }
         // The name is reserved in the vault's record before anything is sent (pending: what reaches the destinations
         // isn't recorded yet), so a record that can't be written stops the capture, and new-only holds whatever follows.
-        // Only while the name, the destinations and the rule are still those checked above (a check can take a minute).
+        // Only while the name, the destinations and the rule are still those checked above (a check can take a minute), and
+        // without --rotate while the vault still has no secret under that name for a destination of its own.
         let fp = captureFingerprint(fpKey, name: name, value)
         let now = isoTime()
         let replacing = old != nil && !again
@@ -549,6 +556,7 @@ extension UnlockServer {
                 var c = q.captured ?? [:]
                 unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }
                     && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })
+                    && (rotate || !q.hasSecret(for: name, in: targets))
                 if unchanged { c[name] = entry; q.captured = c }
             }
         } catch { return refuse("the vault's record of captures couldn't be written, so nothing was sent") }

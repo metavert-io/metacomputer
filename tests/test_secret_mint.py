@@ -122,7 +122,7 @@ class Vendor:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.users = {"ci-deploy": [], "ci-other": [], "ci-f1": [],
+        self.users = {"ci-deploy": [], "ci-other": [], "ci-f1": [], "ci-late": [],
                       "ci-full": ["AKIA" + "FULLKEYONE000001", "AKIA" + "FULLKEYTWO000002"]}
         self.aws = {}           # key id -> (user, secret)
         self.cf = {}            # id -> {"value", "body", "path"}
@@ -1970,6 +1970,29 @@ open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.std
         check("a secret the owner stores under the name while the vendor makes the key: theirs stays, and the new key is deleted at the vendor again",
               up and rc == 0 and r is not None and r.returncode == 4 and kinds.get("mine.KEY") == "text"
               and "deleted at the vendor again" in j.get("reason", ""), (out[-200:], j, kinds.get("mine.KEY")))
+        # The same before that, while a destination is asked whether it has the name (gate: _late_setup).
+        for kind, target in (("cut-key", "spy"), ("aws-access-key", "ci-late")):
+            owner_tty(v, ["rule", "add", "mint", "--kind", kind, "--targets", target, "--names", "both/*", "--to", "gate", "--to", "latevault",
+                          "--lifetime", "7d", "--passphrase"])
+        waiting, hold, seen = os.path.join(TD, "gate-waits"), os.path.join(TD, "gate-hold-check"), {}
+        made = lambda: len(cut_lines("made")) + len(V.users["ci-late"])      # noqa: E731
+        for name, mint, theirs in (("both/KEY", ["cut-key", "--for", "spy"], "both.KEY"),
+                                   ("both/PAIR", ["aws-access-key", "--for", "ci-late", "--id-as", "both/PAIR_ID"], "both.PAIR_ID")):
+            if os.path.exists(waiting):
+                os.remove(waiting)
+            open(hold, "w").close()
+            n, box = made(), {}
+            th = threading.Thread(target=lambda name=name, mint=mint, box=box: box.setdefault("r", v.mint(*mint, "--as", name)))
+            th.start()
+            up = until(lambda: os.path.exists(waiting))
+            rc, out = owner_tty(v, ["set", theirs, "--kind", "text", "--origin", "https://mine.example"], [(f"Value for {theirs}", "the-owner-s-own\n")])
+            os.remove(hold)
+            th.join(60)
+            r, j = box.get("r", (None, {}))
+            kinds = {x["name"]: x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", [])}
+            seen[name] = up, rc, r and r.returncode, "nothing was made" in j.get("reason", ""), made() - n, entry_of(v, name), kinds.get(theirs)
+        check("...stored while a destination is asked whether it has the name (the key's, or its id's): nothing is made, and no record is left",
+              all(x == (True, 0, 2, True, 0, {}, "text") for x in seen.values()), seen)
 
     def _late_retry():
         # The same for a retry, which makes nothing and may delete a rotation's old key once the destinations have the new one: that

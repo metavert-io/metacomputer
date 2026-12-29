@@ -9489,10 +9489,12 @@ def capture_claims():
          < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("        let old = p.captured?[name]\n") < cap.index("captureExists(p, name: name, targets: targets, deadline: deadline)")
          < cap.index("        let dests = p.capture_dests ?? [:]\n        var unchanged = false\n") < cap.index("let d = dests[t]!")),
-        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, and a secret you store under the "
-                        r"name meanwhile stays \(a mint's\s+delivery into the vault leaves it too\)",
+        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, or store a secret under a name that "
+                        r"was new to the vault\. One you store\s+after that, while the destinations get the value, stays \(a mint's\s+delivery into the "
+                        r"vault leaves it too\)",
          lambda m: "unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }\n"
-                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })" in cap
+                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })\n"
+                   "                    && (rotate || !q.hasSecret(for: name, in: targets))\n" in cap
          and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
          and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
          and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
@@ -10104,8 +10106,10 @@ def mint_claims():
         ("SECURITY.md", r"shared code names no vendor",
          lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
         ("SECURITY.md", r"the record is reserved \(`pending`\)\s+before the vendor is asked, and only while the kind's setup is still the one that was "
-                        r"read",
-         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+                        r"read and a vault destination still\s+has no secret under a new name",
+         lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
+         < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
+         < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

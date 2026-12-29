@@ -6801,6 +6801,16 @@ open(os.path.join({store!r}, place + "-" + name.replace("/", "__")), "w").write(
         check("a destination replaced while it's being asked whether it has the name: nothing is sent, and nothing is left under the name",
               ok0 and ok and rc == 2 and "changed while this was being checked" in j.get("reason", "") and not got("one", "ASK_LATE")
               and not got("two", "ASK_LATE") and "proj/ASK_LATE" not in left, (ok0, ok, rc, j, left))
+        records = lambda: {c["name"]: c for c in json.loads(v.run("capture-info", "--json").stdout or "{}").get("captured", [])}      # noqa: E731
+        first = asked("proj/ASK_AGAIN", "keys")[1]
+        for name, to, what in (("ASK_MEANWHILE", ["late", "vaultkeys"], "a new name"),
+                               ("ASK_AGAIN", ["keys", "late", "vaultkeys"], "a key that one of its destinations has already")):
+            was = records().get("proj/" + name)
+            ok, rc, j = asked("proj/" + name, *to, during=("check", lambda name=name: mine("proj." + name)))
+            check(f"a secret the owner stores under {what} while a destination is asked whether it has it: nothing is sent, theirs stays and the "
+                  "record is what it was", first == 0 and ok and rc == 2 and "changed while this was being checked" in j.get("reason", "")
+                  and not got("one", name) and not got("two", name) and secret_kind("proj." + name) == "text"
+                  and records().get("proj/" + name) == was, (first, ok, rc, j, was, records().get("proj/" + name)))
         ok, rc, j = asked("proj/ASK_NEXT", "late", "vaultkeys", during=("set", lambda: mine("proj.ASK_NEXT")))
         check("a secret the owner stores under the name while the first destination takes the value: the vault keeps theirs", ok and rc == 4
               and [(x["name"], x["ok"]) for x in j.get("dests", [])] == [("late", True), ("vaultkeys", False)]

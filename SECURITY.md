@@ -4510,8 +4510,8 @@ stored value (a destination that can't say whether the name exists refuses). Eve
 asked, whole, or nothing is asked, and everything is checked again on the vault as it is once you've answered. A
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
-destination or the rule while the checks run, and a secret you store under the name meanwhile stays (a mint's
-delivery into the vault leaves it too).
+destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -4996,8 +4996,8 @@ value, and everything is checked again on the vault as it is once you've answere
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
 every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
 name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
-before the vendor is asked, and only while the kind's setup is still the one that was read; the adapter answers with an
-outcome:
+before the vendor is asked, and only while the kind's setup is still the one that was read and a vault destination still
+has no secret under a new name; the adapter answers with an outcome:
 - **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
