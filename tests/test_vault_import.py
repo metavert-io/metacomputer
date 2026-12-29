@@ -183,6 +183,30 @@ def replaced_whole(td):
                   (rc, rc2, out2[-300:], got, files()))
 
 
+def saved_meanwhile(td):
+    """import-session, when a session of that name was saved between its start and its writing (macOS's question can take a while)."""
+    chrome = os.path.join(td, "meanwhile-chrome")
+    make_cookies(os.path.join(chrome, "Default", "Network", "Cookies"), [("localhost", "mc_session", COOKIE_LOCAL)])
+    with ts.OwnVault(td, "meanwhile", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        put = ["import-session", "--browser", "chrome", "--site", "localhost", "--vm", "vm", "--to-profile", "work", "--name"]
+        v.own(*put, "there")
+        for name, more in (("new", []), ("there", ["--replace"])):
+            lock = os.open(os.path.join(v.dir, "vault.lock"), os.O_RDWR)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            p = ts.Pty([v.bin, *put, name, *more], v.env)
+            p.expect("Vault passphrase")
+            p.send(PASS + "\n")
+            p.expect("localStorage and IndexedDB: not imported")    # it has looked for the name by now, and waits for the lock to write
+            now = v.payload()
+            now["sessions"][name] = dict(now["sessions"]["there"], profile="mine", gen="ab" * 8)
+            v.put_payload(now)
+            os.close(lock)
+            rc = p.wait(60)
+            p.close()
+            check(f"import-session{' --replace' if more else ''}: a session saved under its name while it waited is kept, and it says to run it again",
+                  rc == 1 and "run it again" in p.text() and v.payload()["sessions"][name]["profile"] == "mine", (rc, p.text()[-300:]))
+
+
 def virtual_tables(td):
     """A database someone else prepared, whose table is a virtual one: refused before any row is read, however the file spells it."""
     chrome = os.path.join(td, "virtual-chrome")
@@ -218,7 +242,7 @@ def main():
     procs = []
     try:
         run(td, procs)
-        for checks in (replaced_whole, virtual_tables):
+        for checks in (replaced_whole, saved_meanwhile, virtual_tables):
             checks(td)
     finally:
         for p in procs:

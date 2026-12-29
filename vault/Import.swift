@@ -1000,6 +1000,10 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let pl = payload
     var rules: [String] = []
     try updateVault(paths, key) { p in
+        // What `--replace` is for is the session there when this began.
+        guard sessionGen(p.sessions[name]) == sessionGen(existing?.sessions[name]) else {
+            throw VaultError("the sealed session \(name) was saved, changed or deleted while Chrome's cookies were read: nothing was saved. Look at it, then run it again")
+        }
         // A replacement starts at `each` again, without the rules made for what it replaces, and keeps an identity provider's
         // mark from it.
         let keepIdp = idp || p.sessions[name]?.identity_provider == true
@@ -1010,7 +1014,6 @@ func cmdImportSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     }
     audit(paths, ["op": "import_session", "result": "ok", "name": name, "vm": vm, "profile": target, "source": "chrome:\(profile)",
                   "sites": sites, "cookies": cookies.count, "identity_provider": idp], macKey: vaultAuditKey(paths, key))
-    _ = existing
     let ruled = recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was replaced")
     oprint("Sealed \(cookies.count) cookies as the session \(name), for profile \(target) on VM \(vm). Every load asks first"
            + (idp ? " (always: it reaches an identity provider)." : " (`session policy \(name) --approval session` relaxes it for that VM)."))
