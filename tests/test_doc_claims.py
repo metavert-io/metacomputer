@@ -5886,6 +5886,10 @@ CLAIMS = [
                   "if peer_uid(c) != os.getuid():", "c.sendall(")
      and all(in_order(raw(f"providers/{p}/tunnel.py"), "st.st_mode & 0o077:", "c.connect(sock_path)", "if peer_uid(c) != os.getuid():",
                       "c, why = connect(sock_path)", "ans = request(c") for p in ("vercel", "cloudflare"))),
+    ("docs/cloudflare.md", r"Its control Worker isn't updated either: `vm create` uploads it, once, so what a later version does better in it is "
+                           r"there only for computers made from then on", lambda m: worker_uploaded_once()),
+    ("SECURITY.md", r"`vm create` uploads it once, and an update of metacomputer doesn't change it, so what's said of the Worker here holds "
+                    r"for a computer made by this version", lambda m: worker_uploaded_once()),
     ("SECURITY.md", r"An SSH connection asks in its\s+own ProxyCommand, right before its tunnel starts \(`lib/proxywrap.py --id`\)",
      lambda m: 'return ("--id", st["instance"], "--check", str(len(chk)), *chk)' in raw("providers/sprites/remote.py")
      and "wrapper = (*WRAPPER, *h.connect_wrapper(sys.modules[__name__], args, ep))" in raw("lib/remote.py")
@@ -8938,6 +8942,12 @@ def owner_looked_first():
                 "a DNS server that programs ask themselves: ", "sshd settings that keep metacomputer's accounts out: ",
                 "SSH sign-in with a password, which the server's own settings would keep on "))
             and "HOSTKEY " in after and "*$'\\nUNCHANGED\\n'*) SETUP_OPEN=0" in raw("scripts/remote-build.sh"))
+
+
+def worker_uploaded_once():
+    """Cloudflare's control Worker is uploaded in one place, where a computer is made."""
+    calls = "".join(raw(f"providers/cloudflare/{f}") for f in sorted(os.listdir(os.path.join(LAB, "providers", "cloudflare"))) if f.endswith(".py"))
+    return calls.count(".upload(") == 1 and "rest.upload(worker, modules, " in function_src("providers/cloudflare/adapter.py", "Cloudflare.create")
 
 
 def stop_cleared():

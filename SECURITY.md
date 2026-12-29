@@ -3186,9 +3186,10 @@ the first connection, read over Vercel's authenticated API), with these differen
 ## Cloudflare Containers
 
 A computer can be a Cloudflare container ([docs/cloudflare.md](docs/cloudflare.md)): an Ubuntu microVM run by a
-control Worker that metacomputer deploys into your own Cloudflare account, one per computer. It's a computer elsewhere
-as above (the Mac stays the controller; keys of its own; a host key pinned before the first connection, read over the
-Worker's signed channel), with these differences:
+control Worker that metacomputer deploys into your own Cloudflare account, one per computer: `vm create` uploads it once,
+and an update of metacomputer doesn't change it, so what's said of the Worker here holds for a computer made by this
+version. It's a computer elsewhere as above (the Mac stays the controller; keys of its own; a host key pinned before
+the first connection, read over the Worker's signed channel), with these differences:
 
 - **Two credentials, kept apart.** The account's API token and ID (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`)
   come only from the environment of `vm create` and `vm delete`, are taken off every program's environment first thing

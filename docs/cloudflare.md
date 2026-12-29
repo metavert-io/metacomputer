@@ -125,7 +125,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
   element (`element_token`) still go through accessibility.
 - **Logs.** `metacomputer --vm work logs` reads the setup's log and the boot script's through the Worker.
 - **`desktop-restart`** ends the desktop's processes and runs the boot script again (every open app closes).
-- **Updates.** Ubuntu's image isn't upgraded whole: for a newer desktop, make a new computer.
+- **Updates.** Ubuntu's image isn't upgraded whole: for a newer desktop, make a new computer. Its control Worker isn't
+  updated either: `vm create` uploads it, once, so what a later version does better in it is there only for computers made
+  from then on.
 
 ## What Cloudflare keeps
 
