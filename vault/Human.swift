@@ -953,10 +953,11 @@ extension GuestRunner {
         }
         var req: [String: Any] = ["mode": "total", "origins": origins, "label": label]
         if let w = windowID { req["window_id"] = w }
-        guard let encoded = try? JSONSerialization.data(withJSONObject: req),
-              let r = try? opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10) else {
-            return no(nil, "the VM couldn't be reached")
-        }
+        let r: ProcResult
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: req)
+            r = try opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10)
+        } catch { return no(nil, (error as? VaultError)?.message ?? "the VM couldn't be reached") }
         if r.cancelled { return no(nil, requesterLeftReason) }
         if r.timedOut || r.interrupted { return no(nil, "the VM didn't answer in time") }
         if r.status == 255 && String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") {
