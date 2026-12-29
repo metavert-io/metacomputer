@@ -1099,6 +1099,8 @@ extension UnlockServer {
         }
         var out = codeAct(cr)
         if out["status"] as? String == "filled" || out["status"] as? String == "given" { out["ok"] = true; out["approved"] = true }
+        // It's approved, whatever kept it from being filled: the answer says where the request stands (a locking vault drops it).
+        if out["status"] as? String != "locked" { out.merge(codeResult(cr)) { said, _ in said } }
         out["id"] = cr.id
         out["scope_words"] = "for this one use"
         return out

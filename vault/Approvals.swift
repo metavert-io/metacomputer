@@ -793,10 +793,16 @@ func cmdApprove(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if a.has("json") { printResult(res, ["ok", "id", "status", "state", "site", "kind", "reason"]); return exitFor(res) }
     if let st = res["state"] as? String {
         // A one-time code request: approving it acts at once (Codes.swift), and this says how that went.
-        let done = st == "filled" ? ((res["kind"] as? String) == "link" ? "the sign-in link was opened" : "the code was filled")
-            : (st == "given" ? "it waits for `fill --request \(id)`" : "it wasn't filled: \(res["reason"] as? String ?? st)")
-        if res["ok"] as? Bool == true || st == "given" { oprint(clean("Approved request \(id) for this one use: \(done).", max: 400)) } else {
-            eprint(clean("mcomp-vault: request \(id): \(res["reason"] as? String ?? "not approved")", max: 400))
+        let link = (res["kind"] as? String) == "link", why = res["reason"] as? String
+        if res["ok"] as? Bool == true {
+            let done = st == "filled" ? (link ? "the sign-in link was opened" : "the code was filled") : "it waits for `fill --request \(id)`"
+            oprint("Approved request \(id) for this one use: \(done).")
+        } else if st == "given" {
+            // Approved, but nothing of it was sent (its computer isn't the one bound, say). The reason comes last: it may be long.
+            eprint(clean("mcomp-vault: request \(id) is approved, but \(link ? "the sign-in link wasn't opened" : "the code wasn't filled")"
+                         + " (`fill --request \(id)` can try again until it expires): \(why ?? "no reason was given")", max: 600))
+        } else {
+            eprint(clean("mcomp-vault: request \(id): \(why ?? "not approved")", max: 400))
         }
         return exitFor(res)
     }

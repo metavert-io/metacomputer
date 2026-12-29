@@ -1232,6 +1232,31 @@ def run(td, procs):
           "nothing is sent, it's recorded (as a refusal, or an error), and `fill --request` can still fill it",
           tried == {(k, why): ((2, "given", True, 0, [(result, "value" if k == 3 else "check")]), (0, "filled", 1)) for k in (1, 2, 3)
                     for why, result in (("isn't the one bound", "denied"), ("couldn't be asked", "error"))}, tried)
+    # Whoever approves one is told what came of it, also when it's approved and yet nothing was filled.
+    LATER = "https://later.example"             # (no rule covers it)
+
+    def approved(kind, value, *where, computer="far-0001"):
+        """A request that waits for approval (asked for, then given from a pipe), and what `approve` says of it while the provider names
+        COMPUTER."""
+        r = client("ask", "--vm", "farvm", "--site", LATER, "--kind", kind, "--why", "later", *where, "--json")
+        rid = js(r.stdout).get("request_id", "00000000")
+        client("give", rid, "--vm", "farvm", "--json", stdin=value + "\n")
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(f"{says}-1", "w").write(json.dumps({"id": computer}))
+        r = client("approve", rid, "--vm", "farvm")
+        os.remove(f"{says}-1")
+        return r.returncode, r.stdout.replace(rid, "ID"), r.stderr.replace(rid, "ID")
+    told = [approved("code", CODE, "--into", LATER + "/#otp", computer="far-9999"), approved("link", LATER + "/verify", "--human"),
+            approved("code", CODE)]
+    words = "mcomp-vault: request ID is approved, but the {} (`fill --request ID` can try again until it expires): {}"
+    check("approve, when nothing was filled (its computer is refused, or its link has no browser that opens it): says that the request is "
+          "approved, why nothing was filled and what can try again",
+          [x[:2] for x in told[:2]] == [(2, "")] * 2
+          and told[0][2].startswith(words.format("code wasn't filled", "the provider's computer of that name isn't the one bound"))
+          and told[1][2].startswith(words.format("sign-in link wasn't opened", "a sign-in link opens only in")), told[:2])
+    check("...and of a request with no place to go yet, that it waits for one",
+          told[2] == (0, "Approved request ID for this one use: it waits for `fill --request ID`.\n", ""), told[2])
     # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
     def held_at(ask, *argv, given=""):
         """A command to farvm, started, and whether it waits for the provider's answer number ASK (held back until hold is removed)."""
