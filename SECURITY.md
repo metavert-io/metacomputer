@@ -3534,8 +3534,8 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
 - A replacement, `import-session --replace`'s too, takes the old session's place once the
   vault is saved with its record. One that fails or is stopped on the way leaves the old
   session whole or the new one whole, never one's cookies under the other's sites and approval.
-  When its file can't take the old one's place, loads use it where it waits, and nothing
-  changes its record until it's there. A load sends only what the record's hash is of (a
+  When its file can't take the old one's place, loads use it where it waits, and a
+  change of its record that would lose it is refused (`session policy --approval each`). A load sends only what the record's hash is of (a
   session saved by v0.11.0 or earlier has none).
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),

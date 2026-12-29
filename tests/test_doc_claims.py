@@ -7094,8 +7094,8 @@ CLAIMS = [
     ("SECURITY.md", r"Saving always asks you, and so does replacing a saved session \(`--replace`\)\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"A save of one asks every time: what you allow covers that save alone\.", lambda m: every_session_save_asks()),
     ("SECURITY.md", r"One that fails or is stopped on the way leaves the old session whole or the new one whole, never one's cookies under the "
-                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and nothing\s+"
-                    r"changes its record until it's there\. A load sends only what the record's hash is of",
+                    r"other's sites and approval\.\s+When its file can't take the old one's place, loads use it where it waits, and a\s+"
+                    r"change of its record that would lose it is refused \(`session policy --approval each`\)\. A load sends only what the record's hash is of",
      lambda m: sealed_with_its_record()),
     ("SECURITY.md", r"When\s+it saves the vault meanwhile, what a later version stored there and it doesn't know stays\s+in the vault, with the record "
                     r"it belongs to\. \(v0\.11\.0 and earlier drop it: lock the\s+vault when you update from one of those\.\)",

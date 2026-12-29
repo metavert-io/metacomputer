@@ -4222,7 +4222,7 @@ release build contains neither switch. It covers:
 - **imports that keep what's there:** `import-session --replace` with no room for the new vault, with cookies none of which
   opens, and stopped just before or just after the vault is written (`MCOMP_VAULT_TEST_STOP_SAVING_AFTER`), an earlier
   version saving the vault next: a load sends the cookies of the session that the vault describes; while an archive can't
-  take its place, loads send it and its record doesn't change; an older archive put back is never sent; a session saved while an
+  take its place, loads send it and `session policy --approval each` is refused; an older archive put back is never sent; a session saved while an
   import waits is kept; an export imported twice brings a 2FA code once, also where two of its logins share a site, a
   username and a password;
 - **a database someone else prepared:** a virtual table in place of one of Chrome's is refused, however its schema spells it;
