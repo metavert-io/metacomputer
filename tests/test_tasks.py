@@ -1597,6 +1597,7 @@ def quoted_checks():
             check(f"{label} with an escape sequence: the refusal shows it escaped", rc == 6 and "\x1b" not in out + err
                   and "\x07" not in out + err and "evil\\x1b]52" in err, repr(err[-300:]))
         code = ["token = os.environ", "secret = hashlib.sha256(data).hexdigest()", "password=$(cat ~/pw_file_2)",
+                "f(token=read_token_file_v2), 1", "token = tokens[index_of_first],", "secret=os.environ['A'],",
                 "token = read_token_file_v2", 'url = f"postgres://{user}:{password}@localhost/db"',
                 "psql postgres://app:$DB_PASSWORD@localhost/db", "psql postgres://app:$(cat~/pw)@localhost/db",
                 "psql postgres://app:${PW:-x}@db.example.com/db", "psql postgres://${U:-app}:${PW}@db.example.com/db",
@@ -1609,6 +1610,9 @@ def quoted_checks():
         import tasks as tasksmod
         got = [c for c in code if tasksmod.credential_in(c)]
         check("code that reads a credential, or has a script fill one in, isn't taken for one", not got, got)
+        named = "API_" + "TOKEN=" + "aB3dE5fG7h" + "J9kL1mN3pQ" + "5rS7tU9v"
+        got = [end for end in (",", ", x", ".", ")", "),", "`", "]", "}", ":", "!", " x", "==,") if not tasksmod.credential_in(named + end)]
+        check("a key given by name is found whatever punctuation follows it", not got, got)
         held = ["postgres://app:pass4tests" + at for at in ("@db.example.com/x", "@localhost.example.com/x", "@localhost,db.example.com/x",
                                                             "@localhost@db.example.com/x", "@127.0.0.1.example.com/x")]
         held += ["postgres://app:" + "aB3dE5fG7h" + "@db.example.com/x", "postgres://$USER:pass4tests@db.example.com/x"]

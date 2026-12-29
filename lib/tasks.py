@@ -315,6 +315,8 @@ def credential_in(text):
     named = {kind for kind, rx in det.formats if "v" in rx.groupindex}
     for s, e, kind in det.known(text):
         v = text[s:e]
+        if kind in named:                   # (up to a space: what a sentence or code puts after a key isn't part of it)
+            v = v.rstrip(",.:!?)]}`|*\\")
         if kind in named and not (NAMED_KEY.fullmatch(v) and secretmask.entropic(v, *det.labelled)
                                   and not secretmask.reads_as_name(v)):
             continue
