@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Added
 
 - **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
