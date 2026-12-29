@@ -619,20 +619,23 @@ def mask_text(text, active=()):
 
 def active_purchases(vault_dir, vm=None, now=None):
     """The open purchases' shapes from <vault_dir>/purchases-active.json, for this VM (all VMs when vm is None); [] when
-    there are none. A file that can't be read while it exists counts as one purchase with every shape-based mask on."""
+    there are none. What can't be read while the file exists (all of it, or an entry that isn't one the vault writes)
+    counts as one purchase with every shape-based mask on, beside those that can."""
     path = os.path.join(vault_dir, "purchases-active.json")
     try:
         with open(path, "rb") as f:
             data = json.loads(f.read(1 << 20).decode("utf-8"))
     except FileNotFoundError:
         return []
-    except (OSError, ValueError):
-        return [{"exp": True, "cvc_len": 3, "unreadable": True}, {"cvc_len": 4, "unreadable": True}]
+    except (OSError, ValueError, RecursionError):
+        data = None
+    listed = data.get("purchases") if isinstance(data, dict) else None
+    listed = listed if isinstance(listed, list) else [None]
+    known = [p for p in listed if isinstance(p, dict) and isinstance(p.get("until"), (int, float)) and isinstance(p.get("vm"), (str, type(None)))]
     now = time.time() if now is None else now
-    out = []
-    for p in data.get("purchases") or [] if isinstance(data, dict) else []:
-        if isinstance(p, dict) and isinstance(p.get("until"), (int, float)) and p["until"] >= now and (vm is None or p.get("vm") in (None, vm)):
-            out.append(p)
+    out = [p for p in known if not p["until"] < now and (vm is None or p.get("vm") in (None, vm))]
+    if len(known) < len(listed):
+        out += [{"exp": True, "cvc_len": 3, "unreadable": True}, {"cvc_len": 4, "unreadable": True}]
     return out
 
 

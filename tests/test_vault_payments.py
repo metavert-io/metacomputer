@@ -825,6 +825,34 @@ def offline_masks(td, cardmask, M):
         hubs[vm_] = mcp_hub.Hub(env=e_).card_hints()
     check("N3: a purchase open on another VM sharing the vault doesn't change this VM's results (the hub's masks are its VM's)",
           hubs["mine"] == [] and len(hubs["other"]) == 1, hubs)
+    # A file that's JSON, but not what the vault writes, doesn't say which purchases are open.
+    active_f, soon = os.path.join(dir_v, "purchases-active.json"), time.time() + 600
+    good = {"vm": "mine", "until": soon, "cvc_len": 4, "exp": True, "zip_shape": "99999"}
+    odd = [None, "x", 5, [], {}, dict(good, until=None), dict(good, until="soon"), dict(good, vm=["mine"])]          # (in place of a purchase)
+    said, left = "CVC: 123, CVC: 1234, expires 11/30", []
+    for text in ["", "{", "[" * 100000, *(json.dumps(v) for v in (
+            None, [], {}, 5, "x", {"v": 1}, {"purchases": None}, {"purchases": "bad"}, {"purchases": 1}, {"purchases": True}, {"purchases": {}},
+            [good], *({"purchases": [e]} for e in odd)))]:
+        with open(active_f, "w") as f:
+            f.write(text)
+        try:
+            got = cardmask.mask_text(said, cardmask.active_purchases(dir_v, "mine"))
+        except Exception as e:      # noqa: BLE001 - said below
+            got = type(e).__name__
+        if re.search("123|11/30", got) or got.count("hidden by metacomputer") != 3:
+            left.append((text[:80], got))
+    check("a file of open purchases that isn't one the vault writes (null, a list, no list of purchases, an entry with no time) counts "
+          "as one that can't be read: every shape-based mask is on", not left, left)
+    with open(active_f, "w") as f:
+        json.dump({"v": 1, "purchases": [None, good, dict(good, vm="other"), dict(good, until=1)]}, f)
+    one, all_ = cardmask.active_purchases(dir_v, "mine"), cardmask.active_purchases(dir_v)
+    with open(active_f, "w") as f:
+        json.dump({"v": 1, "purchases": [good, dict(good, vm="other"), dict(good, until=1)]}, f)
+    plain_, none = cardmask.active_purchases(dir_v, "mine"), cardmask.active_purchases(dir_v, "third")
+    os.remove(active_f)
+    check("...with the masks of the purchases in it that can be read; without such an entry only those of this VM's still in their "
+          "window, and with no file none", one[0] == good and [h.get("unreadable") for h in one] == [None, True, True] and len(all_) == 4
+          and plain_ == [good] and none == [] and cardmask.active_purchases(dir_v) == [], (one, all_, plain_, none))
     # R2: while a purchase is open in that VM, ordinary text is masked aggressively; outside one, precisely.
     act2 = [{"exp": True, "cvc_len": 3, "zip_shape": "99999"}]
     plain = {"CVC:123": "123", "Security code=123": "123", "Card number4242424242424242": "4242424242424242",
