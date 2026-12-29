@@ -7151,6 +7151,56 @@ open(os.path.join({store!r}, place + "-" + name.replace("/", "__")), "w").write(
           not secretmask.open_shields(RUN), shields[-4:])
 
 
+def names_held_checks(td):
+    """A captured key that takes the name of another account's login has nothing of the login's with it."""
+    print("# a capture into the vault, and what's there under its name already")
+    pw, enter = "Dummy-login-pw-1", ("Vault passphrase", ts.PASS)
+    typed = [enter, ("Password for", pw), ("The same password again", pw)]
+    outputs.append(pw)
+    with ts.OwnVault(td, "names") as v:
+        def login(user):
+            return v.own("set", "proj.KEY", "--kind", "password", "--origin", ts.SITE, "--username", user, "--replace", says=typed)
+
+        def tied(*names):
+            """These codes tied to the login under proj.KEY, as an import does it."""
+            p = v.payload()
+            for n in names:
+                p["secrets"][n]["totp_for"] = p["secrets"]["proj.KEY"]["id"]
+            v.put_payload(p)
+            return p["secrets"]["proj.KEY"]["id"]
+
+        def capture(name, value, says=None, dests=()):
+            return v.ask(says, op="capture", name=name, value=value, site=CONSOLE, kind="a secret", vm="vm", source="handle", dests=list(dests))
+        made = [login("jane")]
+        for n in ("jane-otp", "kim-otp", "other-otp"):
+            made.append(v.own("set", n, "--kind", "totp", "--origin", ts.SITE, says=[enter, ("TOTP seed", "JBSWY3DPEHPK3PXP")]))
+        made.append(v.own("dest", "add", "vaultkeys", "--vault", "--kind", "api", "--api-host", "api.example.com"))
+        made.append(v.own("rule", "add", "capture", "--site", CONSOLE, "--names", "proj/*", "--to", "vaultkeys", "--rotate", "--passphrase"))
+        jane = tied("jane-otp")
+        p = v.payload()
+        p["secrets"]["other-otp"]["totp_for"] = p["secrets"]["other-otp"]["id"]          # (another's: it stays)
+        v.put_payload(p)
+        v.unlock()
+        first = capture("proj/KEY", VKEY)
+        now, rec, said = v.payload()["secrets"], v.audit()[-1], v.unlocked.text()
+        check("a key captured under the name of a login: the login's 2FA code belongs to no login now, which is said and recorded, as "
+              "for set --replace", [r[0] for r in made] == [0] * 6 and first.get("ok") is True and now["proj.KEY"]["kind"] == "api"
+              and now["proj.KEY"]["id"] != jane and "totp_for" not in now["jane-otp"] and "totp_for" in now["other-otp"]
+              and rec["op"] == "capture" and rec.get("totp_unlinked") == ["jane-otp"]
+              and "No longer tied to a login (proj.KEY now holds another account): jane-otp." in said,
+              ([r[0] for r in made], first, {k: x.get("totp_for") for k, x in now.items()}, rec.get("totp_unlinked"), said[-200:]))
+        again = capture("proj/KEY", VKEY + "-2")
+        check("...and the next key says nothing of it", again.get("rotated") is True and "totp_unlinked" not in v.audit()[-1], (again, v.audit()[-1]))
+        rc = login("kim")[0]
+        tied("kim-otp")
+        back, out = v.own("capture-rollback", "proj/KEY")
+        now, rec = v.payload()["secrets"], v.audit()[-1]
+        check("...a capture rollback that takes a login's name does the same", (rc, back) == (0, 0) and now["proj.KEY"]["value"] == VKEY
+              and "totp_for" not in now["kim-otp"] and rec["op"] == "capture_rollback" and rec.get("totp_unlinked") == ["kim-otp"]
+              and "No longer tied to a login (proj.KEY now holds another account): kim-otp." in out,
+              (rc, back, {k: x.get("totp_for") for k, x in now.items()}, rec.get("totp_unlinked"), out[-200:]))
+
+
 def scan_checks():
     print("# the values, nowhere they shouldn't be")
     places = {"every agent-visible output (results, the CLI)": "\n".join(outputs)}
@@ -8818,6 +8868,7 @@ def main():
               rc == 0 and "https://more.example.com" in sites and "capture rule" in v.unlock.text(), out[-300:])
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
+        safe("a capture into the vault, and what's there under its name already", lambda: names_held_checks(TD))
         record_cli_fix_checks()
         safe("the record of what was on screen: since when it's whole, how long it's kept", shields_record_checks)
         safe("a copied video, judged by the whole time it was recorded", copied_media_checks)

@@ -4584,7 +4584,8 @@ those sites: capture, then fill into another console) or `--vault --kind api --a
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
 `.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
 than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
-rules that name it are removed, which is said and recorded.
+rules that name it are removed, which is said and recorded, and a 2FA code that belonged to it belongs to no login (a
+capture and its rollback say and record that too).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -5670,7 +5671,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
-| `totp_unlinked` | on `delete` or a `set --replace` of another kind: the 2FA codes no longer tied to that login |
+| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
 | `sites`, `cookies` | the sites a cookie session's load was narrowed to (`--site`), and how many cookies went |
 | `identity_provider` | `true` on a request for an identity provider's site |
 | `requester` | `client`, `client_pid`, `claude_pid`, `project`; `on_behalf` (`claude_pid`, `project`, `client_pid`, `verified: false`) when a client named a process with `--on-behalf-pid`, which is never trusted |

@@ -471,6 +471,18 @@ class OwnVault:
             c.kill()
         return subprocess.CompletedProcess(argv, c.returncode, out, err)
 
+    def ask(self, says=None, **req):
+        """A request made to the unlock process itself, as the hub makes one: its answer. `says`: the question to wait for at the unlock
+        terminal, and what to type there (a function is called first, and gives it)."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(120)
+            s.connect(os.path.join(self.dir, "vault.sock"))
+            s.sendall(json.dumps(req).encode() + b"\n")
+            if says:
+                self.unlocked.expect(says[0], timeout=60)
+                self.unlocked.send((says[1]() if callable(says[1]) else says[1]) + "\n")
+            return json.loads(s.makefile().readline())
+
     def unlock(self, *args, **env):
         self.unlocked = Pty([self.bin, "unlock", "--for", "1h", *(["--allow-multiplexer"] if in_multiplexer() else []), *args],
                             dict(self.env, **env))
