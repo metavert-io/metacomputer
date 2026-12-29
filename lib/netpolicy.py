@@ -6,7 +6,8 @@
                                            with no list in force: start one (anyone, the agent too), for D
                                            (default 2h, at most 24h). With one in force: add names or time
                                            (your own terminal only: that widens it)
-  net remove NAME...                       take names off the list in force (anyone: that narrows it)
+  net remove NAME... [--exact]             take names off the list in force (anyone: that narrows it); refused, changing
+                                           nothing, for a name that isn't on it or that a wildcard left on it covers
   net clear                                lift the list before it ends (your own terminal only)
 
 While a list is in force the VM reaches only the names on it (NAME also covers its subdomains unless
@@ -609,17 +610,15 @@ def cmd_allow(a, p):
 
 
 def cmd_remove(a, p):
-    gone = set()
-    for n in a.names:
-        gone |= set(normalize(n, a.exact))
+    import netremove
+    named = [normalize(n, a.exact) for n in a.names]
     with Lock(p["lock"]):
         st = read_state(p)
         if st is None:
             raise Refused("no allowlist is in force; nothing to remove")
-        allow = sorted(set(st["allow"]) - gone)
-        if allow == st["allow"]:
-            digest = render(p, st)
-            return report(p, digest, "network: none of those are on the list; nothing changed (" + describe(st) + ")")
+        allow, why = netremove.left(st["allow"], named, cli_words())
+        if why:
+            raise Refused(why)
         new = dict(st, allow=allow)
         digest = commit(p, new)
         rc = report(p, digest, "network: " + describe(new) if allow else

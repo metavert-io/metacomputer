@@ -1,5 +1,6 @@
-"""What `net remove` may take off a network allowlist, and what it answers when it takes off nothing. For the lists that
-computers elsewhere have at their provider (providers/*/remote.py cmd_allow).
+"""What `net remove` may take off a network allowlist, and what it answers when it takes off nothing. For the list that
+this Mac's gateway enforces (lib/netpolicy.py cmd_remove), and for the lists that computers elsewhere have at their
+provider (providers/*/remote.py cmd_allow).
 
 A name that isn't on the list (a typo, or a subdomain of a name that is) and a name that a wildcard left on it covers would
 be as reachable as before, so neither is ever answered as taken off.

@@ -5628,6 +5628,9 @@ CLAIMS = [
      lambda m: raw("lib/netpolicy.py").count("if not at_terminal():") == 1
      and "if st is not None and not at_terminal():" in raw("lib/netpolicy.py")
      and "return owners.at_user_terminal((0, 2))" in raw("lib/netpolicy.py")),
+    ("docs/commands.md", r"Refused, changing nothing \(exit 3\), for a name that isn't on the list or that a `\*\.name` left on it "
+                         r"still covers",
+     lambda m: "left(st[\"allow\"], named, cli_words())\n        if why:\n            raise Refused(why)" in raw("lib/netpolicy.py")),
     ("SECURITY.md", r"\(1 minute to 24 hours,\s+2 hours by default\)",
      lambda m: (__import__("netpolicy").MIN_FOR_S, __import__("netpolicy").MAX_FOR_S, __import__("netpolicy").DEFAULT_FOR_S)
      == (60, 86400, 7200)),

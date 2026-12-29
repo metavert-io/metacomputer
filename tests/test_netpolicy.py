@@ -206,6 +206,35 @@ def allow_checks():
               and "the virtual computer itself" in out and not os.path.exists(os.path.join(run, "net-allow.json")), out)
 
 
+def remove_checks():
+    print("taking names off")
+    run, logs = run_dir("r"), os.path.join(TD, "r-logs")
+
+    def remove(*args):
+        rc, out = net(run, "remove", *args, MCOMP_LOG_DIR=logs, **BOX)
+        return rc, out, state(run)["allow"]
+    net(run, "allow", "github.com", "shop.org")
+    had, there, vm = state(run)["allow"], rules(run), "metacomputer --vm box"
+    for how in ((), ("--exact",)):
+        rc, out, left = remove("api.github.com", *how)
+        check(f"a name that a wildcard on the list still lets out{' (--exact)' if how else ''}: refused, saying which one and "
+              "what closes it, and nothing changes", rc == 3 and "api.github.com can still be reached: *.github.com is on the "
+              f"list and covers it. To close it, take that off: {vm} net remove github.com (github.com with its subdomains). "
+              "Nothing changed" in out and left == had and rules(run) == there, (rc, out, left))
+    rc, out, left = remove("nope.org")
+    check("a name that isn't on the list: refused, saying so, and nothing changes", rc == 3
+          and f"nope.org isn't on the list ({vm} net status). Nothing changed" in out and left == had, (rc, out, left))
+    rc, out, left = remove("shop.org", "nope.org")
+    check("...together with one that is: the same", rc == 3 and "nope.org isn't on the list" in out
+          and left == had and rules(run) == there and not sent(logs), (rc, out, left, sent(logs)))
+    rc, out, left = remove("shop.org", "--exact")
+    check("--exact takes off the name alone, not its subdomains", rc == 0 and left == ["*.github.com", "*.shop.org", "github.com"],
+          (rc, out, left))
+    rc, out, left = remove("github.com", "*.shop.org")
+    check("...and without it a name goes with them, as the refusal said; the last ones too", rc == 0 and left == []
+          and rules(run)["domains"]["allow"] == [] and len(sent(logs)) == 2, (rc, out, left, sent(logs)))
+
+
 def failure_checks():
     print("what can't be checked or read")
     run = run_dir("f")
@@ -697,6 +726,7 @@ if __name__ == "__main__":
     print(f"(rules checked with {'the real mcomp-netgw' if GW == REAL_GW else 'a stand-in for the gateway'})")
     names_checks()
     allow_checks()
+    remove_checks()
     event_checks()
     told_checks()
     failure_checks()

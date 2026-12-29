@@ -101,7 +101,7 @@
 #   desktop-restart                log the desktop out and in again (closes every app)
 #   rename GUEST_PATH NEW_NAME     rename a file in the VM (a download saved under its id)
 #   web compare|responsive|a11y|open-untrusted URL [...]   browser checks, no model needed
-#   net status | allow NAME... [--for 2h] | remove NAME... | clear   a network allowlist for the VM (the gateway)
+#   net status | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear   a network allowlist (the gateway)
 #   version [--json] | update [--check] [--restart|--no-restart]   what's installed; update to the latest release
 #   trace start NAME | stop | list | show NAME | export NAME [--out F]   record browser steps; export a Playwright test
 #   each VM,VM,... -- COMMAND [ARGS]    the same metacomputer command on several VMs at once ("main" = this VM)
@@ -629,7 +629,7 @@ mc_strict() { # CMD ARGS...
         clear)  mc_take "net clear [--override]" 0 0 "--override" "" "$@" ;;
         allow)  mc_take "net allow NAME... [--for 2h] [--exact] [--override]" 1 99 "--exact --override" "--for=" "$@" ;;
         remove) mc_take "net remove NAME... [--exact] [--override]" 1 99 "--exact --override" "" "$@" ;;
-        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... | clear | egress internet|off]" ;;
+        *)      mc_usage_error "usage: metacomputer net [status [--json] | allow NAME... [--for 2h] [--exact] | remove NAME... [--exact] | clear | egress internet|off]" ;;
       esac ;;
     put)             mc_take "put HOST_PATH... [--to GUEST_DIR] [--overwrite]" 1 99999 "--overwrite" "--to" "$@" ;;
     security)        mc_take "security [apply] [--json]" 0 1 "--json" "" "$@"
