@@ -556,7 +556,8 @@ def cmd_allow(R, s, a, st, args):
             new = vc.policy_for(allow=left, exact=True) if left else vc.policy_for("off")
         else:
             new = vc.policy_for(allow=list(dict.fromkeys((have if kind == "allowlist" else []) + want)), exact=True)
-        require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
+        require_narrowing(R, s, a, st, new, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}"
+                                                 + (" --exact" if args.exact else ""))
         k_new, n_new = vc.policy_kind(new)
         out = net.change(lambda: a.set_egress(name, n_new, exact=True) if k_new == "allowlist" else a.apply_egress(name, "off"))
     print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", []),

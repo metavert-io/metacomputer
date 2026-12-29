@@ -301,13 +301,15 @@ def changes(check, remote, hooks, s, widens, policy, wildcards=True):
               and "example.com" not in open(log).read(), sent()[-1:])
         run("allow", (A,))
         n, owners.at_user_terminal = len(sent()), lambda fds=(0,): False
-        refused = []
+        refused = {}
         for what, names in (("allow", (B,)), ("clear", ()), ("internet", ())):
             try:
                 run(what, names)
-            except remote.Refused:
-                refused.append(what)
-        check("...and none for a change that's refused", refused == ["allow", "clear", "internet"] and len(sent()) == n, refused)
+            except remote.Refused as e:
+                refused[what] = str(e)
+        check("...and none for a change that's refused", list(refused) == ["allow", "clear", "internet"] and len(sent()) == n, refused)
+        check("...the command it names for the user's own terminal is the one that was asked for, --exact and all", not wildcards
+              or f": metacomputer --vm {s['VM_NAME']} net allow {B} --exact. Nothing changed" in refused["allow"], refused)
     finally:
         owners.at_user_terminal, remote.adapter_for = real_term, real_for
         for k, v in kept.items():

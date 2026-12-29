@@ -373,7 +373,8 @@ def cmd_allow(R, s, a, st, args):
         else:
             new = list(dict.fromkeys((have if kind == "allowlist" else []) + want))
             new_rules = cloud_sprites.rules_for(allow=new, exact=True)
-        require_narrowing(R, s, a, st, new_rules, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}")
+        require_narrowing(R, s, a, st, new_rules, what=f"net {'remove' if args.remove else 'allow'} {' '.join(args.names)}"
+                                                       + (" --exact" if args.exact else ""))
         kind_new, names_new = cloud_sprites.policy_kind(new_rules)
         out = net.change(lambda: a.set_egress(name, names_new, exact=True) if kind_new == "allowlist"
                          else a.apply_egress(name, "off"))
