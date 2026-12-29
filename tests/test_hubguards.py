@@ -1558,6 +1558,8 @@ def chrome_guard_checks():
     new = {"pid": 78, "app_name": "Google Chrome", "window_id": 70000, "title": "News"}
     shown = {"a launch's answer": lambda: answers("launch_app", {"pid": 78, "windows": [new]}),
              "one whose windows give no pid": lambda: answers("launch_app", {"pid": 78, "windows": [{"window_id": 70000}]}),
+             "a batch's, without one too": lambda: answers("run_steps", {"steps": [{"tool": "launch_app", "result": {
+                 "pid": 78, "windows": [{"window_id": 70000, "title": "News"}]}}]}),
              "a read of it": lambda: answers("get_window_state", {**new, "snapshot_id": "s0000000e"}),
              "a batch's read of it": lambda: answers("run_steps", {"observation": {"state": {"pid": 78, "window_id": 70000}}}),
              "a list of some windows": lambda: lists((70000,), whole=False),

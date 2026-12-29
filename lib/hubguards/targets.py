@@ -123,9 +123,10 @@ class Targets:
             if pid and isinstance(name, str) and name:
                 self._remember(self.app_of, pid, name[:200], MAX_APPS)
             wid = obj.get("window_id") if _int(obj.get("window_id")) else None
+            if wid is not None:
+                self.saw_window(wid)            # (with no pid beside it too: a launch gives it once, for all its windows)
             if pid and wid is not None:
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
-                self.saw_window(wid)
                 title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
                 titles = getattr(self, "window_title", None)
                 if by_name and isinstance(title, str) and titles is not None:
