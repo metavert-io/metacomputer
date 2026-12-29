@@ -239,6 +239,12 @@ export function planNet(force, want) {
   return { restart: false, register };
 }
 
+// What two egress settings both let out.
+export function bothLet(a, b) {
+  if (a.internet) return b;
+  return b.internet ? a : { internet: false, allow: a.allow.filter((n) => b.allow.includes(n)) };
+}
+
 // The intercepts a start registers before the container runs: none with the internet on; with it off, the sentinel
 // (denied) and each allowed name.
 export function startIntercepts(internet, allow) {

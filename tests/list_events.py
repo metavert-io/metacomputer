@@ -5,12 +5,17 @@ provider's hooks, on its stand-in. Each such provider's suite runs the same chan
     changes(check, remote, hooks, s, widens, policy)
 
 s: the settings of a computer the stand-in has, its record in RUN_DIR; widens: the adapter's own word on whether a change
-lets out more; policy: its policy for "internet", "off" or (allow=) a list of names."""
+lets out more; policy: its policy for "internet", "off" or (allow=) a list of names.
+
+And hook(provider, "net_egress off"): the provider's shell step of such a command (its cli.sh), on stand-ins of what the
+shared scripts give it."""
 import contextlib
 import io
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 
 STARTED, CHANGED, LIFTED = "net_allowlist_started", "net_allowlist_changed", "net_allowlist_lifted"
@@ -110,6 +115,26 @@ LATER = [("upgraded", (), None, []),
          ("internet", (), "unread", []),
          ("internet", (), None, [(LIFTED, "warn", {"why": "cleared"}, False)]),
          ("internet", (), None, [])]
+
+
+def hook(provider, call, shown=None, failed="", egress="off"):
+    """pv_PROVIDER_CALL for the computer box (EGRESS in its settings), as bin/metacomputer runs it: its exit code and all it
+    said. shown: what `remote.py allow --show` prints; every change fails, saying `failed`."""
+    script = '''set -euo pipefail
+die() { echo "metacomputer: $*" >&2; exit 1; }
+say() { echo "$*"; }; ok() { echo "$*"; }
+mc_cmd() { printf 'metacomputer --vm %s' "$VM_NAME"; }
+remote_can_ask() { return 0; }
+browser_set() { echo "SET $1=$2"; }
+remote_py() { case "$*" in *" --show") printf '%s\\n' "$SHOWN" ;; *) echo "metacomputer: $FAILED" >&2; return 1 ;; esac; }
+. "$1"; shift
+"$@"'''
+    lab = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    r = subprocess.run(["/bin/bash", "-c", script, "hook", os.path.join(lab, "providers", provider, "cli.sh"),
+                        *f"pv_{provider}_{call}".split()], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, VM_NAME="box", PY=sys.executable, EGRESS=egress, SHOWN=json.dumps(shown),
+                                FAILED=failed, MC_SETTINGS_LABEL="config/vms/box.env"))
+    return r.returncode, r.stdout + r.stderr
 
 
 class CutOff(BaseException):

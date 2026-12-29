@@ -64,7 +64,7 @@ print(("internet" if d.get("outside") == "internet" else "off") + (":running" if
     internet:running:off|off:running:internet)
       say "Cloudflare sets a container's internet at its start: going between the internet and off restarts $VM_NAME (its disk is snapshotted first; open apps close)" ;;
   esac
-  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "the egress wasn't changed (above); nothing else was"
+  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "the egress reads back as '$got', not $want; the setting wasn't changed"
   ok "Cloudflare's outbound rules: EGRESS=$want (in force now, outside the computer; or from its next start if it's stopped)"
   browser_set EGRESS "$want"
@@ -86,6 +86,11 @@ print(f"network of {vm}:")
 print(f"  setting (in {label})  EGRESS={setting}")
 where = "in force" if d.get("running") else "from its next start (it's stopped)"
 print(f"  Cloudflare's outbound rules, {where}  " + (f"allowlist: {', '.join(names)} (HTTP and HTTPS only; HTTPS through Cloudflare's TLS interception)" if kind == "allowlist" else f"{kind}: {words.get(kind, '')}"))
+then = d.get("next")
+if then:
+    k, back = then.get("outside") or "unknown", f", or go back: metacomputer --vm {vm} net egress {kind}" if kind in ("internet", "off") else ""
+    print("  ! from its next start  " + (f"allowlist: {', '.join(then.get('allow') or [])}" if k == "allowlist" else k)
+          + f" (a change of it failed: make it again{back})")
 if kind in ("internet", "off") and kind != setting:
     print(f"  ! that isn't the setting: metacomputer --vm {vm} net egress {setting}")
 if kind == "allowlist":

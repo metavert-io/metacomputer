@@ -56,7 +56,7 @@ pv_sprites_net_egress() {
   local want="$1" got
   # Fly's network policy is the boundary (outside the VM): set, read back, then the setting.
   remote_can_ask || die "Fly's sprite command isn't installed (docs/sprites.md); nothing was changed"
-  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "Fly's network policy wasn't changed (above); nothing else was"
+  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "Fly's network policy reads back as '$got', not $want; the setting wasn't changed"
   ok "Fly's network policy: EGRESS=$want (in force now, outside the computer)"
   browser_set EGRESS "$want"

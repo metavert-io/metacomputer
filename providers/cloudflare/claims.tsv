@@ -37,6 +37,11 @@ docs/cloudflare.md	\*\*never follows a redirect\*\*	worker/index.js	redirect: "m
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	const plan = refresh ? [[L.SENTINEL, "deny"]] : L.startIntercepts(internet, r.allow);
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	this.c.start(opts);
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	await this.launch(r, { snapshot: r.latest });
+SECURITY.md	until then the record lets out only what both settings do	worker/index.js	await record(L.bothLet(r, want));\n      if (plan.restart) await this.stop(r, "net");
+SECURITY.md	until then the record lets out only what both settings do	worker/logic.js	return b.internet ? a : { internet: false, allow: a.allow.filter((n) => b.allow.includes(n)) };
+SECURITY.md	lets out anything the one in force doesn't \(or\s+the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e):\n        return
+docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
+docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	cli.sh	then = d.get("next")
 SECURITY.md	a snapshot that fails stops nothing	worker/index.js	const s = await this.c.snapshotContainer({ name: L.snapName(r, why, t) });
 docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	worker/index.js	r.checkpoints[label] = s.id;\n    r.latest = s.id;
 docs/cloudflare.md	What\s+changed since its last snapshot \(its last stop, checkpoint or baseline\) is then lost	adapter.py	out = self.ask("restore", {"label": newer[0]}, 900)

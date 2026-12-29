@@ -265,7 +265,7 @@ class FakeContainer {
     this.running = false; this.names = {}; this.log.push(["destroy"]);
   }
   async setInactivityTimeout(ms) { this.timeout = ms; }
-  async interceptOutboundHttps(n, h) { this.names[n] = h.kind; this.log.push(["https", n, h.kind, h.props && h.props.host]); }
+  async interceptOutboundHttps(n, h) { if (n === this.failIntercept) throw new Error("internal error"); this.names[n] = h.kind; this.log.push(["https", n, h.kind, h.props && h.props.host]); }
   async interceptOutboundHttp(n, h) { this.log.push(["http", n, h.kind]); }
   getTcpPort() { return { connect: () => ({ opened: Promise.resolve(), readable: new ReadableStream({}), writable: new WritableStream({}), close() {} }) }; }
   async snapshotContainer(o) { if (this.failSnapshot) { this.log.push(["snapshot-failed"]); throw new Error("snapshot failed"); } this.n++; this.disks["snap-" + this.n] = this.disk; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
@@ -676,6 +676,54 @@ await section("a start after a stop by Cloudflare, a checkpoint newer than the l
   check("...a record an older Worker wrote: its status shows the checkpoint is newer than its latest, and it's there to go back to",
         st.lost && st.latest.id === stop.id && st.checkpoints.ck.made > st.latest.fresh && r.status === 200 && c.disk === "tuesday", [st, r]);
   skew = 0;
+});
+
+// A change of the egress that fails halfway: never more let out at the next start than what's in force or what was asked
+// for, whichever is less. (The Mac says what's in force and what the next start has.)
+await section("a change of the egress that fails", async () => {
+  skew = 0;
+  const c = new FakeContainer(), { d } = makeDO(c);
+  const word = (internet, names) => (internet ? "internet" : names.join(",") || "off");
+  const egress = async () => {                                 // [the next start's, what's in force]
+    const e = (await d.call("status")).body.egress, f = e.in_force;
+    return [word(e.setting === "internet", e.allow), f && word(f.internet, Object.keys(f.names).filter((n) => f.names[n] === "allow"))].join(" / ");
+  };
+  const again = async () => { await d.call("stop"); await d.call("start", { boot: false }); return egress(); };
+  await d.call("start", { from_image: true, boot: false });
+  await d.call("net", { egress: "off" });
+  c.failSnapshot = true;
+  let r = await d.call("net", { egress: "internet" });
+  check("the internet asked for, and its restart's snapshot fails: an error, off still in force and recorded",
+        r.status >= 400 && c.running && (await egress()) === "off / off", [r, await egress()]);
+  c.failSnapshot = false;
+  check("...so the next start still lets nothing out", (await again()) === "off / off" && c.opts.enableInternet === false, c.opts);
+  c.failDestroy = 1;
+  r = await d.call("net", { egress: "internet" });
+  check("...the same when the disk was saved but Cloudflare didn't end the container", r.status >= 500 && c.running
+        && (await egress()) === "off / off", [r, await egress()]);
+  await d.alarm();                                             // (ends it)
+  check("...nor does the start after that", (await again()) === "off / off" && c.opts.enableInternet === false, c.opts);
+  c.failStart = 1;
+  r = await d.call("net", { egress: "internet" });
+  check("...stopped for it, and only the new container didn't start: recorded for the next start, which has it", r.status >= 500
+        && !c.running && (await egress()) === "internet / " && (await again()) === "internet / internet", [r, await egress()]);
+  c.failSnapshot = true;
+  r = await d.call("net", { egress: "off" });
+  check("off asked for, and its restart's snapshot fails: the internet still in force, off at the next start", r.status >= 400
+        && (await egress()) === "off / internet", [r, await egress()]);
+  c.failSnapshot = false;
+  check("...which lets nothing out", (await again()) === "off / off");
+  await d.call("net", { allow: ["a.org", "b.org"] });
+  c.failIntercept = "c.org";
+  r = await d.call("net", { allow: ["a.org", "b.org", "c.org"] });
+  check("a name added, and Cloudflare doesn't take its handler: neither in force nor at the next start", r.status >= 400
+        && (await egress()) === "a.org,b.org / a.org,b.org" && (await again()) === "a.org,b.org / a.org,b.org", [r, await egress()]);
+  c.failIntercept = "b.org";
+  r = await d.call("net", { allow: ["a.org"] });
+  check("a name taken off, and Cloudflare doesn't take its handler: still in force, gone at the next start", r.status >= 400
+        && (await egress()) === "a.org / a.org,b.org", [r, await egress()]);
+  c.failIntercept = null;
+  check("...which has the rest", (await again()) === "a.org / a.org");
 });
 
 // Idle stops whose snapshot failed, with the computer used in between: each stretch of idle time has its own tries, so

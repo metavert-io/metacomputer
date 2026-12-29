@@ -489,25 +489,32 @@ export class Computer extends DurableObject {
   async net(b) {
     const r = await this.reconcile(await this.rec());
     const want = L.wantNet(b);
-    r.internet = want.internet;
-    r.allow = want.allow;
-    await this.save(r);                         // recorded first: whatever happens next, the next start has it
-    if (!this.c.running || r.state !== "running") {
-      return { setting: L.egressWord(r.internet, r.allow), in_force: null, at_next_start: true };
-    }
+    const running = this.c.running && r.state === "running";
     const plan = L.planNet(r.force, want);
+    const record = async (n) => {
+      r.internet = n.internet;
+      r.allow = n.allow;
+      await this.save(r);
+    };
+    if (running) {
+      // Until the change has worked, the record (the next start's) lets out only what both do: one that fails halfway
+      // never widens a later start, and one that narrows has narrowed it.
+      await record(L.bothLet(r, want));
+      if (plan.restart) await this.stop(r, "net");
+      for (const [n, k] of plan.register) {
+        await this.intercept(n, k);
+        r.force.names[n] = k;
+        await this.save(r);
+      }
+    }
+    await record(want);
+    const setting = L.egressWord(r.internet, r.allow);
+    if (!running) return { setting, in_force: null, at_next_start: true };
     if (plan.restart) {
-      await this.stop(r, "net");
       await this.launch(r, { snapshot: r.latest });
       await this.boot();
-      return { setting: L.egressWord(r.internet, r.allow), in_force: r.force, restarted: true };
     }
-    for (const [n, k] of plan.register) {
-      await this.intercept(n, k);
-      r.force.names[n] = k;
-      await this.save(r);
-    }
-    return { setting: L.egressWord(r.internet, r.allow), in_force: r.force, restarted: false };
+    return { setting, in_force: r.force, restarted: plan.restart };
   }
 
   // A command as root, only until the computer is set up (its build's first steps); after that the key can't run

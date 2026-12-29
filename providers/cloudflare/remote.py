@@ -627,12 +627,13 @@ def probe(R, args, ep):
 
 # --- the egress ------------------------------------------------------------------------------------------------------
 def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
-    """A change of the egress whose end state lets out anything what's in force doesn't runs only at the user's own
-    terminal, however it's split into steps (adapter.widens). The one exception is the setup's own: --setup, while this
-    computer's setup hasn't finished, opens it to EGRESS=internet for its downloads."""
+    """A change of the egress whose end state lets out anything what's in force doesn't (or what the next start has, when
+    that's another) runs only at the user's own terminal, however it's split into steps (adapter.widens). The one
+    exception is the setup's own: --setup, while this computer's setup hasn't finished, opens it to EGRESS=internet for
+    its downloads."""
     import owners
     cur = a.egress(s["VM_NAME"])
-    if not cf.widens(cur.get("outside"), cur.get("allow") or [], new_policy):
+    if not any(cf.widens(e.get("outside"), e.get("allow") or [], new_policy) for e in (cur, cur.get("next")) if e):
         return
     if setup:
         if st.get("setup_done"):
@@ -641,8 +642,8 @@ def require_narrowing(R, s, a, st, new_policy, setup=False, what="that"):
             raise R.Refused("the setup opens the egress to EGRESS=internet, and nothing else. Nothing changed")
         return
     if not owners.at_user_terminal((0, 2)):
-        raise R.Refused(f"{what} lets the computer reach more than what's in force does: only at your own terminal: "
-                        f"metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
+        raise R.Refused(f"{what} lets the computer reach more than what's in force (or at its next start) does: only at your "
+                        f"own terminal: metacomputer --vm {s['VM_NAME']} {what}. Nothing changed")
 
 
 def egress_check(R, s, a, st, args):
@@ -753,7 +754,8 @@ def cmd_allow(R, s, a, st, args):
     if out.get("restarted"):
         start_broker(R, s, a, st)
     print(json.dumps({"outside": out.get("outside"), "allow": out.get("allow", []), "running": out.get("running"),
-                      "restarted": bool(out.get("restarted"))}, sort_keys=True))
+                      "restarted": bool(out.get("restarted")), **({"next": out["next"]} if out.get("next") else {})},
+                     sort_keys=True))
     return 0
 
 

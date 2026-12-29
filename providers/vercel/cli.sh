@@ -42,7 +42,7 @@ pv_vercel_stop_saying() { say "stopping $VM_NAME: Vercel snapshots its disk, the
 pv_vercel_net_egress() {
   local want="$1" got
   remote_can_ask || die "changing $VM_NAME's network policy needs VERCEL_TOKEN, VERCEL_TEAM_ID and VERCEL_PROJECT_ID in this command's environment; nothing was changed"
-  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "Vercel's network policy wasn't changed (above); nothing else was"
+  got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die "net egress $want failed (above). EGRESS in $MC_SETTINGS_LABEL wasn't changed; what's in force: $(mc_cmd) net status"
   [ "$got" = "$want" ] || die "Vercel's network policy reads back as '$got', not $want; the setting wasn't changed"
   ok "Vercel's network policy: EGRESS=$want (in force now, outside the computer)"
   browser_set EGRESS "$want"

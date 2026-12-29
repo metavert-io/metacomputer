@@ -133,7 +133,10 @@ if cmd == "api":
         print("Error: the connection was reset", file=sys.stderr); sys.exit(1)
     if sub == "/policy/network" and method == "GET": out({"rules": s["policy"]}, 200)
     if sub == "/policy/network" and method == "POST":
-        s["policy"] = body["rules"]; save(); out("", 204)
+        lost = st.pop("lose_policy", None)
+        s["policy"] = body["rules"]; save()
+        if not lost: out("", 204)
+        print("Error: the connection was reset", file=sys.stderr); sys.exit(1)      # done, its answer lost
     if sub == "/checkpoints" and method == "GET":
         out([{"id": "Current"}] + [dict(c) for c in reversed(s["checkpoints"])], 200)
     if sub == "/checkpoint" and method == "POST":
@@ -1045,6 +1048,14 @@ def cli(td):
               and standin_state(b.home)["sprites"]["sp1"]["policy"] == [{"domain": "*", "action": "deny"}], r.stderr)
         sp_ = standin_state(b.home)["sprites"]
         sp_["sp1"]["policy"] = [{"domain": "*", "action": "allow"}]        # the user, at their terminal, opened it again
+        set_state(b.home, sprites=sp_, lose_policy=True)
+        r = b.run("--vm", "sp1", "net", "egress", "off", "--override", env=env)
+        now = standin_state(b.home)["sprites"]["sp1"]["policy"]
+        r2 = b.run("--vm", "sp1", "net", "status", env=env)
+        check("net egress off that Fly takes, its answer lost: it fails, says nothing of the policy but where to see it, and "
+              "net status shows it", r.returncode == 1 and now == [{"domain": "*", "action": "deny"}]
+              and "net egress off failed (above). EGRESS in " in r.stderr and "wasn't changed; what's in force: metacomputer --vm sp1 net status" in r.stderr
+              and "nothing else" not in r.stderr and "off: no name" in r2.stdout, (r.stderr, now, r2.stdout))
         set_state(b.home, sprites=sp_)
         r = b.run("--vm", "sp1", "checkpoint", "ck1", env=env)
         r2 = b.run("--vm", "sp1", "checkpoints", env=env)

@@ -624,6 +624,10 @@ def journal(td):
               and TOKEN not in txt and TEAM not in txt and PROJECT not in txt, txt[-400:])
         # its allowlist's events
         list_events.changes(check, remote, hooks, box.s, vc.widens, functools.partial(vc.policy_for, exact=True))
+        rc, said = list_events.hook("vercel", "net_egress off", failed="Vercel's API didn't answer")
+        check("net egress that failed: nothing claimed of the policy (Vercel may have taken it), where to see it said, and the "
+              "setting left", rc == 1 and "net egress off failed (above). EGRESS in config/vms/box.env wasn't changed; what's in "
+              "force: metacomputer --vm box net status" in said and "nothing else" not in said and "SET" not in said, said)
         # delete
         a.states["box"] = remote.read_state(box.rd)
         hooks.delete(remote, box.s, a, box.rd, remote.read_state(box.rd), None)

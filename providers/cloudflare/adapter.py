@@ -174,6 +174,14 @@ def breadth(kind, names):
     return False
 
 
+def egress_of(s):
+    """(what's in force: None when it's stopped, what the next start has) by a Worker's status, each as policy_kind says
+    it. The two differ after a change that failed halfway."""
+    e = s.get("egress") or {}
+    now = policy_kind(e["in_force"]) if s.get("running") and e.get("in_force") else None
+    return now, policy_kind({"internet": e.get("setting") == "internet", "allow": e.get("allow") or []})
+
+
 def widens(cur_kind, cur_names, new_policy):
     """Whether `new_policy` lets out anything what's in force doesn't (judged on where a change ends, never on the
     step). What's in force but can't be told counts as the narrowest."""
@@ -668,9 +676,12 @@ class Cloudflare(RemoteVM):
         word = "stopping" if s.get("state") == "stopping" else ("running" if s.get("running") else str(s.get("state") or "stopped"))
         out = {"name": name, "place": self.manifest["place"], "state": STATES.get(word, "stopped"),
                "provider_state": word.upper() if word in ("stopping", "running") else "STOPPED", "persist": "disk",
-               "size": s.get("size"), "worker": self._worker_name(name), "arch": "x86_64",
-               "egress": (s.get("egress") or {}).get("setting")}
+               "size": s.get("size"), "worker": self._worker_name(name), "arch": "x86_64"}
+        now, then = egress_of(s)
+        out["egress"] = (now or then)[0]
         notes = []
+        if now and (now[0], sorted(now[1])) != (then[0], sorted(then[1])):
+            notes.append(f"its next start has another egress than the one in force: metacomputer --vm {name} net status")
         lost = s.get("lost")
         if lost:
             notes.append(f"Cloudflare stopped it on {days(lost.get('at'))} without warning: what changed after its last "
@@ -748,26 +759,46 @@ class Cloudflare(RemoteVM):
         st = self.states.get(name) or {}
         if st.get("instance") and self._worker is not None:
             w, _st = self._live(name)
-            e = w.get("egress") or {}
-            src = e.get("in_force") if w.get("running") and e.get("in_force") else {"internet": e.get("setting") == "internet",
-                                                                                    "allow": e.get("allow") or []}
-            kind, names = policy_kind(src)
-            out.update(outside=kind, allow=names, running=bool(w.get("running")),
-                       in_force=bool(w.get("running") and e.get("in_force")))
+            now, then = egress_of(w)
+            kind, names = now or then
+            out.update(outside=kind, allow=names, running=bool(w.get("running")), in_force=now is not None)
+            if (kind, sorted(names)) != (then[0], sorted(then[1])):
+                out["next"] = {"outside": then[0], "allow": then[1]}       # the next start's, when it's another
         return out
 
     def set_policy(self, name, policy):
         """The egress, recorded by the Worker (the next start has it) and put in force on a running container: live
         within off and allowlists, by a restart (its disk snapshotted first) between those and the internet. Read
-        back."""
+        back. A change that failed may have been made in part: what it left is said."""
         self._live(name)
         body = {"egress": "internet" if policy["internet"] else "off"} if policy["internet"] or not policy["allow"] \
             else {"allow": list(policy["allow"])}
-        out = self.ask("net", body, 900)
+        try:
+            out = self.ask("net", body, 900)
+        except AdapterError as e:
+            raise AdapterError(f"{e}. {self._egress_left(name)}") from None
         e = self.egress(name)
-        if (e.get("outside"), sorted(e.get("allow") or [])) != (policy_kind(policy)[0], sorted(policy_kind(policy)[1])):
-            raise AdapterError(f"the Worker reads the egress back as {e.get('outside')}, not {policy_kind(policy)[0]}")
+        if (e.get("outside"), sorted(e.get("allow") or [])) != (policy_kind(policy)[0], sorted(policy_kind(policy)[1])) \
+                or e.get("next"):
+            raise AdapterError(f"the Worker reads the egress back as {e.get('outside')}, not {policy_kind(policy)[0]}. "
+                               f"{self._egress_left(name)}")
         return dict(e, restarted=bool(out.get("restarted")))
+
+    def _egress_left(self, name):
+        """What a change of the egress that failed left, in words: what's in force, and what the next start has."""
+        def word(e):
+            n = len(e["allow"])
+            return f"an allowlist of {n} name{'' if n == 1 else 's'}" if e["outside"] == "allowlist" else e["outside"]
+        look = f"metacomputer --vm {name} net status"
+        try:
+            e = self.egress(name)
+        except AdapterError:
+            return f"What's in force now can't be read: {look}"
+        if not e["running"]:
+            return f"{name} is stopped, and its next start has {word(e)} ({look})"
+        if not e.get("next"):
+            return f"In force, now and at its next start: {word(e)} ({look})"
+        return f"In force now: {word(e)}. Its next start has {word(e['next'])} ({look})"
 
     def apply_egress(self, name, egress):
         return self.set_policy(name, policy_for(check_egress(egress)))

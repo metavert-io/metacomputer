@@ -120,7 +120,9 @@ class FakeDO:
         self.fail_destroy = 0          # stops whose container Cloudflare doesn't end (the Worker's "stopping")
         self.fail_restore = None       # the Worker's words for a restore that fails
         self.refresh = []              # the Worker's refresh trouble (logic.js refreshTrouble), as status says it
-        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot
+        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot, and before a
+        #                                change of the egress was recorded only as far as it worked
+        self.fail_net = None           # the step at which a change of the egress fails: its restart's "stop" or "start"
         self.skew = 0                  # ms its clock is ahead
 
     def script(self):
@@ -208,10 +210,14 @@ class FakeDO:
             sid = r["checkpoints"].pop(b["label"], None)
             return (404, {"error": "no checkpoint"}) if not sid else (200, {"let_go": {"id": sid, "expires": 1800000000000}})
         if verb == "net":
-            if b.get("allow") is not None:
-                r.update(internet=False, allow=list(b["allow"]))
-            else:
-                r.update(internet=b["egress"] == "internet", allow=[])
+            want = {"internet": b.get("allow") is None and b["egress"] == "internet", "allow": list(b.get("allow") or [])}
+            if self.fail_net == "stop":
+                r.update(want if self.older or r["internet"] else {})
+                return 500, {"error": "snapshot failed"}
+            r.update(want)
+            if self.fail_net == "start":
+                r.update(running=False, state="stopped", force=None)
+                return 502, {"error": "the container didn't start (no answer)"}
             restarted = False
             if r["running"]:
                 restarted = r["force"]["internet"] != r["internet"]
@@ -1515,7 +1521,8 @@ def review_fixes():
     try:
         for tag, fn in (("[P2-create]", _create_race), ("[P2-stop]", _stop_honest), ("[P1]", _refresh_said),
                         ("[replay]", _nonce), ("[N1-body]", _body_signed),
-                        ("a start with an earlier Worker", _older_worker_start)):
+                        ("a start with an earlier Worker", _older_worker_start),
+                        ("a change of the egress that fails", _egress_failed)):
             try:
                 fn()
             except Exception as e:      # noqa: BLE001
@@ -1709,6 +1716,86 @@ def _older_worker_start():
     e = raises(a.wake, "box")
     check("...a newer checkpoint that has expired isn't tried: the start is the Worker's own", e is None and do.rec["latest"] == base,
           (e, do.rec["latest"]))
+
+
+def _egress_failed():
+    """A change of the egress that fails: what's in force and what the next start has are said as they are, and apart when
+    they differ (a control Worker of an earlier metacomputer records a change before it makes it)."""
+    import contextlib
+    import owners
+    td = tempfile.mkdtemp(prefix="mcomp-cf-net-")
+
+    def computer_with(egress, older, fail):
+        c = CF()
+        a, _got, _j = made(c)
+        do = c.dos["metacomputer-box"]
+        a._worker.call("start", {"from_image": True, "boot": False})
+        a.apply_egress("box", egress)
+        do.older, do.fail_net = older, fail
+        return a, do
+
+    def shown(a):
+        """What `net status` reads (remote.py allow --show), through the hook."""
+        st = a.states["box"]
+        ask = type("A", (), {"show": True, "clear": False, "names": [], "remove": False, "exact": False})()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hooks.cmd_allow(remote, dict(computer("box"), RUN_DIR=td), a, st, ask)
+        return json.loads(out.getvalue())
+    try:
+        a, do = computer_with("off", True, "stop")
+        e = raises(a.apply_egress, "box", "internet")
+        check("net egress internet whose restart fails, with an earlier Worker, which has recorded it: said to be off now, "
+              "and the internet at its next start", e and "snapshot failed" in e
+              and e.endswith("In force now: off. Its next start has internet (metacomputer --vm box net status)"), e)
+        rc, said = list_events.hook("cloudflare", "net_egress internet", shown(a), e)
+        check("...the command fails, claims nothing of the egress and says where it's shown; the setting stays", rc == 1
+              and "net egress internet failed (above). EGRESS in config/vms/box.env wasn't changed" in said
+              and "SET " not in said and "nothing else" not in said and "metacomputer --vm box net status" in said.splitlines()[-1], said)
+        rc, said = list_events.hook("cloudflare", "net_status", shown(a))
+        check("...net status shows both, and how to go back", rc == 0 and "in force  off: nothing goes out" in said
+              and "from its next start  internet (a change of it failed: make it again, or go back: "
+                  "metacomputer --vm box net egress off)" in said, said)
+        st = a.status("box")
+        check("...status: the egress in force, and that the next start has another", st["egress"] == "off"
+              and "its next start has another egress than the one in force: metacomputer --vm box net status" in st["note"], st)
+        do.fail_net = None
+        a.apply_egress("box", "off")
+        check("...put back: the next start has it too, and nothing more is said of it", not do.rec["internet"]
+              and "next" not in shown(a) and "next start" not in a.status("box")["note"]
+              and "next start" not in list_events.hook("cloudflare", "net_status", shown(a))[1], (do.rec, shown(a)))
+        a, do = computer_with("off", False, "stop")
+        e = raises(a.apply_egress, "box", "internet")
+        check("...with today's Worker: off, now and at its next start", e and "snapshot failed" in e
+              and "In force, now and at its next start: off (metacomputer --vm box net status)" in e, e)
+        a, do = computer_with("off", False, "start")
+        e = raises(a.set_egress, "box", ["a.org"])
+        check("...stopped for it, and not started again: said, with what its next start has", e and "didn't start" in e
+              and "box is stopped, and its next start has an allowlist of 1 name (metacomputer --vm box net status)" in e, e)
+        a, do = computer_with("off", False, "stop")
+        ask, sent = a.ask, []
+
+        def cut_off(verb, *more):
+            sent.append(verb)
+            if "net" in sent[:-1]:
+                raise AdapterError("no answer")
+            return ask(verb, *more)
+        a.ask = cut_off
+        e = raises(a.apply_egress, "box", "internet")
+        check("...and nothing can be read after it: that's said, with where to look", e and "snapshot failed" in e
+              and "What's in force now can't be read: metacomputer --vm box net status" in e, e)
+        a, do = computer_with("internet", False, "stop")
+        e = raises(a.apply_egress, "box", "off")
+        check("...off asked for, from the internet: the internet now, off at its next start", e
+              and "In force now: internet. Its next start has off" in e, e)
+        real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+        try:
+            e = raises(hooks.egress_check, remote, computer("box"), a, a.states["box"], type("A", (), {"set": "internet", "setup": False})())
+        finally:
+            owners.at_user_terminal = real_term
+        check("...taking that back for the next start lets out more than it has: only at your own terminal", e and "own terminal" in e, e)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def _refresh_said():
