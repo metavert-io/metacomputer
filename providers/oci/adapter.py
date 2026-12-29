@@ -109,17 +109,18 @@ def kinds(e):
     return {c.__name__ for c in type(e).__mro__}
 
 
-def refusal(e, what=""):
-    """Oracle's refusal of a call as an AdapterError, its `status` kept (a 4xx: it made nothing; a 5xx proves nothing)."""
-    err = AdapterError(f"Oracle Cloud refused{what}: {e.status} {scrub(e.code, 80)}: {scrub(e.message)}")
+def refusal(e, clean, what=""):
+    """Oracle's refusal of a call as an AdapterError, its `status` kept (a 4xx: it made nothing; a 5xx proves nothing).
+    `clean` (the facade's scrubber) takes this account's own names out of Oracle's words, then cuts them."""
+    err = AdapterError(f"Oracle Cloud refused{what}: {e.status} {clean(e.code, 80)}: {clean(e.message)}")
     err.status = e.status
     return err
 
 
-def in_words(e):
+def in_words(e, clean):
     """What Oracle's SDK raised as an AdapterError in words, or None for an error that isn't the SDK's."""
     if "ServiceError" in kinds(e):
-        return refusal(e)
+        return refusal(e, clean)
     if type(e).__module__.split(".")[0] != "oci":
         return None
     kind = type(e).__name__
@@ -154,7 +155,7 @@ def words_out(fn):
         except AdapterError:
             raise
         except Exception as e:      # noqa: BLE001  (one that isn't the SDK's is raised as it is)
-            said = in_words(e)
+            said = in_words(e, SDK.scrubber(self))
             if said is None:
                 raise
             raise said from None
@@ -215,10 +216,11 @@ class SDK:
             raise not_taken(e) from None
 
     def scrub(self, text, cap=300):
-        """scrub(), and none of this API user's own names or its key's fingerprint."""
+        """scrub(), and nothing that names this API user or its account, nor its key's fingerprint: each is known only
+        whole, so they go before anything is cut."""
         out = str(text or "")
-        for v in (self.cfg.get("user"), self.cfg.get("fingerprint")):
-            out = out.replace(v, "[redacted]") if v else out
+        for v in (*(self.cfg.get(k) for k in ("user", "tenancy", "fingerprint")), self.compartment):
+            out = out.replace(v, "[redacted]") if len(v or "") >= 8 else out
         return scrub(out, cap)
 
     @staticmethod
@@ -619,7 +621,7 @@ class SDK:
         except self.oci.exceptions.ServiceError as e:
             if "capacity" in (e.message or "").lower():
                 raise Capacity(f"Oracle Cloud is out of {shape} capacity in {ad.split(':')[-1]} now") from None
-            raise refusal(e, " the instance") from None
+            raise refusal(e, SDK.scrubber(self), " the instance") from None
         return i.id
 
     def wait_state(self, iid, want, timeout=600):

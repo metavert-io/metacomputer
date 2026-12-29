@@ -1811,6 +1811,20 @@ def audit_fixes():
                          kind=AdapterError)
             check("Vultr (F6): an answer that isn't its error format is never echoed raw", why and SYNTH_TOKEN not in why
                   and "proxy page" not in why, why)
+            # A long message is cut to length once the token is out of it: cut before, one that stands across the cut
+            # would keep its first part, which nothing knows as the token any more.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                h = StandInREST(prov)
+                api = vps_api(prov, h)
+                api._http = lambda *a: h.err(403, "forbidden", said)
+                left = []
+                for n in range(200, 1200, 4):
+                    said = "z " * (n // 2) + SYNTH_TOKEN + " z" * 2000
+                    why = raises(api.instances, kind=AdapterError) or SYNTH_TOKEN
+                    if SYNTH_TOKEN[:8] in why or len(why) > 1000:
+                        left.append((n, why[-60:]))
+                check(f"{cloud.ADAPTERS[prov].manifest['label']}: a long message that quotes the token, wherever it stands in "
+                      "it: cut to length, with no part of the token left", not left, left[:3])
         parts.append(part_f6)
 
         def part_f7():
@@ -4424,6 +4438,24 @@ def oci_errors():
               "to length; an OCID stays, to look it up by", not quotes(why) and "401 NotAuthenticated" in why
               and ocid in why, why)
         check("...the error keeps the status", getattr(_err(sdk.instances), "status", None) == 401)
+        # Its own names and its key's fingerprint, wherever they stand in a long message: out of it before it's cut (a
+        # part of one is nothing that any later look knows).
+        sdk.compartment = "ocid1.compartment.oc1..synthetic"
+        own = {"user": env["OCI_USER"], "tenancy": env["OCI_TENANCY"], "fingerprint": env["OCI_FINGERPRINT"],
+               "compartment": sdk.compartment}
+        for how, call in (("a call", sdk.instances),
+                          ("a launch", lambda: sdk.launch("box", "AD-1", "VM.Standard.A1.Flex", 1, 6, "img", "sub", "x"))):
+            left = []
+            for what, v in own.items():
+                for n in range(200, 1200, 2):
+                    e = OracleStandIn.ServiceError(401, "NotAuthenticated", "z " * (n // 2) + v + " z" * 2000)
+                    o.compute.list_instances = lambda compartment, e=e: throw(e)
+                    o.compute.launch_instance = lambda d, retry_strategy=None, e=e: throw(e)
+                    why = raises(call, kind=AdapterError) or v
+                    if v[:-5] in why or len(why) > 700:
+                        left.append((what, n, why[-60:]))
+            check(f"{how} Oracle refuses with a long message that quotes this account's names or its key's fingerprint, "
+                  "wherever they stand in it: cut to length, with no part of them left", not left, left[:4])
         for name, base, want in (("RequestException", OSError, "OCI_REGION"), ("ConnectTimeout", Exception, "OCI_REGION"),
                                  ("MaximumWaitTimeExceeded", Exception, "in time"), ("ClientError", Exception, "ClientError")):
             e = error(name, base)(raw)

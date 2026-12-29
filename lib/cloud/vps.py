@@ -103,10 +103,11 @@ def scrub_errors(cls, scrubber):
 
 
 class ProviderError(AdapterError):
-    """The provider refused a call: its status, its error code and its message (never the request)."""
+    """The provider refused a call: its status, its error code and its message (never the request). The message is whole
+    until scrub_exception has it: a credential cut in two is nothing scrub() would know, so the cut comes last."""
 
     def __init__(self, label, status, code, message, what=""):
-        self.status, self.code, self.message = status, str(code or ""), CONTROL.sub(" ", str(message or ""))[:400]
+        self.status, self.code, self.message = status, str(code or ""), CONTROL.sub(" ", str(message or ""))
         head = " ".join(x for x in (str(status), self.code) if x)
         super().__init__(f"{label} refused{(' ' + what) if what else ''}: {head}" + (f": {self.message}" if self.message else ""))
 

@@ -2911,7 +2911,7 @@ provider's rules outside it where the provider enforces them, and no more than t
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
   read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
   the provider applies to the computer, added up, never one found by its name. Every error from a provider's
-  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
+  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's cut to length and printed, and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
   PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
   said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.

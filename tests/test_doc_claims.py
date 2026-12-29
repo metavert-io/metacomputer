@@ -4937,8 +4937,11 @@ CLAIMS = [
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
-    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
-     lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
+    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place \(its token, anything "
+                    r"credential-shaped\) before it's cut to length and printed",
+     lambda m: 'CONTROL.sub(" ", str(message or ""))\n' in raw("lib/cloud/vps.py")       # (whole until it's scrubbed)
+     and "{clean(e.message)}" in py_top_fn("providers/oci/adapter.py", "refusal")
+     and "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
      and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")
      and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
      and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")

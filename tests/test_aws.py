@@ -2167,6 +2167,15 @@ def refusals():
         StandIn.error = staticmethod(real_error)
     check("EC2's error that echoes the access key, the secret and the session token: all three scrubbed",
           why and "UnauthorizedOperation" in why and AKID not in why and SECRET not in why and TOKEN not in why, why)
+    left = []
+    for v in (AKID, SECRET, TOKEN):
+        for n in range(200, 1200, 4):
+            api._http = lambda *a: (403, {}, real_error("UnauthorizedOperation", "z " * (n // 2) + v + " z" * 2000))
+            why = raises(api.network, kind=ProviderError) or v
+            if v[:8] in why or len(why) > 1000:
+                left.append((n, why[-60:]))
+    check("...in a long message, wherever they stand in it: cut to length, with no part of them left", not left, left[:3])
+    api._http = h
     check("a session token is signed into every request", h.signed and all(h.signed))
     h.ins["i-untagged"] = {"id": "i-untagged", "state": "running", "type": "t3.medium", "zone": "us-east-2a", "subnet": "s",
                            "sg": "g", "tags": {}, "md": {"httpEndpoint": "enabled", "state": "applied"}, "ip": "3.1.1.1",
