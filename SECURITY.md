@@ -1010,9 +1010,9 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
-keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
-that) is restarted before a person takes over
+mode of it ([below](#a-macos-computers-live-view)). x11vnc gives each viewer threads of its
+own, so your clicks and keys go in as they come; one that has fallen behind anyway (or runs
+with older settings, in a VM built before that) is restarted before a person takes over
 ([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
 fallen behind").
 
@@ -1321,15 +1321,26 @@ make room for a new one without forgetting one of them, the answer is refused wh
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
 
-**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
-more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
-backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
-waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
-`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
-small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
-image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
-`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
-input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+**A live view server that has fallen behind.** x11vnc on its own reads a viewer's input (pointer motion, keys, update
+requests) more slowly than a viewer can send it: a viewer left connected for days builds a backlog in its socket's
+receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then waits behind hours of old
+input, which still lands later in whatever window is in front. With `-allinput`, which earlier builds had, it reads all
+of it between two pictures: a click's press and release can land in the same instant, which some pages ignore, and a
+viewer that stops reading holds up everyone's input. New builds start it with `-threads -sb 0 -rfbwait 20000`
+(session-init): each viewer's input goes in as it comes, whoever connects after a quiet minute has a picture at once,
+and a viewer that takes nothing for 20 seconds is dropped (until then the others' picture stands still, but not their
+clicks and keys). x11vnc with threads has two weak spots of its own. It stands still for good once the screen's size
+changes while someone watches, and a connection that ends can leave a thread and two open files behind. So session-init
+watches over it, and starts it again when the screen's size changes, and every 5 minutes when none runs, when it stands
+still or when it holds 100 ended connections (300 while someone is connected): its viewers are dropped and can connect
+again. For VMs built before that too, opening a handoff and `metacomputer view --open` send a small program over SSH
+(`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the image). It starts that
+watch where none runs, and reads the largest receive queue on the live view's port, how x11vnc was started, how many
+ended connections it still holds and whether its main loop still runs. When the queue is over 64 KiB, or x11vnc has
+stood still for 2 seconds, runs without these settings or holds 100 ended connections or more, it stops x11vnc and
+starts it again as session-init does: every viewer is dropped, and the input queued for it with them, and the message
+says so in one line (reconnect if your viewer was open). Both see only x11vnc processes of the desktop's own user, and
+take each of those for the live view's. The handoff
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
 and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
@@ -2389,7 +2400,7 @@ each kind lets a hostile VM (root in the VM included) do, and what protects the 
 | Kind | A hostile VM can | It can't | What protects the Mac |
 | --- | --- | --- | --- |
 | **Disk volume** (read-write, one VM) | Read, change, encrypt or delete everything on the volume; write a filesystem crafted to be hostile to whoever mounts it next | Reach anything on the Mac but the image file: it sees a block device, not a Mac folder; attach the volume while another VM holds it | The Mac never mounts the image (macOS has no ext4 driver, and nothing here asks it to); the next VM's kernel checks it with `e2fsck` before mounting it `nodev,nosuid`; a disk that isn't blank and isn't this volume's ext4 (by UUID) is refused, never formatted; the lock |
-| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it); private folders are refused |
+| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it, or if the file fails for a reason that doesn't tell, such as a full disk; a VM has the second part once it's rebuilt); private folders are refused |
 | **Folder, read-write** (`:rw`, one VM) | Create, change and delete files in the folder, which land on your Mac as your own files; make links pointing anywhere, FIFOs and hard links (inside the folder); remove or rewrite extended attributes, `com.apple.quarantine` included | Reach files outside the folder: virtiofs resolves its links inside the VM, so a link can only mislead a program on the Mac that follows it; set the set-user-ID bit (the Mac drops it); have the folder read-write in two VMs at once | The watcher, started with the VM and working only through descriptors that never follow a link: the quarantine attribute (exact value, verified on every pass) on everything new or changed, so Gatekeeper checks it; links kept only when their text can't lead out (relative, leading `..` within the link's depth, then names; never absolute), others replaced by a note; FIFOs, sockets and devices removed; set-id bits removed; events for each. If it can't cover the folder (too big, too slow, unreadable, the Mac's disk below its reserve, any failure) it stops the VM from the Mac first, then reports. A supervisor process stops the VM if the watcher dies or stalls, and checks free space twice a second. Spotlight kept out (a `.noindex` path is required). One VM at a time (lock); symmetric rules, so no folder, image or reference disk of another VM's (or of a running operation) inside a read-write one, whichever came first. Private folders, and folders holding images, refused |
 | **S3 volume** (a folder volume over a local copy of a bucket) | What a folder volume allows (read-only or read-write, as attached); what it writes reaches the bucket at the next sync, and so every computer that syncs it | See the bucket, the endpoint or the keys: it sees only the local folder; reach the network through the sync (rclone runs on the Mac, not in the VM) | The folder protections above; rclone works only on a private sync copy no VM can reach, and metacomputer exchanges it with the shared copy through descriptors (the copy checked to be the folder that was created and reserved for the sync; no link followed; only plain files; each new file made and quarantined in a staging folder no VM sees (made exclusively and bound to its identity; no folder shared with any VM, even read-only, may hold it; cleanup removes only names this program recorded), then renamed into the shared copy in one step, so nothing from the bucket is visible there without the attribute, read-only or read-write, finished sync or not; files changed on both sides compared by content, both kept when they differ); rclone also confined by `sandbox-exec` (writes only in its state folder, no reads of home folders, drives or temporary folders); free space claimed per sync across concurrent ones, per allocation pool (an APFS container), rclone capped to its claim and stopped below the reserve, copies re-checked as they go; keys in the macOS Keychain, typed at macOS's own prompt, given to rclone only in its environment (never arguments, `rclone.conf`, logs, events or the VM); conflicts keep both copies; resyncs only when you ask; overwritten local files kept in a backup folder; bucket versioning recommended (`volume test`); rclone pinned by version and SHA-256 behind a pinned signing key, and the program itself pinned too (checked against that pin before every use, unpacked again from the verified zip if it differs) |
 | **Reference disk** (read-only, any VMs) | Read everything on it | Change it: it's read-only at the hypervisor (`--mount` / USB storage attached read-only), whatever the VM does | Read-only attachment; the image file is read-only on the Mac; `refdisk create` refuses private folders and leaves links out, so nothing outside the folder is packed |
@@ -2400,7 +2411,11 @@ Common to every kind:
   volume or a reference disk; keep credentials in the vault.
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
-  other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
+  other cloud drives, home dot-folders such as `.ssh`, this checkout, the folders each of
+  its computers keeps its SSH keys, vault, event spool, logs and running state in,
+  wherever its settings put them (when one's settings can't be read, no folder goes in; a
+  computer whose settings file lies outside `config/` counts only while `MCOMP_CONFIG`
+  names it), Lume's
   VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
   too: at one, inside one or holding one; when the runner's list can't be read, or a
   location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
@@ -2835,13 +2850,15 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Out, outside the VM (only where the provider enforces it).** On Oracle Cloud the subnet's security list lets
   nothing out, and each computer's own network security group lets out public IPv4 addresses only (`EGRESS=internet`)
   or nothing (`EGRESS=off`, from the end of its setup: while it's set up it lets out public addresses, for the
-  packages); nothing in the guest can change that. **What it can't do:** OCI applies no security rule
+  packages); nothing in the guest can change that. OCI adds the two up, so `net status` and `cloud doctor oci` read
+  every security list on the computer's subnet as well as its group, and say so when a list lets anything out.
+  **What it can't do:** OCI applies no security rule
   to 169.254.0.0/16, so the instance metadata service (and the VCN's resolver and clock there) stays reachable at the
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly
   DigitalOcean's own resolver for the Droplet's VPC: read once at its first boot, refused unless it's the VPC's
-  `resolver_ip`, pinned, never read from the computer again; nothing else on that network), or nothing; neither is
-  claimed to refuse the metadata
+  `resolver_ip`, pinned, never read from the computer again; a Droplet that names none yet gets the documented one;
+  nothing else on that network), or nothing; neither is claimed to refuse the metadata
   service (both answer it past their firewalls, `EGRESS=off` included: tested live). Vultr's firewall filters only
   what comes in (SSH only): nothing outside a Vultr computer limits what it sends, so its own firewall is the only
   egress layer there. Your own server gets no outside layer from metacomputer. The provider's manifest says which of
@@ -2855,12 +2872,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   destinations (68 to 67: broadcast, private and link-local; 546 to 547: ff02::1:2 and link-local). `EGRESS=off` lets
   nothing else out (while the computer is being set up, apt's downloads too: the `_apt` account, TCP 80 and 443,
   public addresses only; a successful setup ends that and reads both layers back, every failure ends it inside and
-  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says. Inside,
+  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while
+  a download or a connection hangs (a build killed outright can't: the provider's rules then stay open until the
+  computer is built again or deleted, or `net egress` sets them). Inside,
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
   has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
-  pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
+  pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
+  so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
@@ -2910,7 +2930,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
   (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
-  error inside a successful answer (Hetzner's failed actions) too.
+  error inside a successful answer (Hetzner's failed actions) too. What Oracle's SDK raises is put into words the same
+  way, and one of its credentials that it doesn't take is named by its setting, never quoted.
   Everything it makes is in the one compartment you name, tagged
   `metacomputer` (at Hetzner Cloud, DigitalOcean and Vultr: in your account, marked with the computer's name and the
   build's operation; a server not marked so is never touched). The REST calls to those three go only to their API
@@ -2932,17 +2953,21 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
   interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,
   and never an instance it found (or, with `--keep-on-failure`, records it as kept, so no later try takes it for a
-  lost launch, then stops it and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
-  the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
+  lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it
+  and says what still bills). That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and
+  when the computer can't be reached; the build's log says how it went. At Hetzner Cloud, DigitalOcean and Vultr, and
+  at Oracle Cloud, the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
-  answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
-  and no new one is made under that name until it's found. `vm delete` refuses such a computer until you say you've
+  answer was lost and that shows nowhere, or whose answer named a server that the provider hasn't shown yet, leaves its
+  journal unresolved: the clean-up says a server may exist and fails, and no new one is made under that name until it's
+  found. `vm delete` refuses such a computer until you say you've
   looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a
   teardown finds what it made: a possibly billing server is never forgotten silently. That list is changed under one
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  candidate, and so is the id a launch was just answered with); anything else stops the command with nothing done and
+  the record kept. A provider's "not found" isn't
   taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
   A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
   project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
@@ -2950,10 +2975,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
   and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
-  read by its id and marked for its operation. Every error from a provider's
-  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
+  read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
+  the provider applies to the computer, added up, never one found by its name. Every error from a provider's
+  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed (at Hetzner
+  Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle Cloud also before it's cut to length), and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped. What a build makes of the shared network and its computer's
+  PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
+  said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
+  and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact
   resources and no others; at Oracle Cloud each build makes a group of its own, tagged with the computer and its
   operation, never one found by its name, and `net egress` and `vm delete` act only on the OCIDs the computer's record
@@ -2967,7 +2997,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   computer is being made in it. At Hetzner Cloud, DigitalOcean and Vultr a server is made by one call, never retried;
   its firewall and first-boot key are made first, under that provider's lock, each by this operation's own create
   (never one a listing shows) and recorded by id the moment that create returns, before anything configures it; the
-  clean-up and `vm delete` delete those exact ones. A stopped server there is billed in full, which `vm create`, `stop` and
+  clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,
+  never one that only has its name. A stopped server there is billed in full, which `vm create`, `stop` and
   `status` say: only deleting it stops the charges. Vultr neither asks a guest to shut down nor sees one that powered
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
@@ -3041,7 +3072,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
   tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  asks EC2 (or `host remove`, even before the host's settings exist). A host that keeps no VM of yours but wasn't ended
+  (its last create failed, say), or whose end was cut off, goes on billing until you end it: each command that asks EC2
+  says so, with what it bills and the command that ends it. Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
   thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
   may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
@@ -3453,7 +3486,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - the VM is bound;
    - the program listening on the VM's SSH port is named `mcomp-netgw` (or `cua-netgw`, built by an earlier version), is the gateway
      program pinned at bind (the kernel's path for that process), and that file still
-     has the contents pinned at bind.
+     has the contents pinned at bind. A look that doesn't finish within 45 seconds, or is
+     cut short, counts for nothing: the request fails, and you can try again.
 4. If the secret or the unlock says `each`, it first asks the VM to check the page
    without the value. It then asks in your terminal, naming the real site, the Chrome
    profile, any selector and who asked, for example:
@@ -3541,6 +3575,12 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
   named Chrome profiles in the VM (cookies and site storage, not caches). It
   encrypts the profile with a key kept inside the vault and stores it on the Mac.
   Saving always asks you, and so does replacing a saved session (`--replace`).
+- A replacement, `import-session --replace`'s too, takes the old session's place once the
+  vault is saved with its record. One that fails or is stopped on the way leaves the old
+  session whole or the new one whole, never one's cookies under the other's sites and approval.
+  When its file can't take the old one's place, loads use it where it waits, and a
+  change of its record that would lose it is refused (`session policy --approval each`). A load sends only what the record's hash is of (a
+  session saved by v0.11.0 or earlier has none).
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),
   so it won't use a renamed copy.
@@ -4582,7 +4622,9 @@ asked, whole, or nothing is asked, and everything is checked again on the vault 
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
 destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
-after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too). The name of a
+key the vault made (`secrets mint`), or of its id, is never a capture's while the vendor may still have such a key, with
+`--rotate` or without: it's refused before anything is asked. A capture and a mint of one name never overlap.
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -4592,7 +4634,8 @@ those sites: capture, then fill into another console) or `--vault --kind api --a
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
 `.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
 than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
-rules that name it are removed, which is said and recorded.
+rules that name it are removed, which is said and recorded, and a 2FA code that belonged to it belongs to no login (a
+capture and its rollback say and record that too).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -5629,6 +5672,11 @@ the parts go to the VM only on ssh's standard input, like every value.
   passphrase: keep it offline.
 - `init --no-enclave`: passphrase only, no recovery key; the file then opens on any Mac
   with the passphrase.
+- **After an update**, an unlock that's still running goes on as the version it was
+  started with until it locks: lock the vault and unlock it again to have what's new. When
+  it saves the vault meanwhile, what a later version stored there and it doesn't know stays
+  in the vault, with the record it belongs to. (v0.11.0 and earlier drop it: lock the
+  vault when you update from one of those.)
 
 **Rotation:**
 - `set NAME ... --replace` changes a value and records a rotation; `list` shows each
@@ -5675,7 +5723,7 @@ no spaces, ASCII), and each event is chained to the one before:
 | `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
-| `totp_unlinked` | on `delete` or a `set --replace` of another kind: the 2FA codes no longer tied to that login |
+| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
 | `sites`, `cookies` | the sites a cookie session's load was narrowed to (`--site`), and how many cookies went |
 | `identity_provider` | `true` on a request for an identity provider's site |
 | `requester` | `client`, `client_pid`, `claude_pid`, `project`; `on_behalf` (`claude_pid`, `project`, `client_pid`, `verified: false`) when a client named a process with `--on-behalf-pid`, which is never trusted |

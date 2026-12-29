@@ -543,9 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
-`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
-projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
-more than before. To drop a setting, delete the secret and set it again.
+`set --replace` changes the value and what you type with it. Type again what the secret is: its `--kind`, and all its
+sites (`--origin`) or an API key's `--api-host`; a card needs only its `--kind`. Everything else stays: whether the
+secret asks, its projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names
+whatever allows more than before. To drop a setting, delete the secret and set it again.
 
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The
@@ -904,10 +905,12 @@ without the vault confirming that it stopped, the handoff first runs
 It also unsticks the live view itself. The live view's server can fall behind on
 a viewer's input (a Screen Sharing window left open for days): each click or key
 then waits behind hours of old ones. Opening a handoff, and `metacomputer view
---open`, restart the server when that has happened (or when it runs without the
-setting that keeps it from happening, on a VM built before this): the message says
-so in one line, and a viewer that was open needs to reconnect (the handoff checks
-it before it shows its instructions, and its time limit starts after that).
+--open`, restart the server when that has happened, when it has stopped passing
+on the screen, when it runs without the settings that pass your clicks and keys on
+as they come (on a VM built before this), or when it still holds many connections
+that have ended: the message says so in one line, and a viewer that was open needs
+to reconnect (the handoff checks it before it shows its instructions, and its time
+limit starts after that).
 `metacomputer input-reset`
 in your own terminal does the same. Claude's own `input-reset` only looks, and its
 `view --open` only looks while another session is using the computer and does
@@ -1395,6 +1398,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | "Paused: the user has the computer" | A handoff is open (`metacomputer handoff status`): Claude waits for you. Run `metacomputer handoff done` when you've finished in the live view, or `handoff cancel`. `release` doesn't end it. |
 | Screen Sharing rejects the password | It wants the live-view password, not your Mac's. `metacomputer view --open` brings the password Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard for 45 s instead (paste with Cmd+V). |
 | `view --open` says it needs the Mac's own screen | You're in over SSH. Run it in Terminal on the Mac's screen (in person, or through Screen Sharing or another remote-desktop app), or use the SSH tunnel `metacomputer view` prints, or `view --tailnet`. |
+| The live view closed by itself | The size of the virtual computer's screen changed (in its display settings), or your viewer took nothing for 20 seconds (your Mac was asleep, say). Open it again. |
 | A site's "Verify you are human" check keeps failing or looping | The site is refusing the VM's automated browser (page-mode Chrome is driven through DevTools). Do that step on your own computer; Claude won't try to get around it ([Known limitations](#known-limitations)). |
 | Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open, and restarts the live view's server if that has fallen behind; reconnect then). |
 | An app stops answering (`atspi_app_unresponsive`) | It has to be closed (`kill_app`). `metacomputer desktop-restart` logs the desktop out and in, which closes every app. |

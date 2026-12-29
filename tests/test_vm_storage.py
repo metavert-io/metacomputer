@@ -1254,6 +1254,25 @@ def folder_volume_checks(td):
         r = b.run("volume", "create", "docs9", "--folder", outside, env=b.env(FAKE_CONFIG_FAIL="1"))
         check("...and where the runner keeps VMs can't be told (its config get failing): refused, never shared on a guess",
               r.returncode != 0 and "can't be told" in r.stdout + r.stderr, (r.stdout + r.stderr)[-300:])
+        # Settings that bash fills in ($HOME, $LAB_ROOT) are read as bash reads them: their folders are refused, and no other.
+        own = os.path.join(base, "home")
+        os.makedirs(own)
+        b.settings("config/local.env", b.setting("config/local.env")
+                   + 'VAULT_DIR="$HOME/own-vault"\nEVENTS_SPOOL="$LAB_ROOT/own-spool"\n')
+        alone = [PY, "-B", os.path.join(b.co, "lib", "storage.py")]
+        for how, run in (("metacomputer", b.run), ("lib/storage.py on its own", lambda *a, env: subprocess.run(
+                [*alone, *a], env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL))):
+            env = b.env(HOME=own)
+            os.makedirs(os.path.join(own, ".local"), exist_ok=True)
+            if not os.path.lexists(os.path.join(own, ".local", "bin")):
+                os.symlink(os.path.join(b.home, ".local", "bin"), os.path.join(own, ".local", "bin"))
+            tag = "a" if how == "metacomputer" else "b"
+            os.makedirs(os.path.join(own, "own-vault", "in"), exist_ok=True)
+            r = run("volume", "create", "vault" + tag, "--folder", os.path.join(own, "own-vault", "in"), env=env)
+            check(f"VAULT_DIR with $HOME and EVENTS_SPOOL with $LAB_ROOT ({how}): the vault's folder refused",
+                  r.returncode != 0 and "own-vault, which stays private" in r.stdout + r.stderr, (r.stdout + r.stderr)[-400:])
+            r = run("volume", "create", "docs" + tag, "--folder", outside, env=env)
+            check(f"...and a folder of its own still made a volume ({how})", r.returncode == 0, (r.stdout + r.stderr)[-400:])
     finally:
         b.close()
         shutil.rmtree(base, ignore_errors=True)

@@ -53,7 +53,7 @@ its own, so a second run in the same hub isn't refused as an ended session.
 
 ## The VM runner: `tests/test_vm_runner.py`
 
-`python3 tests/test_vm_runner.py` (163 checks) needs no VM: fake runners in a
+`python3 tests/test_vm_runner.py` (215 checks) needs no VM: fake runners in a
 temporary home, and `install.sh` run from a temporary copy of the checkout with
 a fake `git`.
 - `scripts/lib.sh` picks `~/.local/bin/mcomp-vm` by default. While the configured
@@ -311,7 +311,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (231 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (255 checks, about eight minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -925,7 +925,7 @@ rebuild means approving again. Run with `--from mctest-maca`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 
-`python3 tests/test_session_guard.py` (208 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
+`python3 tests/test_session_guard.py` (209 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
 settings (`mainvm` in `config/local.env`, `demo` in `config/vms/`) and `test_multi_vm.py`'s fake runner; a small program
 named `codex`, built with `cc` (`tests/userterm.py`), stands in for the agent session, so everything it starts has a
 real agent session above it; session records in a private folder (`MCOMP_SESSIONS_DIR`); the hubs it starts serve the
@@ -1082,7 +1082,7 @@ loaded or run. A plain Python, shell and git started there take them, which show
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (713 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (725 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1142,7 +1142,7 @@ config/local.env and other VMs beside it is started by its name (the command tak
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
-`python3 tests/test_plugin.py` (426 checks) needs no VM. `install.sh` runs against a
+`python3 tests/test_plugin.py` (445 checks) needs no VM. `install.sh` runs against a
 stub `claude` that records its arguments and keeps its state in a temporary home,
 so this Mac's own Claude Code setup is never touched. The stub keeps MCP servers in
 three scopes as Claude Code does (user-scope ones in the temporary home's
@@ -1395,7 +1395,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (448 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (476 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -1656,7 +1656,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (218 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (225 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1725,7 +1725,7 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
-`python3 tests/test_events.py` needs no VM (272 checks, about two minutes). It keeps
+`python3 tests/test_events.py` needs no VM (327 checks, about two minutes). It keeps
 everything in a temporary folder and runs a local receiver for each kind: an
 HTTP server for webhook, OTLP and ntfy, and a TLS syslog server with its own
 CA, made with `openssl` (the syslog checks are skipped without it). It checks:
@@ -1837,7 +1837,7 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (123 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (134 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
@@ -1917,7 +1917,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (145 checks, about a minute and a half). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (149 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -2212,9 +2212,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
   allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
   default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
-  `-allinput`, and the program starts it with exactly session-init's flags on either listen address; its backlog read
-  from `ss` (the live view's port only, with or without the State column; none, junk, `ss` failing) and its command line
-  refused before anything is read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
+  `-threads -sb 0 -rfbwait 20000`, and the program starts it with exactly session-init's flags on either listen address;
+  the two watch over the server with the same script, run with stand-ins for the desktop's programs (one that's still
+  there ended first, a failed start tried again, the server started again once for each change of the screen's size, and
+  every 5 minutes when it's gone, stands still or holds many ended connections, all under the program's lock); its
+  backlog read from `ss` (the live view's port only, with or
+  without the State column; none, junk, `ss` failing), what it takes for a server with these settings, for connections
+  that ended and for a server that stands still, when it restarts it, and its command line refused before anything is
+  read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
   them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 45 checks): its seccomp program
   decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (227 cases: another
   architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked) and protocol (no
@@ -2303,7 +2308,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   keeps only the pinned key from a download with an extra key appended (or first),
   refuses one without it, drops a subkey grafted on without a binding signature, and
   keeps the cached Mozilla and Google keys with all their subkeys.
-- `python3 tests/test_build_refusals.py` (65 checks): each refused `build` (the VM
+- `python3 tests/test_build_refusals.py` (75 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing. `build --replace`, in a copy of the checkout
   with a runner and a VM that are stand-ins: it names the VM and its baseline, says what's lost and asks (refused
@@ -2323,7 +2328,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (438 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (441 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -2501,11 +2506,16 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   way Screen Sharing does: `tests/vncuser.py`, a stdlib VNC client (its DES checked against FIPS 46's example) on this
   Mac, through the live view's port and the test VM's own password file (never printed), one calibration click per
   window and the page's own layout; the modal takes the typed name and OK, the banner and the iframe's Confirm take
-  the clicks, all trusted, in Chrome and Firefox; the user's done ends it. **K** (about 6 minutes, not by default):
+  the clicks, all trusted, in Chrome and Firefox; the user's done ends it; then, while a film plays, 30 clicks held for
+  60 ms from a viewer that takes every picture arrive with press and release apart, by the X server's own times; then
+  the screen's size is changed while someone watches, and changed back, and a new viewer gets a picture of the new size
+  each time; and after a minute with nobody connected the next viewer has its first picture within a second. **K** (about
+  6 minutes, not by default):
   page-mode Chrome is still open after 6 minutes of handoff, with a call before it that names no session (Cua Driver
   gives that browser a second owner, which such a call starts). Events go to a temporary folder; no panel on the Mac.
-  On a throwaway VM: T and L 16/16 (2026-11-23), K 3/3 (2026-12-28; the hub from before that day's fix: 2/3). Each run
-  counts its two setup checks.
+  On a throwaway VM: T and L 16/16 (2026-11-23), L 16/16 (2026-12-29; the check of
+  the clicks fails with the live view's settings of before that day, the one of the screen's size without the watch over it), K 3/3 (2026-12-28; the
+  hub from before that day's fix: 2/3). Each run counts its two setup checks.
 - `MCOMP_CONFIG=TEST_ENV python3 tests/test_handoff_vm.py` (28 checks, a test VM only; it starts the VM if
   it's off and stops it again): `metacomputer ssh` with the real OpenSSH holds the dispatch lock while it's
   connected, TERM to its pid ends ssh itself with the lock let go only after, and its exit status is ssh's (7); a
@@ -2670,7 +2680,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   clocks as they are after the Mac slept. A small library, built with `cc`, stands in front of the
   clock calls of a copy of the program, signed again without the hardened runtime (with it, macOS
   loads no such library). The Mac's own clocks are never touched.
-- `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (122 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
@@ -2709,7 +2719,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 
 ## Lessons from sessions: `tests/test_learn.py`
 
-`python3 tests/test_learn.py` (190 checks, about 50 s) needs no VM and no network.
+`python3 tests/test_learn.py` (191 checks, about 50 s) needs no VM and no network.
 Everything lives in a temporary folder (`CLAUDE_CONFIG_DIR`, `MCOMP_LESSONS_DIR`, logs,
 events, benchmark results); it checks at the end that the real store
 (`~/.local/share/metacomputer/lessons`) was never touched. Synthetic sessions, in
@@ -3027,7 +3037,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (629 checks, about 5 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (635 checks, about 5 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -3427,7 +3437,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (433 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (480 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -3954,6 +3964,17 @@ pseudo-terminal for the rest of the vault:
   writing the vault with every key, then each session file, then the vault without the
   old keys, each made durable before the next (a test-build trace);
   an unreadable sealed session stops it with nothing changed;
+- **sessions kept whole:** `session save --replace` with no room for the new vault leaves the saved session as it was;
+  `session delete` names each file it couldn't delete; a save whose requester left before all of the profile had come
+  replaces nothing; a load that gets too long an answer is an error; a save or load that's stopped, or runs out of time, once its ssh has
+  ended is an error, never a refusal (a Chrome on the profile still is one); the event for a load that waits says so in
+  plain words;
+- **who listens on the VM's port** (a stand-in for lsof, `MCOMP_VAULT_TEST_LSOF`): a look that was cut short, with or
+  without the gateway in what it had said, or that couldn't start, stops the use and says that it couldn't tell; one that
+  takes 17 seconds is waited for;
+- **a later version's fields**, put into the vault file as such a version would, stay in the record they're in through a
+  use, a session's load, a policy change, a rule and new keys, and go with that record; one in a secret from before ids
+  existed stays for the same account and never goes to another's;
 - **audit:** the hash chain, creation MACs (`audit --verify`; a locked refusal has none
   and is marked unverified), the unified log; `scripts/verify-audit.py` in both modes
   (a changed, removed, repeated or reordered local line fails; raw events in place of a
@@ -4088,7 +4109,7 @@ runs the test:
 - renewal records hold only the vault's own fields; no key, passphrase or token in any
   output, the audit log or the unlock terminal.
 
-`python3 tests/test_vault_approvals.py` (145 checks, about 5 minutes) reuses the same stub
+`python3 tests/test_vault_approvals.py` (152 checks, about 5 minutes) reuses the same stub
 and pseudo-terminal for approvals beyond the unlock terminal. A test build never shows
 macOS's Touch ID dialog: `MCOMP_VAULT_TEST_LOCAL_AUTH=allow|deny|wait` stands in for the
 person at it, and without it there is none. It covers:
@@ -4167,7 +4188,7 @@ person at it, and without it there is none. It covers:
     requester left while it was queued never starts. With no unlock process, `settle` says
     so.
 
-`python3 tests/test_vault_import.py` (about 115 checks, about a minute) covers the imports with
+`python3 tests/test_vault_import.py` (about 130 checks, about a minute) covers the imports with
 synthetic Chrome profiles: a `Login Data` and a `Cookies` database built here with SQLite,
 their values encrypted as Chrome on macOS does with a test key. The test build reads them
 through `MCOMP_VAULT_TEST_CHROME_DIR` and takes the key from `MCOMP_VAULT_TEST_CHROME_KEY`;
@@ -4219,6 +4240,13 @@ release build contains neither switch. It covers:
   the site, both refused; `session load --site` sending only that site's cookies, and refusing
   a site the session doesn't hold; a load that fails after the VM got the cookies reporting the
   vault's own words, not the VM's error output (a stand-in writes a marker there);
+- **imports that keep what's there:** `import-session --replace` with no room for the new vault, with cookies none of which
+  opens, and stopped just before or just after the vault is written (`MCOMP_VAULT_TEST_STOP_SAVING_AFTER`), an earlier
+  version saving the vault next: a load sends the cookies of the session that the vault describes; while an archive can't
+  take its place, loads send it and `session policy --approval each` is refused; an older archive put back is never sent; a session saved while an
+  import waits is kept; an export imported twice brings a 2FA code once, also where two of its logins share a site, a
+  username and a password;
+- **a database someone else prepared:** a virtual table in place of one of Chrome's is refused, however its schema spells it;
 - **the VM-side cookie loader**, run here against a profile store made here: cookies merged
   and replaced, a profile never opened (exit 6), a keyring-encrypted store and a symbolic
   link refused;
@@ -4238,7 +4266,7 @@ fixture pages and a cookie-echo page in the VM, then:
 
 It uses its own vault folder in /tmp and a TEST build, and never the installed vault.
 
-`python3 tests/test_vault_codes.py` (about 170 checks, about 3 minutes; no VM) covers one-time codes and sign-in
+`python3 tests/test_vault_codes.py` (about 190 checks, about 3 minutes; no VM) covers one-time codes and sign-in
 links and human-mode fills, with its own ssh stub (the fill account's check, fill, read and open, and the
 desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_TEST_OSASCRIPT`, test builds
 only), so no dialog is ever shown:
@@ -4282,7 +4310,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (843 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (889 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -4340,6 +4368,9 @@ in the test, so no file holds one whole.
   handle, one from another computer (a second hub) or window, a page that moved on, a locked vault;
 - **`--rotate`** keeps the previous value and `capture rollback` (the owner's terminal) puts it back; asking once
   outside the rules (`capture-policy --outside-rules ask`), answered at the unlock terminal;
+- **names that are taken:** a captured key, or a rollback, under the name of another account's login unties the login's 2FA
+  codes; the name of a key the vault minted, or of its id, is refused before anything is asked while the vendor may still
+  have it, and so is one that another capture or a mint holds;
 - **the owner's own terminal:** `dest add`, `rule add capture` and `capture-policy` refused without one and under a
   stand-in agent session; a rule confirmed with the passphrase, and with the dialog's stand-in while unlocked;
 - **no value** in any agent-visible output, the hub's log, its events, the vault's audit log, the spool, the shields'

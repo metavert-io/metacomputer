@@ -1425,10 +1425,10 @@ def run(td, procs):
           and r2.returncode == 64 and "never piped" in r.stderr + r2.stderr, (r.stderr, r2.stderr))
     u = start_unlock(["--for", "10m", "--passphrase", *allow], T)
     r = client("lock")
-    gone = wait_for(lambda: not os.path.exists(sock), 10)
+    gone, ended = wait_for(lambda: not os.path.exists(sock), 10), u.wait(15)        # (its record is written after its socket goes)
     lock_rec = [x for x in audit_recs() if x.get("op") == "lock"][-1]
     check("unlock --passphrase works (it always asks for it); `lock` from any program ends the unlock (it only restricts)",
-          r.returncode == 0 and "Locked" in r.stdout and gone and u.wait(15) == 0 and "`lock`" in lock_rec.get("reason", ""), (r.stdout, lock_rec))
+          r.returncode == 0 and "Locked" in r.stdout and gone and ended == 0 and "`lock`" in lock_rec.get("reason", ""), (r.stdout, lock_rec))
     r = client("lock")
     check("lock when already locked: says so, exit 0", r.returncode == 0 and "already locked" in r.stdout, r.stdout)
     u = start_unlock(["--for", "10m", *allow], T)

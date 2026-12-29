@@ -150,7 +150,9 @@ and its files stay.
 holds it read-only; the VM's own read-only mount is a second layer. At every start the
 VM's helper, as root and through the raw virtiofs mount (which the VM could remount
 however it liked), tries to create a file in each read-only folder, and refuses to
-mount the folder if the Mac lets it.
+mount the folder if the Mac lets it, or if that fails for a reason that doesn't tell (a
+full disk, an error), naming it. (A VM built before this takes any failure for a yes, until
+`metacomputer build --replace`.)
 
 **Read-write** (`:rw`) is for handing work back and forth. It's an explicit opt-in, and:
 - **One VM at a time.** A lock, like a disk volume's. Between what VMs and running
@@ -208,11 +210,27 @@ mount the folder if the Mac lets it.
   folder already over the limit isn't attached read-write at all. What a program in the VM
   removes or replaces while a pass is under way is no error: the next pass takes what's
   there then. The watcher finishes only once the VM's process has certainly ended; while
-  the Mac can't say, it goes on.
+  the Mac can't say, it goes on. Told to end before that (`kill`, `pkill`), it goes on too.
+  `stop` waits for its last pass, which takes minutes for a very large folder. When it
+  ended without one (it was killed, ran out of time, the Mac restarted), `stop` checks that
+  folder late, or the next `start` that attaches it read-write. By then nothing tells what
+  the VM made there from what you did, so what's new or changed since the VM booted gets
+  the quarantine attribute, yours too, and nothing is deleted, moved or rewritten: links
+  that lead out, sockets, FIFOs and what's locked are named, for you to look at. If what
+  was there before isn't known any more, all of it counts as new. `stop` leaves a folder
+  alone that the watcher got stuck in or that another VM has by now; that's said, and
+  the check waits, through starts without the folder too, for one that attaches it
+  read-write. `start` refuses that while the check can't be made. If another folder is in
+  its place by then, that's named. The check is kept for this computer and this folder:
+  another computer that shares it, or a share of a folder above or below it, doesn't make
+  it.
+  After a crash, `start` waits for its last pass before it looks at what's in the folder,
+  and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM
   if the watcher ends without finishing (even `kill -9`), shows no progress for a minute
   (stuck), or if a read-write folder's disk drops below the reserve: it checks free space
-  twice a second, whatever the scans are doing.
+  twice a second, whatever the scans are doing. Once the VM has ended, none of that is
+  reported as a failure of its protection.
 
 What the VM can do through virtiofs, measured on macOS 27 with Apple's virtiofs
 (Lume 0.7.2): read and write files (they're owned by your Mac account), create links
@@ -313,9 +331,10 @@ again, and its first sync brings the bucket's files back.
     VM or in the bucket, is renamed on the other side in the same sync. With both copies on
     disks that keep two such names apart, each is a file of its own. What can't go across (a
     file that's being written just then or can't be read, one whose name something else has on
-    the other side, or a file or folder that can't be renamed there because it's locked, or the
-    folder it's in is) is left as it is, a folder with all that's in it. A sync says how many
-    files that is, `volume sync` names them (up to twenty), and the next sync tries again.
+    the other side, or a file or folder that can't be changed, renamed or deleted there
+    because it's locked, or the folder it's in is) is left as it is, a folder with all that's
+    in it, and the rest is synced. A new locked file goes across like any other; its copy
+    isn't locked. A sync says how many files that is, `volume sync` names them (up to twenty), and the next sync tries again.
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
   an older one on the Mac going to the backup folder below), every `S3_SYNC_INTERVAL`
@@ -380,7 +399,8 @@ again, and its first sync brings the bucket's files back.
   only, as an rclone remote defined by environment variables (`RCLONE_CONFIG_MCS3_*`),
   with nothing else of yours in that environment and an empty `rclone.conf`. They never
   go in arguments, rclone.conf, logs, events or the VM, and rclone's output is scrubbed of
-  them before it's logged (`storage/s3/NAME/rclone.log`). `volume delete` removes them
+  them before it's logged (`storage/s3/NAME/rclone.log`): until then it's only in a file
+  without a name, one for each run, that's gone when the run ends. `volume delete` removes them
   from the Keychain (the bucket and the local copy stay).
 - **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
   volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the
@@ -592,14 +612,22 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
   and Public themselves (a folder inside Documents is allowed), or any parent of them;
 - anything in `~/Library` (iCloud Drive is `~/Library/Mobile Documents`, other cloud
   drives `~/Library/CloudStorage`), in a dot-folder of your home (`.ssh`, `.aws`,
-  `.config`, ...) or in `SSH_DIR`;
+  `.config`, ...);
+- the folders each computer of this checkout keeps its SSH keys, its vault, its event
+  spool, its logs and its running state in (`SSH_DIR`, `VAULT_DIR`, `EVENTS_SPOOL`,
+  `LOG_DIR`, `RUN_DIR`), wherever its settings put them. When a settings file in `config/`
+  can't be read, no folder is shared until it's fixed. A computer whose settings file is
+  somewhere else counts only while `MCOMP_CONFIG` names it, so keep its folders out of what
+  you share yourself;
 - this metacomputer checkout, Lume's VMs (`~/.lume` and every storage location the runner
   lists, the one any VM's `VM_STORAGE` names among them: a VM's disks, baseline and
   checkpoints are there; when they can't be read, or one isn't absolute, has `..` in it
   or can't be read, no folder is shared), `STORAGE_DIR`
   itself and the storage registry;
 - the folder holding any disk volume's or reference disk's image (a VM writing there
-  could swap an image or a checkpoint snapshot for a link), and so any parent of it;
+  could swap an image or a checkpoint snapshot for a link), and so any parent of it. When a
+  volume's or reference disk's record can't be read, no folder is shared and no disk
+  volume or reference disk is made until it's fixed or moved away; the message names the file;
 - an S3 volume's staging folder (`.NAME.mcstage.noindex`, beside its local copy), and so
   the folder holding both. Cleanup there removes only what metacomputer made: temporary names
   carry the sync's own session prefix, recorded before any is used, and only those, after an

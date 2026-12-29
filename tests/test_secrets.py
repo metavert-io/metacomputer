@@ -13,6 +13,7 @@ Run: python3 tests/test_secrets.py
      MCOMP_VAULT_SKIP_RELEASE=1 also skips the release build and its checks)
 """
 import base64
+import ctypes
 import hmac
 import io
 import hashlib
@@ -294,6 +295,38 @@ elif rec["user"] == "mcproxy":
     import time
     while True:
         time.sleep(60)
+elif flag("in-use-next"):
+    # A step of a session that finds a Chrome on the profile.
+    rec["kind"] = "session:in-use"
+    log()
+    sys.exit(4)
+elif flag("held-open-next"):
+    # The same, while a program that ssh started still holds its stderr (a tunnel's, say, that takes its time to go).
+    import subprocess
+    rec["kind"], rec["pid"] = "session:held", os.getpid()
+    subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    log()
+    sys.exit(4)
+elif flag("half-next"):
+    # A step that ends well once half of the session has come, while a program that ssh started still holds its output.
+    import subprocess
+    rec["kind"], rec["pid"] = "session:held", os.getpid()
+    if "-czf -" in remote:
+        whole = open(os.path.join(d, "archive.tgz"), "rb").read()
+        sys.stdout.buffer.write(whole[:len(whole) // 2])
+        sys.stdout.flush()
+    else:
+        sys.stdin.buffer.read()
+    subprocess.Popen(["/bin/sleep", "600"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log()
+elif flag("long-answer-next"):
+    # A step that finds a Chrome on the profile, while a program that ssh started writes more than an answer may have.
+    import subprocess
+    rec["kind"] = "session:long"
+    log()
+    subprocess.Popen(["/bin/sh", "-c", "while kill -0 $0 2>/dev/null && [ $(ps -o stat= -p $0 | cut -c1) != Z ]; do sleep 0.05; done; "
+                      "exec head -c 2000000 /dev/zero", str(os.getpid())], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.exit(4)
 elif flag("remember-session-next"):
     # A sealed-session save or load (or a cookie check) that the VM answers with a remembered password on stderr, and an
     # exit status no step uses.
@@ -381,6 +414,151 @@ def tarball(entries):
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data))
     return buf.getvalue()
+
+
+def gcm(seal, key, aad, data):
+    """AES-256-GCM, this Mac's own: the nonce, the ciphertext and the tag for some plain bytes, or the plain bytes back."""
+    f, n = getattr(ctypes.CDLL(None), "CCCryptorGCMOneshotEncrypt" if seal else "CCCryptorGCMOneshotDecrypt"), ctypes.c_size_t
+    f.argtypes = [ctypes.c_uint32] + [ctypes.c_char_p, n] * 4 + [ctypes.c_char_p, ctypes.c_char_p, n]
+    nonce, body, tag = (os.urandom(12), data, b"") if seal else (data[:12], data[12:-16], data[-16:])
+    out, tag = ctypes.create_string_buffer(len(body)), ctypes.create_string_buffer(tag, 16)
+    if f(0, key, len(key), nonce, 12, aad, len(aad), body, len(body), out, tag, 16):
+        raise ValueError("it doesn't open: another key, or changed")
+    return nonce + out.raw + tag.raw if seal else out.raw
+
+
+def vault_binary(td):
+    """The TEST build the checks run: MCOMP_VAULT_TEST_BIN, or the one in td's bin folder, built when it isn't there."""
+    path = os.environ.get("MCOMP_VAULT_TEST_BIN") or os.path.join(td, "bin", "mcomp-vault-test")
+    if not os.path.exists(path):
+        r = subprocess.run([os.path.join(LAB, "scripts/build-vault.sh"), "--test", path], capture_output=True, text=True)
+        check("build: test binary", r.returncode == 0, r.stderr[-800:])
+    return path
+
+
+class OwnVault:
+    """A vault of its own under td, with a stand-in VM (`vm`) bound to it and STUB for its ssh: for checks that run by
+    themselves. payload() and put_payload() read and write the vault file as another version of the program would."""
+
+    def __init__(self, td, name, **env):
+        self.bin, top = vault_binary(td), os.path.join(td, name)
+        self.dir, self.stubdir, keys, home = (os.path.join(top, n) for n in ("v", "stub", "keys", "home"))
+        for d in (self.stubdir, keys, home):
+            os.makedirs(d, mode=0o700)
+        for k in ("key", "hostkey"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "dummy", "-f", os.path.join(keys, k)], check=True)
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        port = self.listener.getsockname()[1]
+        lsof = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fc"], capture_output=True, text=True).stdout
+        me = subprocess.run(["ps", "-o", "comm=", "-p", str(os.getpid())], capture_output=True, text=True).stdout.strip()
+        stub, self.log = os.path.join(self.stubdir, "ssh"), os.path.join(self.stubdir, "calls.jsonl")
+        with open(stub, "w") as f:
+            f.write(STUB.format(python=sys.executable, log=self.log))
+        os.chmod(stub, 0o755)
+        self.env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": home, "MCOMP_VAULT_DIR": self.dir, "LANG": "en_US.UTF-8",
+                    "MCOMP_VAULT_TEST_IGNORE_AGENT": "1", "MCOMP_VAULT_TEST_SSH": stub, "MCOMP_VAULT_TEST_PROMPT_TIMEOUT": "60",
+                    "MCOMP_VAULT_TEST_LISTENERS": next((x[1:] for x in lsof.splitlines() if x.startswith("c")), ""), **env}
+        self.unlocked = None
+        hostkey = " ".join(open(os.path.join(keys, "hostkey.pub")).read().split()[:2])
+        made = [self.own("init", "--no-enclave", says=[("New vault passphrase", PASS), ("same passphrase again", PASS)]),
+                self.own("bind", "vm", "--port", str(port), "--host-key-line", hostkey, "--fill-key", keys + "/key", "--fill-user", "mcfill",
+                         "--ops-key", keys + "/key", "--ops-user", "cua", "--gateway", me, says=[("Type yes to pin", "yes"), ("Vault passphrase", PASS)])]
+        if [rc for rc, _ in made] != [0, 0]:
+            raise RuntimeError(f"no vault to check with: {made}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.lock()
+        self.listener.close()
+
+    def own(self, *argv, says=(("Vault passphrase", PASS),), **env):
+        """A command at the owner's terminal, answered (by default with the passphrase): its exit status and what it said."""
+        p = Pty([self.bin, *argv], dict(self.env, **env))
+        try:
+            for want, say in says:
+                p.expect(want)
+                p.send(say + "\n")
+            return p.wait(90), p.text()
+        finally:
+            p.close()
+
+    def run(self, *argv, says=None, **env):
+        """A command anyone may run: its result. `says`: the question to wait for at the unlock terminal, and what to type there; one that
+        isn't expected is answered no."""
+        c = subprocess.Popen([self.bin, *argv], env=dict(self.env, **env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             stdin=subprocess.DEVNULL)
+        try:
+            want, say = says or (" to allow", "no")
+            while self.unlocked and c.poll() is None:
+                try:
+                    self.unlocked.expect(want, timeout=0.2)
+                    self.unlocked.send(say + "\n")
+                    break
+                except AssertionError:
+                    pass
+            out, err = c.communicate(timeout=120)
+        finally:
+            c.kill()
+        return subprocess.CompletedProcess(argv, c.returncode, out, err)
+
+    def ask(self, says=None, **req):
+        """A request made to the unlock process itself, as the hub makes one: its answer. `says`: the question to wait for at the unlock
+        terminal, and what to type there (a function is called first, and gives it)."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(120)
+            s.connect(os.path.join(self.dir, "vault.sock"))
+            s.sendall(json.dumps(req).encode() + b"\n")
+            if says:
+                self.unlocked.expect(says[0], timeout=60)
+                self.unlocked.send((says[1]() if callable(says[1]) else says[1]) + "\n")
+            return json.loads(s.makefile().readline())
+
+    def unlock(self, *args, **env):
+        self.unlocked = Pty([self.bin, "unlock", "--for", "1h", *(["--allow-multiplexer"] if in_multiplexer() else []), *args],
+                            dict(self.env, **env))
+        self.unlocked.expect("Vault passphrase: ")
+        self.unlocked.send(PASS + "\n")
+        self.unlocked.expect("unlocked until")
+        while not os.path.exists(os.path.join(self.dir, "vault.sock")) and not self.unlocked.eof:
+            time.sleep(0.05)
+
+    def lock(self):
+        if self.unlocked:
+            if not self.unlocked.eof:
+                self.unlocked.send("\x03")
+            self.unlocked.wait(30)
+            self.unlocked.close()
+            self.unlocked = None
+
+    def calls(self):
+        """What reached the stand-in for ssh."""
+        return [json.loads(x) for x in open(self.log)] if os.path.exists(self.log) else []
+
+    def audit(self):
+        return [json.loads(x) for x in open(os.path.join(self.dir, "audit.jsonl"))]
+
+    def _opened(self):
+        h = json.load(open(os.path.join(self.dir, "vault.json")))
+        salt = base64.b64decode(h["kdf"]["salt"])
+        bound = "|".join(str(x) for x in (h["format"], h["version"], h["kdf"]["name"], h["kdf"]["iterations"], h["kdf"]["salt"], h["cipher"],
+                                          "enclave=-", "peer=-"))
+        typed = hashlib.pbkdf2_hmac("sha256", PASS.encode(), salt, h["kdf"]["iterations"])
+        key = hmac.digest(hmac.digest(salt, typed, "sha256"), b"mcomp-vault|2|passphrase\x01", "sha256")       # (HKDF, one block)
+        return h, gcm(False, key, f"{bound}|wrap|passphrase".encode(), base64.b64decode(h["wraps"][0]["sealed"])), f"{bound}|payload".encode()
+
+    def payload(self):
+        h, key, aad = self._opened()
+        return json.loads(gcm(False, key, aad, base64.b64decode(h["sealed"])))
+
+    def put_payload(self, p):
+        h, key, aad = self._opened()
+        path = os.path.join(self.dir, "vault.json")
+        with open(path + ".new", "w") as f:
+            json.dump(dict(h, sealed=base64.b64encode(gcm(True, key, aad, json.dumps(p).encode())).decode()), f)
+        os.chmod(path + ".new", 0o600)
+        os.replace(path + ".new", path)
 
 
 def main():

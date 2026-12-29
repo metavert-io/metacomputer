@@ -300,7 +300,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
   agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
   under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
-  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
+  fixed words only; an interrupted run ends its SSH command's process group. Apart from that the desktop's session looks after the server
+  itself (`WATCH`: started again when the screen's size changes, and every 5 minutes when it's gone, stands still or holds many ended
+  connections). Keep session-init's x11vnc flags and `WATCH` and the program's the same (test_guests; no apostrophe in `WATCH`, which
+  session-init has in single quotes). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The driver gives such a browser a
   second owner, its connection's own session (what a call that names no session runs in, the hub's own questions among
@@ -549,7 +552,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   profile. `after_first_boot` (`lib/remote.py after-first-boot`, run by scripts/remote-build.sh right after the first
   boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
   (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
-  and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
+  and the operations' tags (`delete_groups`; what's tagged for the computer listed once), each step safe to repeat; an
   unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look;
   `cloud status` and `cloud teardown` cover every region something recorded here was made in (`other_regions`, the hook
   `regions_here`), and a command printed for a region names it (`cloud_command`, `AWSAPI.cloud`). A security

@@ -418,11 +418,13 @@ final class UnlockServer {
         if ["fill", "login"].contains(use) { rec["event"] = "login.request" }
         if use == "pay" { rec["event"] = "payment.request" }
         record(rec)
+        // (A load's kind also carries which computer and sites a grant for it is kept to: no words for a person.)
+        let op = kind.hasPrefix("session_load") ? "session_load" : kind
         dropEvent(type: "approval_waiting", severity: "warn", vm: vm,
-                  message: "Vault approval waiting: \(kind.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
+                  message: "Vault approval waiting: \(op.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
                     + " on VM \(vm), asked by \(who.describe)",
                   action: "Type \(name) in the vault's terminal to allow", project: who.project,
-                  data: ["op": kind, "name": name, "site": site ?? "", "request_id": id])
+                  data: ["op": op, "name": name, "site": site ?? "", "request_id": id])
         // A use that's only ever allowed for itself: its question offers nothing wider.
         let only = singleUse || identityProvider ? (use == "pay" ? "purchase" : "use") : nil
         // A purchase's question names every site that gets a card part, the total, what approving means and the rules.
@@ -2355,14 +2357,15 @@ final class UnlockServer {
 
     // MARK: sealed browser sessions (the desktop account)
 
-    func sessionAAD(_ name: String) -> [UInt8] { Array("mcomp-session|1|\(name)".utf8) }
-
     /// The archive of a sealed session, under the current session key or, while a rotation
-    /// was cut short, the previous one.
+    /// was cut short, the previous one. nil also when it isn't the one that the vault's record is about.
     func openSession(_ p: Payload, _ name: String) -> [UInt8]? {
-        guard let sealed = try? readFileBytes(paths.sessions + "/\(name).sealed") else { return nil }
+        guard let sealed = try? readFileBytes(sealedFile(paths, p, name)) else { return nil }
         for k in p.sessionKeyring {
-            if let plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) { return plain }
+            if var plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) {
+                if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }
+                return plain
+            }
         }
         return nil
     }
@@ -2411,11 +2414,12 @@ final class UnlockServer {
         var archive = r.stdout
         defer { wipe(&archive) }
         if let why = sealedSessionRefusal(r) { return finish("session_save", fields, failed(why), who, approval: approval) }
-        if r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
+        if r.cancelled || r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
             // The VM's own words never go into a result or the audit log here: only what this process knows.
-            let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large"
-                : sessionFailure(r.status, profile: profile, saving: true)
-            return finish("session_save", fields, r.status == 4 ? denied(why) : failed(why), who, approval: approval)
+            // (The exit status of a run that was cut short says nothing: ssh may have ended before a program it started did.)
+            let cut = r.cancelled ? requesterLeftReason : r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large" : nil
+            let why = cut ?? sessionFailure(r.status, profile: profile, saving: true)
+            return finish("session_save", fields, cut == nil && r.status == 4 ? denied(why) : failed(why), who, approval: approval)
         }
         do {
             try ensurePrivateDir(paths.sessions)
@@ -2430,11 +2434,9 @@ final class UnlockServer {
                 guard sessionGen(current) == was else {
                     throw VaultError("\(name) was replaced, deleted or changed while the profile was read: nothing was saved, ask again")
                 }
-                guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
-                try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: a, aad: sessionAAD(name)))
                 // A replacement keeps every restrictive mark the session had.
-                p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
-                                               approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
+                try p.seal(paths, name, SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
+                                                    approval: current?.approval, identity_provider: current?.identity_provider, gen: gen), a)
             }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
@@ -2579,8 +2581,11 @@ final class UnlockServer {
     /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
     private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
         if let why = sealedSessionRefusal(r) { return failed(why) }
-        guard r.interrupted || r.timedOut || r.status != 0 else { return nil }
-        let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
+        // (One that ended well although its requester had left by then did load it, and is recorded so: `finish` marks it.)
+        if r.interrupted || r.timedOut { return failed(r.interrupted ? "interrupted" : "the VM didn't finish in time") }
+        if r.tooLarge { return failed("the VM's answer was too long") }
+        guard r.status != 0 else { return nil }
+        let why = sessionFailure(r.status, profile: profile, saving: false)
         return r.status == 4 || r.status == 5 ? denied(why) : failed(why)
     }
 }
