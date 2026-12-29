@@ -144,7 +144,8 @@ def policy_for(egress=None, allow=None):
 
 def policy_kind(p):
     """("internet" | "off" | "allowlist" | "other", names) of a policy, or of what the Worker says is set or in force
-    ({"internet": bool, "names": {name: "allow"|"deny"}} or {"setting", "allow"})."""
+    ({"internet": bool, "names": {name: "allow"|"changing"|"deny"}} or {"setting", "allow"}). A name that's changing (a
+    change failed between its two handlers) counts as allowed."""
     if not isinstance(p, dict):
         return "other", []
     if "names" in p:
@@ -152,8 +153,8 @@ def policy_kind(p):
             return "other", []
         if p["internet"]:
             return ("internet", []) if not p["names"] else ("other", [])
-        allowed = sorted(n for n, k in p["names"].items() if k == "allow")
-        if any(k not in ("allow", "deny") for k in p["names"].values()):
+        allowed = sorted(n for n, k in p["names"].items() if k in ("allow", "changing"))
+        if any(k not in ("allow", "changing", "deny") for k in p["names"].values()):
             return "other", []
         return ("allowlist", allowed) if allowed else ("off", [])
     if isinstance(p.get("internet"), bool) and isinstance(p.get("allow"), list):

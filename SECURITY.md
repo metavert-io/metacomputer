@@ -3260,10 +3260,11 @@ the first connection, read over the Worker's signed channel), with these differe
   disk snapshotted first); within off and allowlists, changes apply live (a name taken off is re-registered to the deny
   handler: the runtime can't remove one while it runs). A change is recorded for the next start once it's in force, or
   once its restart has stopped the container: until then the record lets out only what both settings do, so one that
-  fails before that widens no later start. A change whose resulting egress lets out anything the one in force doesn't (or
-  the next start's, when that's another) runs only at your own terminal, judged on where it ends; the one exception is a
-  computer's own setup opening it for its packages, until its setup has finished. The manifest's `outside_egress` claims
-  what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
+  fails before that widens no later start. A name whose change fails between its two handlers (HTTPS, then HTTP) counts as
+  let out, and has both set again by the next change. A change whose resulting egress lets out anything the one in force
+  doesn't (or the next start's, when that's another) runs only at your own terminal, judged on where it ends; the one
+  exception is a computer's own setup opening it for its packages, until its setup has finished. The manifest's
+  `outside_egress` claims what was checked and nothing more. The browsers' own DNS over HTTPS is locked off.
 - **A stop is a power cut for programs, and Cloudflare may make one.** The stop ends the desktop's programs, snapshots
   the disk and only then ends the container; a snapshot that fails stops nothing, and a container Cloudflare doesn't
   end after it is recorded and said as it is (stopping: the disk saved, still running), tried again every minute. Cloudflare can end a container

@@ -47,6 +47,9 @@ SECURITY.md	Every start applies the recorded egress before the container runs \(
 SECURITY.md	Every start applies the recorded egress before the container runs \(one function, every start path	worker/index.js	await this.launch(r, { snapshot: r.latest });
 SECURITY.md	until then the record lets out only what both settings do	worker/index.js	await record(L.bothLet(r, want));\n      if (plan.restart) await this.stop(r, "net");
 SECURITY.md	until then the record lets out only what both settings do	worker/logic.js	return b.internet ? a : { internet: false, allow: a.allow.filter((n) => b.allow.includes(n)) };
+SECURITY.md	A name whose change fails between its two handlers \(HTTPS, then HTTP\) counts as\s+let out, and has both set again by the next change	worker/index.js	r.force.names[n] = "changing";\n      await this.save(r);\n      await this.intercept(n, k);\n      r.force.names[n] = k;
+SECURITY.md	A name whose change fails between its two handlers \(HTTPS, then HTTP\) counts as\s+let out, and has both set again by the next change	worker/logic.js	if (k !== "deny" && !want.allow.includes(n)) register.push([n, "deny"]);
+docs/cloudflare.md	A name that may be let out only in part counts as in force	adapter.py	if k in ("allow", "changing"))
 SECURITY.md	lets out anything the one in force doesn't \(or\s+the next start's, when that's another\) runs only at your own terminal	remote.py	for e in (cur, cur.get("next")) if e):\n        return
 docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	adapter.py	out["next"] = {"outside": then[0], "allow": then[1]}
 docs/cloudflare.md	`net status` shows what's\s+in force and, if it's another, what the next start has	cli.sh	then = d.get("next")

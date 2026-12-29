@@ -224,10 +224,11 @@ export function egressWord(internet, allow) {
   return internet ? "internet" : (allow && allow.length ? "allowlist" : "off");
 }
 
-// How a running container gets from what's in force (force: {internet, names: {name: "allow"|"deny"}}) to what's
-// wanted. Switching the internet on or off needs a new container (the platform sets it at start only); otherwise
+// How a running container gets from what's in force (force: {internet, names: {name: "allow"|"changing"|"deny"}}) to
+// what's wanted. Switching the internet on or off needs a new container (the platform sets it at start only); otherwise
 // handlers are added or replaced live (one can't be removed while it runs: an allowed name taken off is replaced by
-// the deny handler), unless the container would need more names than it may have.
+// the deny handler), unless the container would need more names than it may have. "changing": a change failed between a
+// name's two handlers, so they're set again whichever way it's wanted now.
 export function planNet(force, want) {
   if (!force) return { restart: false, register: [], atStart: true };
   if (force.internet !== want.internet) return { restart: true, register: [] };
@@ -235,7 +236,7 @@ export function planNet(force, want) {
   const names = force.names || {};
   const register = [];
   for (const n of want.allow) if (names[n] !== "allow") register.push([n, "allow"]);
-  for (const [n, k] of Object.entries(names)) if (k === "allow" && !want.allow.includes(n)) register.push([n, "deny"]);
+  for (const [n, k] of Object.entries(names)) if (k !== "deny" && !want.allow.includes(n)) register.push([n, "deny"]);
   const total = new Set([...Object.keys(names), ...want.allow, SENTINEL]).size;
   if (total > MAX_NAMES) return { restart: true, register: [] };
   return { restart: false, register };

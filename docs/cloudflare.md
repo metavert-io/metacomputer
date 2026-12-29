@@ -221,7 +221,7 @@ no egress firewall in the guest.
 - **Changing between the internet and off restarts the computer** (Cloudflare sets a container's internet when it
   starts): its disk is snapshotted first, and open apps close. Changes within off and allowlists apply at once.
   While it's stopped, a change is recorded and applies at its next start. When a change fails, `net status` shows what's
-  in force and, if it's another, what the next start has.
+  in force and, if it's another, what the next start has. A name that may be let out only in part counts as in force.
 - **The browsers' own DNS over HTTPS is locked off** (Firefox's and Chrome's policies), as on a Sprite.
 
 ## What keeps it apart

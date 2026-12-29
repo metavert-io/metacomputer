@@ -123,6 +123,10 @@ check("...anything else refused", !!(() => { try { L.wantNet({ egress: "open" })
   const p5 = L.planNet(force(false, { "metacomputer.invalid": "deny", "a.org": "deny" }), { internet: false, allow: ["a.org"] });
   check("...a name denied earlier, allowed again: live, Allow again", !p5.restart && JSON.stringify(p5.register) === '[["a.org","allow"]]');
   const many = Object.fromEntries([...Array(63)].map((_, i) => [`n${i}.org`, "deny"]));
+  const half = { "metacomputer.invalid": "deny", "a.org": "allow", "b.org": "changing" };
+  check("...a name whose handlers may be set in part: set again when it's wanted, replaced by Deny when it isn't",
+        JSON.stringify([["a.org", "b.org"], ["a.org"]].map((allow) => L.planNet(force(false, half), { internet: false, allow }).register))
+        === '[[["b.org","allow"]],[["b.org","deny"]]]');
   const p6 = L.planNet(force(false, { ...many, "metacomputer.invalid": "deny" }), { internet: false, allow: ["new.org"] });
   check("...more than 64 names on the container: a restart instead", p6.restart === true);
   check("...stopped: nothing in force, applied at its next start", L.planNet(null, { internet: false, allow: [] }).atStart === true);
@@ -266,7 +270,7 @@ class FakeContainer {
   }
   async setInactivityTimeout(ms) { this.timeout = ms; }
   async interceptOutboundHttps(n, h) { if (n === this.failIntercept) throw new Error("internal error"); this.names[n] = h.kind; this.log.push(["https", n, h.kind, h.props && h.props.host]); }
-  async interceptOutboundHttp(n, h) { this.log.push(["http", n, h.kind]); }
+  async interceptOutboundHttp(n, h) { if (n === this.failHttp) throw new Error("internal error"); this.log.push(["http", n, h.kind]); }
   getTcpPort() { return { connect: () => ({ opened: Promise.resolve(), readable: new ReadableStream({}), writable: new WritableStream({}), close() {} }) }; }
   async snapshotContainer(o) { if (this.failSnapshot) { this.log.push(["snapshot-failed"]); throw new Error("snapshot failed"); } this.n++; this.disks["snap-" + this.n] = this.disk; this.log.push(["snapshot", o.name]); return { id: "snap-" + this.n, size: 1000 + this.n }; }
   async exec(argv, opts) {
@@ -689,7 +693,7 @@ await section("a change of the egress that fails", async () => {
   const word = (internet, names) => (internet ? "internet" : names.join(",") || "off");
   const egress = async () => {                                 // [the next start's, what's in force]
     const e = (await d.call("status")).body.egress, f = e.in_force;
-    return [word(e.setting === "internet", e.allow), f && word(f.internet, Object.keys(f.names).filter((n) => f.names[n] === "allow"))].join(" / ");
+    return [word(e.setting === "internet", e.allow), f && word(f.internet, Object.keys(f.names).filter((n) => f.names[n] !== "deny"))].join(" / ");
   };
   const again = async () => { await d.call("stop"); await d.call("start", { boot: false }); return egress(); };
   await d.call("start", { from_image: true, boot: false });
@@ -717,16 +721,54 @@ await section("a change of the egress that fails", async () => {
   c.failSnapshot = false;
   check("...which lets nothing out", (await again()) === "off / off");
   await d.call("net", { allow: ["a.org", "b.org"] });
-  c.failIntercept = "c.org";
-  r = await d.call("net", { allow: ["a.org", "b.org", "c.org"] });
-  check("a name added, and Cloudflare doesn't take its handler: neither in force nor at the next start", r.status >= 400
-        && (await egress()) === "a.org,b.org / a.org,b.org" && (await again()) === "a.org,b.org / a.org,b.org", [r, await egress()]);
+  for (const [what, handler] of [["its handler", "failIntercept"], ["its handler for HTTP, with the one for HTTPS set", "failHttp"]]) {
+    const add = async (fails) => {
+      c[handler] = fails ? "c.org" : null;
+      const n = c.log.length, r = await d.call("net", { allow: ["a.org", "b.org", "c.org"] });
+      return [r.status, c.log.slice(n).filter((x) => x[1] === "c.org").map((x) => x[0]).join()];
+    };
+    let [status, set] = await add(true);
+    check(`a name added, and Cloudflare doesn't take ${what}: said to be in force, as part of it can be, and not at the next start`,
+          status >= 400 && (await egress()) === "a.org,b.org / a.org,b.org,c.org", [status, set, await egress()]);
+    [status, set] = await add(false);
+    check("...added again: both its handlers are set, and the next start has it too", status === 200 && set === "https,http"
+          && (await egress()) === "a.org,b.org,c.org / a.org,b.org,c.org", [status, set, await egress()]);
+    await d.call("net", { allow: ["a.org", "b.org"] });
+    await add(true);
+    c[handler] = null;
+    r = await d.call("net", { allow: ["a.org", "b.org"] });
+    check("...given up instead: Deny takes its place", r.status === 200 && c.names["c.org"] === "deny"
+          && (await egress()) === "a.org,b.org / a.org,b.org", [r, c.names, await egress()]);
+    await add(true);
+    c[handler] = null;
+    check("...or the computer stopped and started: without it", (await again()) === "a.org,b.org / a.org,b.org" && !c.names["c.org"],
+          [c.names, await egress()]);
+  }
+  c.failDestroy = 2;
+  await d.call("stop");
+  await d.call("net", { allow: ["a.org", "b.org", "c.org"] });
+  c.failHttp = "c.org";
+  r = await d.call("start", { boot: false });
+  check("the same for a computer whose container didn't end, taken up again by a start with a name added meanwhile", r.status >= 400
+        && c.running && (await egress()) === "a.org,b.org,c.org / a.org,b.org,c.org", [r, await egress()]);
+  c.failHttp = null;
+  await d.call("net", { allow: ["a.org", "b.org"] });
+  await again();
   c.failIntercept = "b.org";
   r = await d.call("net", { allow: ["a.org"] });
   check("a name taken off, and Cloudflare doesn't take its handler: still in force, gone at the next start", r.status >= 400
         && (await egress()) === "a.org / a.org,b.org", [r, await egress()]);
   c.failIntercept = null;
   check("...which has the rest", (await again()) === "a.org / a.org");
+  await d.call("net", { allow: ["a.org", "b.org"] });
+  c.failHttp = "b.org";
+  r = await d.call("net", { allow: ["a.org"] });
+  check("...or only the second of its two, for HTTP: the same", r.status >= 400 && c.names["b.org"] === "deny"
+        && (await egress()) === "a.org / a.org,b.org", [r, c.names, await egress()]);
+  c.failHttp = null;
+  r = await d.call("net", { allow: ["a.org", "b.org"] });
+  check("...given up instead: both let it out again", r.status === 200 && c.names["b.org"] === "allow"
+        && (await egress()) === "a.org,b.org / a.org,b.org", [r, c.names, await egress()]);
 });
 
 // Idle stops whose snapshot failed, with the computer used in between: each stretch of idle time has its own tries, so

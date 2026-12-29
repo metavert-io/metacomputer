@@ -262,6 +262,18 @@ export class Computer extends DurableObject {
     await this.c.interceptOutboundHttp(name, h);
   }
 
+  // Handlers added or replaced on a running container. Should one of a name's two fail, the record says that it's
+  // changing, which counts as let out: never less than may be in force.
+  async register(r, handlers) {
+    for (const [n, k] of handlers) {
+      r.force.names[n] = "changing";
+      await this.save(r);
+      await this.intercept(n, k);
+      r.force.names[n] = k;
+      await this.save(r);
+    }
+  }
+
   // Every start goes through here, each with the egress the record holds (never a default): internet on or off,
   // and with it off the sentinel and each allowed name registered before the container runs.
   async launch(r, source, refresh = false) {
@@ -337,10 +349,7 @@ export class Computer extends DurableObject {
       } catch (e) {
         const plan = L.planNet(r.force, { internet: r.internet, allow: r.allow });
         if (!r.force || plan.restart) throw e;
-        for (const [n, k] of plan.register) {
-          await this.intercept(n, k);
-          r.force.names[n] = k;
-        }
+        await this.register(r, plan.register);
         const now = Date.now();
         r.state = "running";
         r.started_at = now;
@@ -501,11 +510,7 @@ export class Computer extends DurableObject {
       // never widens a later start, and one that narrows has narrowed it.
       await record(L.bothLet(r, want));
       if (plan.restart) await this.stop(r, "net");
-      for (const [n, k] of plan.register) {
-        await this.intercept(n, k);
-        r.force.names[n] = k;
-        await this.save(r);
-      }
+      await this.register(r, plan.register);
     }
     await record(want);
     const setting = L.egressWord(r.internet, r.allow);

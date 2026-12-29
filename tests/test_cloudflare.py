@@ -125,7 +125,8 @@ class FakeDO:
         self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot (its record's
         #                                version, which status says since), and before a change of the egress was recorded
         #                                only as far as it worked
-        self.fail_net = None           # the step at which a change of the egress fails: its restart's "stop" or "start"
+        self.fail_net = None           # the step at which a change of the egress fails: its restart's "stop" or "start", or
+        #                                the "handler" of the last name asked for
         self.skew = 0                  # ms its clock is ahead
 
     def script(self):
@@ -225,6 +226,10 @@ class FakeDO:
             if self.fail_net == "stop":
                 r.update(want if self.older or r["internet"] else {})
                 return 500, {"error": "snapshot failed"}
+            if self.fail_net == "handler":
+                r["allow"] = [n for n in r["allow"] if n in want["allow"]]
+                r["force"]["names"][want["allow"][-1]] = "changing"
+                return 500, {"error": "internal error"}
             r.update(want)
             if self.fail_net == "start":
                 r.update(running=False, state="stopped", force=None)
@@ -541,6 +546,7 @@ def transport_and_policy():
           and cf.policy_kind({"internet": False, "names": {"metacomputer.invalid": "deny", "a.org": "allow", "b.org": "deny"}}) == ("allowlist", ["a.org"])
           and cf.policy_kind({"internet": True, "names": {"a.org": "allow"}})[0] == "other"
           and cf.policy_kind({"internet": False, "names": {"a.org": "maybe"}})[0] == "other"
+          and cf.policy_kind({"internet": False, "names": {"a.org": "allow", "b.org": "changing"}}) == ("allowlist", ["a.org", "b.org"])
           and cf.policy_kind(a) == ("allowlist", ["example.com", "b.org"]) and cf.policy_kind(None)[0] == "other")
     check("widening: off -> internet widens; internet -> a list doesn't; a list -> a longer one does; anything -> off "
           "doesn't; 'other' in force -> anything but off does",
@@ -1912,6 +1918,26 @@ def _egress_failed():
         e = raises(a.apply_egress, "box", "internet")
         check("...and nothing can be read after it: that's said, with where to look", e and "snapshot failed" in e
               and "What's in force now can't be read: metacomputer --vm box net status" in e, e)
+        a, do = computer_with("off", False, None)
+        a.set_egress("box", ["a.org"])
+        do.fail_net = "handler"
+        e = raises(a.set_egress, "box", ["a.org", "b.org"])
+        check("net allow of a name whose handlers aren't all set: it counts as in force, and not at the next start", e
+              and "internal error" in e and e.endswith("In force now: an allowlist of 2 names. Its next start has an allowlist "
+                                                       "of 1 name (metacomputer --vm box net status)"), e)
+        said = list_events.hook("cloudflare", "net_status", shown(a))[1]
+        check("...net status names it, and what the next start has", "allowlist: a.org, b.org" in said
+              and "from its next start  allowlist: a.org (a change of it failed" in said, said)
+        real_term, owners.at_user_terminal = owners.at_user_terminal, lambda fds=(0,): False
+        try:
+            e = raises(hooks.require_narrowing, remote, computer("box"), a, a.states["box"], cf.policy_for(allow=["a.org", "b.org"]),
+                       what="net allow b.org")
+        finally:
+            owners.at_user_terminal = real_term
+        check("...asking for it again lets out more than the next start: only at your own terminal", e and "own terminal" in e, e)
+        do.fail_net = None
+        a.set_egress("box", ["a.org", "b.org"])
+        check("...where it's finished: in force, and at the next start", "next" not in shown(a) and shown(a)["allow"] == ["a.org", "b.org"], shown(a))
         a, do = computer_with("internet", False, "stop")
         e = raises(a.apply_egress, "box", "off")
         check("...off asked for, from the internet: the internet now, off at its next start", e
