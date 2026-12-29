@@ -2378,11 +2378,20 @@ class WholeSetup:
         self.did += self.g.calls()
         return rc, said, self.g.by_root()
 
-    def bootstrap(self):
+    def _private(self, d):
+        """d as it comes from a checkout made with umask 077."""
+        for dp, dns, fns in os.walk(self.g.p(d)):
+            for f in [os.path.join(dp, n) for n in dns + fns]:
+                os.chmod(f, os.stat(f).st_mode & 0o700)
+
+    def bootstrap(self, private=False):
         if self.kind == "lume":
             return 0, "", []
         if self.provider:
-            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", self.g.provider(self.provider))
+            d = self.g.provider(self.provider)
+            if private:
+                self._private(d)
+            return self._run(f"providers/{self.provider}/guest/bootstrap.sh", d)
         d = "/run/metacomputer-bootstrap"
         self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "bootstrap.sh"), d + "/bootstrap.sh")
         for n in ("guest-firewall", *(["remote-uninstall"] if self.kind == "own" else [])):
@@ -2393,12 +2402,10 @@ class WholeSetup:
         return self._run("guests/ubuntu/remote/bootstrap.sh", d, *(["jon", "22"] if self.kind == "own" else []))
 
     def provision(self, private=False):
-        """private: from a checkout made with umask 077."""
         d = self.g.payload(self.target, self.provider, MCOMP_EGRESS=self.egress,
                            **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
-        for dp, dns, fns in os.walk(self.g.p(d)) if private else ():
-            for f in [os.path.join(dp, n) for n in dns + fns]:
-                os.chmod(f, os.stat(f).st_mode & 0o700)
+        if private:
+            self._private(d)
         return self._run(f"exec bash {d}/provision.sh {d}\n")
 
     def finalize(self):
@@ -3196,11 +3203,10 @@ def private_umask_checks(td):
     their owner's alone. cp gives a folder's mode to the one that's there already, / and /etc among them, where every
     account but root would be shut out, sshd's look at its owner's keys with them."""
     print("\na checkout on the Mac made with a private umask")
-    for kind in ("own", "lume"):
+    for kind in ("own", "lume", "sprites", "vercel", "cloudflare"):
         s = WholeSetup(td, kind)
         g = s.g
         os.chmod(g.d, 0o755)            # the computer's /
-        s.bootstrap()
 
         def modes():
             out = {}
@@ -3210,9 +3216,19 @@ def private_umask_checks(td):
                     if not os.path.islink(f):
                         out[f.replace(g.d, "") or "/"] = stat.S_IMODE(os.stat(f).st_mode)
             return out
+
+        def changed(was, now):
+            return {f: (oct(m), oct(now.get(f, 0))) for f, m in was.items() if os.path.isdir(g.p(f)) and now.get(f) != m}
+        was = modes()
+        rc, said, _root = s.bootstrap(private=True)
+        if s.provider:
+            now, conf = modes(), f"/etc/ssh/sshd_config.d/05-metacomputer-{s.target}.conf"
+            check(f"{kind}: its bootstrap leaves every folder that was there its mode, and what it brings can be read",
+                  rc == 0 and not changed(was, now) and now.get(conf) == 0o644 and now.get(f"/opt/metacomputer/{s.target}") == 0o755,
+                  (rc, changed(was, now), oct(now.get(conf, 0)), said[-300:] if rc else ""))
         was, rc = modes(), s.provision(private=True)[0]
         now = modes()
-        folders = {f: (oct(m), oct(now.get(f, 0))) for f, m in was.items() if os.path.isdir(g.p(f)) and now.get(f) != m}
+        folders = changed(was, now)
         shut = sorted(f for f, m in now.items() if f not in was and not m & 0o004
                       and re.match(r"/(etc/(apt|dconf|firefox|lightdm|opt|systemd|udev|X11)|opt|usr)/", f))
         check(f"{kind}: every folder that was there keeps its mode, and what the setup's tree brings can be read by every account",

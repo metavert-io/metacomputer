@@ -50,6 +50,9 @@ fi
 # / as the platform gives it has an unmapped owner: sshd's StrictModes refuses the root-owned key lists below it.
 chown 0:0 /
 install -d -o root -g root -m 0755 /etc/metacomputer /opt/metacomputer /opt/metacomputer/cloudflare /var/lib/metacomputer
+# (the tree has the modes of the checkout on the Mac, and cp gives a folder's to the one that's here already, / and /etc
+# among them: made with a private umask, they'd shut every account but root out)
+chmod -R u=rwX,go=rX "$DIR/rootfs"
 cp -r --preserve=mode,timestamps "$DIR/rootfs/." /
 chown -R root:root /opt/metacomputer/cloudflare /etc/ssh/sshd_config.d/05-metacomputer-cloudflare.conf
 chmod 0755 /opt/metacomputer/cloudflare/boot
