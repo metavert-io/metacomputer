@@ -3755,6 +3755,14 @@ def test_s3_renamed_by_case():
     done = [storage.s3_sync(rec, reason="manual", rclone="/usr/bin/false", security=FAKE_SEC_PATH[0], sandbox=False)["before"] for _ in "12"]
     check("...and is no change at the next sync", all(not d[k] for d in done for k in (
         "to_vm", "from_vm", "deleted_in_vm", "deleted_from_vm", "conflicts", "skipped")), done)
+    real = getattr(storage.Exchange, "one_name", None)
+    storage.Exchange.one_name = lambda self, side, *names: side == 2 and real(self, side, *names)
+    try:
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+    finally:
+        storage.Exchange.one_name = real
+    check("...where the shared copy's disk keeps the two apart, the VM's file gets the bucket's spelling", r["ok"]
+          and tree(shared) == tree(sync) == {one: "cv\n"}, (tree(shared), tree(sync), r))
 
 
 def test_s3_rename_not_made():
@@ -3913,7 +3921,7 @@ def test_s3_real_nothing_yet():
 
 def test_s3_names_apart():
     """A shared copy on a disk that keeps a.txt and A.txt apart, when the sync copy's doesn't: one of the two is synced, and the other
-    is named, never written over or lost. Once only that one is left, it's the file."""
+    is named, never written over or lost. Once only that one is left, it's the file. When both are on such a disk, they're two files."""
     base = os.path.join(TMP, "apart")
     mnt, dmg = os.path.join(base, "mnt"), os.path.join(base, "drive.dmg")
     os.makedirs(mnt)
@@ -3953,7 +3961,42 @@ def test_s3_names_apart():
         r, _ = sync_with(rec, "exit 0\n", resync=False)
         check("...once it's the only one, it's synced", held(shared) == held(sync) == {"A.txt": "capital\n"} and not r.get("skipped"),
               (held(shared), held(sync), r))
+        # Both copies on such a disk: every name is its own there, on both sides.
+        os.environ["MCOMP_STORAGE_HOME"] = os.path.join(mnt, "state")
+        quiet(storage.cmd_volume_create, Args(name="twodisks", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=os.path.join(mnt, "copies"), size=None, folder=None))
+        rec = storage.reg_load("volume", "twodisks")
+        shared, sync = rec["path"], os.path.join(storage.s3_dir("twodisks"), "sync")
+        cafe = "caf\u00e9.txt"
+        for n in (cafe, "old.txt"):
+            open(os.path.join(shared, n), "w").write(f"{n[:3]}\n")
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir("twodisks"), "bisync", "x.path1.lst"), "w").close()
+        os.rename(os.path.join(shared, "old.txt"), os.path.join(shared, "Old.txt"))
+        os.rename(os.path.join(shared, cafe), os.path.join(shared, unicodedata.normalize("NFD", cafe)))
+        real_run = storage.run_rclone
+
+        def run_and_vm_writes(*a, **k):        # what the VM makes while the bucket's files come down
+            out = real_run(*a, **k)
+            if a[0][0] == "bisync":
+                for n, text in (("report.txt", "the VM's\n"), ("same.txt", "same\n")):
+                    open(os.path.join(shared, n), "w").write(text)
+                shutil.copystat(os.path.join(sync, "Same.txt"), os.path.join(shared, "same.txt"))
+            return out
+        storage.run_rclone = run_and_vm_writes
+        try:
+            sync_with(rec, 'case "$1" in bisync) echo "the bucket" > "$2/Report.txt"; echo same > "$2/Same.txt" ;; esac\nexit 0\n', resync=False)
+        finally:
+            storage.run_rclone = real_run
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        want = {"report.txt": "the VM's\n", "Report.txt": "the bucket\n", "same.txt": "same\n", "Same.txt": "same\n", "Old.txt": "old\n",
+                cafe: "caf\n"}
+        got = [{unicodedata.normalize("NFC", n): text for n, text in held(d).items()} for d in (shared, sync)]
+        check("two names on disks that both keep them apart, one made in the VM and one in the bucket, are two files on each side; a "
+              "renamed one is renamed, and an accent written the other way is still one name", got == [want, want]
+              and len(held(shared)) == len(held(sync)) == len(want) and not r["skipped"] and not r["conflicts"], (held(shared), held(sync), r))
     finally:
+        os.environ["MCOMP_STORAGE_HOME"] = os.path.join(TMP, "state")
         os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
         subprocess.run(["hdiutil", "detach", "-quiet", "-force", mnt], capture_output=True)
 

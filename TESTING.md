@@ -2879,12 +2879,13 @@ And in the same suite:
 - **What an S3 sync takes for deleted or renamed**: a folder or a file that's swapped for another while it's
   read isn't deleted; one renamed only by case, in the VM or in the bucket, is renamed on the other side, also
   when it was changed as well; one that can't be renamed there (it or its folder is locked, or isn't there just
-  then) stays as it is on both sides and is named at every sync, until it can be; two names in the bucket that are
-  one to this Mac's disk, or a bucket that can't be listed, stop the sync before rclone changes anything; what
-  can't go across is named. What asks for a resync says what becomes of the older copies, with a prefix and
-  without. The same with the pinned rclone and its own S3 server on 127.0.0.1 (skipped until rclone is fetched):
-  renames by case both ways, one of a locked file, two such names, and a new volume on an empty bucket that's
-  filled first from the VM or from the bucket.
+  then) stays as it is on both sides and is named at every sync, until it can be; two such names are two files when
+  both copies are on a case-sensitive disk (one made for the test); two names in the bucket that are one to this
+  Mac's disk, or a bucket that can't be listed, stop the sync before rclone changes anything; what can't go across
+  is named. What asks for a resync says what becomes of the older copies, with a prefix and without. The same with
+  the pinned rclone and its own S3 server on 127.0.0.1 (skipped until rclone is fetched): renames by case both ways,
+  one of a locked file, two such names, and a new volume on an empty bucket that's filled first from the VM or from
+  the bucket.
 - **A large volume at a start**: in the VM, nothing cuts off a check, a resize or a new filesystem; the Mac waits
   longer for a larger volume, and says meanwhile what it's waiting for.
 - **`start` run again** on a computer that's running: `bin/metacomputer`'s own `start` and storage steps,

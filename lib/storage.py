@@ -4037,11 +4037,27 @@ class Exchange:
         finally:
             os.close(d)
 
+    def one_name(self, side, a, b):
+        """Whether the disk that side is on takes the paths a and b for one: both lead to the same file or folder there."""
+        found = []
+        for *folder, name in (a.split("/"), b.split("/")):
+            d = _dir_at(self.root[side], folder)
+            if d is None:
+                return False
+            try:
+                found.append(os.stat(name, dir_fd=d, follow_symlinks=False))
+            except OSError:
+                return False
+            finally:
+                os.close(d)
+        return os.path.samestat(*found)
+
     def respell(self, files, dirs):
         """Give each name one spelling on both sides. Names that differ only in capitals, or in how an accent is encoded, are
-        one name to a Mac's disk (fold), so a file or a folder that the two sides spell differently was renamed on one: the
-        side that still has the name of the last exchange gets the new one (the sync copy's, when neither has it). Taken as
-        they are, a rename would be a new file that the old one is in the way of, and a deleted one.
+        one name to most of a Mac's disks (fold), so a file or a folder that the two sides spell differently was renamed on
+        one: the side that still has the name of the last exchange gets the new one (the sync copy's, when neither has it).
+        Taken as they are, a rename would be a new file that the old one is in the way of, and a deleted one. Where the disks
+        of both sides keep the two apart, they're two names like any others.
         Returns the names to leave alone in this exchange: a file whose rename couldn't be made (it's locked, or its folder
         is), and all that's in a folder like that. The record keeps the names it has for them: they tell which side renamed
         them, and the next exchange tries again."""
@@ -4071,12 +4087,15 @@ class Exchange:
             at = now_at(1, os.path.dirname(one))
             if name[1] == name[2] or (one in dirs[1]) != (two in dirs[2]) or at != now_at(2, os.path.dirname(two)):
                 continue                        # (the last: they're in a folder that wasn't renamed)
+            is_one = {k: self.one_name(k, *(os.path.join(at, n) for n in name.values())) for k in (1, 2)}
+            if not any(is_one.values()):
+                continue
             folder = fold(at)
             accent = unicodedata.normalize("NFD", name[1]) == unicodedata.normalize("NFD", name[2])
             new = 1 if not accent and (folder, name[2]) in had and (folder, name[1]) not in had else 2
             old = 3 - new
-            # (Two encodings of an accent both lead to the file, and some disks keep only one.)
-            if not accent and not self.rename(old, at, name[old], name[new]):
+            # (Where both encodings of an accent lead to the file it stays as it is: some disks keep only one.)
+            if not (accent and is_one[old]) and not self.rename(old, at, name[old], name[new]):
                 stuck.add(fold(one))
                 continue
             now_[old][rel[old]] = os.path.join(at, name[new])

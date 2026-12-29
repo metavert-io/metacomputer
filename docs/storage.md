@@ -302,11 +302,13 @@ again, and its first sync brings the bucket's files back.
     takes what's there then. Empty folders aren't
     carried, as with rclone's bisync (buckets have no folders);
   - names that differ only in capitals (or in how an accent is encoded) are one name to a
-    Mac's disk: a file or folder renamed that way, in the VM or in the bucket, is renamed
-    on the other side in the same sync. What can't go across (a file that's being written
-    just then, one whose name something else has on the other side, or a file or folder that
-    can't be renamed there because it's locked, or the folder it's in is) is left as it is,
-    a folder with all that's in it; `volume sync` names it, and the next sync tries again.
+    Mac's disk, unless it's a case-sensitive one: a file or folder renamed that way, in the
+    VM or in the bucket, is renamed on the other side in the same sync. With both copies on
+    disks that keep two such names apart, each is a file of its own. What can't go across (a
+    file that's being written just then, one whose name something else has on the other
+    side, or a file or folder that can't be renamed there because it's locked, or the folder
+    it's in is) is left as it is, a folder with all that's in it; `volume sync` names it,
+    and the next sync tries again.
 - **When.** Once before the VM boots (the first time with `--resync`: a file on only one
   side is copied to the other, and a file on both sides that differs keeps the newer copy,
   an older one on the Mac going to the backup folder below), every `S3_SYNC_INTERVAL`
