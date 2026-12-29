@@ -1022,6 +1022,15 @@ def run(td, procs):
               and rc == want and why in js(out).get("reason", "") and len(calls()) == n, (req.get("summary"), rc, out))
         for f in (asked, second):
             os.remove(f)
+    open(os.path.join(stubdir, "remember-session-next"), "w").close()       # (the look's ssh ends with a status that no step uses)
+    n = len(calls())
+    req, proc = load_for([])
+    if req:
+        client("deny", req["id"])
+    rc, out, _ = finish(proc)
+    check("...and one whose look comes to nothing in the VM: it ends there, and nobody is asked", not req and rc == 4
+          and "the VM couldn't load it" in js(out).get("reason", "") and [c["kind"] for c in calls()[n:]] == ["session:leak"],
+          (req.get("summary"), rc, out, [c["kind"] for c in calls()[n:]]))
     os.mkfifo(second)
     n, t0 = len(open(alog).read().splitlines()), time.time()
     proc = background("session", "load", "multi", "--vm", "farvm")

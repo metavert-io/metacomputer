@@ -2498,12 +2498,7 @@ final class UnlockServer {
             catch let e as VaultError { return finish("session_load", fields, stepFailed(e), who, approval: "-") }
             catch { return finish("session_load", fields, failed("cannot reach the VM"), who, approval: "-") }
             if requesterGone() { return finish("session_load", fields, failed(requesterLeftReason), who, approval: "-") }
-            if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: "-") }
-            if r.status == 5 || r.status == 6 {
-                // The VM may hold cookies loaded earlier: its own words never go on, only the status's meaning.
-                let why = sessionFailure(r.status, profile: profile, saving: false)
-                return finish("session_load", fields, r.status == 5 ? denied(why) : failed(why), who, approval: "-")
-            }
+            if let problem = loadProblem(r, profile) { return finish("session_load", fields, problem, who, approval: "-") }
         }
         var approval = "session"
         // A whole browser profile may hold any sign-in, an identity provider's included: every load asks, whatever
@@ -2570,12 +2565,7 @@ final class UnlockServer {
         do { r = try runner.opsSSH(t, remote: script, input: archive, timeout: TimeInterval(min(600, remaining()))) }
         catch let e as VaultError { return finish("session_load", fields, stepFailed(e), who, approval: approval) }
         catch { return finish("session_load", fields, failed("cannot reach the VM"), who, approval: approval) }
-        if let why = sealedSessionRefusal(r) { return finish("session_load", fields, failed(why), who, approval: approval) }
-        if r.interrupted || r.timedOut || r.status != 0 {
-            // The VM has the session now and its stderr could carry any of it: only this process's own words go on.
-            let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
-            return finish("session_load", fields, (r.status == 4 || r.status == 5) ? denied(why) : failed(why), who, approval: approval)
-        }
+        if let problem = loadProblem(r, profile) { return finish("session_load", fields, problem, who, approval: approval) }
         do {
             try updateVault(paths, key) { p in
                 p.sessions[name]?.loads += 1
@@ -2583,6 +2573,15 @@ final class UnlockServer {
             }
         } catch { say("          (couldn't record the use in the vault)") }
         return finish("session_load", fields, ["ok": true, "status": "ok", "bytes": sizeBound(archive.count)], who, approval: approval)
+    }
+
+    /// What a step of a load came to in the VM when it didn't end well; nil when it did. The VM holds the session by then, or cookies
+    /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
+    private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
+        if let why = sealedSessionRefusal(r) { return failed(why) }
+        guard r.interrupted || r.timedOut || r.status != 0 else { return nil }
+        let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
+        return r.status == 4 || r.status == 5 ? denied(why) : failed(why)
     }
 }
 
