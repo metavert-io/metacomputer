@@ -182,6 +182,9 @@ done
 # the desktop user's home stays in the payload: that user makes it, below.
 HOME_FILES="$PAYLOAD/home"
 if [ -d "$PAYLOAD/rootfs/home" ]; then rm -rf "$HOME_FILES"; mv "$PAYLOAD/rootfs/home" "$HOME_FILES"; fi
+# The payload has the modes of the checkout on the Mac: made with a private umask, all of it is root's alone here. And cp
+# gives a folder's mode to the one that's here already, / and /etc among them, which would shut every other account out.
+for f in "$PAYLOAD/rootfs" "$PAYLOAD/remote/rootfs"; do [ ! -d "$f" ] || chmod -R u=rwX,go=rX "$f"; done
 # The secrets proxy's port, as the Mac has it set, before sshd can read the file.
 PROXY_PORT="${SECRETS_PROXY_PORT:-18765}"
 case "$PROXY_PORT" in ''|*[!0-9]*) echo "SECRETS_PROXY_PORT must be a number"; false ;; esac

@@ -2311,8 +2311,12 @@ class WholeSetup:
         self.g.write(d + "/egress", self.egress + "\n")
         return self._run("guests/ubuntu/remote/bootstrap.sh", d, *(["jon", "22"] if self.kind == "own" else []))
 
-    def provision(self):
+    def provision(self, private=False):
+        """private: from a checkout made with umask 077."""
         d = self.g.payload(self.target, self.provider, **({"NET_GATEWAY_IP": "192.168.64.1"} if self.kind == "lume" else {}))
+        for dp, dns, fns in os.walk(self.g.p(d)) if private else ():
+            for f in [os.path.join(dp, n) for n in dns + fns]:
+                os.chmod(f, os.stat(f).st_mode & 0o700)
         return self._run(f"exec bash {d}/provision.sh {d}\n")
 
     def finalize(self):
@@ -2862,6 +2866,34 @@ def interrupted_checks(td):
           and out in calls[:calls.index("root: systemctl reload ssh")], (late["rc"], late["left"], calls[-30:]))
 
 
+def private_umask_checks(td):
+    """The payload has the modes of the checkout on the Mac: made with a private umask (077), its files and folders are
+    their owner's alone. cp gives a folder's mode to the one that's there already, / and /etc among them, where every
+    account but root would be shut out, sshd's look at its owner's keys with them."""
+    print("\na checkout on the Mac made with a private umask")
+    for kind in ("own", "lume"):
+        s = WholeSetup(td, kind)
+        g = s.g
+        os.chmod(g.d, 0o755)            # the computer's /
+        s.bootstrap()
+
+        def modes():
+            out = {}
+            for dp, dns, fns in os.walk(g.d):
+                dns[:] = [n for n in dns if (dp + "/" + n).replace(g.d, "") not in ("/standin", "/opt/metacomputer-payload", "/home", "/run")]
+                for f in [dp] + [os.path.join(dp, n) for n in fns if dp != g.d]:
+                    if not os.path.islink(f):
+                        out[f.replace(g.d, "") or "/"] = stat.S_IMODE(os.stat(f).st_mode)
+            return out
+        was, rc = modes(), s.provision(private=True)[0]
+        now = modes()
+        folders = {f: (oct(m), oct(now.get(f, 0))) for f, m in was.items() if os.path.isdir(g.p(f)) and now.get(f) != m}
+        shut = sorted(f for f, m in now.items() if f not in was and not m & 0o004
+                      and re.match(r"/(etc/(apt|dconf|firefox|lightdm|opt|systemd|udev|X11)|opt|usr)/", f))
+        check(f"{kind}: every folder that was there keeps its mode, and what the setup's tree brings can be read by every account",
+              rc == 0 and len(was) > 40 and not folders and len(now) > len(was) + 40 and not shut, (rc, len(was), len(now), folders, shut[:8]))
+
+
 # The image step of Ubuntu's build hooks (guests/ubuntu/build.sh), run by itself with stand-ins for what it downloads: the
 # image is in the cache already, and gpg and gpgv say more after what's looked for than fits in a pipe.
 IMAGE_STEP = """set -Eeuo pipefail
@@ -2923,6 +2955,7 @@ def root_checks():
         first_look_checks(td)
         owner_again_checks(td)
         interrupted_checks(td)
+        private_umask_checks(td)
         early_reader_checks(td)
         home_checks(td)
     finally:
