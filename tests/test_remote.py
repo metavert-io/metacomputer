@@ -4757,12 +4757,18 @@ def build_again(td):
 STANDIN_OWN_SSH = r"""#!/bin/sh
 D="$FAKE_COMPUTER"
 for a in "$@"; do last="$a"; done
-case " $* " in *" jon@192.0.2.9 "*) ;; *) echo "$last" >> "$D/signs"; exit 255 ;; esac
+case " $* " in
+  *" jon@192.0.2.9 "*) ;;
+  *) echo "$last" >> "$D/signs"
+     case "$last" in *"remote-uninstall rollback") [ -e "$D/takes-back" ] && rm "$D/shut-out" && exit 0 ;; esac
+     exit 255 ;;
+esac
 case "$last" in
-  true) exit 0 ;;
+  true) [ ! -e "$D/shut-out" ]; exit $? ;;
   "sudo -n true") [ ! -e "$D/asks" ]; exit $? ;;
   *"tar -xf -"*) exec cat > "$D/sent" ;;
   *"/bootstrap.sh "*)
+    [ ! -e "$D/shuts-out" ] || : > "$D/shut-out"
     case " $* " in
       *" -tt "*) cat "$D/says.err" "$D/says" | sed "s/\$/$(printf '\r')/" ;;
       *) cat "$D/says.err" >&2; cat "$D/says" ;;
@@ -4793,7 +4799,7 @@ def own_server_look(td):
         with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
             f.write(STANDIN_REMOTE)
 
-        def build(says, err, status, asks=False):
+        def build(says, err, status, asks=False, there=()):
             d = tempfile.mkdtemp(prefix="own-", dir=td)
             for name, text in (("says", says), ("says.err", err), ("status", str(status)), ("computer.json", json.dumps(
                     {"state": "awake", "fails": [], "plan": "\n".join(
@@ -4801,8 +4807,8 @@ def own_server_look(td):
                          "billing_stopped=none", "soft_stop=guest", "provider=ubuntu-vm", "resolvers=no"])}))):
                 with open(os.path.join(d, name), "w") as f:
                     f.write(text)
-            if asks:
-                open(os.path.join(d, "asks"), "w").close()
+            for name in (*there, *(["asks"] if asks else [])):
+                open(os.path.join(d, name), "w").close()
             m, s = pty.openpty()          # sudo that asks for a password needs a terminal
             try:
                 r = subprocess.run([b.mc, "--vm", "own3", "build"], env=b.env(PATH=path, FAKE_COMPUTER=d,
@@ -4835,6 +4841,19 @@ def own_server_look(td):
                   "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
                   and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
                   and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+        key = "HOSTKEY ssh-ed25519 " + "AAAAC3NzaC1lZDI1NTE5AAAAI" + "B" * 43 + "\n"
+        def ends(g): return " ".join(ln for ln in g["out"].splitlines() if "couldn't sign in afterwards" in ln)
+        g = build(key, "", 0, there=("shuts-out", "takes-back"))
+        last = ends(g)
+        check("a setup after which your own account can't sign in, taken back: the build ends saying what's off again, that "
+              "the rest is still there, and what takes that off", g["rc"] != 0 and "your account signs in again" in g["out"]
+              and "couldn't sign in afterwards (after the bootstrap)" in last and "firewall are off again" in last
+              and "vm delete own3 --remove-from-server" in last, g["seen"])
+        g = build(key, "", 0, there=("shuts-out",))
+        last = ends(g)
+        check("...and one that couldn't be taken back: its last words don't say that it was", g["rc"] != 0
+              and "couldn't sign in afterwards (after the bootstrap)" in last and "may still be in force" in last
+              and "rolled back" not in g["out"] and "off again" not in g["out"], g["seen"])
         there = os.path.join(LAB, "guests", "ubuntu", "remote")
         ours = {n: open(os.path.join(there, *([] if n.endswith(".sh") else ["rootfs", "opt", "metacomputer", "bin"]), n)).read()
                 for n in ("bootstrap.sh", "guest-firewall", "remote-uninstall")}
