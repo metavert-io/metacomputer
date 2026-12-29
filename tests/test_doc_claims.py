@@ -4220,6 +4220,7 @@ CLAIMS = [
      and 'want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"' in py_top_fn("lib/hostkit/agent.py", "accepted_by")),
     ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
      lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
+     and 'looked = float("-inf")' in py_top_fn("lib/hostkit/agent.py", "relay")
      and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
      and "r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))" in py_top_fn("lib/hostkit/agent.py", "relay")
      and "sendall" not in py_top_fn("lib/hostkit/agent.py", "relay") and "c.setblocking(False)" in py_top_fn("lib/hostkit/agent.py", "relay")),

@@ -696,6 +696,7 @@ def _agent_requests(h):
         gw.kill()
         gw.wait()
     backpressure(h, env, port, rd, listening, sit, lstart)
+    late_hold(h, env, port, rd, listening, sit, lstart)
     eg = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(port), "-config", os.path.join(rd, "gw.json")],
                           start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     write(os.path.join(rd, "netgw.pid"), str(eg.pid))
@@ -963,6 +964,52 @@ def backpressure(h, env, port, rd, listening, sit, lstart):
         finally:
             g.kill()
             g.wait()
+
+
+LATE = r'''import os, select, socket, sys
+# A gateway stand-in the host's owner takes the VM behind just when a relay has connected to it (its sitting's record is
+# put in place then): only after that it accepts, says its banner, and keeps what it's sent.
+port, sitting, got = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", port)); s.listen(4)
+select.select([s], [], [])
+os.rename(sitting + ".next", sitting)
+c, _ = s.accept(); c.sendall(b"SSH-2.0-late\r\n")
+try:
+    sent = c.recv(64)
+except ConnectionResetError:                # (closed with the banner still unread)
+    sent = b""
+with open(got + ".new", "wb") as f:
+    f.write(sent)
+os.rename(got + ".new", got)
+'''
+
+
+def late_hold(h, env, port, rd, listening, sit, lstart):
+    """The host's owner taking the VM once a relay has passed the checks before its connection: nothing is relayed."""
+    late, got = os.path.join(h.root, "late.py"), os.path.join(h.root, "late.got")
+    write(late, LATE)
+    write(sit + ".next", json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+    g = subprocess.Popen([PY, late, str(port), sit, got, "-config", os.path.join(rd, "gw.json")], start_new_session=True)
+    try:
+        for _ in range(50):
+            if listening(g.pid):
+                break
+            time.sleep(0.1)
+        write(os.path.join(rd, "netgw.pid"), str(g.pid))
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        for _ in range(50):
+            if os.path.exists(got):
+                break
+            time.sleep(0.1)
+        sent = open(got, "rb").read() if os.path.exists(got) else None
+        check("a relay whose VM the host's owner takes while it's connecting: refused, and not a byte of either side is "
+              "relayed", r.returncode == 1 and b"approving" in r.stderr and r.stdout == b"" and sent == b"", (r, sent))
+    finally:
+        g.kill()
+        g.wait()
+        for f in (sit, sit + ".next"):
+            if os.path.exists(f):
+                os.remove(f)
 
 
 def macos_live_view(td):

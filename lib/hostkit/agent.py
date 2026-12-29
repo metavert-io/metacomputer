@@ -969,9 +969,9 @@ def relay(where, hname):
     once, what it holds for either side dropped (never delivered), and Refused.
 
     Nothing in it blocks: every descriptor is non-blocking and one select (at most HOLD_CHECK_S long) drives both
-    directions, so the owner's hold (owner_hold) is looked at every HOLD_CHECK_S, whatever either side does (one that
-    stops reading, one that floods). What a side isn't taking is held up to RELAY_BUFFER bytes; past that, the relay
-    stops reading from the other side until it's taken."""
+    directions, so the owner's hold (owner_hold) is looked at before the first byte and every HOLD_CHECK_S, whatever
+    either side does (one that stops reading, one that floods). What a side isn't taking is held up to RELAY_BUFFER
+    bytes; past that, the relay stops reading from the other side until it's taken."""
     port, pid = where
     c = socket.create_connection(("127.0.0.1", port), timeout=10)
     if not accepted_by(pid, port, c.getsockname()[1]):
@@ -985,7 +985,7 @@ def relay(where, hname):
     to_vm, to_ctl = bytearray(), bytearray()       # read from one side, not yet taken by the other
     up = down = 0
     in_open, vm_open, shut_wr = True, True, False
-    looked = time.monotonic()
+    looked = float("-inf")       # so it looks before the first byte: the checks so far may have taken a while
     try:
         while True:
             now = time.monotonic()
