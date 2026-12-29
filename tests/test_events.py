@@ -19,6 +19,7 @@ Everything lives in a temporary folder; nothing is sent off this Mac.
 """
 import ast
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -125,6 +126,33 @@ def local_log():
         return [json.loads(x) for x in open(os.path.join(ENV["MCOMP_LOG_DIR"], "events.jsonl"))]
     except OSError:
         return []
+
+
+@contextlib.contextmanager
+def own_folders(name):
+    """This process's events (and its children's) in folders of their own meanwhile, with no sink and nothing recorded yet."""
+    own = {k: os.path.join(TD, name, k) for k in ("MCOMP_EVENTS_DIR", "MCOMP_EVENTS_SPOOL", "MCOMP_LOG_DIR", "MCOMP_RUN_DIR")}
+    os.environ.update(own)
+    try:
+        yield
+    finally:
+        os.environ.update({k: ENV[k] for k in own})
+
+
+def recorded():
+    """The local log's lines where own_folders() has it, as they are."""
+    try:
+        return open(events.log_path(), encoding="utf-8").read().split("\n")[:-1]
+    except OSError:
+        return []
+
+
+def noted():
+    """What the event code noted for `events status` (events-state/errors.log)."""
+    try:
+        return open(os.path.join(events.state_dir(), "errors.log"), encoding="utf-8").read()
+    except OSError:
+        return ""
 
 
 # --- receivers -----------------------------------------------------------------------
@@ -680,6 +708,82 @@ def late_sink(relays, fake, env):
         rx.close()
 
 
+# --- a disk that fills ------------------------------------------------------------------------------
+# A program whose files may not grow past one of them: a long event for that one gets what a full disk gives it, a write
+# that takes the first part and then an error. (A program of its own: the limit is on all its files.)
+FULL_DISK = r'''
+import json, os, resource, sys
+sys.path.insert(0, sys.argv[1])
+import events
+free = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+
+def emit(message, full=None):
+    """Whether an event was recorded (not sent yet); full: the file that has no room for all of it."""
+    if full:
+        message += " x" * 230
+        resource.setrlimit(resource.RLIMIT_FSIZE, (os.path.getsize(full) + 10, free))
+    ev = events.emit("task", "finished", message, deliver_now=False)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (free, free))
+    return ev is not None
+
+got, log = [emit("one"), emit("two")], events.append_log
+if sys.argv[2] == "queue":
+    events.append_log = lambda ev: None     # (the log is on another disk, say)
+    got.append(emit("three", full=events._queue_files()[0]))
+    events.append_log = log
+else:
+    got.append(emit("three", full=events.log_path()))
+print(json.dumps(got + [emit("four")]))
+'''
+
+
+def full_disk():
+    """An event that doesn't fit on the disk takes no other with it, and one that's lost is said and never counted as
+    waiting."""
+    print("a disk that fills in the middle of an event")
+
+    def child(which):
+        r = subprocess.run([PY, "-c", FULL_DISK, os.path.join(LAB, "lib"), which], capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout) if r.returncode == 0 else r.stderr[-400:]
+
+    def words(evs):
+        return [e["message"].split()[0] for e in evs]
+    with own_folders("full-log"):
+        got, lines = child("log"), recorded()
+        check("an event the local log has no room for isn't said to be recorded, leaves nothing there, and the next one is "
+              "whole", got == [True, True, False, True] and len(lines) == 3
+              and words(map(json.loads, lines)) == ["one", "two", "four"] and "File too large" in noted(), (got, lines, noted()))
+    rx = HTTPRx()
+    with own_folders("full-queue"):
+        sink = {"kind": "webhook", "url": rx.url(), "generation": "g1", "hmac_key": base64.b64encode(b"k" * 32).decode()}
+        events.save_config({"version": 1, "sinks": {"web": sink}})
+        got = child("queue")
+        events.drain(force=True)
+        check("...one a sink's backlog has no room for: those before and after it are delivered, and nothing is left "
+              "waiting", got == [True, True, False, True] and words(rx.events()) == ["one", "two", "four"]
+              and events.backlog("web", "g1") == 0, (got, words(rx.events()), events.backlog("web", "g1"), noted()))
+        # What an earlier version left: half an event in the backlog, counted, and half of one in the local log.
+        half = json.dumps({"id": "x", "seq": 5, "message": "half"})[:-9]
+        for path in (events.sink_file("web", "g1", "queue"), events.log_path()):
+            with open(path, "a") as f:
+                f.write(half)
+        events.write_private(events.sink_file("web", "g1", "appended"), str(events.appended("web", "g1") + 1))
+        n = len(rx.events())
+        events.emit("task", "finished", "after a half")
+        lines, st = recorded(), stat_of("web")
+        check("after half an event that was left there, the next one is a line of its own in the log and is delivered",
+              words(rx.events()[n:]) == ["after"] and json.loads(lines[-1])["message"] == "after a half", (rx.events()[n:], lines))
+        check("...and the lost one is counted as dropped and said, not as waiting for ever", events.backlog("web", "g1") == 0
+              and st["dropped"] == 1 and "1 event(s) queued for sink web couldn't be read back" in noted(), (st, noted()))
+        # One that was queued but not counted: the disk was full right after it.
+        events.write_private(events.sink_file("web", "g1", "appended"), "3")
+        events.emit("task", "finished", "level again")
+        events.emit("task", "finished", "waiting", deliver_now=False)
+        check("a backlog's count is right again once the backlog has been empty", events.backlog("web", "g1") == 1,
+              (events.appended("web", "g1"), stat_of("web")))
+    rx.close()
+
+
 # --- tests ----------------------------------------------------------------------------------
 def main():
     sink_packages()
@@ -690,6 +794,7 @@ def main():
     sysrx = SyslogRx(certs[1], certs[2]) if certs else None
     token = "tk_ingest-only-" + "9" * 20
     try:
+        full_disk()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")
         check("emitting with no sinks works, creates no configuration and sends nothing",

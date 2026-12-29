@@ -468,6 +468,11 @@ every sink whose filters it passes.
   and counted). An event a receiver refuses outright (HTTP 400, 413, 415 or
   422) three times is dropped so the rest can move. OTLP sends up to 50 events
   per request, syslog up to 100 per connection, webhook and ntfy one.
+- **A full disk.** An event is added to the local log and to a backlog whole, or not
+  at all; one that couldn't be recorded is noted in `events-state/errors.log`. If a
+  backlog holds one that can't be read back (the Mac went down while it was
+  written, say), the others are sent, and that one is counted as dropped and
+  noted there too.
 - **OTLP partial success.** A collector that answers 2xx with
   `partialSuccess.rejectedLogRecords` above 0 stored only part of the batch:
   the rejected events are counted as dropped (not delivered), its

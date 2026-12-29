@@ -3213,6 +3213,12 @@ CLAIMS = [
                        r"process [^.]*\.\s+A sink for `actions` added while a connection is open gets its records from then on",
      lambda m: "            self.events.flush_async(3.0 if self.followed else 0)\n" in raw("lib/actionlog.py")
      and "            if not events.wants(events.config_for_reading(), \"actions\"):\n                return\n" in raw("lib/actionlog.py")),
+    ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all; one that couldn't be recorded is "
+                       r"noted in `events-state/errors\.log`\. If a backlog holds one that can't be read back [^.]*, the others are "
+                       r"sent, and that one is counted as dropped and noted there too\.",
+     lambda m: all("append_lines(" in function_src("lib/events.py", f) for f in ("append_private", "append_log"))
+     and "wholeline.append(fd, " in function_src("lib/events.py", "append_lines")
+     and "couldn't be read back" in function_src("lib/events.py", "compact")),
     # The event stream's limits (lib/events.py)
     ("SECURITY.md", r"at most (\d+) events per family in any (\d+) minutes",
      lambda m: (int(m[1]), int(m[2]) * 60) == (events.RATE_CAP, events.RATE_WINDOW)),

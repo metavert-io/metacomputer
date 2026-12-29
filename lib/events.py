@@ -57,6 +57,7 @@ import flockwait  # noqa: E402
 import sinkkit  # noqa: E402  (the kinds of sink: sinks/<kind>/, lib/sinkkit/)
 import sinkkit.manifests  # noqa: E402
 import sinkkit.registry  # noqa: E402
+import wholeline  # noqa: E402
 from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -229,13 +230,20 @@ def write_private(path, text):
     os.replace(tmp, path)
 
 
-def append_private(path, data):
-    private_dir(os.path.dirname(path))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+def append_lines(path, data):
+    """Add lines (bytes) to a file, all of them or none (OSError). When what's there ends in the middle of a line (whoever
+    wrote it was stopped right then), they start on a new one, so only that one is lost."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, data)
+        size = os.fstat(fd).st_size
+        wholeline.append(fd, (b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b"") + data)
     finally:
         os.close(fd)
+
+
+def append_private(path, data):
+    private_dir(os.path.dirname(path))
+    append_lines(path, data)
 
 
 def read_json(path, default):
@@ -693,11 +701,7 @@ def append_log(ev):
             os.replace(p, p + ".1")
     except OSError:
         pass
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.write(fd, (json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
-    finally:
-        os.close(fd)
+    append_lines(p, (dumps(ev) + "\n").encode())
 
 
 def appended(name, gen):
@@ -1270,17 +1274,28 @@ def backlog(name, gen, st=None):
     return max(0, appended(name, gen) - int(st.get("delivered") or 0) - int(st.get("dropped") or 0))
 
 
-def compact(name, gen, sent_seq):
-    """Drop the lines already sent. Hold the sink's lock; takes the global lock (appends happen under it)."""
+def compact(name, gen, st):
+    """Drop the lines already sent. When none is left, the counters start level again: an event that was queued and can't be
+    read back (a line cut short) is lost, so it's counted as dropped and said, not as waiting for ever. Hold the sink's lock
+    (st: its status); takes the global lock (appends happen under it)."""
     p = sink_file(name, gen, "queue")
     try:
         size = os.path.getsize(p)
     except OSError:
         return
     with global_lock():
-        rest = read_queue(name, gen, sent_seq)
+        rest = read_queue(name, gen, st["sent_seq"])
         if not rest:
             os.truncate(p, 0)
+            done = st["delivered"] + st["dropped"]
+            lost = appended(name, gen) - done
+            if lost > 0:
+                st["dropped"] += lost
+                save_status(name, gen, st)
+                note_error(f"{lost} event(s) queued for sink {name} couldn't be read back, so they weren't sent; the local "
+                           "log may have them")
+            elif lost < 0:                      # (queued, but there was no room to count it)
+                write_private(sink_file(name, gen, "appended"), str(done))
         elif size > 2**20:
             write_private(p, "".join(dumps(ev) + "\n" for ev in rest))
 
@@ -1361,7 +1376,7 @@ def flush_sink(name, sink, budget=EMIT_BUDGET, force=False, wait_lock=1.0):
                 break
             save_status(name, gen, st)
         if emptied or os.path.getsize(q) > 2**20:
-            compact(name, gen, st["sent_seq"])
+            compact(name, gen, st)
         return st
     finally:
         lock.__exit__()
