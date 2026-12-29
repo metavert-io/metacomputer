@@ -559,6 +559,24 @@ def offline_rows(td, cardmask, M):
                 left += [got] if got != want else []
                 left += [got] if mask(got, act) != (got, 0) else []
     check("while a purchase is open, a label that names several parts counts for each of the rows after it", not left, left[:4])
+    # A row in each form the driver writes one: its value after " = " or " value=", no name, a role of several words or AX...
+    labels = ('- [1] label "CVC"', '- [1] AXStaticText "CVC"', '- [1] AXStaticText = "CVC"', '- [1] label value="CVC"', "- static = \"CVC\"", "CVC")
+    fields = ('- [8] entry value="%s"', '- [8] AXTextArea = "%s"', '- [8] AXTextField "" value="%s"', '- static = "%s"', '- heading 2 "%s"', '- [8] entry = "%s" [id=cvc]',
+              '- [8] password text value="%s" [actions=[]]', "%s")
+    between = ((), ("- [3] AXGroup",), ("- table cell",), ('- static = "*"',), ("- [3] table cell [actions=[]]", '- [4] AXImage ""'), ("- [3] AXGroup (2 items)", "", "- paragraph"))
+    left = [(got, n) for a in labels for b in between for c in fields for t in ["\n".join(("  " + a, *("    " + x for x in b), "      " + c % "123"))]
+            for got, n in [mask(t, act)] if (got, n) != (t.replace("123", C), 1)]
+    named = ['- [8] AXTextField = "123" (description "Security code")', '- [8] entry "123" [id=x] (description "CVC")', '- [8] AXTextField "Security code" = "123"',
+             '- [8] AXPopUpButton "Expiry month" = "7"', '- [8] entry "On the back" = "123" [actions=[]] (description "Security code")']
+    left += [t for t in named if mask(t, act) != (t.replace('"123"', f'"{C}"').replace('"7"', f'"{E}"'), 1)]
+    check("while a purchase is open, a row is read in every form the driver writes one: its value after = or value=, with no name, and one that says "
+          "nothing is no label", not left, (len(left), left[:3]))
+    kept = ["\n".join(t) for t in (('- [1] label "CVC"', '- [2] AXStaticText = "Quantity"', '- [3] AXTextArea = "123"'), ('- [1] label "CVC"', '- [2] entry "Quantity" = "123"'),
+                                   ('- [1] AXStaticText "CVC"', '- [2] link value="Next"', '- [3] entry value="123"'), ("CVC", "- Quantity", "- [3] entry value=\"123\""),
+                                   ('- [1] AXGroup "CVC"', '- [123] AXGroup (123 items)', '- [2] AXTextArea = "$123"', '- [3] heading 123'))]
+    kept += ['- [8] AXTextField = "123" (description "Quantity")', '- [8] entry "Total" = "123"']
+    changed = [t for t in kept if mask(t, act) != (t, 0)]
+    check("...but not after a row with another name, in whichever form, nor a row's index or its role's number", not changed, changed)
 
 
 def offline_masks(td, cardmask, M):

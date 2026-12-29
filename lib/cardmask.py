@@ -342,22 +342,37 @@ _OWN_MASK = re.compile("|".join(map(re.escape, (CARD_MASK, EXP_MASK, CVC_MASK, Z
 _LETTER = re.compile(r"[^\W\d_]")
 _DATE_WORDS = r"[^\w\n\"]*(?i:month|year|mm|yy(?:yy)?)(?:[^\w\n\"]+(?i:mm|yy(?:yy)?))?[^\w\n\"]*"
 _DATE_PART = re.compile(_DATE_WORDS)
-_SHOWN = r"([^\S\n]?[0-9][0-9 /.\-]{0,20})"
-_ROW_ROLE = r"[^\S\n]*(?:[-+~] )?(?:\[[0-9]+\] )?(?:[A-Za-z][A-Za-z ]{0,40} (?=\"))?"         # (+ and ~: a read of what changed)
-_BARE_ROW = re.compile("^" + _ROW_ROLE + '(?:"' + _SHOWN + '"(?: value="' + _SHOWN + '")?|"(?:[^\\w\\n"]{0,40}|' + _DATE_WORDS + ')" value="'
-                       + _SHOWN + r'")(?=\s|\Z)|^[^\S\n]*' + _SHOWN + r"[^\S\n]*$", re.M)
-_ROW = re.compile(_ROW_ROLE + r'"((?:[^"\\]|\\.)*)"(?: value="((?:[^"\\]|\\.)*)")?')
-_DESCRIBED = re.compile(' value="' + _SHOWN + r'" \(description "((?:[^"\\\n]|\\.){1,200})"')      # (its name may say something else)
+_SHOWN = r"[^\S\n]?[0-9][0-9 /.\-]{0,20}"
+_SHOWN_AT = re.compile('"' + _SHOWN + r'"|^[^\S\n]*' + _SHOWN + r"[^\S\n]*$", re.M)
+_NUMBER_ROW = re.compile(r"[^\S\n]*(" + _SHOWN + r")[^\S\n]*")
+# A row as the driver writes one (lib/botcheck.py has its forms): an index when it can be acted on, its role, and then any of a
+# name, = "what it shows", value="..." and the rest (its actions, a description). + and ~ stand in a read of what changed.
+_SAID = r'"((?:[^"\\\n]|\\[^\n])*)"'
+_ROW = re.compile(r'[^\S\n]*((?:[-+~] )?(?:\[[0-9]+\] )?)(?:([A-Za-z][A-Za-z0-9 _.\-]{0,60}?)(?= "| = "| value="| \[| \(|[^\S\n]*$) ?)?'
+                  "(?:" + _SAID + ")?(?: ?= " + _SAID + ")?(?: ?value=" + _SAID + ")?([^\n]*)")
+_ROLE = re.compile(r"[a-z][a-z0-9 _.\-]*|AX\w+|[A-Z][a-z]+[A-Z]\w*")           # (one that stands alone; "- Quantity" is a line's own word)
+_DESCRIBED = re.compile(r' \(description "((?:[^"\\\n]|\\[^\n]){1,400})"')
+LINE_MAX, LONGER = 2000, "x" * 2000     # a longer line isn't read: it's a sentence, not a field and no label's
 ROWS_AFTER = 4                          # how many rows after a label it still names, as long as they have no name of their own
 LABEL_MAX = 80                          # a longer row is a sentence, not a field's label
 
 
-def _line_words(line):
-    """What a line of a window's read, or of any text, says: its row's name, or what the row shows when it has none."""
-    row = _ROW.match(line)
-    if row:
-        return row[1] if _LETTER.search(row[1]) else row[2] or ""
-    return "" if re.fullmatch(r"\s*- [a-z]+\s*", line) else line          # (- paragraph: a row that is only its role)
+def _row(text, start, end):
+    """The line of a window's read, or of any text, between these places: (its own name, what it says without one, the places of
+    the numbers that are all of its name or of what it shows, the description it's given)."""
+    line = _NUMBER_ROW.fullmatch(text, start, end)
+    if line:
+        return "", "", [line.span(1)], ""
+    m = _ROW.match(text, start, end)
+    mark, role, name, shown, value, rest = m.groups()
+    if name is None and shown is None and value is None:
+        # (a row that is only its role says nothing: - paragraph, - [3] AXGroup; unless that's a part's name)
+        only = mark and role and _ROLE.fullmatch(role) and not any(cue.search(role) for _kind, _rx, cue in _KINDS)
+        return "" if only else text[start:end], "", [], ""
+    said = [x for x in (name, shown, value) if x]
+    described = _DESCRIBED.search(rest)
+    return (name if name and _LETTER.search(name) else "", next((x for x in said if _LETTER.search(x)), ""),
+            [m.span(g) for g in (3, 4, 5) if m[g] and re.fullmatch(_SHOWN, m[g])], described[1] if described else "")
 
 
 def _named_by(rows):
@@ -371,15 +386,40 @@ def _named_by(rows):
 
 
 def _row_spans(text, active):
-    """[(start, end, mask)] of the card parts in rows whose description names them, and in rows without a name of their own by
-    the label in a row before each."""
-    spans = [(*m.span(1), _field_mask(_named_by([m[2]]), m[1], active)) for m in _DESCRIBED.finditer(text)]
-    for m in _BARE_ROW.finditer(text):
-        start = max(0, m.start() - 200 * ROWS_AFTER)
-        rows = text[start:m.start()].split("\n")[1 if start else 0:-1]
-        near = _named_by([_line_words(row) for row in rows[-ROWS_AFTER:]])
-        spans += [(*m.span(g), _field_mask(near, m[g], active, beside=True)) for g in range(1, 5) if near and m[g]]
-    return [place for place in spans if place[2]]
+    """[(start, end, mask)] of the card parts that are all a row shows: named by its own name or its description, or, when it has
+    no name of its own, by the label in a row before it."""
+    spans, words, done = [], {}, -1
+
+    def before(at):
+        """What each of the rows before this place says, the nearest last."""
+        rows = []
+        while at > 0 and len(rows) < ROWS_AFTER:
+            low = max(0, at - 1 - LINE_MAX)
+            start = text.rfind("\n", low, at - 1) + 1 or low
+            if start not in words:
+                name, said, _shown, _described = _row(text, start, at - 1)
+                words[start] = LONGER if start == low > 0 else name or said
+            rows.append(words[start])
+            at = start if start != low else 0
+        return rows[::-1]
+    for m in _SHOWN_AT.finditer(text):
+        if m.start() < done:
+            continue                            # (this row is read already)
+        low = max(0, m.start() - LINE_MAX)
+        start, end = text.rfind("\n", low, m.start()) + 1 or low, text.find("\n", m.end(), m.end() + LINE_MAX)
+        done = end = end if end >= 0 else min(len(text), m.end() + LINE_MAX)
+        if start == low > 0:
+            continue
+        name, _said, shown, described = _row(text, start, end)
+        if not shown:
+            continue
+        own = _LETTER.search(name) and not _DATE_PART.fullmatch(name)
+        kinds = _named_by([described]) + (_named_by([name]) if own else ())
+        near = () if own else _named_by(before(start))
+        for s, e in shown if kinds or near else ():
+            how = _field_mask(kinds, text[s:e], active) or _field_mask(near, text[s:e], active, beside=True)
+            spans += [(s, e, how)] if how else []
+    return spans
 
 
 def _name_spans(text, names):
@@ -455,7 +495,7 @@ def mask(text, active=(), as_json=False):
     def hide(spans, as_what):
         put([(s, e, as_what) for s, e in _merged(spans)])
     # (the rows are read before anything is hidden: one label can name the parts in several of them)
-    rows = found(_row_spans, active) if active and digits and not as_json and ("\n" in text or ' (description "' in text) else []
+    rows = found(_row_spans, active) if active and digits and not as_json and ("\n" in text or '"' in text) else []
     if active and len(looks) > 1 and digits >= 12:      # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
         coded, own = looks
         hide([(s, e) for s, e in cards(_active_card_spans, own) if own[s:e] != coded[s:e]], CARD_MASK)
