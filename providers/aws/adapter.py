@@ -49,7 +49,6 @@ pair tagged for it (metacomputer makes none), and every network of metacomputer'
 in it, with any internet gateway of metacomputer's attached to nothing. Each step treats what's gone already as done, so
 it's safe to run again."""
 import base64
-import contextlib
 import datetime
 import functools
 import gzip
@@ -1399,8 +1398,7 @@ class AWS(VPS):
             made("made_instance", iid)       # journaled before anything else is asked of it
             made("launch_state", "made")
         except Exception:
-            with contextlib.suppress(Exception):
-                api.terminate(iid)           # one that can't be recorded is terminated at once
+            self.end_launched(iid, name, op)     # one that can't be recorded is terminated at once
             raise
         return {"instance": iid, "ad": zone, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg,

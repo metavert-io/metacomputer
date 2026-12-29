@@ -861,6 +861,7 @@ class StandInREST:
         self.deny_paths = set()
         self.lag_once = set()          # listings (first path part) that come back empty once
         self.lose_answer = set()       # (method, path) whose call is carried out, but whose answer is lost
+        self.answer_as = None          # a new server's create is answered with this id instead of its own
         self.fw_action_error = False   # Hetzner: a new firewall's actions end in an error
         self.reflect = None            # an error body that reflects this text (a credential, say)
         self.vpc_resolver_field = True # DigitalOcean: the VPC's resolver_ip in its answer (else the documented rule)
@@ -912,6 +913,11 @@ class StandInREST:
         for (m, prefix), statuses in list(self.fail.items()):
             if m == method and path.startswith(prefix) and statuses:
                 return self.err(statuses.pop(0), "service_error", "a passing error")
+        if self.answer_as is not None and method == "POST" and path in ("servers", "droplets", "instances"):
+            status, _headers, made = getattr(self, "h_" + self.prov)(method, [path], data, q)
+            made = json.loads(made)
+            made[path[:-1]]["id"] = self.answer_as
+            return self.ok(status, made)
         return getattr(self, "h_" + self.prov)(method, path.split("/"), data, q)
 
     # --- Hetzner Cloud ------------------------------------------------------------------------------------
@@ -2658,7 +2664,7 @@ remote_py() { printf '%s\\n' "$@" > given; }
                     if cut.startswith("its"):
                         h.lose_answer.add(("POST", create_path[prov]))
                     else:
-                        def interrupted(fw, iid):
+                        def interrupted(fw, iid, name, op):
                             raise KeyboardInterrupt
                         api.attach_firewall = interrupted
                     raises(remote_mod.cmd_create, st0, args(op=op), kind=BaseException)
@@ -2756,6 +2762,106 @@ remote_py() { printf '%s\\n' "$@" > given; }
                 check(f"{label}: the recorded firewall marked for another operation now: vm delete leaves it",
                       not h.servers and list(h.fws) == [own], list(h.fws))
         parts.append(part_delete_by_record)
+
+        def part_launch_answer():
+            # What a launch is answered with is an id, and not yet proof of whose server it is. When the build can't go on
+            # with it (its id or its record can't be written here), it's deleted at once if the provider, asked by that id,
+            # shows it with this computer's and this operation's marks; another computer's server in the account is left as
+            # it is, and so is the journal.
+            def disk_full(field):
+                real = remote_mod.write_state
+
+                def write(d, st):
+                    if st.get(field):
+                        raise OSError(28, "No space left on device")
+                    real(d, st)
+                remote_mod.write_state = write
+                return real
+
+            def with_another(prov):
+                """box(prov), and another computer's server that runs in the same account: (.., its id, how it looks)."""
+                h, api, st0 = box(prov)
+                d = st0["RUN_DIR"] + "-else"
+                os.makedirs(d)
+                with open(os.path.join(d, "admin.pub"), "w") as f:
+                    f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "E" * 43 + " else\n")
+                remote_mod.cmd_create(dict(st0, VM_NAME="else", RUN_DIR=d, SSH_DIR=d), args(op="ee" * 16))
+                other = next(iter(h.servers))
+                return h, api, st0, other, lambda: json.dumps([h.servers.get(other), api.instance_nsgs(str(other))])
+
+            op = "ab" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                label, thing = cloud.ADAPTERS[prov].manifest["label"], getattr(cloud.ADAPTERS[prov], "thing", "instance")
+                for cut, field in (("its id can't be journaled", "made_instance"), ("it can't be recorded", "instance")):
+                    h, api, st0, other, looks = with_another(prov)
+                    before, real = looks(), disk_full(field)
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    check(f"{label}: a launch's server, and {cut}: deleted at once; another computer's in the account isn't touched",
+                          "No space left" in str(why) and list(h.servers) == [other] and looks() == before,
+                          (why, list(h.servers), other))
+                    h, api, st0, other, looks = with_another(prov)
+                    h.answer_as, before, real = other, looks(), disk_full(field)
+                    h.calls.clear()
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    check(f"{label}: a launch answered with another server's id, and {cut}: nothing is sent to that server, and the "
+                          "launch stays in the journal", why and other in h.servers and looks() == before
+                          and not [c for c in acted(h) if str(other) in c[1] or str(other) in json.dumps(c[2])]
+                          and (j.get("launching"), j.get("instance")) == (op, None), (why, acted(h), j))
+                    if field == "instance" and prov != "digitalocean":
+                        check(f"{label}: ...and it says so: it wasn't deleted, one may be running and bill, and where to look",
+                              "wasn't deleted" in why and "deleted again" not in why and "may be running" in why
+                              and remote_mod.look_for(remote_mod.adapter_for(st0, j), "box", op) in why, why)
+                    # The build's clean-up, a moment later: what this launch really made is found by its marks, or it says why not.
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    ours = [x for x in h.servers if x != other]
+                    check(f"{label}: ...and the build's clean-up deletes what the launch made, or says that something is left",
+                          looks() == before and ((rc == 0 and not ours) or (rc and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op)),
+                          (rc, err, ours))
+            # DigitalOcean's firewall is put on the Droplet after its launch: never on another's, which it would cut off.
+            h, api, st0, other, looks = with_another("digitalocean")
+            h.answer_as, before = other, looks()
+            h.calls.clear()
+            why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            j = remote_mod.read_state(st0["RUN_DIR"])
+            check("DigitalOcean: a launch answered with another Droplet's id: the new firewall isn't put on that Droplet, which "
+                  "goes on as it was, and the launch stays in the journal", why and looks() == before
+                  and not [c for c in acted(h) if c[1].startswith("firewalls/")] and j.get("launching") == op
+                  and not j.get("instance"), (why, acted(h), j))
+            # A new Droplet that DigitalOcean doesn't show by its id for a moment: looked for again, and it's made.
+            h, api, st0 = box("digitalocean")
+            real, looks_left = h.h_digitalocean, [2]
+
+            def late(m, p, d, q):
+                if m == "GET" and p[0] == "droplets" and len(p) == 2 and looks_left[0]:
+                    looks_left[0] -= 1
+                    return h.err(404, "not_found", "The resource you were accessing could not be found.")
+                return real(m, p, d, q)
+            h.h_digitalocean = late
+            rc, _out, err = as_main(remote_mod.cmd_create, st0, args(op=op))
+            check("DigitalOcean: a new Droplet that doesn't show by its id at first: its firewall is on it all the same",
+                  rc == 0 and api.instance_nsgs(str(next(iter(h.servers)))) == [next(iter(h.fws))], (rc, err))
+            # The provider doesn't say whose it is: left alone, and said.
+            h, api, st0 = box("hetzner")
+            real_write, real_get = disk_full("instance"), api.instance
+
+            def silent(iid):
+                raise AdapterError("Hetzner Cloud didn't answer")
+            api.instance = silent
+            try:
+                why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            finally:
+                remote_mod.write_state, api.instance = real_write, real_get
+            check("Hetzner Cloud: a launch's server that can't be recorded, and can't be asked for either: left alone, and it says "
+                  "that it may be running", why and len(h.servers) == 1 and "wasn't deleted" in why and "may be running" in why
+                  and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, list(h.servers)))
+        parts.append(part_launch_answer)
 
         for part in parts:
             if AUDIT_GUARD:

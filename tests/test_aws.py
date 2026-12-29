@@ -1190,6 +1190,29 @@ def token_retries():
     made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
     check("an instance EC2's reads don't know yet (eventual consistency) isn't taken for gone",
           a.api.wait_state(made["instance"], "RUNNING") == "RUNNING")
+    # The id a launch was answered with can't be written here: that instance is terminated at once, if EC2, asked by that id,
+    # shows it as this launch's. Another computer's in the account is left as it is.
+
+    def disk_full(what, rid):
+        if what == "made_instance":
+            raise OSError(28, "No space left on device")
+    for lag in (False, True):
+        h = StandIn()
+        h.lag = lag
+        why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=disk_full)
+        check("an instance whose id can't be recorded is terminated at once" + (", also while EC2's reads don't know it yet" if lag
+                                                                                else ""),
+              why and "No space left" in why and h.actions().count("TerminateInstances") == 1
+              and [i["state"] in ("shutting-down", "terminated") for i in h.ins.values()] == [True], (why, h.ins))
+    h = StandIn()
+    other = adapter_on(h, "else").create("else", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP2,
+                                         made=lambda w, r: None)["instance"]
+    launch = h.a_RunInstances
+    h.a_RunInstances = lambda p: dict(launch(p), instancesSet=[{"instanceId": other}])
+    why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=disk_full)
+    check("a launch answered with another computer's instance, whose id can't be recorded: that one isn't terminated",
+          why and "No space left" in why and "TerminateInstances" not in h.actions()
+          and h.ins[other]["state"] in ("pending", "running"), (why, h.actions()[-3:], h.ins[other]["state"]))
 
 
 def zones_with_no_room():

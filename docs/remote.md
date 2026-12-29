@@ -207,7 +207,8 @@ With `--keep-on-failure`, the instance is recorded as this computer's, kept, wit
 which its setup won't finish). An instance it found (say, one of the same name whose
 record this Mac lost) is left alone. It says nothing of it is left billing, or exactly what could not be deleted.
 `build --keep-on-failure` stops it through the API instead, so its disk can be looked at, and says what still bills
-(its boot volume) and how to delete it. An instance whose record can't be written on the Mac is deleted at once; a
+(its boot volume) and how to delete it. An instance whose record can't be written on the Mac is deleted at once, when
+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing. A
 launch whose answer was lost (the connection dropped) is found by the operation tag it was launched with and deleted
 when you build again.
 

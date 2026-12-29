@@ -656,7 +656,11 @@ def cmd_create(s, args):
     try:
         write_state(rd, st)                  # the instance is recorded before anything else can fail
     except OSError as e:
-        a.api.terminate(made["instance"])
+        left = a.end_launched(made["instance"], s["VM_NAME"], op)
+        if left:
+            raise Refused(f"couldn't record the {getattr(a, 'thing', 'instance')} it made ({e.strerror}), and it wasn't "
+                          f"deleted: {left}. It may be running, and billing. Look for it: "
+                          f"{look_for(a, s['VM_NAME'], op)}") from None
         raise Refused(f"couldn't record the instance it made ({e.strerror}), so it was deleted again; nothing is left "
                       "billing") from None
     print(f"  {getattr(a, 'thing', 'instance')} launched in {shown(str(made['ad']).split(':')[-1])} "
@@ -908,7 +912,7 @@ def put_firewall_on(s, st, a):
     if not hasattr(a.api, "attach_firewall"):
         return
     try:
-        a.api.attach_firewall(st["nsg"], st["instance"])
+        a.api.attach_firewall(st["nsg"], st["instance"], s["VM_NAME"], st["op"])
     except Exception as e:  # noqa: BLE001  (whatever it was, the instance is still to be stopped)
         name, label = s["VM_NAME"], a.manifest["label"]
         print(f"metacomputer: {name}'s own firewall couldn't be put on it at {label} ({no_creds(e)}): nothing outside "

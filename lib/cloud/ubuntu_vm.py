@@ -13,6 +13,7 @@ and every guard run here.
 Providers that make the VM (providers/<name>/adapter.py) add a thin driver for create, start, stop and delete on top
 of RemoteVM; your own server has none: you make it, keep it on, and delete it."""
 import ipaddress
+import time
 
 from guestkit import registry as guests  # lib/guestkit: the guest operating systems (their names are its)
 
@@ -20,6 +21,7 @@ from .adapter import Adapter, AdapterError, HandledByCLI, NotSupported, check_na
 from . import transport
 
 EGRESS = ("internet", "off")
+NEW_SERVER_LOOKS, NEW_SERVER_GAP_S = 4, 3       # a server that was just made can take a moment to show by its id
 # What a computer elsewhere never reaches (the guest firewall's private4 set, guest-firewall; a provider's outside
 # rules, where it has them): this host, private, shared (CGNAT, tailnets), link-local (cloud metadata), documentation,
 # benchmarking, multicast and reserved ranges.
@@ -122,6 +124,31 @@ class RemoteVM(Adapter):
                 return True
         keys = {k for k in (st.get("key"), st.get("made_key")) if isinstance(k, str) and k}
         return bool(keys and hasattr(api, "keys") and any(str(k.get("id")) in keys for k in api.keys()))
+
+    def end_launched(self, iid, name, op):
+        """Deletes the server a launch was just answered with, when the build can't go on with it: its id or its record
+        can't be written here, or its firewall can't be put on it. The answer is only an id, no proof of whose server that
+        is: it's read by it now (again, while it doesn't show yet), and must carry computer `name`'s and operation `op`'s
+        marks. Returns "" once its deletion is accepted, else why it was left as it is: the launch's journal is still
+        there then, and the build's clean-up goes by that."""
+        label, cur = self.manifest["label"], None
+        try:
+            for look in range(NEW_SERVER_LOOKS):
+                if look:
+                    getattr(self.api, "_sleep", time.sleep)(NEW_SERVER_GAP_S)
+                cur = self.api.instance(iid)
+                if cur is not None:
+                    break
+            if cur is None:
+                return f"{label} doesn't show it"
+            if (cur.get("name"), cur.get("op")) != (name, op):
+                return f"{label} shows one that isn't this launch's under the id it gave"
+            self.api.terminate(iid)
+        except AdapterError as e:
+            return str(e)
+        except Exception:   # noqa: BLE001  (what it says can quote the provider)
+            return f"{label} couldn't be asked about it"
+        return ""
 
     # transport
     def ssh_endpoint(self, name):

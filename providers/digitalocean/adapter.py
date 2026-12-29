@@ -263,9 +263,15 @@ class DigitalOceanAPI(API):
         self.call("PUT", f"/firewalls/{fw}", body, what="the firewall's rules")
         self._settled(fw)
 
-    def attach_firewall(self, fw, iid):
-        """Applied to the Droplet right after it's made. Its resolver isn't let through yet: that's the exact
-        addresses the Droplet itself names, read during its setup (set_resolvers)."""
+    def attach_firewall(self, fw, iid, name, op):
+        """Applied to the Droplet right after it's made, read by its id first: on another computer's, these rules would
+        cut it off. Its resolver isn't let through yet: that's the exact addresses the Droplet itself names, read during
+        its setup (set_resolvers)."""
+        self.wait(lambda: self.instance(iid) is not None, 30, "the new Droplet showing", step=3)
+        d = self.instance(iid) or {}
+        if (d.get("name"), d.get("op")) != (name, op):
+            raise AdapterError(f"DigitalOcean shows a Droplet that isn't this launch's under the id it gave: the firewall "
+                               f"made for {name} wasn't put on it")
         self.call("POST", f"/firewalls/{fw}/droplets", {"droplet_ids": [int(iid)]}, what="the firewall for the Droplet")
         self._settled(fw, iid)
 

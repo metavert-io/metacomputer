@@ -4598,7 +4598,7 @@ CLAIMS = [
      and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
      and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
     ("docs/remote.md", r"a Droplet whose create never finished here gets its firewall then: DigitalOcean applies one only after the launch",
-     lambda m: 'a.api.attach_firewall(st["nsg"], st["instance"])' in py_top_fn("lib/remote.py", "put_firewall_on")
+     lambda m: 'a.api.attach_firewall(st["nsg"], st["instance"], s["VM_NAME"], st["op"])' in py_top_fn("lib/remote.py", "put_firewall_on")
      and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
      and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",
@@ -4727,7 +4727,7 @@ CLAIMS = [
              < raw(f"providers/{p}/adapter.py").split("def make_nsg(", 1)[1].index(after)
              for p, after in (("hetzner", "self._wait_actions("), ("vultr", '/rules", {'), ("digitalocean", "return fw")))),
     ("SECURITY.md", r"the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,\s+never taking an empty listing for proof",
-     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid)")
+     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid, name, op)")
      and 'made("made_instance", iid)' in raw("providers/oci/adapter.py")
      and 'found = owned_all(a, recorded, name, op, "journaled")' in py_top_fn("lib/remote.py", "reconcile")
      and "cur = a.api.instance(iid)" in py_top_fn("lib/remote.py", "owned")
@@ -4821,8 +4821,13 @@ CLAIMS = [
      and "PROVIDER_ENV = manifests.credentials()" in raw("lib/remote.py")
      and all(k in __import__("remote").PROVIDER_ENV for k in ("OCI_API_KEY_PEM", "HCLOUD_TOKEN", "DIGITALOCEAN_TOKEN", "VULTR_API_KEY"))),
     ("docs/remote.md", r"a Droplet it can't be applied to is deleted at once",
-     lambda m: "api.attach_firewall(fw, iid)\n        except Exception:" in vps_class()
-     and "api.terminate(iid)" in vps_class().split("api.attach_firewall(fw, iid)", 1)[1][:400]),
+     lambda m: "api.attach_firewall(fw, iid, name, op)\n        except Exception:" in vps_class()
+     and "self.end_launched(iid, name, op)" in vps_class().split("api.attach_firewall(fw, iid, name, op)", 1)[1][:400]
+     and launched_checked()),
+    ("docs/remote.md", r"An instance whose record can't be written on the Mac is deleted at once, when\s+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing",
+     lambda m: 'left = a.end_launched(made["instance"], s["VM_NAME"], op)' in py_top_fn("lib/remote.py", "cmd_create")
+     and "It may be running, and billing. Look for it: " in py_top_fn("lib/remote.py", "cmd_create")
+     and launched_checked()),
     ("docs/remote.md", r"So on Vultr `stop`\s+asks the guest itself over SSH \(it must answer: one that doesn't is refused\) and then waits up to 2 minutes for Vultr's\s+own state to say stopped. SSH going quiet proves nothing",
      lambda m: 'SOFT_STOP = "guest"' in raw("providers/vultr/adapter.py") and "SEES_GUEST_POWEROFF = False" in raw("providers/vultr/adapter.py")
      and "STOP_WAIT_S = 120" in raw("providers/vultr/adapter.py")
@@ -4897,8 +4902,8 @@ CLAIMS = [
      lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
                 < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
          fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
-    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
-     lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
+    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation \(a listing's row is only a\s+candidate, and so is the id a launch was just answered with\)",
+     lambda m: launched_checked() and all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
@@ -7604,6 +7609,20 @@ def deletes_by_record():
             and not any(f"def {f}(self, name)" in raw(f"providers/{p}/adapter.py") for f in ("nsg", "delete_nsg", "delete_keys")
                         for p in ("hetzner", "digitalocean", "vultr", "aws", "oci"))
             and not any(x in raw("lib/remote.py") for x in ("delete_nsg(", "delete_keys(")))
+
+
+def launched_checked():
+    """The server a launch was just answered with is deleted only after it was read by that id and its marks compared
+    (end_launched), and a firewall applied after the launch goes only on one that was read and compared the same way."""
+    def method(f, name):
+        return raw(f).split(f"    def {name}(", 1)[1].split("\n    def ", 1)[0]
+    marks = '(cur.get("name"), cur.get("op")) != (name, op)'
+    creates = [method(f, "create") for f in ("lib/cloud/vps.py", "providers/aws/adapter.py", "providers/oci/adapter.py")]
+    return (in_order(method("lib/cloud/ubuntu_vm.py", "end_launched"), "cur = self.api.instance(iid)", marks,
+                     "self.api.terminate(iid)")
+            and in_order(method("providers/digitalocean/adapter.py", "attach_firewall"), "d = self.instance(iid) or {}",
+                         '(d.get("name"), d.get("op")) != (name, op)', "raise AdapterError(", 'self.call("POST"')
+            and not any(".terminate(" in c for c in creates + [py_top_fn("lib/remote.py", "cmd_create")]))
 
 
 def in_order(names, *want):

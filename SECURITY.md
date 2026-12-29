@@ -2895,7 +2895,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  candidate, and so is the id a launch was just answered with); anything else stops the command with nothing done and
+  the record kept. A provider's "not found" isn't
   taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
   A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
   project, its account) is refused before the provider is asked; where the settings or the record don't say, a server

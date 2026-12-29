@@ -304,8 +304,9 @@ class API:
     def security_rules(self):
         return None
 
-    def attach_firewall(self, fw, iid):
-        """A provider that can't name the firewall when the server is made applies it right after."""
+    def attach_firewall(self, fw, iid, name, op):
+        """A provider that can't name the firewall when the server is made applies it right after, to a server that
+        carries computer `name`'s and operation `op`'s marks only."""
 
     def inventory(self):
         """What metacomputer has at this provider besides servers (cloud status): firewalls and keys, by name."""
@@ -482,15 +483,13 @@ class VPS(RemoteVM):
             made("made_instance", iid)       # journaled before anything else is asked of it
             made("launch_state", "made")
         except Exception:
-            with contextlib.suppress(Exception):
-                api.terminate(iid)           # one that can't be recorded is deleted at once
+            self.end_launched(iid, name, op)     # one that can't be recorded is deleted at once
             raise
         try:
-            api.attach_firewall(fw, iid)
+            api.attach_firewall(fw, iid, name, op)
         except Exception:
             # Never left running without its outside layer: deleted at once (and its id is in the journal).
-            with contextlib.suppress(Exception):
-                api.terminate(iid)
+            self.end_launched(iid, name, op)
             raise
         return {"instance": iid, "ad": rg, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": fw, "key": kid, "region": rg}
