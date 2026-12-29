@@ -1171,16 +1171,21 @@ extension UnlockServer {
         if let i = idName { rec["id_name"] = i }
         if r.rotate { rec["rotate"] = true }
         func refuse(_ why: String) -> [String: Any] {
+            // Once the program that asked has gone, that's what ended it: its question went with it, and nobody refused.
+            let left = requesterGone()
+            let why = left ? "stopped: the program that asked went away or withdrew the request, so no key was made" : why
             var x = rec
-            x["result"] = "denied"
+            x["result"] = left ? "cancelled" : "denied"
             x["reason"] = why
             if !asked.isEmpty { x["dests"] = asked }
             record(x)
-            say("\(clockTime())  mint of \(name) (\(kind) for \(recTarget)) refused: \(why)")
+            say("\(clockTime())  mint of \(name) (\(kind) for \(recTarget)) \(left ? why : "refused: " + why)")
+            var out = left ? ["ok": false, "status": "cancelled", "reason": why] : denied(why)
+            out["name"] = name
+            out["mint_id"] = mid
+            if left { return out }
             ctx.event("secret_mint_refused", "warn", "A mint of \(name) (\(kind) for \(recTarget)) was refused: \(why)",
                       ["name": name, "kind": kind, "target": recTarget, "mint_id": mid, "reason": why])
-            var out = denied(why)
-            out["mint_id"] = mid
             return out
         }
         // One name at a time: never alongside a retry, the owner's revoke or resolve.
@@ -1220,6 +1225,11 @@ extension UnlockServer {
         }
         let k = plan.k
         if let prob = ctx.sinkProblem(["name": name, "kind": kind, "mint_id": mid]) { return refuse(prob) }
+        // The last look at whether the program that asked is still there. Once the vendor is asked there may be a key, so from here
+        // on the mint goes to its end (stored and recorded, or deleted again) whoever waits for it: none of its steps is cut short.
+        if requesterGone() { return refuse("stopped") }
+        requesterProbe = nil
+        requesterFD = -1
         // The record, reserved before the vendor is asked (pending: a key may exist at the vendor once it's asked), and only
         // while the kind is still set up as it was read, and a new key's names are still free in the vault: the checks since took
         // minutes at most, and nothing is made with an adapter, a credential or a template you've replaced, or that a vault
@@ -1438,9 +1448,14 @@ func cmdMint(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     var req: [String: Any] = ["op": "mint", "kind": a.positional[0], "target": target, "name": name, "dests": to, "rotate": a.has("rotate")]
     if let i = a.last("id-as") { req["id_name"] = i }
     let res: [String: Any]
-    do { res = try request(paths, req, timeout: 900) } catch ClientError.locked {
+    do { res = try request(paths, req, timeout: 900, cancellable: true) } catch ClientError.locked {
         if a.has("json") { oprint(jsonLine(["ok": false, "status": "locked", "reason": lockedHint(paths)])) } else { eprint("mcomp-vault: \(lockedHint(paths))") }
         return Exit.locked
+    } catch let e as VaultError where e.code == Exit.unconfirmed {
+        // Sent, and no answer: whether its vendor was asked isn't known here.
+        let why = "the vault didn't say what became of \(name): a mint whose vendor was asked goes on to its end. Wait for it with `metacomputer secrets settle`, then look in `metacomputer secrets mint --rules`"
+        if a.has("json") { oprint(jsonLine(["ok": false, "status": "unconfirmed", "name": name, "reason": why])) } else { eprint("mcomp-vault: \(why)") }
+        return Exit.unconfirmed
     }
     printMintResult(res, json: a.has("json"))
     return exitFor(res)

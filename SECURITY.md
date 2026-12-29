@@ -3999,9 +3999,9 @@ answer lists the fields filled, the site and a masked username.
 
 ### A request whose requester goes away stops
 
-While the unlock process serves a `fill`, `login`, `session save|load`, `token` or
-`rule add` request, it watches the requester's connection. If the requester closes its
-side or dies, the vault stops the request:
+While the unlock process serves a `fill`, `login`, `session save|load`, `token`,
+`rule add` or `mint` request, it watches the requester's connection. If the requester
+closes its side or dies, the vault stops the request:
 
 - **What withdraws it.** The client closes its side when it gets SIGINT, SIGTERM or
   SIGHUP, when the program that ran it ends (the `metacomputer secrets` wrapper killed
@@ -4013,6 +4013,8 @@ side or dies, the vault stops the request:
     password, and a yes that comes just then makes no rule.
   - A step in progress, the ssh to the VM, is killed with its process group.
   - A request still queued behind another's question never starts.
+  - A mint is stopped only until its vendor is asked. There may be a key from then on,
+    so it goes on to its end, whoever waits for it.
 - **The confirmation.** It then answers (`cancelled`), and records the request as
   `cancelled` with its request id. That answer is the confirmation the client waits for
   (up to 40 s; exit 4). With no answer the client exits 5, and `metacomputer secrets
@@ -5072,7 +5074,8 @@ your own terminal, and the unlock process refuses a program that asks. A rule ha
 
 Inside a rule nothing asks. Outside every rule a mint is refused, or asks you once when you chose that with
 `capture-policy --outside-rules ask` (the same setting as captures): never for a rotation, never replacing a stored
-value, and everything is checked again on the vault as it is once you've answered.
+value, and everything is checked again on the vault as it is once you've answered. A command that's stopped takes its
+question with it: until the vendor is asked, that makes no key ("A request whose requester goes away stops").
 
 **What happens, in order** (`vault/Mint.swift`, in the unlock process, under a lock on the name that the owner's
 terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,

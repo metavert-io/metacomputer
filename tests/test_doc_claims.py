@@ -7067,9 +7067,9 @@ CLAIMS = [
                     r"too long for that \(over (\d+) characters in the dialog\)\s+isn't asked: it's refused, and says so\. Only who asks, and what they "
                     r"say it's for, may be\s+cut short\.",
      lambda m: shown_whole_or_not_asked(int(m[1])) and every_question_says_where_and_who()),
-    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token` or\s+`rule add` request, it watches the requester's connection",
+    ("SECURITY.md", r"serves a `fill`, `login`, `session save\|load`, `token`,\s+`rule add` or `mint` request, it watches the requester's connection",
      lambda m: all(f'"{op}"' in raw(SERVER).split("let coreWithdrawableOps: Set<String> = [", 1)[1].split("]", 1)[0]
-                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add"))
+                   for op in ("fill", "login", "session_save", "session_load", "token", "rule_add", "mint"))
      and "do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {" in raw("vault/Approvals.swift")
      and [raw(f"vault/{x}.swift").count("    let res = try requestRule(paths, req)\n") for x in ("Approvals", "Capture", "Mint")] == [2, 1, 1]),
     ("SECURITY.md", r"A secret or session replaced,\s+deleted or changed before the rule is written gets none, confirmed either way: ask again\.",
@@ -10736,6 +10736,14 @@ def mint_claims():
         ends = [x for x in (j, k) if x > 0]
         return mt[i:min(ends) if ends else len(mt)]
     vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
+
+    def mint_stops_until_asked():
+        """The last look at whether the program that asked is there comes before the record is reserved and the vendor asked, and no
+        step after it ends because that program went."""
+        body = fn("func opMint(")
+        last = body.index('if requesterGone() { return refuse("stopped") }\n        requesterProbe = nil\n        requesterFD = -1\n')
+        return last < body.index("guard ctx.save(name, &entry, expect: old?.rev, when: {") < body.index('runMintAdapter(kind, k, op: "create"') \
+            and "requesterGone()" not in body[last + 20:]
     return [
         ("SECURITY.md", r"It runs in isolated mode \(no `PYTHON\*` variable, no user or site packages\), from `/`,\s+with the vault's fixed environment",
          lambda m: 'runProcess(python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
@@ -10893,6 +10901,15 @@ def mint_claims():
          lambda m: fn("func opMint(").index('guard ctx.save(name, &entry, expect: old?.rev, when: {')
          < fn("func opMint(").index("                && (plan.replacing || !plan.names.contains { q.hasSecret(for: $0, in: plan.targets) })\n")
          < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+        ("SECURITY.md", r"A mint is stopped only until its vendor is asked\. There may be a key from then on,\s+so it goes on to its end, whoever waits "
+                        r"for it\.", lambda m: mint_stops_until_asked()),
+        ("SECURITY.md", r"A command that's stopped takes its\s+question with it: until the vendor is asked, that makes no key",
+         lambda m: mint_stops_until_asked() and "request(paths, req, timeout: 900, cancellable: true)" in fn("func cmdMint(")),
+        ("docs/mint.md", r"the command waits up to (\d+) seconds for what became of it",
+         lambda m: f"let withdrawAckSeconds: TimeInterval = {m[1]}\n" in raw("vault/Commands.swift")),
+        ("skills/metacomputer/SECRETS.md", r"a mint whose vendor was asked goes on to its end\. Run `metacomputer secrets settle`",
+         lambda m: mint_stops_until_asked() and "return Exit.unconfirmed" in fn("func cmdMint(")
+         and "static let unconfirmed: Int32 = 5 " in raw("vault/Util.swift")),
         ("SECURITY.md", r"when no rule covers it any more, only you finish it, at your own terminal",
          lambda m: 'ownerOnly: true' in fn("func opMintRetry") and "atUserTerminal()" in fn("func cmdMintRetry")),
         ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",

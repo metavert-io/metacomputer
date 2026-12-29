@@ -2324,6 +2324,85 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
         check("an earlier version's unfinished record: the destination it lacks may have it, and the revoke says so", rc0 == 0 and rc == 0
               and e.get("may_hold") == ["odd"] and "no longer works: keys." in flat and "stopped first): odd." in flat, (e, out[-500:]))
 
+    def _left():
+        # The program that asked for a key goes away: while its question waits, after your yes while it's checked again, and once the
+        # vendor was asked.
+        def asks(name, *more):
+            err = open(os.path.join(TD, "left-err"), "w+")
+            p = subprocess.Popen([v.bin, "mint", "cut-key", "--for", "spy", "--as", name, "--json", *more], env=v.env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=err, text=True)
+            return p, lambda: open(err.name).read()
+
+        def ended(p, secs=60):
+            try:
+                out = p.communicate(timeout=secs)[0]
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out = p.communicate()[0]
+            outputs.append(out)
+            return p.returncode, json.loads(out or "{}")
+
+        def last(name):
+            return [x.get("result") for x in map(json.loads, open(os.path.join(VDIR, "audit.jsonl"))) if x.get("op") == "mint" and x.get("name") == name]
+        owner_tty(v, ["capture-policy", "--outside-rules", "ask"])
+        n, seen = len(cut_lines("made")), {}
+        for name, sig in (("left/STOPPED", signal.SIGINT), ("left/KILLED", signal.SIGKILL)):
+            p, _ = asks(name, "--to", "keys")
+            v.unlock.expect(f"Type {name}", timeout=60)
+            shown = len(v.unlock.text())
+            p.send_signal(sig)
+            gone = until(lambda: "withdrawn: the program that asked went away" in v.unlock.text()[shown:])
+            if not gone:
+                v.unlock.send("no\n")
+            rc, j = ended(p)
+            until(lambda: last(name))
+            seen[name] = gone, rc, j.get("status"), last(name), entry_of(v, name)
+        check("a mint whose program is stopped while its question waits: the question goes, nothing is made, and the command says it was stopped",
+              seen == {"left/STOPPED": (True, 4, "cancelled", ["cancelled"], {}), "left/KILLED": (True, -9, None, ["cancelled"], {})}
+              and len(cut_lines("made")) == n, seen)
+
+        waiting, hold = os.path.join(TD, "gate-waits"), os.path.join(TD, "gate-hold-check")
+        if os.path.exists(waiting):
+            os.remove(waiting)
+        p, said = asks("left/YES", "--to", "gate")
+        v.unlock.expect("Type left/YES", timeout=60)
+        open(hold, "w").close()
+        v.unlock.send("left/YES\n")
+        up = until(lambda: os.path.exists(waiting))          # (allowed, and its destination is asked again)
+        p.send_signal(signal.SIGINT)
+        until(lambda: "withdrawing" in said() or p.poll() is not None)
+        rc, j = ended(p) if until(lambda: p.poll() is not None, 10) else (None, {})
+        os.remove(hold)
+        if rc is None:
+            rc, j = ended(p)
+        until(lambda: last("left/YES"))
+        check("...stopped after your yes, before the vendor is asked: nothing is made either", up and rc == 4 and j.get("status") == "cancelled"
+              and last("left/YES") == ["cancelled"] and not entry_of(v, "left/YES") and len(cut_lines("made")) == n, (rc, j, last("left/YES")))
+        owner_tty(v, ["capture-policy", "--outside-rules", "refuse"])
+
+        # From there on it goes to its end: the key is delivered and recorded, whoever waits.
+        seen = {}
+        for name, sigs in (("keys/LEFT", 1), ("keys/IMPATIENT", 2), ("keys/KILLED2", 0)):
+            if os.path.exists(cut("started")):
+                os.remove(cut("started"))
+            open(cut("hold"), "w").close()
+            p, said = asks(name)
+            up = until(lambda: os.path.exists(cut("started")))
+            if sigs:
+                p.send_signal(signal.SIGINT)
+                until(lambda: "withdrawing" in said() or p.poll() is not None)
+            if sigs != 1:
+                p.send_signal(signal.SIGINT if sigs else signal.SIGKILL)
+                got = ended(p)
+            os.remove(cut("hold"))
+            if sigs == 1:
+                got = ended(p)
+            active = until(lambda: entry_of(v, name).get("state") == "active")
+            seen[name] = up, got[0], got[1].get("status"), "mint --rules" in got[1].get("reason", ""), active
+        check("...once the vendor was asked, the mint goes on to its end: stopping the command waits for its answer, and a second Ctrl-C says where "
+              "to look", seen == {"keys/LEFT": (True, 0, "ok", False, True), "keys/IMPATIENT": (True, 5, "unconfirmed", True, True),
+                                  "keys/KILLED2": (True, -9, None, False, True)}, seen)
+
     def _odd_end():
         live = [x["name"] for x in json.loads(v.run("mint-info", "--json").stdout or "{}").get("minted", [])
                 if x["name"].split("/")[0] in ("odd", "keys", "oddf", "landed") and x["state"] != "revoked"]
@@ -2389,7 +2468,8 @@ sys.exit(next((int(x) for x in do if x.isdigit()), 0))
                      (_half, "a revoke that stops halfway"), (_unreadable, "a vault that can't be read"),
                      (_odd, "a destination that does what it's told"), (_undone, "a mint undone"),
                      (_landed, "a record written though its folder wasn't flushed"), (_maybe, "a destination that may have it"),
-                     (_written_down, "a mint stopped between destinations"), (_odd_end, "their keys revoked"),
+                     (_written_down, "a mint stopped between destinations"), (_left, "a mint whose program goes away"),
+                     (_odd_end, "their keys revoked"),
                      (_stopped_revoke, "a revoke stopped between its writes"),
                      (_elsewhere, "a key made for another target"),
                      (_remove_race, "a key minted while its kind is removed")):

@@ -74,6 +74,9 @@ setting for captures and mints): then it asks you once, at your unlock terminal.
 rule with `--rotate`, and it replaces only the key the vault minted under that name, for the same target, into the same
 destinations.
 
+Stopping `mint` (Ctrl-C) before the vendor is asked makes no key, and takes the question away. After that the mint goes on
+to its end: the command waits up to 40 seconds for what became of it, and `mint --rules` says it too.
+
 ## AWS: IAM access keys
 
 **The least-privilege admin credential** is an IAM user of its own whose only permission is to make, list and delete

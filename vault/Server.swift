@@ -199,7 +199,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture", "rule_add", "mint"]
 /// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
 /// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
 /// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
