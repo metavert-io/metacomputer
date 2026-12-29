@@ -162,6 +162,30 @@ All notable changes to metacomputer are recorded here. The format follows
   that they're right when it isn't your default one.
 - **`vm create --on sprites` also refuses a link that leads to a path with a space in it**, before anything is made: the
   vault goes by the path that the link leads to. Put the command itself in a folder without spaces, as the message says.
+- **A new server that its provider doesn't show yet isn't taken for gone.** `vm create` waits for it, a minute at most.
+  When it doesn't show, the failed build's clean-up looks for another minute, then names the server, keeps its record and
+  its firewall, and says that it may still come up, and bill. `vm delete` and `cloud teardown` go by the same rule, and
+  `metacomputer status` says `unknown`, never `absent`, for a computer whose build was cut off after its launch.
+- **`metacomputer status` and `net status` say why when a computer's provider can't be asked**, and `status`, `stop` and
+  `start` work for a rented computer that has no address on record.
+- **`build --keep-on-failure` keeps the computer's firewall with it**, the one that its own build made. You can set the
+  computer up again and turn its egress off; before, both failed for a server whose launch hadn't finished on this Mac. A
+  Droplet like that gets its firewall before it's stopped, unless that firewall was renamed or given to something else
+  meanwhile: the build says so then.
+- **A failed build's clean-up runs to its end** when the terminal is closed, when Ctrl-C is pressed again and when the
+  computer doesn't answer, and the build's log says how it went. It takes a minute or two at most providers.
+- **A new Droplet that names no DNS server yet gets DigitalOcean's documented one**, where its names didn't resolve
+  before.
+- **A `net egress` that fails at the provider says what's true.** A provider's answer can be lost after it took the new
+  rules, so the message no longer says that it didn't take them. It names the command that shows what's in force.
+- **A `cloud teardown` that was cut off is finished by the next one.** The launch it was ending no longer stays listed until
+  `--forget`, and the firewall left behind no longer stops every teardown. A server that has ended by itself counts as gone
+  while the provider still shows it.
+- **An EC2 Mac host that couldn't be ended isn't called ended.** `metacomputer host remove` fails then, says why and what
+  may still run and bill, and keeps the host's record. Run it again; the next command that asks Amazon EC2 tries too.
+- **An EC2 Mac host that keeps no VM of yours is named, with what it bills and the command that ends it**: by the
+  `vm create` that failed there, and by each later command that asks Amazon EC2. So is one whose end was cut off.
+- An EC2 Mac host gets this checkout's commit also when `GIT_DIR` is set in your shell.
 
 ### Security
 
@@ -274,6 +298,35 @@ All notable changes to metacomputer are recorded here. The format follows
   asked for**, and a name whose `net allow` or `net remove` failed halfway counts as let out in `net status` until a
   later change has worked. This is in the computer's Worker, which is uploaded when the computer is made. One made
   before this version doesn't have it: there the error says what the next start has, and `net status` how to go back.
+- **What holds a computer at a provider is the firewall that's on it now.** `metacomputer net status`, `net egress` and
+  `cloud doctor` read every firewall that Hetzner Cloud, DigitalOcean, Vultr, Amazon EC2 or Oracle Cloud applies to the
+  computer, added up, not one found by its name. When its own was taken off, `net status` says `none` or `unknown` and
+  why, `net egress` changes nothing and says how to put it back, and `cloud doctor` fails. It fails too when a second one
+  is on it.
+- **At Oracle Cloud the security lists on a computer's subnet count too.** Metacomputer sets none that lets anything out.
+  When one does, `net status` says `other`, `cloud doctor oci` says what it lets out, and `net egress` and a build fail
+  instead of reporting what the computer's own group says. `metacomputer cloud setup oci` sets metacomputer's own list
+  right again; take any other one off the subnet in Oracle Cloud's console.
+- **A setup's downloads close after 3 hours also while a download or a connection hangs.** The build ends what hangs,
+  closes the computer's own firewall and the provider's rules, and stops there. One case was never covered, and the pages
+  say so now: a build that's killed outright (`kill -9`) closes nothing. The provider's rules then stay open until the
+  computer is built again or deleted, or `metacomputer net egress` sets them.
+- **What a provider calls its things reaches your terminal with control characters written out**, and the address it
+  gives for a computer is recorded, shown and connected to only if it is one.
+- **`SSH_HOST` is an address or a DNS name, and nothing more.** One with a `%zone` is refused: give the computer's own
+  address or its DNS name.
+- **An error that metacomputer doesn't expect from a provider is one line that says where it stopped.** It never quotes
+  what the provider sent, and nor does the error of a connection that failed. What Oracle's SDK reports is put into words
+  with anything like a credential removed, and a credential it doesn't take is named by its setting (`OCI_FINGERPRINT`,
+  say): `metacomputer cloud doctor oci` shows it as a failed check.
+- **Credentials are taken out of the whole of a provider's message, and only then is it cut to length**, at Hetzner Cloud,
+  DigitalOcean, Vultr, Amazon EC2 and Oracle Cloud.
+- **`vm delete` and a failed build's clean-up delete only the firewalls and keys that the computer's record names**, at
+  Hetzner Cloud, DigitalOcean and Vultr too: one that only has its name may belong to another Mac. So a firewall that no
+  record on this Mac names stays, and `cloud teardown` says where to look for it and delete it yourself.
+- **A server that a launch was just answered with is deleted only once the provider shows it as that launch's.** This is
+  for one that can't be recorded on your Mac, or that its firewall can't be put on. When it can't be checked it's left
+  alone, and the build says that it may be running, and billing.
 
 ## [0.11.0] - 2026-12-28
 

@@ -4999,8 +4999,15 @@ CLAIMS = [
      and 'found.update(owned_all(a, rows, name, op, "listed for"))' in py_top_fn("lib/remote.py", "reconcile")
      and "found, unresolved = reconcile(s, st, a, op)" in py_top_fn("lib/remote.py", "cmd_abort")
      and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")
-     and "return a.api.delete_nsg_by_id(gid, name)" in py_top_fn("lib/remote.py", "delete_group")
+     and "return a.api.delete_nsg_by_id(gid, name, op)" in py_top_fn("lib/remote.py", "delete_group")
      and "raise Refused(" in raw("lib/remote.py") and "deleted again" in raw("lib/remote.py")),
+    ("SECURITY.md", r"That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and\s+when the computer can't be reached; the build's log says how it went",
+     lambda m: 'rc=$?; trap "" HUP INT USR1; trap : TERM; trap - ERR; set +e; exec >&6 2>&6 6>&-; deadline_stop; cleanup_failed $rc'
+     in raw("scripts/remote-build.sh")
+     and """exec > >(trap '' HUP INT TERM; exec tee -a "$BUILD_LOG") 2>&1 6>&1""" in raw("scripts/remote-build.sh")
+     and "gssh " not in fn_src("scripts/remote-build.sh", "close_guest_setup_egress") + fn_src("scripts/remote-build.sh", "stop_again")
+     and "( ssh_base admin" in fn_src("scripts/remote-build.sh", "gssh_after")
+     and "timeout=120" in fn_src("scripts/remote-build.sh", "gssh_after")),
     ("SECURITY.md", r"`start` checks\s+that no session or handoff has the computer, and never hard-stops a running instance unless its whole console\s+capture ends with the guest's power-off",
      lambda m: "def powered_off(self, name):" in raw("providers/oci/adapter.py") and "Nothing was stopped" in raw("providers/oci/adapter.py")
      and "reboot: Power down" in raw("providers/oci/adapter.py") and "opc-bytes-remaining" in raw("providers/oci/adapter.py")
@@ -5041,9 +5048,18 @@ CLAIMS = [
      and "if readComputerID(idp) != token.computer {" in raw("vault/Proxy.swift")
      and "|| !computerStill(t, p)" in raw("vault/Proxy.swift")
      and 'revoke --vm "$VM_NAME"' in raw("scripts/vm-commands.sh").split("vm_delete_remote() {", 1)[1]),
-    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, then stops it",
-     lambda m: py_top_fn("lib/remote.py", "cmd_abort").index("st.update(instance=next(iter(found)), op=op, kept=now()")
-     < py_top_fn("lib/remote.py", "cmd_abort").index('a.api.action(iid, "STOP")')),
+    ("SECURITY.md", r"records it as kept, so no later try takes it for a\s+lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it",
+     lambda m: in_order(py_top_fn("lib/remote.py", "cmd_abort"), "st.update(instance=next(iter(found)), op=op, kept=now()",
+                        "st = own_parts(st)", "write_state(rd, st)", "put_firewall_on(s, st, a)", 'a.api.action(iid, "STOP")')
+     and '(("nsg", "made_nsg"), ("key", "made_key"))' in py_top_fn("lib/remote.py", "own_parts")
+     and "st, name, op = own_parts(st)" in py_top_fn("lib/remote.py", "check_firewall")
+     and "own_parts(state or {})" in py_top_fn("lib/remote.py", "adapter_for")),
+    ("docs/remote.md", r"a Droplet whose create\s+never finished here gets its firewall then, if that's still marked as its own: DigitalOcean applies one only after the\s+launch",
+     lambda m: in_order(py_top_fn("lib/remote.py", "put_firewall_on"), 'if marked_for(a.api.nsg_owner(fw), name, st["op"]):',
+                        'a.api.attach_firewall(fw, st["instance"], name, st["op"])')
+     and "if not marked_for(who, name, op):" in py_top_fn("lib/remote.py", "check_firewall")
+     and "def attach_firewall" in raw("providers/digitalocean/adapter.py")
+     and not any("def attach_firewall" in raw(f"providers/{p}/adapter.py") for p in ("hetzner", "vultr", "oci", "aws"))),
     ("SECURITY.md", r"What a build makes of the shared network and its computer's\s+group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact\s+resources and no others;[^;]*; the journal is on the disk \(`F_FULLFSYNC`,\s+or `fsync` where that isn't supported\) before anything billable is launched, and an error making it so refuses the launch",
      lambda m: 'made("made_network", net["vcn"])' in raw("providers/oci/adapter.py")
      and 'on_made=lambda gid: made("made_nsg", gid)' in raw("providers/oci/adapter.py")
@@ -5056,13 +5072,17 @@ CLAIMS = [
      and "nothing was launched" in py_top_fn("lib/remote.py", "cmd_create")
      and "had_network" not in raw("lib/remote.py") and "durable(f.fileno())" in py_top_fn("lib/remote.py", "write_state")
      and "durable(dfd)" in py_top_fn("lib/remote.py", "write_state") and "F_FULLFSYNC" in py_top_fn("lib/remote.py", "durable")),
-    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says",
+    ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while\s+a download or a connection hangs \(a build killed outright can't",
      lambda m: "SETUP_MAX_S=10800" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "meta time < %s" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '--on-active="${left}s"' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
      and 'SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"' in raw("scripts/remote-build.sh")
      and raw("scripts/remote-build.sh").count("setup_deadline_check") >= 4
+     and "deadline_start" in fn_src("scripts/remote-build.sh", "open_setup")
+     and "os.kill(build, signal.SIGUSR1)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "for sig in (signal.SIGTERM, signal.SIGKILL)" in fn_src("scripts/remote-build.sh", "deadline_start")
+     and "trap 'exec 2>&6; setup_too_long' USR1" in raw("scripts/remote-build.sh")
      and "end_setup_egress' ERR" in raw("guests/ubuntu/provision/provision.sh")
      and "close_guest_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")
      and "close_provider_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")),
@@ -5170,19 +5190,40 @@ CLAIMS = [
              < raw(f"providers/{p}/adapter.py").split("def make_nsg(", 1)[1].index(after)
              for p, after in (("hetzner", "self._wait_actions("), ("vultr", '/rules", {'), ("digitalocean", "return fw")))),
     ("SECURITY.md", r"the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,\s+never taking an empty listing for proof",
-     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid)")
+     lambda m: vps_class().index('made("made_instance", iid)') < vps_class().index("api.attach_firewall(fw, iid, name, op)")
      and 'made("made_instance", iid)' in raw("providers/oci/adapter.py")
-     and 'found = owned_all(a, recorded, name, op, "journaled")' in py_top_fn("lib/remote.py", "reconcile")
+     and 'found.update(owned_all(a, recorded, name, op, "journaled"))' in py_top_fn("lib/remote.py", "reconcile")
      and "cur = a.api.instance(iid)" in py_top_fn("lib/remote.py", "owned")
-     and 'lost = mine and st.get("launch_state") == "sent" and not recorded' in py_top_fn("lib/remote.py", "reconcile")
+     and 'lost = (st.get("launching") == op and st.get("launch_state") == "sent"' in py_top_fn("lib/remote.py", "reconcile")
      and "return 3" in py_top_fn("lib/remote.py", "cmd_abort")
-     and "raise Refused(unresolved_words(s, a, prev)" in py_top_fn("lib/remote.py", "cmd_create")
+     and "raise Refused(unresolved_words(s, a, prev, " in py_top_fn("lib/remote.py", "cmd_create")
      and 'raise LaunchUnknown(' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"or whose answer named a server that the provider hasn't shown yet, leaves its\s+journal unresolved",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"\*\*What the provider hasn't shown since its launch isn't gone\*\*",
+     lambda m: unseen_unresolved()),
+    ("docs/remote.md", r"When a build was cut off after its launch \(your Mac lost its power, say\),\s+`status` says `unknown`",
+     lambda m: in_order(py_top_fn("lib/remote.py", "told"), 'made not in (st.get("ended") or [])',
+                        'st.get("launch_state") in ("sent", "made")', "its build hasn't finished")
+     and all("told(s, st, a, a.status(" in py_top_fn("lib/remote.py", f) for f in ("cmd_status", "cmd_state"))),
+    ("docs/aws.md", r"An instance that EC2 answered the launch with but doesn't show yet is looked for in the same\s+way, never "
+                    r"taken for gone",
+     lambda m: unseen_unresolved()),
     ("SECURITY.md", r"What a provider says in an error \(Hetzner Cloud, DigitalOcean,\s+Vultr\) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped",
      lambda m: "raise self._scrubbed(self.refused(status, answer, what))" in raw("lib/cloud/vps.py")
      and 'out = out.replace(self.__token, "[redacted]")' in raw("lib/cloud/vps.py")
      and "TOKEN_SHAPED = re.compile(" in raw("lib/cloud/vps.py") and "self.scrub(e)" in raw("lib/cloud/vps.py")
      and "never its raw body" in raw("providers/vultr/adapter.py")),
+    ("SECURITY.md", r"What Oracle's SDK raises is put into words the same\s+way, and one of its credentials that it doesn't "
+                    r"take is named by its setting, never quoted",
+     lambda m: "setattr(SDK, _name, words_out(_fn))" in raw("providers/oci/adapter.py")
+     and "scrub_errors(SDK, SDK.scrubber)" in raw("providers/oci/adapter.py")
+     and "scrub_errors(OCI, OCI.scrubber)" in raw("providers/oci/adapter.py")
+     and "raise not_taken(e) from None" in raw("providers/oci/adapter.py")),
+    ("SECURITY.md", r"also when it stops at an error it doesn't know, which is one line saying where it was and not what "
+                    r"the error\s+said",
+     lambda m: (lambda f: f.index("except Exception as e:") < f.index("unexpected(e)") < f.index("finally:"))(
+         py_top_fn("lib/remote.py", "main")) and "{type(e).__name__} at {" in py_top_fn("lib/remote.py", "unexpected")),
     ("SECURITY.md", r"A stopped server there is billed in full, which `vm create`, `stop` and\s+`status` say: only deleting it stops the charges",
      lambda m: all(cloud_provider(p).MANIFEST["billing"]["stopped"] == "full" for p in ("hetzner", "digitalocean", "vultr"))
      and "bills a stopped server in full, the same as a running one: only deleting it" in raw("scripts/vm-commands.sh")
@@ -5254,8 +5295,19 @@ CLAIMS = [
      and "PROVIDER_ENV = manifests.credentials()" in raw("lib/remote.py")
      and all(k in __import__("remote").PROVIDER_ENV for k in ("OCI_API_KEY_PEM", "HCLOUD_TOKEN", "DIGITALOCEAN_TOKEN", "VULTR_API_KEY"))),
     ("docs/remote.md", r"a Droplet it can't be applied to is deleted at once",
-     lambda m: "api.attach_firewall(fw, iid)\n        except Exception:" in vps_class()
-     and "api.terminate(iid)" in vps_class().split("api.attach_firewall(fw, iid)", 1)[1][:400]),
+     lambda m: "api.attach_firewall(fw, iid, name, op)\n        except Exception:" in vps_class()
+     and "self.end_launched(iid, name, op, made)" in vps_class().split("api.attach_firewall(fw, iid, name, op)", 1)[1][:400]
+     and launched_checked()),
+    ("docs/remote.md", r"An instance whose record can't be written on the Mac is deleted at once, when\s+the provider shows it as that launch's; else it's left alone, and the build says that one may be running, and billing",
+     lambda m: 'left = a.end_launched(made["instance"], s["VM_NAME"], op, made_here)' in py_top_fn("lib/remote.py", "cmd_create")
+     and "It may be running, and billing. Look for it: " in py_top_fn("lib/remote.py", "cmd_create")
+     and launched_checked()),
+    ("SECURITY.md", r"`net egress` writes the setting only once each layer has taken the change and reads back\s+so: when one hasn't, it fails",
+     lambda m: in_order(fn_src("bin/metacomputer", "remote_net_egress"), 'got="$(remote_py egress --vm "$VM_NAME" --set "$want")" || die',
+                        "rules read back as '$got', not $want", 'metacomputer-admin egress $want" >/dev/null || die',
+                        'got="$(remote_egress_guest)"', "its firewall reads back as '$got', not $want", 'browser_set EGRESS "$want"')),
+    ("docs/remote.md", r"A provider's answer can be lost after it took the new rules: the\s+command fails then, and `net status` says what's in force",
+     lambda m: "weren't changed; what's in force: metacomputer --vm $VM_NAME net status" in fn_src("bin/metacomputer", "remote_net_egress")),
     ("docs/remote.md", r"So on Vultr `stop`\s+asks the guest itself over SSH \(it must answer: one that doesn't is refused\) and then waits up to 2 minutes for Vultr's\s+own state to say stopped. SSH going quiet proves nothing",
      lambda m: 'SOFT_STOP = "guest"' in raw("providers/vultr/adapter.py") and "SEES_GUEST_POWEROFF = False" in raw("providers/vultr/adapter.py")
      and "STOP_WAIT_S = 120" in raw("providers/vultr/adapter.py")
@@ -5271,13 +5323,14 @@ CLAIMS = [
      lambda m: 'if cur["state"] == "RUNNING" and guest_up is False:' in vps_class()
      and "stopped or started. Check it" in vps_class() and 'self.api.action(st["instance"], "START")' in vps_class()
      and vps_class().index("stopped or started. Check it") < vps_class().index('self.api.action(st["instance"], "START")')),
-    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\)",
-     lambda m: 'self.api.delete_nsg_by_id(st["nsg"], name)' in vps_class()
-     and 'self.api.delete_key_by_id(st["key"], name)' in vps_class()),
+    ("docs/remote.md", r"by the ids recorded when they were made \(DigitalOcean's\s+listings can lag a few seconds behind what was just made\), then any other firewall or key marked for an operation this\s+Mac started for it: never one that only has its name",
+     lambda m: deletes_by_record()),
+    ("SECURITY.md", r"the\s+clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,\s+never one that only has its name",
+     lambda m: deletes_by_record() and "delete_group(a, g, name, op)" in py_top_fn("lib/remote.py", "delete_op_parts")),
     ("SECURITY.md", r"`vm delete` refuses such a computer until you say you've\s+looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a\s+teardown finds what it made",
      lambda m: "if not getattr(args, \"checked_provider\", False):" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
-     and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
+     and "remember_unresolved(s, a, unresolved_op, iid)" in py_top_fn("lib/remote.py", "cmd_delete")
+     and 'if unresolved_op is None and not st.get("instance"):' in py_top_fn("lib/remote.py", "cmd_delete")
      and '"unresolved_launches": [e for e in unresolved_launches()' in py_top_fn("lib/remote.py", "cmd_cloud")
      and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
@@ -5309,7 +5362,7 @@ CLAIMS = [
      and "return bool(names) and all(k in was and was[k] == here.get(k) for k in names)" in py_top_fn("lib/remote.py", "same_account")
      and all(c in py_top_fn("lib/remote.py", f) for f, c in (
          ("cmd_delete", 'if recorded is None and not gone_here(s, st, a, st["instance"]):'),
-         ("reconcile", "if missing and not found and not gone_here(s, st, a, missing[0]):"),
+         ("reconcile", "if missing and not found and not lost and not gone_here(s, st, a, missing[0]):"),
          ("check_recorded", 'and not gone_here(s, st, a, st["instance"]):'), ("told", 'gone_here(s, st, a, st["instance"])')))
      and all(c in raw(f"providers/{p}/remote.py") for p in ("vercel", "cloudflare", "sprites") for c in ("R.gone_here(", "raise R.cant_tell("))),
     ("docs/remote.md", r"\*\*What your Mac saw end is gone\*\*, whatever a later command's credentials find: the record keeps the server's "
@@ -5322,6 +5375,11 @@ CLAIMS = [
          ("cloudflare", "rest.delete_script(worker)\n            if ended is not None:\n                ended()"),
          ("sprites", 'self.destroy(name, st["instance"], ended)')))
      and ".cli.destroy(" not in raw("providers/sprites/remote.py")),
+    ("docs/remote.md", r"A `cloud teardown` that's cut off while a listed launch's server ends is too,\s+as long as the launch's firewall or key is still found with the same credentials",
+     lambda m: 'ids = [*shown] or [e["instance"]]' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "dict(x, ended=ids)" in py_top_fn("lib/remote.py", "cmd_cloud")
+     and 'ended = not shown and (e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))' in py_top_fn("lib/remote.py", "cmd_cloud")
+     and '("nsgs_of_op", "keys_of_op")' in py_top_fn("lib/remote.py", "parts_show")),
     ("docs/remote.md", r"lets go of it on your Mac and deletes nothing there",
      lambda m: (lambda f: "a.api." not in f and "a.delete" not in f and "remember_unresolved(s, a, op, iid)" in f)(
          py_top_fn("lib/remote.py", "let_go"))),
@@ -5329,29 +5387,52 @@ CLAIMS = [
      lambda m: (lambda f: f.rfind("remote_py delete ") < f.find("  events_watcher_stop\n") < f.find("remote_py identity ")
                 < f.find('"$VAULT_BIN" revoke') < f.find('"$VAULT_BIN" lock') < f.find('rm -f "$settings_file"'))(
          fn_src("scripts/vm-commands.sh", "vm_delete_remote"))),
-    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation",
-     lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
+    ("SECURITY.md", r"Whatever deletes, stops, starts or forgets an instance reads it by its own\s+id first and acts only if it carries, now, the computer's name and the recorded operation \(a listing's row is only a\s+candidate, and so is the id a launch was just answered with\)",
+     lambda m: launched_checked() and all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
          ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
-    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
-     lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
-     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")),
-    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer",
+    ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place \(its token, anything "
+                    r"credential-shaped\) before it's printed \(at Hetzner\s+Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle "
+                    r"Cloud also before it's cut to length\)",
+     lambda m: 'CONTROL.sub(" ", str(message or ""))\n' in raw("lib/cloud/vps.py")       # (whole until it's scrubbed)
+     and "{clean(e.message)}" in py_top_fn("providers/oci/adapter.py", "refusal")
+     and "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")
+     and "if not isinstance(e, OSError) or e.errno is None:" in py_top_fn("lib/cloud/vps.py", "scrub_exception")
+     and "if inspect.isgeneratorfunction(fn):" in py_top_fn("lib/cloud/vps.py", "_scrubbing")
+     and "r.read(" not in py_top_fn("lib/provider_http.py", "stream")),
+    ("SECURITY.md", r"`net egress` \(and DigitalOcean's\s+resolver exception\) changes a firewall only after the same check, and only the firewall recorded for the computer,\s+read by its id, marked for its operation and on the computer now",
      lambda m: "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_egress")
      and "check_firewall(s, st, a)" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
+     and 'if fw not in (a.api.instance_nsgs(st["instance"], [fw]) or ()):' in py_top_fn("lib/remote.py", "check_firewall")
      and all(hasattr(__import__("cloud").ADAPTERS[p].API, "nsg_owner") for p in ("hetzner", "digitalocean", "vultr"))
      and 'fw = st.get("nsg")      # the one recorded' in raw("lib/cloud/vps.py")),
+    ("SECURITY.md", r"`net status` and `cloud doctor` read every firewall\s+the provider applies to the computer, added up, never one found by its name",
+     lambda m: "on, rules = self.api.instance_nsgs(iid, known), []" in raw("lib/cloud/vps.py")
+     and "if not its and self.api.nsg_owner(fw) is None:" in raw("lib/cloud/vps.py")
+     and 'on, rules = self.on_server(i["id"])' in raw("lib/cloud/vps.py") and "api.nsg(" not in raw("lib/cloud/vps.py")
+     and all("def instance_nsgs(self, iid, known=()):" in raw(f"providers/{p}/adapter.py")
+             for p in ("oci", "hetzner", "digitalocean", "vultr", "aws"))),
     ("SECURITY.md", r"everything `lib/remote.py` prints passes a last filter for the credentials it was given",
-     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1])" in py_top_fn("lib/remote.py", "main")
+     lambda m: "sys.stdout, sys.stderr = NoCreds(real[0]), NoCreds(real[1], words=True)" in py_top_fn("lib/remote.py", "main")
      and "no_creds(e)" in py_top_fn("lib/remote.py", "delete_op_parts") and "no_creds(e)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "why = said(stderr, 200)" in raw("providers/sprites/cli.py")),
+    ("SECURITY.md", r"What a provider calls its things \(an image's name, say\) reaches your terminal with control characters "
+                    r"written out,\s+and the address it gives for a computer is recorded, shown and connected to only if it is one",
+     lambda m: "escape_for_terminal(data) if self._words else data" in raw("lib/remote.py")
+     and "transport.check_host(host)" in py_top_fn("lib/remote.py", "given_address")
+     and all('given_address(a, s["VM_NAME"], ' in py_top_fn("lib/remote.py", f)
+             for f in ("cmd_create", "cmd_wake", "cmd_status"))),
     ("SECURITY.md", r"nor an instance that doesn't carry its operation's mark",
      lambda m: 'if cur.get("name") != name or cur.get("op") != op:' in py_top_fn("lib/remote.py", "owned")
      and '"op": (i.freeform_tags or {}).get(OP_TAG)' in raw("providers/oci/adapter.py")),
-    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again",
+    ("SECURITY.md", r"read once at its first boot, refused unless it's the VPC's\s+`resolver_ip`, pinned, never read from the computer again;\s+a Droplet that names none yet gets the documented one",
      lambda m: 'if str(ip) not in resolvers:' in raw("providers/digitalocean/adapter.py")
+     and "named if args.first_boot and named else None" in py_top_fn("lib/remote.py", "cmd_resolvers")
+     and 'st.get("resolvers") or self.api.documented_resolvers(' in raw("providers/digitalocean/adapter.py")
+     and '--first-boot --set="$res"' in raw("scripts/remote-build.sh")
      and 'str(v.get("resolver_ip") or net[-2])' in raw("providers/digitalocean/adapter.py")
      and "if args.first_boot and st.get(\"resolvers\") is not None:" in py_top_fn("lib/remote.py", "cmd_resolvers")
      and 'remote_py resolvers --vm "$VM_NAME" --pinned' in raw("scripts/remote-build.sh")
@@ -7360,7 +7441,7 @@ CLAIMS = [
      < raw("providers/oci/adapter.py").split("def make_nsg(", 1)[1].index("self.oci.wait_until(")),
     ("SECURITY.md", r"`net egress` and `vm delete` act only on the OCIDs the computer's record\s+names, each read by its id and still tagged for this computer and one of its recorded operations",
      lambda m: "a.api.nsg_owner(fw)" in py_top_fn("lib/remote.py", "check_firewall")
-     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups") and __import__("cloud").ADAPTERS["oci"].groups_by_record
+     and hasattr(__import__("cloud").ADAPTERS["oci"], "delete_groups")
      and hasattr(cloud_provider("oci").SDK, "nsg_owner") and hasattr(cloud_provider("oci").SDK, "nsgs_of_op")
      and "self.api.nsg_egress(self.recorded_group(name), egress)" in raw("providers/oci/adapter.py")
      and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
@@ -8288,6 +8369,46 @@ def pipeline(point):
     import hubguards
     from hubguards import registry
     return [hubguards.name_of(st) for st in getattr(registry, point)]
+
+
+def deletes_by_record():
+    """The hourly providers' firewalls and keys are deleted by what a computer's record names (its ids, its operations'
+    marks), and no facade there can look one up, or delete one, by the computer's name alone."""
+    c = vps_class()
+    api = raw("lib/cloud/vps.py")
+    return ('recorded("nsg", "made_nsg") + api.nsgs_of_op(name, *ops)' in c
+            and 'recorded("key", "made_key") + api.keys_of_op(name, *ops)' in c
+            and "self.delete_groups(name, st)" in c and "ops = self.api, self.recorded_ops(st)" in c
+            and "if comp != name or not (any(mark in (op, op[:12]) for op in ops) if mark else legacy):" in api
+            and "a.delete_groups(name, st)" in py_top_fn("lib/remote.py", "cmd_delete")
+            and not any(f"def {f}(self, name)" in raw(f"providers/{p}/adapter.py") for f in ("nsg", "delete_nsg", "delete_keys")
+                        for p in ("hetzner", "digitalocean", "vultr", "aws", "oci"))
+            and not any(x in raw("lib/remote.py") for x in ("delete_nsg(", "delete_keys(")))
+
+
+def unseen_unresolved():
+    """The journal calls a launch "made" only once a read has shown its server (never on the launch's answer), and a
+    clean-up takes no server for gone while it says "sent"."""
+    reconcile, create = py_top_fn("lib/remote.py", "reconcile"), py_top_fn("lib/remote.py", "cmd_create")
+    return (not any('made("launch_state", "made")' in raw(f) for f in (
+                "lib/cloud/vps.py", *(f"providers/{p}/adapter.py" for p in ("aws", "digitalocean", "hetzner", "oci", "vultr"))))
+            and in_order(raw("lib/cloud/ubuntu_vm.py"), "cur = self.api.instance(iid)", 'made("launch_state", "made")')
+            and in_order(create, 'wait_shown(a, made["instance"], s["VM_NAME"], op)', '"launch_state": "made"')
+            and in_order(reconcile, 'st.get("launch_state") == "sent"', "and not lost and not gone_here(", "return found, lost"))
+
+
+def launched_checked():
+    """The server a launch was just answered with is deleted only after it was read by that id and its marks compared
+    (end_launched), and a firewall applied after the launch goes only on one that was read and compared the same way."""
+    def method(f, name):
+        return raw(f).split(f"    def {name}(", 1)[1].split("\n    def ", 1)[0]
+    marks = '(cur.get("name"), cur.get("op")) != (name, op)'
+    creates = [method(f, "create") for f in ("lib/cloud/vps.py", "providers/aws/adapter.py", "providers/oci/adapter.py")]
+    return (in_order(method("lib/cloud/ubuntu_vm.py", "end_launched"), "cur = self.api.instance(iid)", marks,
+                     "self.api.terminate(iid)")
+            and in_order(method("providers/digitalocean/adapter.py", "attach_firewall"), "d = self.instance(iid) or {}",
+                         '(d.get("name"), d.get("op")) != (name, op)', "raise AdapterError(", 'self.call("POST"')
+            and not any(".terminate(" in c for c in creates + [py_top_fn("lib/remote.py", "cmd_create")]))
 
 
 def in_order(names, *want):

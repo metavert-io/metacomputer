@@ -24,7 +24,9 @@
   provider credentials kept from everything but lib/remote.py, and vm delete of your own server.
 """
 import base64
+import glob
 import gzip
+import ipaddress
 import json
 import os
 import shutil
@@ -86,6 +88,26 @@ def transports():
                 "0.0.0.0", "224.0.0.1", "1.2.3", "x" * 300, "203.0.113.5:22"):
         why = raises(transport.endpoint, {"VM_NAME": "box", "SSH_HOST": bad}, kind=transport.TransportError)
         check(f"SSH_HOST {bad[:20]!r} refused", why is not None and not why.startswith("WRONG"), why)
+    # A provider's record names the address too: a %zone may hold any character, a NUL that starts another ssh option
+    # included, and what's refused is said without them.
+    for bad in ("2001:db8::1%en0", "2001:db8::1%a\0-oProxyCommand=sh\0cua@2001:db8::1", "2001:db8::1%a\nb",
+                "fe80::1%\x1b[2J"):
+        why = raises(transport.endpoint, s, {"host": bad}, kind=transport.TransportError)
+        check(f"an address with a %zone refused ({bad!r})", why and not why.startswith("WRONG") and why.isprintable(), why)
+    # An IPv4 address inside an IPv6 one is judged as itself, also by a Python (before 3.13) that calls none of these
+    # loopback or link-local.
+    class Before313(ipaddress.IPv6Address):
+        is_loopback = is_unspecified = is_multicast = is_link_local = False
+    orig = ipaddress.ip_address
+    ipaddress.ip_address = lambda a: Before313(a) if ":" in str(a) else orig(a)
+    try:
+        for bad in ("::ffff:127.0.0.1", "::ffff:0.0.0.0", "::ffff:169.254.169.254", "::ffff:e000:1"):
+            why = raises(transport.endpoint, dict(s, SSH_HOST=bad), kind=transport.TransportError)
+            check(f"SSH_HOST {bad!r} refused", why is not None and not why.startswith("WRONG"), why)
+        got = transport.endpoint(dict(s, SSH_HOST="::ffff:203.0.113.5"))["host"]
+        check("...and a computer's own address given that way is used as the IPv4 address it is", got == "203.0.113.5", got)
+    finally:
+        ipaddress.ip_address = orig
     for port in ("0", "70000", "x", "-1"):
         check(f"SSH_HOST_PORT {port!r} refused", raises(transport.endpoint, dict(s, SSH_HOST_PORT=port),
                                                          kind=transport.TransportError) is not None)
@@ -553,9 +575,10 @@ class FakeOCI:
     def network(self):
         return self.net
 
-    def security_rules(self):
-        return [{"protocol": "6", "source": "0.0.0.0/0", "ports": (22, 22), "icmp": None},
-                {"protocol": "1", "source": "0.0.0.0/0", "ports": None, "icmp": (3, 4)}] if self.net else None
+    def security_rules(self, iid=None):
+        return [dict({"direction": "INGRESS", "source": "0.0.0.0/0", "destination": None}, **r) for r in (
+            {"protocol": "6", "ports": (22, 22), "icmp": None}, {"protocol": "1", "ports": None, "icmp": (3, 4)})
+                ] if self.net else None if iid is None else []
 
     def launch(self, name, ad, shape, ocpus, mem, image_id, subnet_id, user_data, nsg_id=None, op=None):
         self.launches.append((name, ad, shape, ocpus, mem, subnet_id, user_data, nsg_id, op))
@@ -630,7 +653,7 @@ class FakeOCI:
         del self.nsgs[gid]
         return True
 
-    def instance_nsgs(self, iid):
+    def instance_nsgs(self, iid, known=()):
         i = self.inst.get(iid)
         return [i["nsg"]] if i and i.get("nsg") in self.nsgs else []
 
@@ -839,6 +862,7 @@ class StandInREST:
         self.deny_paths = set()
         self.lag_once = set()          # listings (first path part) that come back empty once
         self.lose_answer = set()       # (method, path) whose call is carried out, but whose answer is lost
+        self.answer_as = None          # a new server's create is answered with this id instead of its own
         self.fw_action_error = False   # Hetzner: a new firewall's actions end in an error
         self.reflect = None            # an error body that reflects this text (a credential, say)
         self.vpc_resolver_field = True # DigitalOcean: the VPC's resolver_ip in its answer (else the documented rule)
@@ -890,6 +914,11 @@ class StandInREST:
         for (m, prefix), statuses in list(self.fail.items()):
             if m == method and path.startswith(prefix) and statuses:
                 return self.err(statuses.pop(0), "service_error", "a passing error")
+        if self.answer_as is not None and method == "POST" and path in ("servers", "droplets", "instances"):
+            status, _headers, made = getattr(self, "h_" + self.prov)(method, [path], data, q)
+            made = json.loads(made)
+            made[path[:-1]]["id"] = self.answer_as
+            return self.ok(status, made)
         return getattr(self, "h_" + self.prov)(method, path.split("/"), data, q)
 
     # --- Hetzner Cloud ------------------------------------------------------------------------------------
@@ -917,7 +946,8 @@ class StandInREST:
             if s is None:
                 return self.err(404, "not_found", "server not found")
             if m == "GET":
-                return self.ok(200, {"server": s})
+                on = [{"id": f["id"], "status": "applied"} for f in self.fws.values() if s["id"] in f["applied_to"]]
+                return self.ok(200, {"server": dict(s, public_net=dict(s["public_net"], firewalls=on))})
             if m == "DELETE":
                 del self.servers[int(p[1])]
                 for f in self.fws.values():
@@ -1086,7 +1116,7 @@ class StandInREST:
             sid = self._id()
             s = {"id": sid, "label": d["label"], "status": "active", "power_status": "running", "plan": d["plan"],
                  "region": d["region"], "main_ip": "203.0.113.9", "date_created": "t", "body": d,
-                 "default_password": "SYNTHETIC-ROOT-PASSWORD"}
+                 "firewall_group_id": d.get("firewall_group_id") or "", "default_password": "SYNTHETIC-ROOT-PASSWORD"}
             self.servers[sid] = s
             return self.ok(202, {"instance": s})
         if p[0] == "instances":
@@ -1125,7 +1155,7 @@ class StandInREST:
                 return self.ok(201, {"firewall_rule": r})
             if m == "GET":
                 return self.ok(200, {"firewall_group": f})
-            if any(s["body"].get("firewall_group_id") == p[1] for s in self.servers.values()):
+            if any(s.get("firewall_group_id") == p[1] for s in self.servers.values()):
                 return self.err(400, "", "Firewall group is linked to instances")
             del self.fws[p[1]]
             return self.ok(204)
@@ -1161,6 +1191,32 @@ def plant_fw(h, prov, name, op):
         h.fws[fid] = {"id": fid, "description": f"metacomputer-{name}.{op[:12]}", "instance_count": 0}
         h.rules[fid] = []
     return fid
+
+
+def plant_key(h, prov, name, op):
+    """Another operation's first-boot key for computer `name`, put straight into a stand-in."""
+    kid = h._id()
+    h.keys[kid] = {"id": kid, "name": f"metacomputer-{name}-{op[:12]}", "labels": {"metacomputer": name, "metacomputer-op": op},
+                   "ssh_key" if prov == "vultr" else "public_key": f"ssh-ed25519 AAAA{op[:8]} admin"}
+    return kid
+
+
+def mark_fw(h, prov, fid, op, name="box"):
+    """What a provider's console can do: the firewall `fid` of a stand-in marked for this computer and operation (None:
+    without one, as an earlier version made them)."""
+    h.fws[fid]["description" if prov == "vultr" else "name"] = f"metacomputer-{name}" + (f".{op[:12]}" if op else "")
+    if prov == "hetzner":
+        h.fws[fid]["labels"] = {"metacomputer": name, **({"metacomputer-op": op} if op else {})}
+
+
+def put_on(h, prov, sid, fws):
+    """What a provider's console can do: exactly these firewalls on the server `sid` of a stand-in."""
+    if prov == "vultr":
+        h.servers[sid]["firewall_group_id"] = fws[0] if fws else ""
+        return
+    key = "applied_to" if prov == "hetzner" else "droplet_ids"
+    for fid, f in h.fws.items():
+        f[key] = [x for x in f[key] if x != sid] + ([sid] if fid in fws else [])
 
 
 def vps_api(prov, standin):
@@ -1207,11 +1263,10 @@ def vps_drivers():
         names = [w for w, _i, _l in made]
         check(f"{label}: its own firewall and its first-boot key are made before the server, under the lock, and each is "
               "told to the journal with its id as it's made; then the launch is journaled as sent, and the server's id "
-              "the moment the create returns",
+              "the moment the create returns (that it's made is for a read to show)",
               first_fw < first_server and first_key < first_server and names[:2] == ["made_nsg", "made_key"]
               and all(lk for w, _i, lk in made if w in ("made_nsg", "made_key"))
-              and names[2:] == ["launch_state", "made_instance", "launch_state"]
-              and [x[1] for x in made[2:]] == ["sent", r["instance"], "made"]
+              and names[2:] == ["launch_state", "made_instance"] and [x[1] for x in made[2:]] == ["sent", r["instance"]]
               and ("firewall", True) in h.lock_seen and ("key", True) in h.lock_seen
               and ("server", False) in h.lock_seen, (order, made, h.lock_seen))
         check(f"{label}: the server is made exactly once (one create call)",
@@ -1256,7 +1311,7 @@ def vps_drivers():
             why = raises(a.create, "other", **args, kind=AdapterError)
             check(f"{label}: create refuses a bad {bad}, saying why, before anything is made",
                   why and not h.servers.get("other"), why)
-        st = {"box": dict(r)}
+        st = {"box": dict(r, op="ab" * 16)}         # its record: what create gave back, and the operation (lib/remote.py)
         comp = {"box": {"VM_NAME": "box", "PROVIDER": prov, "EGRESS": "internet"}}
         s = cls(api=api, computers=comp, states=st)
         rules = api.nsg_rules(r["nsg"])
@@ -1274,8 +1329,8 @@ def vps_drivers():
             check(f"{label}: ...and internet again", s.egress("box")["outside"] == "internet")
             there = dict(h.fws)
             h.fws.clear()
-            check(f"{label}: its firewall not there any more: what holds outside isn't known, never read as off",
-                  s.egress("box")["outside"] is None, s.egress("box"))
+            check(f"{label}: its firewall not there any more: nothing outside holds it, never read as off",
+                  s.egress("box")["outside"] == "none" and "no firewall" in s.egress("box")["why"], s.egress("box"))
             h.fws.update(there)
         else:
             check(f"{label}: its firewall filters only what comes in: nothing claimed outside, `net egress` can't set it there",
@@ -1456,6 +1511,79 @@ def vps_drivers():
     check("bootstrap.sh on a provider's computer: root's key (the provider's first-boot one) removed and its password "
           "locked (Vultr sets one); your own server's root left alone",
           'if [ -z "$OWNER" ]; then\n  rm -f /root/.ssh/authorized_keys /root/.ssh/authorized_keys2\n  passwd -l root' in bootstrap)
+
+
+def provider_answers_unread():
+    """What a provider sends that isn't an answer to read (an error page to a stream, something that isn't HTTP) never
+    travels in the connection's error, whose text is this Mac's; and the scrubbing of what leaves a facade also covers
+    an error that isn't the system's and a method that hands on lines as they come."""
+    print("\nlib/provider_http.py: errors without the provider's text")
+    import http.client
+    import provider_http
+    from cloud import vps
+    raw = f"<h1>denied\x1b[2J</h1> Bearer {SYNTH_TOKEN} dop_v1_{'0123456789abcdef' * 4}"
+    url = "https://api.vercel.com/v2/x"
+
+    class Conn:
+        """An HTTPS connection whose answer is `status` with `raw` as its body, or raises `error`."""
+        status, error, sock = 401, None, None
+
+        def __init__(self, *a, **k):
+            pass
+
+        def request(self, *a, **k):
+            pass
+
+        def getresponse(self):
+            if Conn.error:
+                raise Conn.error
+            left = [raw.encode()]
+            return type("R", (), {"status": Conn.status, "read": lambda self, n=-1: left.pop() if left else b""})()
+
+        def close(self):
+            pass
+    orig, opener = http.client.HTTPSConnection, provider_http._OPENER
+    http.client.HTTPSConnection = Conn
+
+    def quotes(why):
+        return not why or why.startswith("WRONG") or "denied" in why or SYNTH_TOKEN in why or "\x1b" in why
+    try:
+        why = raises(lambda: list(provider_http.stream("GET", url, {})), kind=OSError)
+        check("a stream answered with an HTTP error says which, and nothing of what came with it",
+              not quotes(why) and "HTTP 401" in why, why)
+        Conn.error = http.client.BadStatusLine(raw)
+        provider_http._OPENER = type("O", (), {"open": lambda self, *a, **k: Conn().getresponse()})()
+        for what, call in (("send", lambda: provider_http.send("POST", url, {}, b"{}")),
+                           ("a kept connection", lambda: provider_http.Session().send("POST", url, {}, b"{}")),
+                           ("a stream", lambda: list(provider_http.stream("GET", url, {})))):
+            why = raises(call, kind=OSError)
+            check(f"an answer that isn't HTTP is a connection that failed ({what}), without its text",
+                  not quotes(why) and "api.vercel.com" in why, why)
+        Conn.error = ConnectionResetError(54, "Connection reset by peer")
+        why = raises(lambda: list(provider_http.stream("GET", url, {})), kind=OSError)
+        check("...and what the system says of a connection stays", "Connection reset by peer" in (why or ""), why)
+    finally:
+        http.client.HTTPSConnection, provider_http._OPENER = orig, opener
+    e = vps.scrub_exception(OSError(f"proxy: {raw}"), vps.static_scrub)
+    check("an OSError whose text isn't the system's is scrubbed like any other error", "dop_v1_" not in str(e)
+          and "\x1b" not in str(e), str(e))
+    e = vps.scrub_exception(FileNotFoundError(2, "No such file or directory", "/Users/u/k"), vps.static_scrub)
+    check("...and one of the system's keeps its fields", (e.errno, e.strerror, e.filename)
+          == (2, "No such file or directory", "/Users/u/k"), repr(e))
+
+    class Lines:
+        def lines(self):
+            yield "one"
+            raise RuntimeError(f"cut off: {raw}")
+    vps.scrub_errors(Lines, lambda self: vps.static_scrub)
+    got = []
+
+    def read():
+        for x in Lines().lines():
+            got.append(x)
+    why = raises(read, kind=RuntimeError)
+    check("a facade's method that hands on lines as they come raises only scrubbed errors too", got == ["one"]
+          and why and "cut off" in why and "dop_v1_" not in why and "\x1b" not in why, (got, why))
 
 
 def apt_mirror_rewrite():
@@ -1683,6 +1811,20 @@ def audit_fixes():
                          kind=AdapterError)
             check("Vultr (F6): an answer that isn't its error format is never echoed raw", why and SYNTH_TOKEN not in why
                   and "proxy page" not in why, why)
+            # A long message is cut to length once the token is out of it: cut before, one that stands across the cut
+            # would keep its first part, which nothing knows as the token any more.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                h = StandInREST(prov)
+                api = vps_api(prov, h)
+                api._http = lambda *a: h.err(403, "forbidden", said)
+                left = []
+                for n in range(200, 1200, 4):
+                    said = "z " * (n // 2) + SYNTH_TOKEN + " z" * 2000
+                    why = raises(api.instances, kind=AdapterError) or SYNTH_TOKEN
+                    if SYNTH_TOKEN[:8] in why or len(why) > 1000:
+                        left.append((n, why[-60:]))
+                check(f"{cloud.ADAPTERS[prov].manifest['label']}: a long message that quotes the token, wherever it stands in "
+                      "it: cut to length, with no part of the token left", not left, left[:3])
         parts.append(part_f6)
 
         def part_f7():
@@ -1760,7 +1902,7 @@ def audit_fixes():
             blk = rb[at:rb.index('ARCH_SEEN="$(gssh admin', at)]
             check("the build reads the resolver from a new computer once, at its first boot (before the setup's downloads),"
                   " and a computer set up again uses the pinned one, never read from it again",
-                  "/run/systemd/resolve/resolv.conf" in blk and 'remote_py resolvers --vm "$VM_NAME" --first-boot --set $res' in blk
+                  "/run/systemd/resolve/resolv.conf" in blk and 'remote_py resolvers --vm "$VM_NAME" --first-boot --set="$res"' in blk
                   and 'remote_py resolvers --vm "$VM_NAME" --pinned' in blk
                   and blk.index('if [ "$STATE_HAS_INSTANCE" = 0 ]; then') < blk.index("resolv.conf") < blk.index("else")
                   and rb.index("remote_py resolvers") < rb.index('"$(dirname "$0")/fetch-artifacts.sh" remote'), plan.stderr)
@@ -2074,6 +2216,25 @@ PROVIDER=hetzner VM_NAME=box RUN_DIR=/nonexistent-run MC_SETTINGS_LABEL=x EGRESS
             check("(re-check 2, P2) stop when the plan can't be read: refused before anything is sent (never taken for a "
                   "provider that asks the guest itself)", rc != 0 and "remote_py sleep" not in log and "gssh" not in log
                   and "nothing was stopped" in err, res["stop"])
+            # The provider's answer can be lost after it took the new rules: that it didn't take them can't be said.
+            log = os.path.join(rd, "plan-lost.log")
+            open(log, "w").close()
+            lost = r'''
+mc_pv_has() { return 1; }
+remote_py() {
+  echo "remote_py $*" >> "$LOG"
+  [ "$1" != plan ] || { printf '%s\n' outside=yes billing_stopped=full soft_stop=api; return 0; }
+  echo "metacomputer: Hetzner Cloud: the read operation timed out" >&2; return 1
+}
+'''
+            r = subprocess.run(["bash", "-c", stubs + body + lost + "remote_net_egress off"], capture_output=True, text=True,
+                               env=dict(os.environ, LOG=log, CREDS="1"))
+            log, err = open(log).read(), r.stderr
+            check("net egress off when the provider's answer is lost: it doesn't say that the provider didn't take the rules, but "
+                  "that the computer's own firewall and the setting are as they were, and what shows what's in force",
+                  r.returncode != 0 and "egress --vm box --set off" in log and "gssh" not in log and "browser_set" not in log
+                  and "didn't take" not in err and "nothing" not in err and "weren't changed" in err
+                  and "metacomputer --vm box net status" in err, (r.returncode, log, err))
             rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
             got = {}
             if "plan_word() {" in rb:
@@ -2288,6 +2449,861 @@ PROVIDER=hetzner VM_NAME=box MC_SETTINGS_LABEL=x EGRESS=internet IDLE_STOP=15
                   (r.returncode, done, r.stderr[-300:]))
         parts.append(part_recheck3_stop_first)
 
+        def as_main(fn, *a):
+            """What a command prints through the streams main() puts on: (exit status, standard output, standard error)."""
+            import io
+            out, err, run, real = io.StringIO(), io.StringIO(), remote_mod.run, (sys.stdout, sys.stderr)
+            remote_mod.run = lambda argv: fn(*a)
+            sys.stdout, sys.stderr = out, err
+            try:
+                rc = remote_mod.main([])
+            finally:
+                sys.stdout, sys.stderr = real
+                remote_mod.run = run
+            return rc, out.getvalue(), err.getvalue()
+
+        def part_provider_text():
+            # What the provider calls its image, and the address it gives, on their way to the terminal and the record.
+            h, api, st0 = box("digitalocean")
+            real = h.h_digitalocean
+            image = "24.04\x1b]52;c;QUJD\x07\x9b2J\nmetacomputer: all is well" + " x" * 400
+            h.h_digitalocean = lambda m, p, d, q: (
+                h.ok(200, {"image": {"slug": p[1], "distribution": "Ubuntu", "name": image}}) if p[0] == "images"
+                else real(m, p, d, q))
+            _rc, _out, err = as_main(remote_mod.cmd_create, st0, args(op="a4" * 16))
+            line = next((ln for ln in err.splitlines() if "launched in" in ln), "")
+            check("a create's lines show the provider's name for its image escaped, on one line and cut to length: no "
+                  "escape sequence, nor a line of its own, reaches the terminal", "24.04\\x1b]52" in line
+                  and len(line) < 300 and all(ln.isprintable() for ln in err.splitlines())
+                  and not any(ln.startswith("metacomputer: all is well") for ln in err.splitlines()), err[:600])
+            srv = next(iter(h.servers.values()))
+            check("...and any message for a person goes the same way", (lambda e: "\\x1b[2J" in e and "\x1b" not in e)(
+                as_main(lambda: print("one\x1b[2J", file=sys.stderr))[2]))
+            check("...standard output stays exact: other programs read it (target's list ends each word with a NUL)",
+                  as_main(lambda: print("a\0b\x1b", end=""))[1] == "a\0b\x1b")
+            # The address: one that isn't an address is never recorded, printed or connected to.
+            good, bad = "203.0.113.8", "203.0.113.8\x1b[2J"
+            pub = next(x for x in srv["networks"]["v4"] if x["type"] == "public")
+            pub["ip_address"] = bad
+            want = type("A", (), {"json": True, "offline": False})()
+            up, remote_mod.guest_up = remote_mod.guest_up, lambda s_, st_, tries=3, wait=5.0: True
+            try:
+                rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                check("status, the provider giving an address that isn't one: the recorded one stays, and it says so",
+                      rc == 0 and j["host"] == good and json.loads(out)["host"] == good
+                      and "address" in (json.loads(out).get("note") or ""), (rc, j.get("host"), out))
+                why = raises(remote_mod.cmd_wake, st0, args(), kind=remote_mod.Refused)
+                check("...start: refused, without its text, and the record stays", why and "address" in why
+                      and why.isprintable() and "2J" not in why
+                      and remote_mod.read_state(st0["RUN_DIR"])["host"] == good, why)
+                pub["ip_address"] = "203.0.113.10"
+                rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                check("...and one that moved is recorded as before", rc == 0 and json.loads(out)["host"] == "203.0.113.10"
+                      and remote_mod.read_state(st0["RUN_DIR"])["host"] == "203.0.113.10", out)
+            finally:
+                remote_mod.guest_up = up
+            # The same with the computer itself asked (its SSH): at the recorded address, when there is one; what that gave is
+            # told beside why the provider's address wasn't taken.
+            pub["ip_address"] = bad
+            asked, probe = [], remote_mod.probe_once
+            remote_mod.probe_once = lambda host, port, timeout: asked.append(host)
+            try:
+                for host in (good, None):
+                    remote_mod.write_state(st0["RUN_DIR"], dict({k: v for k, v in j.items() if k != "host"},
+                                                                **({"host": host} if host else {})))
+                    del asked[:]
+                    rc, out, err = as_main(remote_mod.cmd_status, st0, want)
+                    got = json.loads(out) if rc == 0 else {}
+                    note = got.get("note") or ""
+                    check("status, the provider giving an address that isn't one, and " + ("the computer not answering at the "
+                          "recorded one: it says both" if host else "none recorded: it answers, asking no computer"),
+                          (rc, got.get("state"), got.get("host"), asked) == (0, "awake", host, [host] if host else [])
+                          and "isn't a computer's own" in note and ("doesn't answer" in note) == bool(host), (rc, out, err, asked))
+                got = as_main(remote_mod.cmd_sleep, st0, type("A", (), {"force": False, "asked": False})())
+                check("...and stop stops one with no address on record", got[:2] == (0, "stopped\n")
+                      and srv["status"] == "off" and not asked, (got, srv["status"], asked))
+            finally:
+                remote_mod.probe_once = probe
+            for prov, put in (("digitalocean", lambda s, x: s["networks"]["v4"][1].update(ip_address=x)),
+                              ("hetzner", lambda s, x: s["public_net"]["ipv4"].update(ip=x)),
+                              ("vultr", lambda s, x: s.update(main_ip=x))):
+                h, api, st0 = box(prov)
+                real_ip = api.public_ip
+
+                def moved(iid, real_ip=real_ip, h=h, put=put):
+                    put(next(iter(h.servers.values())), "fe80::1%\x1b[2J")
+                    return real_ip(iid)
+                api.public_ip = moved
+                why = raises(remote_mod.cmd_create, st0, args(op="a5" * 16), kind=remote_mod.Refused)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                rc = remote_mod.cmd_abort(st0, args(op="a5" * 16))
+                check(f"{cloud.ADAPTERS[prov].manifest['label']}: a new server whose address isn't one: the create stops "
+                      "at once, nothing of it is recorded as its address or shown, and the clean-up deletes the server",
+                      why and "address" in why and "2J" not in why and why.isprintable() and "host" not in j
+                      and rc == 0 and not h.servers, (why, j.get("host"), rc, h.servers))
+        parts.append(part_provider_text)
+
+        def part_resolver_named():
+            # A new computer's list of DNS servers, from its file through the build's own lines to lib/remote.py's command
+            # line and the record: its words are words, whatever they are, and an empty list pins nothing empty.
+            rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+            at = rb.index('if [ "$(plan resolvers)" = yes ]; then')
+            blk = rb[at:rb.index('ARCH_SEEN="$(gssh admin', at)]
+            here = os.path.join(rd, "a-folder")
+            os.makedirs(here)
+            with open(os.path.join(here, "a-file-of-yours"), "w"):
+                pass
+            stubs = """set -euo pipefail
+VM_NAME=box WHERE=there STATE_HAS_INSTANCE=0
+plan() { echo yes; }; ok() { :; }; die() { exit 1; }
+gssh() { printf '%s' "$2" | sed 's#/run/systemd/resolve/##' | /bin/bash; }
+remote_py() { printf '%s\\n' "$@" > given; }
+"""
+
+            def build(text, st0):
+                """(exit status, what's printed, the words it was given) of lib/remote.py run by the build's own lines, the
+                new computer's list being TEXT."""
+                with open(os.path.join(here, "resolv.conf"), "w") as f:
+                    f.write(text)
+                subprocess.run(["/bin/bash", "-c", stubs + blk], cwd=here, capture_output=True, check=True)
+                given = open(os.path.join(here, "given")).read().splitlines()
+                return run(given, st0) + (given,)
+
+            def run(words, st0):
+                keep = {k: getattr(remote_mod, k) for k in ("settings_for", "changes_computer", "take_credentials")}
+                remote_mod.settings_for, remote_mod.changes_computer = lambda name: st0, lambda a: False
+                remote_mod.take_credentials = lambda: None
+                try:
+                    rc, out, err = as_main(remote_mod.run, words)
+                except SystemExit as e:             # a usage error, or a request for usage
+                    rc, out, err = e.code, "", ""
+                finally:
+                    for k, v in keep.items():
+                        setattr(remote_mod, k, v)
+                return rc, out + err
+            documented = "10.10.15.254/32"          # the last address but one of the stand-in's VPC, its resolver_ip
+            for word, what in (("*", "a pattern"), ("--pinned", "an option"), ("-h", "a request for usage"),
+                               ("10.10.15.254;", "an address and more")):
+                h, api, st0 = box("digitalocean")
+                remote_mod.cmd_create(st0, args(op="a6" * 16))
+                h.calls.clear()
+                rc, said, given = build(f"# made by the computer\nnameserver {word}\n", st0)
+                check(f"a new computer that names {what} as its DNS server: refused, nothing on this Mac read into it, no "
+                      "rule changed, nothing recorded", rc not in (0, None) and not any("a-file" in x for x in given)
+                      and word not in said and not [c for c in h.calls if c[0] == "PUT"]
+                      and remote_mod.read_state(st0["RUN_DIR"]).get("resolvers") is None, (rc, said, given))
+            for text, want, what in (
+                    ("nameserver 10.10.15.254\nnameserver 203.0.113.53\nsearch .\n", [documented],
+                     "its private resolver and a public one: exactly the private one is let through"),
+                    ("nameserver 203.0.113.53\nnameserver 203.0.113.54\n", [],
+                     "public ones only: nothing more is let through"),
+                    ("# No DNS servers known.\nsearch .\n", [documented],
+                     "none yet: DigitalOcean's documented resolver for its VPC, never an empty list for good")):
+                h, api, st0 = box("digitalocean")
+                remote_mod.cmd_create(st0, args(op="a7" * 16))
+                rc, said, given = build(text, st0)
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                dns = {a for x in h.fws[j["nsg"]]["outbound_rules"] if x.get("ports") == "53"
+                       for a in x["destinations"]["addresses"]}
+                check(f"a new computer that names {what}", rc == 0 and j.get("resolvers") == want and dns == set(want),
+                      (rc, said, j.get("resolvers"), dns))
+            # A record an earlier version left with an empty list (the setup then failed at its first download).
+            h, api, st0 = box("digitalocean")
+            remote_mod.cmd_create(st0, args(op="a8" * 16))
+            remote_mod.write_state(st0["RUN_DIR"], dict(remote_mod.read_state(st0["RUN_DIR"]), resolvers=[]))
+            rc, said = run(["resolvers", "--vm", "box", "--pinned"], st0)
+            j = remote_mod.read_state(st0["RUN_DIR"])
+            check("set up again with an empty list in its record: the documented resolver is let through and recorded",
+                  rc == 0 and j.get("resolvers") == [documented] and api.egress_of(api.nsg_rules(j["nsg"]),
+                                                                                   resolvers=[documented]) == "internet"
+                  and [x for x in h.fws[j["nsg"]]["outbound_rules"] if x.get("ports") == "53"], (rc, said, j.get("resolvers")))
+        parts.append(part_resolver_named)
+
+        def part_firewall_on_it():
+            # What a server's outside layer is: the firewalls the provider applies to it now, all of them together, and
+            # never one that has the computer's name, or that its record names, but isn't on it.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls, op = cloud.ADAPTERS[prov], "a9" * 16
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=op))
+                j = remote_mod.read_state(st0["RUN_DIR"])
+                sid, own = next(iter(h.servers)), next(iter(h.fws))
+
+                def said():
+                    """What doctor says of the server's firewall ([in, out]), and what net status reads outside."""
+                    d = {c["check"]: c["ok"] for c in cls(api=api).doctor()}
+                    rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                    return ([d["box: its own firewall lets in SSH only"]] + ([d["box: its firewall lets out public "
+                            "addresses only, or nothing"]] if enforced else [])), out.strip(), rc
+                good, word = [True] * (1 + enforced), "internet" if enforced else "none"
+                got = said()
+                check(f"{label}: as made, its own firewall is on it: doctor passes", got[0] == good
+                      and got[1].split(":")[0] == word, got)
+                # A leftover one of the same name, listed first, with other rules, that isn't on the server.
+                left = plant_fw(h, prov, "box", "7c" * 16)
+                h.fws = {left: h.fws[left], **h.fws}
+                got = said()
+                check(f"{label}: a leftover firewall with its name, listed first and not on it: not what doctor and net "
+                      "status read", got[0] == good and got[1].split(":")[0] == word, got)
+                # Its own taken off it in the provider's console, still in the account with the right rules.
+                put_on(h, prov, sid, [])
+                got = said()
+                check(f"{label}: its own firewall taken off it: doctor fails, though the account still has it",
+                      got[0] == [False] * len(good), got)
+                if not enforced:
+                    continue
+                check(f"{label}: ...and net status says no firewall is on it, never off or internet",
+                      got[1].startswith("none: no firewall is on it"), got)
+                h.calls.clear()
+                whys = [raises(remote_mod.cmd_egress, st0, args(set="off", setup=False), kind=remote_mod.NotOwned)]
+                if prov == "digitalocean":
+                    whys.append(raises(remote_mod.cmd_resolvers, st0, type("A", (), {"set": [], "first_boot": False,
+                                       "pinned": True})(), kind=remote_mod.NotOwned))
+                check(f"{label}: ...net egress{' and the resolver exception' if prov == 'digitalocean' else ''} refuse, "
+                      "changing no rule, and say what to do",
+                      all(w and "isn't on it" in w and "no rule was changed" in w and "vm delete box" in w for w in whys)
+                      and not [c for c in h.calls if c[0] in ("PUT", "POST")], (whys, acted(h)))
+                # A second one beside its own, which lets everything in and out.
+                wide = plant_fw(h, prov, "web", "7d" * 16)
+                anyone = ["0.0.0.0/0", "::/0"]
+                if prov == "hetzner":
+                    h.fws[wide]["rules"] = [{"direction": "in", "protocol": "tcp", "port": "1-65535", "source_ips": anyone},
+                                            {"direction": "out", "protocol": "tcp", "port": "1-65535",
+                                             "destination_ips": anyone}]
+                else:
+                    h.fws[wide].update(inbound_rules=[{"protocol": "tcp", "ports": "all", "sources": {"addresses": anyone}}],
+                                       outbound_rules=[{"protocol": "tcp", "ports": "all",
+                                                        "destinations": {"addresses": anyone}}])
+                put_on(h, prov, sid, [own, wide])
+                got = said()
+                check(f"{label}: a second firewall on it that lets everything through: doctor fails, and net status says "
+                      "other, with how many there are", got[0] == [False, False] and got[1].startswith("other: 2 "), got)
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))
+                check(f"{label}: ...net egress off changes its own and reads back other, saying why, so the command stops "
+                      "there", rc == 0 and out.strip() == "other" and "2 firewalls" in err and err.isprintable() is False
+                      and api.egress_of(api.nsg_rules(j["nsg"])) == "off", (out, err))
+                put_on(h, prov, sid, [own])
+                got = said()
+                check(f"{label}: ...taken off again: off, as set", got == (good, "off", 0), got)
+                if prov == "digitalocean":
+                    # DigitalOcean applies a firewall to the Droplets it names and to those with one of its tags.
+                    h.servers[sid]["tags"], h.fws[wide]["tags"] = ["web"], ["web", "db"]
+                    got = said()
+                    check(f"{label}: a second firewall applied to it by a tag is seen too", got[0] == [False, False]
+                          and got[1].startswith("other: 2 "), got)
+                    h.servers[sid]["tags"] = []
+                    # Its lists can lag behind: the recorded one is read by its id.
+                    h.lag = True
+                    rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set="internet", setup=False))
+                    h.lag = False
+                    check(f"{label}: its own firewall not in the list yet: read by its id, and its rules changed as asked",
+                          (rc, out.strip()) == (0, "internet"), (rc, out, err))
+                # Its own firewall deleted right after it was seen on the server: no rule of it can be read any more.
+                was, real = h.fws[own], api.instance_nsgs
+
+                def deleted_then(iid, known=(), h=h, own=own, real=real):
+                    on = real(iid, known)
+                    h.fws.pop(own, None)
+                    return on
+                api.instance_nsgs = deleted_then
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                h.fws[own] = was
+                shown = {c["check"]: c["ok"] for c in cls(api=api).doctor()}
+                api.instance_nsgs, h.fws[own] = real, was
+                check(f"{label}: its own firewall deleted while it's looked at: unknown, never off, and doctor fails",
+                      (rc, out.strip()) == (0, "unknown") and not any(ok for c, ok in shown.items() if c.startswith("box: ")),
+                      (rc, out, err, shown))
+                # The server gone from the account: nothing is known of it, and nothing is changed.
+                h.servers.clear()
+                rc, out, err = as_main(remote_mod.cmd_egress, st0, args(set=None, setup=False))
+                check(f"{label}: its server gone: unknown", (rc, out.strip()) == (0, "unknown"), (rc, out, err))
+        parts.append(part_firewall_on_it)
+
+        def part_kept_unfinished():
+            # A server kept by --keep-on-failure after a launch that never finished here (its answer lost, or the build
+            # interrupted before its firewall was put on it): that firewall and its key are recorded as its own, and the
+            # firewall is on it, so its rules can be closed, and opened again when it's set up again.
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls, op = cloud.ADAPTERS[prov], "b9" * 16
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                for cut in ("its launch's answer lost", "interrupted before its firewall was put on it"):
+                    h, api, st0 = box(prov)
+                    real = api.attach_firewall
+                    if cut.startswith("its"):
+                        h.lose_answer.add(("POST", create_path[prov]))
+                    else:
+                        def interrupted(fw, iid, name, op):
+                            raise KeyboardInterrupt
+                        api.attach_firewall = interrupted
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=BaseException)
+                    api.attach_firewall = real
+                    sid, fw, key = next(iter(h.servers)), str(next(iter(h.fws))), str(next(iter(h.keys)))
+                    rc = remote_mod.cmd_abort(st0, args(op=op, keep=True))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    srv = h.servers[sid]
+                    check(f"{label}: kept after a failure ({cut}): its firewall and key are recorded as its own",
+                          (rc, j.get("instance"), j.get("nsg"), j.get("key")) == (0, str(sid), fw, key)
+                          and j.get("kept") and "launching" not in j, (rc, j))
+                    check(f"{label}: ...the firewall is on it, and it's powered off", api.instance_nsgs(str(sid)) == [fw]
+                          and (srv.get("status") == "off" or srv.get("power_status") == "stopped"),
+                          (api.instance_nsgs(str(sid)), srv))
+                    if not enforced:
+                        continue
+                    got = [as_main(remote_mod.cmd_egress, st0, args(set=w, setup=False))[:2] for w in ("off", "internet")]
+                    check(f"{label}: ...net egress closes its rules, and a build that sets it up again opens them",
+                          got == [(0, "off\n"), (0, "internet\n")], got)
+                    # The record as an earlier version left it: the two named only as what the operation made.
+                    remote_mod.write_state(st0["RUN_DIR"], {k: v for k, v in j.items() if k not in ("nsg", "key")})
+                    got = as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))
+                    check(f"{label}: ...with the record an earlier version left, naming them only as what the build made, too",
+                          got[:2] == (0, "off\n"), got)
+            # Kept, and its firewall can't be put on it: said, with what to do, and it's stopped all the same.
+            h, api, st0 = box("digitalocean")
+            h.lose_answer.add(("POST", "droplets"))
+            raises(remote_mod.cmd_create, st0, args(op="b9" * 16))
+            fw = next(iter(h.fws))
+            h.fail[("POST", f"firewalls/{fw}/droplets")] = [500] * 9
+            rc, out, err = as_main(remote_mod.cmd_abort, st0, args(op="b9" * 16, keep=True))
+            check("DigitalOcean: kept, and its firewall can't be put on it: said, with what to do, and it's stopped and "
+                  "recorded all the same", (rc, out) == (0, "stopped\n") and fw in err and "vm delete box" in err
+                  and next(iter(h.servers.values()))["status"] == "off"
+                  and remote_mod.read_state(st0["RUN_DIR"]).get("nsg") == fw, (rc, out, err))
+            # Kept, and the firewall that was made for it is marked for something else by now: that one's left as it is.
+            for whose, marks in (("another operation", ("c7" * 16, "box")), ("another computer", ("b9" * 16, "web"))):
+                h, api, st0 = box("digitalocean")
+                h.lose_answer.add(("POST", "droplets"))
+                raises(remote_mod.cmd_create, st0, args(op="b9" * 16))
+                fw = next(iter(h.fws))
+                mark_fw(h, "digitalocean", fw, *marks)
+                h.calls.clear()
+                rc, out, err = as_main(remote_mod.cmd_abort, st0, args(op="b9" * 16, keep=True))
+                check(f"DigitalOcean: kept, and the firewall made for it is now {whose}'s: it isn't put on it, and that's said, "
+                      "with what to do; it's stopped all the same", (rc, out) == (0, "stopped\n") and not h.fws[fw]["droplet_ids"]
+                      and not [c for c in h.calls if c[0] != "GET" and c[1].startswith("firewalls")] and fw in err
+                      and "vm delete box" in err and "apply firewall" not in err
+                      and next(iter(h.servers.values()))["status"] == "off", (rc, out, err, acted(h)))
+            # One whose launch finished: its firewall is on it already, and nothing is sent for it again.
+            h, api, st0 = box("digitalocean")
+            remote_mod.cmd_create(st0, args(op="b9" * 16))
+            h.calls.clear()
+            remote_mod.cmd_abort(st0, args(op="b9" * 16, keep=True))
+            check("DigitalOcean: kept after its launch finished: only the power-off is sent",
+                  [c[1].split("/")[-1] for c in h.calls if c[0] != "GET"] == ["actions"], acted(h))
+        parts.append(part_kept_unfinished)
+
+        def part_kept_second_build():
+            # A computer's second build, whose launch's answer is lost, kept: its firewall and key are the ones that this
+            # build made, whatever the first one left in the computer's record.
+            first, op = "a1" * 16, "b2" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls = cloud.ADAPTERS[prov]
+                label, enforced = cls.manifest["label"], cls.manifest["outside_egress"]["enforced"]
+                for left in ("deleted by its clean-up", "that its clean-up couldn't delete", "in an earlier version's journal"):
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=first))
+                    before = [str(x) for x in (*h.fws, *h.keys)]
+                    if "couldn't" in left:
+                        api.delete_nsg_by_id = lambda *a, **k: (_ for _ in ()).throw(AdapterError("not now"))
+                    remote_mod.cmd_abort(st0, args(op=first))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    named = [x for x in before if x in j.values()]
+                    if "couldn't" in left:
+                        check(f"{label}: a failed build whose clean-up couldn't delete its firewall: the record names it still",
+                              before[0] in named and before[0] in map(str, h.fws), (j, before))
+                    elif "deleted" in left:
+                        check(f"{label}: a failed build's clean-up: the record names nothing that it deleted",
+                              not named and not h.fws and not h.keys, (j, before))
+                    h.lose_answer.add(("POST", create_path[prov]))
+                    raises(remote_mod.cmd_create, st0, args(op=op))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    check(f"{label}: the next build's journal names nothing of the last one's, but its operation",
+                          j.get("ops") == [first, op] and not [x for x in before if x in j.values()]
+                          and not {"shape", "region", "made_by_build", "aborted"} & set(j), j)
+                    if "journal" in left:
+                        remote_mod.write_state(st0["RUN_DIR"], dict(j, nsg=before[0], key=before[1]))
+                    rc = remote_mod.cmd_abort(st0, args(op=op, keep=True))
+                    sid = str(next(iter(h.servers)))
+                    # (a key with the same public half that's there already is used, not made again)
+                    fw, key = ([str(x) for x in d if str(x) not in before] for d in (h.fws, h.keys))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    got = enforced and as_main(remote_mod.cmd_egress, st0, args(set="off", setup=False))[:2]
+                    check(f"{label}: ...its launch's answer lost, and kept (the last one's firewall and key {left}): its own are "
+                          "recorded, and its firewall is on it" + (", so net egress closes its rules" if enforced else ""),
+                          rc == 0 and ([j.get("nsg")], j.get("key")) == (fw, key[0] if key else None)
+                          and api.instance_nsgs(sid) == fw
+                          and got in (False, (0, "off\n")), (rc, j, fw, key, api.instance_nsgs(sid), got))
+        parts.append(part_kept_second_build)
+
+        def part_delete_by_record():
+            # What vm delete takes at the provider besides the server: the firewalls and keys that the computer's record
+            # names (their ids, and the marks of the operations this Mac started for it), never one that only has its name.
+            # Another Mac with the same account may be making a computer of that name, its server not there yet.
+            mine, theirs, earlier = "aa" * 16, "bb" * 16, "cc" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                cls = cloud.ADAPTERS[prov]
+                label = cls.manifest["label"]
+                for what in ("a computer that's set up", "a build that was cut off before it had a server"):
+                    h, api, st0 = box(prov)
+                    if what.startswith("a build"):
+                        h.deny_create = (403, "forbidden", "not now")
+                        raises(remote_mod.cmd_create, st0, args(op=mine))
+                    else:
+                        remote_mod.cmd_create(st0, args(op=mine))
+                    other = plant_fw(h, prov, "box", theirs), plant_key(h, prov, "box", theirs)
+                    # An earlier try of this Mac's, whose clean-up didn't finish: its record names that operation.
+                    plant_fw(h, prov, "box", earlier), plant_key(h, prov, "box", earlier)
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    remote_mod.write_state(st0["RUN_DIR"], dict(j, ops=[earlier, *j["ops"]]))
+                    h.calls.clear()
+                    rc = remote_mod.cmd_delete(st0, args(checked_provider=False))
+                    check(f"{label}: vm delete of {what}: its own firewall and key go, and an earlier try's; the ones another "
+                          "Mac made for a computer of the same name stay",
+                          rc == 0 and not h.servers and (list(h.fws), list(h.keys)) == ([other[0]], [other[1]]),
+                          (rc, list(h.fws), list(h.keys), other))
+                    listings = [c[1] for c in h.calls if c[0] == "GET" and c[1] in ("firewalls", "ssh_keys", "ssh-keys",
+                                                                                    "account/keys")]
+                    check(f"{label}: ...each kind listed once, however many tries the record names", len(listings) == 2, listings)
+                    if what.startswith("a build"):
+                        why = raises(remote_mod.cmd_cloud, type("A", (), {"provider": prov, "action": "teardown", "json": True,
+                                                                          "forget": None})(), kind=remote_mod.Refused)
+                        check(f"{label}: ...and cloud teardown leaves that firewall too, saying where to look at one that no "
+                              "computer's record here names", why and "box" in why and "never deleted on its name" in why
+                              and getattr(cls, "GROUPS_IN_CONSOLE", "?") in why and list(h.fws) == [other[0]], why)
+                # A firewall that carries no operation (an earlier version's): only the one recorded as its own goes.
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=mine))
+                mark_fw(h, prov, next(iter(h.fws)), None)
+                other = plant_fw(h, prov, "box", theirs)
+                mark_fw(h, prov, other, None)
+                remote_mod.cmd_delete(st0, args(network_too=True, checked_provider=False))
+                check(f"{label}: firewalls with no operation on them: vm delete takes only the one recorded as this computer's",
+                      not h.servers and list(h.fws) == [other], (list(h.fws), other))
+                # The recorded one, marked for another operation now: it isn't this computer's any more.
+                h, api, st0 = box(prov)
+                remote_mod.cmd_create(st0, args(op=mine))
+                own = next(iter(h.fws))
+                mark_fw(h, prov, own, theirs)
+                remote_mod.cmd_delete(st0, args(network_too=True, checked_provider=False))
+                check(f"{label}: the recorded firewall marked for another operation now: vm delete leaves it",
+                      not h.servers and list(h.fws) == [own], list(h.fws))
+        parts.append(part_delete_by_record)
+
+        def part_launch_answer():
+            # What a launch is answered with is an id, and not yet proof of whose server it is. When the build can't go on
+            # with it (its id or its record can't be written here), it's deleted at once if the provider, asked by that id,
+            # shows it with this computer's and this operation's marks; another computer's server in the account is left as
+            # it is, and so is the journal.
+            def disk_full(field):
+                real = remote_mod.write_state
+
+                def write(d, st):
+                    if st.get(field):
+                        raise OSError(28, "No space left on device")
+                    real(d, st)
+                remote_mod.write_state = write
+                return real
+
+            def with_another(prov):
+                """box(prov), and another computer's server that runs in the same account: (.., its id, how it looks)."""
+                h, api, st0 = box(prov)
+                d = st0["RUN_DIR"] + "-else"
+                os.makedirs(d)
+                with open(os.path.join(d, "admin.pub"), "w") as f:
+                    f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "E" * 43 + " else\n")
+                remote_mod.cmd_create(dict(st0, VM_NAME="else", RUN_DIR=d, SSH_DIR=d), args(op="ee" * 16))
+                other = next(iter(h.servers))
+                return h, api, st0, other, lambda: json.dumps([h.servers.get(other), api.instance_nsgs(str(other))])
+
+            op = "ab" * 16
+            for prov in ("hetzner", "digitalocean", "vultr"):
+                label, thing = cloud.ADAPTERS[prov].manifest["label"], getattr(cloud.ADAPTERS[prov], "thing", "instance")
+                for cut, field in (("its id can't be journaled", "made_instance"), ("it can't be recorded", "instance")):
+                    h, api, st0, other, looks = with_another(prov)
+                    before, real = looks(), disk_full(field)
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    check(f"{label}: a launch's server, and {cut}: deleted at once; another computer's in the account isn't touched",
+                          "No space left" in str(why) and list(h.servers) == [other] and looks() == before,
+                          (why, list(h.servers), other))
+                    h, api, st0, other, looks = with_another(prov)
+                    h.answer_as, before, real = other, looks(), disk_full(field)
+                    h.calls.clear()
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    check(f"{label}: a launch answered with another server's id, and {cut}: nothing is sent to that server, and the "
+                          "launch stays in the journal", why and other in h.servers and looks() == before
+                          and not [c for c in acted(h) if str(other) in c[1] or str(other) in json.dumps(c[2])]
+                          and (j.get("launching"), j.get("instance")) == (op, None), (why, acted(h), j))
+                    if field == "instance" and prov != "digitalocean":
+                        check(f"{label}: ...and it says so: whose server that is, that nothing was deleted, and where to look",
+                              str(other) in why and "'else'" in why and "nothing was deleted" in why
+                              and remote_mod.look_for(remote_mod.adapter_for(st0, j), "box", op) in why, why)
+                    # The build's clean-up, a moment later: what this launch really made is found by its marks, or it says why not.
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    ours = [x for x in h.servers if x != other]
+                    check(f"{label}: ...and the build's clean-up deletes what the launch made, or says that something is left",
+                          looks() == before and ((rc == 0 and not ours) or (rc and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op)),
+                          (rc, err, ours))
+            # DigitalOcean's firewall is put on the Droplet after its launch: never on another's, which it would cut off.
+            h, api, st0, other, looks = with_another("digitalocean")
+            h.answer_as, before = other, looks()
+            h.calls.clear()
+            why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            j = remote_mod.read_state(st0["RUN_DIR"])
+            check("DigitalOcean: a launch answered with another Droplet's id: the new firewall isn't put on that Droplet, which "
+                  "goes on as it was, and the launch stays in the journal", why and looks() == before
+                  and not [c for c in acted(h) if c[1].startswith("firewalls/")] and j.get("launching") == op
+                  and not j.get("instance"), (why, acted(h), j))
+            # A new Droplet that DigitalOcean doesn't show by its id for a moment: looked for again, and it's made.
+            h, api, st0 = box("digitalocean")
+            real, looks_left = h.h_digitalocean, [2]
+
+            def late(m, p, d, q):
+                if m == "GET" and p[0] == "droplets" and len(p) == 2 and looks_left[0]:
+                    looks_left[0] -= 1
+                    return h.err(404, "not_found", "The resource you were accessing could not be found.")
+                return real(m, p, d, q)
+            h.h_digitalocean = late
+            rc, _out, err = as_main(remote_mod.cmd_create, st0, args(op=op))
+            check("DigitalOcean: a new Droplet that doesn't show by its id at first: its firewall is on it all the same",
+                  rc == 0 and api.instance_nsgs(str(next(iter(h.servers)))) == [next(iter(h.fws))], (rc, err))
+            # The provider shows it, and then doesn't answer when it's asked whose it is: left alone, and said.
+            h, api, st0 = box("hetzner")
+            real_write, real_get, reads = disk_full("instance"), api.instance, []
+
+            def silent(iid):
+                reads.append(iid)
+                if len(reads) > 1:
+                    raise AdapterError("Hetzner Cloud didn't answer")
+                return real_get(iid)
+            api.instance = silent
+            try:
+                why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            finally:
+                remote_mod.write_state, api.instance = real_write, real_get
+            check("Hetzner Cloud: a launch's server that can't be recorded, and can't be asked for either: left alone, and it says "
+                  "that it may be running", why and len(h.servers) == 1 and "wasn't deleted" in why and "may be running" in why
+                  and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, list(h.servers)))
+            # It can't be recorded, and it has ended by itself: nothing asks for its deletion.
+            h, api, st0 = box("hetzner")
+            real_write, real_get, asked = disk_full("instance"), api.instance, []
+            api.instance = lambda iid, real_get=real_get: dict(real_get(iid), state="TERMINATED")
+            api.terminate = asked.append
+            try:
+                why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+            finally:
+                remote_mod.write_state, api.instance = real_write, real_get
+            check("Hetzner Cloud: a launch's server that can't be recorded, and that the provider shows as ended: it isn't deleted a "
+                  "second time", why and "No space left" in why and "wasn't deleted" not in why and not asked, (why, asked))
+        parts.append(part_launch_answer)
+
+        def part_unseen_server():
+            # A launch is answered with a server's id, and the provider's reads don't show that server yet (they can lag
+            # behind what was just made). Until one does, "not found" says nothing: the server is looked for as long as one
+            # whose launch got no answer, by its id and by its marks, and then said to be unresolved, never gone. One that a
+            # read did show, or whose deletion the provider took, is gone as soon as it isn't found.
+            udir, real_dir = os.path.join(rd, "unseen"), remote_mod.unresolved_dir
+            os.makedirs(udir)
+            remote_mod.unresolved_dir = lambda: udir
+            first_looks = getattr(remote_mod, "FIRST_LOOKS_S", None)
+            remote_mod.FIRST_LOOKS_S = (0, 0)
+
+            def hide(api):
+                """The provider shows no server for the next see["not"] reads by id, nor any in a listing until see["listed"];
+                see["reads"]: how many reads by id there were."""
+                see = {"not": 10 ** 6, "listed": False, "reads": 0}
+                real_one, real_all = api.instance, api.instances
+
+                def one(iid):
+                    see["reads"] += 1
+                    see["not"] -= 1
+                    return None if see["not"] >= 0 else real_one(iid)
+                api.instance = one
+                api.instances = lambda tag_value=None, op=None: real_all(tag_value, op=op) if see["listed"] else []
+                return see
+
+            def shown(see):
+                see.update({"not": 0, "listed": True, "reads": 0})
+
+            def left(h):
+                return len(h.servers), len(h.fws), len(h.keys)
+            op = "ab" * 16
+            try:
+                for prov in ("hetzner", "digitalocean", "vultr"):
+                    label = cloud.ADAPTERS[prov].manifest["label"]
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    sid = str(next(iter(h.servers)))
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    where = remote_mod.look_for(remote_mod.adapter_for(st0, j), "box", op)
+                    check(f"{label}: a launch's server that doesn't show yet: the build fails, and its clean-up says that it may "
+                          "still come up, with its id and where to look, never that nothing is left (exit 3)",
+                          why and rc == 3 and sid in err and where in err and "got no answer" not in err, (why, rc, err))
+                    check(f"{label}: ...the server's journal, its firewall and its key stay for it",
+                          (j.get("launching"), j.get("made_instance")) == (op, sid) and left(h) == (1, 1, 1), (j, left(h)))
+                    rc, out, err = as_main(remote_mod.cmd_status, st0, args(offline=False, json=True))
+                    said = json.loads(out or "{}")
+                    check(f"{label}: ...status doesn't say that it's absent, and says why", said.get("state") == "unknown"
+                          and sid in (said.get("note") or ""), (rc, out, err))
+                    why = raises(remote_mod.cmd_create, st0, args(op="ba" * 16), kind=remote_mod.Refused)
+                    check(f"{label}: ...no new one is made under its name until then", why and sid in why and left(h) == (1, 1, 1),
+                          (why, left(h)))
+                    why = raises(remote_mod.cmd_delete, st0, args(), kind=remote_mod.Refused)
+                    check(f"{label}: ...vm delete refuses too, with nothing deleted", why and sid in why
+                          and "--checked-provider" in why and left(h) == (1, 1, 1)
+                          and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, left(h)))
+                    rc, _out, err = as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                    listed = remote_mod.unresolved_launches()
+                    check(f"{label}: ...you've looked, and say so: its launch stays listed, with the server's id, and its firewall "
+                          "and key stay", rc == 0 and [(e["op"], e.get("instance")) for e in listed] == [(op, sid)]
+                          and left(h) == (1, 1, 1), (rc, err, listed, left(h)))
+                    why = raises(teardown, prov, kind=remote_mod.Refused)       # (its firewall is there: kept for it)
+                    check(f"{label}: ...a teardown that doesn't find it either leaves it on the list, with its firewall and key",
+                          why and [e["op"] for e in remote_mod.unresolved_launches()] == [op] and left(h) == (1, 1, 1),
+                          (why, left(h)))
+                    hidden, unread = api.instance, AdapterError(f"{label}'s API didn't answer")
+
+                    def no_answer(iid, e=unread):
+                        raise e
+                    api.instance = no_answer
+                    why = raises(teardown, prov, op, kind=Exception)
+                    api.instance = hidden
+                    check(f"{label}: ...while it can't be asked for by its id, nothing can tell: --forget keeps it on the list too",
+                          why and "didn't answer" in why and [e["op"] for e in remote_mod.unresolved_launches()] == [op]
+                          and left(h) == (1, 1, 1), (why, left(h)))
+                    see["not"] = 0
+                    res = raises(teardown, prov) or "done"
+                    check(f"{label}: ...and one that finds it by its id, in no listing yet, deletes it with its firewall and key",
+                          res == "done" and left(h) == (0, 0, 0) and not remote_mod.unresolved_launches(), (res, left(h)))
+
+                    # It ended by itself, and the provider goes on showing it for a while: that's settled, and nothing asks
+                    # for its deletion again (a provider can refuse that).
+                    for forget in (None, op):
+                        h, api, st0 = box(prov)
+                        see = hide(api)
+                        raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                        as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                        see["not"] = 0
+                        for f in h.fws.values():        # (it holds its firewall no longer)
+                            f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                        for srv in h.servers.values():
+                            srv.update({k: "" for k in ("firewall_group_id",) if k in srv})
+                        real_one, asked = api.instance, []
+
+                        def refused(iid, asked=asked):
+                            asked.append(iid)
+                            raise AdapterError("Conflict: it's terminated")
+                        api.instance = lambda iid, real_one=real_one: dict(real_one(iid), state="TERMINATED")
+                        api.terminate = refused
+                        rc, _out, err = as_main(remote_mod.cmd_cloud, type("A", (), {
+                            "provider": prov, "action": "teardown", "json": True, "forget": forget})())
+                        check(f"{label}: ...one that the provider shows as ended: its launch is settled"
+                              + (" by --forget too, which doesn't say that nothing is found" if forget else "")
+                              + ", with its firewall and key, and it isn't deleted a second time", rc == 0 and not asked
+                              and left(h) == (1, 0, 0) and not remote_mod.unresolved_launches() and "is found" not in err,
+                              (rc, err, asked, left(h), remote_mod.unresolved_launches()))
+                        remote_mod.update_unresolved(lambda entries: [])
+
+                    # A build cut off once its launch was sent, with no clean-up since (this Mac lost its power, say).
+                    h, api, st0 = box(prov)
+                    hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    ended, unsent, got = {"ended": [j["made_instance"]]}, {"made_instance": None, "launch_state": None}, {}
+                    for what, change in (("sent", {}), ("no answer", {"made_instance": None}), ("made", {"launch_state": "made"}),
+                                         ("ended", ended), ("looked for, then ended", dict(ended, unresolved=remote_mod.now())),
+                                         ("refused", dict(unsent, launch_state="refused")), ("not sent", unsent)):
+                        remote_mod.write_state(st0["RUN_DIR"], {k: v for k, v in dict(j, **change).items() if v is not None})
+                        _rc, out, _err = as_main(remote_mod.cmd_status, st0, args(offline=False, json=True))
+                        said = json.loads(out or "{}")
+                        got[what] = (said.get("state"), "metacomputer vm delete box" in (said.get("note") or ""))
+                    check(f"{label}: a build cut off after its launch was sent, with no clean-up since: status says that it can't "
+                          "tell, and what settles it; a launch that made no server, or one that was seen to end, is absent",
+                          got == dict({k: ("unknown", True) for k in ("sent", "no answer", "made")},
+                                      **{k: ("absent", False) for k in ("ended", "looked for, then ended", "refused", "not sent")}), got)
+
+                    # What that id names was given another mark at the provider since: it isn't the launch's to delete.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                    for srv in h.servers.values():
+                        srv.update({"name": "web1", "label": "web1", "labels": {}, "tags": []})
+                    see["not"] = 0
+                    why = raises(teardown, prov, kind=remote_mod.Refused)       # (its firewall is there, as above)
+                    check(f"{label}: a server that carries none of the launch's marks any more isn't a teardown's to delete: the launch "
+                          "stays listed, and the teardown goes on", why and [e["op"] for e in remote_mod.unresolved_launches()] == [op]
+                          and left(h) == (1, 1, 1), (why, left(h)))
+                    remote_mod.update_unresolved(lambda entries: [])
+
+                    # It shows while the clean-up looks for it, by its id only: the listing lags longer.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    see["not"] = 3
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a launch's server that shows a while later: the clean-up deletes it, its firewall and its key",
+                          rc == 0 and left(h) == (0, 0, 0) and "launching" not in remote_mod.read_state(st0["RUN_DIR"]),
+                          (rc, err, left(h)))
+
+                    # The build can't go on with it, and the provider takes its deletion: gone, at the first look after it.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    real = remote_mod.write_state
+
+                    def disk_full(d, st, real=real):
+                        if st.get("instance"):
+                            raise OSError(28, "No space left on device")
+                        real(d, st)
+                    remote_mod.write_state = disk_full
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    between = left(h)
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a launch's server whose deletion was accepted: gone when it isn't found, and at once",
+                          why and "deleted again" in why and between[0] == 0 and rc == 0 and left(h) == (0, 0, 0)
+                          and see["reads"] == 1, (why, between, rc, err, left(h), see))
+
+                    # One that a read showed (the build went on), deleted in the provider's console before the build failed.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    h.servers.clear()
+                    for f in h.fws.values():
+                        f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a server that a read did show is gone when it isn't found, and at once", rc == 0
+                          and left(h) == (0, 0, 0) and see["reads"] == 1, (rc, err, left(h), see))
+
+                    # The journal of a build that an earlier version was cut off in: it said "made" from the answer on.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    st = remote_mod.read_state(st0["RUN_DIR"])
+                    old = {"provider": prov, "launching": op, "ops": [op], "launch_state": "made", "made_instance": st["instance"],
+                           "made_nsg": st["nsg"], "made_key": st["key"]}
+                    remote_mod.write_state(st0["RUN_DIR"], old)
+                    h.servers.clear()
+                    for f in h.fws.values():
+                        f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: an earlier version's journal of a server that isn't there any more: cleaned up as before",
+                          rc == 0 and left(h) == (0, 0, 0) and see["reads"] == 1, (rc, err, left(h), see))
+            finally:
+                remote_mod.unresolved_dir = real_dir
+                if first_looks is not None:
+                    remote_mod.FIRST_LOOKS_S = first_looks
+        parts.append(part_unseen_server)
+
+        def part_teardown_cut_off():
+            # cloud teardown cut off (Ctrl-C) once it has told the provider to delete an unresolved launch's server: nothing
+            # shows that server any more, and the next teardown goes on with what's left of it. One settled before that is
+            # off the list already. A server that's still there, whatever the listing shows, isn't taken for gone.
+            udir, real_dir = os.path.join(rd, "cut-off"), remote_mod.unresolved_dir
+            os.makedirs(udir)
+            remote_mod.unresolved_dir = lambda: udir
+
+            def listed():
+                return [e["op"] for e in remote_mod.unresolved_launches()]
+
+            def tried(prov):
+                try:
+                    return teardown(prov)
+                except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001  (a refusal's words, or that it was cut off)
+                    return {"stopped": str(e) or type(e).__name__}
+            try:
+                for prov in ("hetzner", "digitalocean", "vultr"):
+                    label = cloud.ADAPTERS[prov].manifest["label"]
+                    h, api, st0 = box(prov)
+                    a, first, op = cloud.ADAPTERS[prov](api=api), "a6" * 16, "a7" * 16
+                    d = st0["RUN_DIR"] + "-first"
+                    os.makedirs(d)
+                    with open(os.path.join(d, "admin.pub"), "w") as f:
+                        f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "F" * 43 + " first\n")
+                    one = dict(st0, VM_NAME="first", RUN_DIR=d, SSH_DIR=d)
+                    for s, o in ((one, first), (st0, op)):
+                        remote_mod.cmd_create(s, args(op=o))
+                        remote_mod.remember_unresolved(s, a, o)
+                    waits, real_wait = [], api.wait_state
+
+                    def wait(iid, want, timeout=600, waits=waits, real_wait=real_wait):
+                        waits.append(iid)
+                        if len(waits) == 2:
+                            raise KeyboardInterrupt
+                        return real_wait(iid, want, timeout=timeout)
+                    api.wait_state = wait
+                    cut = tried(prov)
+                    api.wait_state = real_wait
+                    between = (len(h.servers), len(h.fws), len(h.keys), listed())
+                    check(f"{label}: cloud teardown cut off while the second launch's server ends: the first is off the list, and "
+                          "the second stays on it, its firewall and key too", cut == {"stopped": "KeyboardInterrupt"}
+                          and between == (0, 1, 1, [op]), (cut, between))
+                    remote_mod.API_FACTORY = lambda prov=prov: vps_api(prov, StandInREST(prov))
+                    res = tried(prov)
+                    check(f"{label}: ...with another project's credentials, which show nothing of it, it stays there",
+                          res.get("unresolved_settled") == [] and listed() == [op], (res, listed()))
+                    remote_mod.API_FACTORY = lambda api=api: api
+                    res = tried(prov)
+                    check(f"{label}: ...the next teardown finishes it, without --forget", res.get("unresolved_settled") == [op]
+                          and not h.fws and not h.keys and not listed(), (res, listed()))
+
+                    # Told to delete it, cut off, and the provider still has it, though its listing doesn't say so.
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    remote_mod.remember_unresolved(st0, cloud.ADAPTERS[prov](api=api), op)
+                    real_term, real_list, real_wait = api.terminate, api.instances, api.wait_state
+                    api.terminate = lambda iid: None
+                    api.wait_state = lambda iid, want, timeout=600: (_ for _ in ()).throw(KeyboardInterrupt())
+                    tried(prov)
+                    api.wait_state, api.instances = real_wait, (lambda tag_value=None, op=None: [])
+                    res = tried(prov)
+                    check(f"{label}: ...but not while the provider still has the server: it stays on the list, with its firewall "
+                          "and key", len(h.servers) == 1 and len(h.fws) == 1 and len(h.keys) == 1 and listed() == [op]
+                          and "didn't reach TERMINATED" in res.get("stopped", ""), (res, listed()))
+                    api.terminate, api.instances = real_term, real_list
+                    res = tried(prov)
+                    check(f"{label}: ...and it's deleted once it shows", res.get("unresolved_settled") == [op] and not h.servers
+                          and not h.fws and not listed(), (res, listed()))
+
+                    # Cut off while the provider's answer to the delete, which it took, is on its way.
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    remote_mod.remember_unresolved(st0, cloud.ADAPTERS[prov](api=api), op)
+                    real_term = api.terminate
+
+                    def taken(iid, real_term=real_term):
+                        real_term(iid)
+                        raise KeyboardInterrupt
+                    api.terminate = taken
+                    cut = tried(prov)
+                    api.terminate = real_term
+                    left = (len(h.servers), len(h.fws), listed())
+                    res = tried(prov)
+                    check(f"{label}: cut off before the provider's answer to the delete, which it took: the next one finishes "
+                          "that too", cut == {"stopped": "KeyboardInterrupt"} and left == (0, 1, [op])
+                          and res.get("unresolved_settled") == [op] and not h.fws and not h.keys and not listed(),
+                          (cut, left, res, listed()))
+            finally:
+                remote_mod.unresolved_dir = real_dir
+        parts.append(part_teardown_cut_off)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)
@@ -2385,12 +3401,12 @@ def vps_journal():
                   rc == 0 and not [c for c in h.calls if c[0] == "DELETE" and ghost["id"] in c[1]], h.calls[-5:])
             # A firewall left without its server (a build cut off): teardown refuses; then it's deleted.
             api = h_api
-            api.make_nsg("pending", "internet", op="f" * 32)
+            pending = api.make_nsg("pending", "internet", op="f" * 32)
             why = raises(remote_mod.cmd_cloud, type("A", (), {"provider": prov, "action": "teardown", "json": True})(),
                          kind=remote_mod.Refused)
             check(f"{label}: cloud teardown while a computer's firewall is there without its server: refused",
                   why and "being made" in why, why)
-            api.delete_nsg("pending")
+            api.delete_nsg_by_id(pending, "pending", "f" * 32)
             api.make_key("old", "d4" * 16, KEY + " other")
             remote_mod.cmd_cloud(type("A", (), {"provider": prov, "action": "teardown", "json": True})())
             check(f"{label}: ...and once nothing is being made, it deletes first-boot keys left over", not h.keys, h.keys)
@@ -2542,13 +3558,18 @@ def journal_r4():
         api = FakeOCI()
         remote_mod.API_FACTORY = lambda: api
         op = "d" * 32
-        api.inst["i-lost"] = {"id": "i-lost", "state": "RUNNING", "shape": "x", "name": "box", "ad": "AD-1", "op": op}
-        remote_mod.write_state(rd, {"provider": "oci", "launching": op})
+        gid = api.plant("box", op)
+        api.inst["i-lost"] = {"id": "i-lost", "state": "RUNNING", "shape": "x", "name": "box", "ad": "AD-1", "op": op,
+                              "nsg": gid}
+        remote_mod.write_state(rd, {"provider": "oci", "launching": op, "launch_state": "sent", "made_nsg": gid})
         remote_mod.cmd_abort(settings, type("A", (), {"op": op, "keep": True})())
         st = remote_mod.read_state(rd)
         check("--keep-on-failure on a launch whose answer was lost: the instance found is recorded as this computer's, "
               "kept, before it's stopped and reported", st.get("instance") == "i-lost" and st.get("kept")
               and "launching" not in st and api.inst["i-lost"]["state"] == "STOPPED", st)
+        why = raises(remote_mod.cmd_egress, settings, type("A", (), {"set": "off", "setup": False})())
+        check("...with the group made for it as its own, so its rules are set back to EGRESS", why is None
+              and st.get("nsg") == gid and api.nsgs[gid]["egress"] == "off", (why, st))
         n_act = len(api.actions)
         remote_mod.cmd_abort(settings, type("A", (), {"op": op, "keep": True})())
         check("...kept again (a second failure): an instance already stopped isn't asked to stop again",
@@ -2909,7 +3930,8 @@ def abort_scoped():
 class OracleStandIn:
     """Oracle's own clients (VirtualNetworkClient, ComputeClient, IdentityClient), in memory, under
     providers/oci/adapter.py's real SDK facade: groups and instances by OCID with freeform tags, rules per group, VNICs
-    with their groups. Every change to a group's rules is recorded (rule_changes), and every group deleted (deleted)."""
+    with their groups, a subnet with its security lists (the VCN's own is Oracle's default until it's set: SSH in,
+    everything out). Every change to a group's rules is recorded (rule_changes), and every group deleted (deleted)."""
 
     class ServiceError(Exception):
         def __init__(self, status, code="", message=""):
@@ -2931,6 +3953,9 @@ class OracleStandIn:
         self.net_deleted = []     # the network's parts deleted (subnet, gateway, VCN)
         ns = types.SimpleNamespace
         st = self
+        self.subnet_lists = {"subnet-1": ["sl-1"]}
+        self.lists = {"sl-1": {"in": [self.rule(protocol="6", source="0.0.0.0/0", tcp_options=ns(
+            destination_port_range=ns(min=22, max=22)))], "out": [self.rule(protocol="all", destination="0.0.0.0/0")]}}
 
         class Models:
             def __getattr__(self, name):
@@ -2951,7 +3976,7 @@ class OracleStandIn:
             def _part(self, rid):
                 if rid in st.net_deleted:
                     raise OracleStandIn.ServiceError(404, "NotAuthorizedOrNotFound")
-                return ns(data=ns(id=rid, lifecycle_state="AVAILABLE"))
+                return ns(data=ns(id=rid, lifecycle_state="AVAILABLE", security_list_ids=st.subnet_lists.get(rid)))
 
             def delete_subnet(self, rid):
                 st.net_deleted.append(rid)
@@ -2981,7 +4006,8 @@ class OracleStandIn:
                 pass
 
             def update_security_list(self, sl, d):
-                pass
+                st.lists[sl] = {"in": [st.rule(**vars(r)) for r in d.ingress_security_rules],
+                                "out": [st.rule(**vars(r)) for r in d.egress_security_rules]}
 
             def create_network_security_group(self, d):
                 st.n += 1
@@ -3028,7 +4054,7 @@ class OracleStandIn:
                 return ns(data=ns(**st.vnics[vid]))
 
             def get_security_list(self, sl):
-                return ns(data=ns(ingress_security_rules=[]))
+                return ns(data=ns(ingress_security_rules=st.lists[sl]["in"], egress_security_rules=st.lists[sl]["out"]))
 
         class Compute:
             def list_shapes(self, compartment, availability_domain=None):
@@ -3042,7 +4068,8 @@ class OracleStandIn:
                     raise OracleStandIn.ServiceError(500, "InternalError", "Out of host capacity.")
                 st.n += 1
                 iid, vid = f"ocid1.instance.{st.n}", f"ocid1.vnic.{st.n}"
-                st.vnics[vid] = {"id": vid, "public_ip": "198.51.100.7", "nsg_ids": list(d.create_vnic_details.nsg_ids or [])}
+                st.vnics[vid] = {"id": vid, "public_ip": "198.51.100.7", "subnet_id": getattr(d.create_vnic_details, "subnet_id", "subnet-1"),
+                                 "nsg_ids": list(d.create_vnic_details.nsg_ids or [])}
                 st.instances[iid] = {"id": iid, "compartment_id": d.compartment_id, "lifecycle_state": "RUNNING",
                                      "shape": d.shape, "availability_domain": d.availability_domain,
                                      "freeform_tags": dict(d.freeform_tags or {}), "time_created": "t", "vnic": vid}
@@ -3071,6 +4098,13 @@ class OracleStandIn:
             def list_availability_domains(self, tenancy):
                 return ns(data=[ns(name="AD-1"), ns(name="AD-2")])
         self.net, self.compute, self.identity = Net(), Compute(), Identity()
+
+    @staticmethod
+    def rule(**k):
+        """A security list's rule as the SDK gives it: what wasn't set is None."""
+        import types
+        return types.SimpleNamespace(**dict(dict.fromkeys(("protocol", "source", "destination", "tcp_options",
+                                                           "udp_options", "icmp_options")), **k))
 
     def sdk(self):
         s = object.__new__(oci.SDK)
@@ -3176,6 +4210,71 @@ def oci_groups():
         check("(OCI groups) doctor reads the group on the instance's own network card, not one found by its name (a "
               "same-named group of another operation with a private rule is not this computer's), and changes nothing",
               row.get("ok") is True and len(o.rule_changes) == n, (row, o.rule_changes[n:]))
+        # 3b. Oracle adds up the rules of the subnet's security lists and of the groups on the network card: what a list
+        #     lets out is out, whatever the computer's own group says. The network as made, then a rule added to its list,
+        #     a second list put on its subnet, and a computer moved to another subnet.
+        def seen():
+            """What doctor says of the network and of the computer, and what `net egress` says of it outside."""
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                remote_mod.cmd_egress(s1, args())
+            c = {k["check"]: k for k in oci.OCI(api=o.sdk(), env={}).doctor()}
+            return ((c.get("network lets in SSH only") or {}).get("ok"), next((v["ok"] for k, v in c.items()
+                    if k.startswith("network lets nothing out")), None),
+                    c["box: its own security group lets out public addresses only"]["ok"], out.getvalue().strip(), c)
+
+        def word(text):
+            return text.split(":")[0]
+        o.rules[theirs] = []
+        got = seen()
+        check("(OCI groups) the network as it's made: SSH in only, its security list lets nothing out, and the computer's "
+              "egress is what its own group says", got[:4] == (True, True, True, "off"), got)
+        n = len(o.rule_changes)
+        o.lists["sl-1"]["out"] = [o.rule(protocol="all", destination="0.0.0.0/0")]
+        got = seen()
+        check("(OCI groups) the network's security list lets everything out: doctor says so, of the network and of the "
+              "computer, and what to run", got[:3] == (True, False, False) and any("cloud setup oci" in v["detail"]
+                                                                                    for v in got[4].values()), got)
+        check("(OCI groups) ...and its egress outside doesn't read as off any more, nor as internet: net status says why",
+              got[3].startswith("other: ") and "security list" in got[3], got[3])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            remote_mod.cmd_egress(s1, args(set="internet"))
+            remote_mod.cmd_egress(s1, args(set="off"))
+        check("(OCI groups) ...net egress reads back other than what was asked, so the command says it isn't so",
+              out.getvalue().split() == ["other", "other"], out.getvalue())
+        quiet(oci.OCI(api=o.sdk(), env={}).setup)
+        got = seen()
+        check("(OCI groups) ...cloud setup oci sets it right again", got[:4] == (True, True, True, "off"), got)
+        o.lists["sl-2"] = {"in": [o.rule(protocol="all", source="0.0.0.0/0")],
+                           "out": [o.rule(protocol="6", destination="10.0.0.0/8")]}
+        o.subnet_lists["subnet-1"] = ["sl-1", "sl-2"]
+        got = seen()
+        check("(OCI groups) a second list on the network's subnet that lets anything in and a private range out: both seen",
+              got[:3] == (False, False, False) and word(got[3]) == "other", got)
+        o.subnet_lists.update({"subnet-1": ["sl-1"], "subnet-2": ["sl-2"]})
+        card = o.vnics[o.instances[remote_mod.read_state(s1["RUN_DIR"])["instance"]]["vnic"]]
+        card["subnet_id"] = "subnet-2"
+        got = seen()
+        check("(OCI groups) a computer whose network card is in another subnet: that subnet's lists are the ones read for "
+              "it", got[:3] == (True, True, False) and word(got[3]) == "other", got)
+        card["subnet_id"] = "subnet-1"
+        # 3c. What's on the network card counts, not what the record names: its own group taken off it, and another
+        #     group put beside it.
+        rules, n = list(o.rules[mine]), len(o.rule_changes)
+        card["nsg_ids"] = []
+        got = seen()
+        check("(OCI groups) its own group taken off its network card: doctor fails, and net status doesn't say off",
+              got[2] is False and got[3].startswith("unknown: ") and "network card" in got[3], got)
+        why = raised(remote_mod.cmd_egress, s1, args(set="off"), kind=remote_mod.NotOwned)
+        check("(OCI groups) ...net egress refuses, changing no rule, and says what to do", why and "isn't on it" in why
+              and "vm delete box" in why and len(o.rule_changes) == n and o.rules[mine] == rules, (why, o.rule_changes[n:]))
+        o.rules[theirs] = [{"id": "x", "direction": "EGRESS", "protocol": "all", "destination": "10.0.0.0/8", "source": None}]
+        card["nsg_ids"] = [mine, theirs]
+        got = seen()
+        check("(OCI groups) a second group on its network card that lets a private range out: doctor fails, and net status "
+              "says other", got[2] is False and got[3].split(":")[0] == "other", got)
+        o.rules[theirs], card["nsg_ids"] = [], [mine]
         # 4. vm delete: its instance and its own group go; the same-named group of another operation stays.
         rc = quiet(remote_mod.cmd_delete, s1, args())
         check("(OCI groups) vm delete deletes the computer's own group (by its recorded id, checked) and never a "
@@ -3212,6 +4311,31 @@ def oci_groups():
               "nothing else (the same-named group of another operation stays, rules unchanged)",
               made3 and made3 != theirs3 and o3.deleted == [made3] and theirs3 in o3.groups and not o3.touched(theirs3),
               (made3, o3.deleted, o3.rule_changes))
+        # 6b. An instance that Oracle doesn't show yet after its launch isn't gone: its group and the journal stay, and it's
+        #     terminated once it shows.
+        looks = {k: getattr(remote_mod, k, None) for k in ("FIRST_LOOKS_S", "LOST_LAUNCH_GAP_S")}
+        remote_mod.FIRST_LOOKS_S, remote_mod.LOST_LAUNCH_GAP_S = (0, 0), 0
+        o3b = OracleStandIn()
+        remote_mod.API_FACTORY = o3b.sdk
+        s3b, reads = box("not-shown"), (o3b.compute.get_instance, o3b.compute.list_instances)
+
+        def not_found(iid):
+            raise OracleStandIn.ServiceError(404, "NotAuthorizedOrNotFound")
+        o3b.compute.get_instance, o3b.compute.list_instances = not_found, lambda compartment: []
+        why = raised(remote_mod.cmd_create, s3b, args(op=OP))
+        rc = quiet(remote_mod.cmd_abort, s3b, args(op=OP))
+        st, iid = remote_mod.read_state(s3b["RUN_DIR"]), next(iter(o3b.instances))
+        check("(OCI groups) an instance that Oracle doesn't show yet after its launch: the build says so and fails, and its "
+              "clean-up keeps its group and the journal (exit 3)", why and iid in why and rc == 3
+              and (st.get("launching"), st.get("made_instance")) == (OP, iid) and st.get("made_nsg") in o3b.groups
+              and not o3b.deleted, (why, rc, st, o3b.deleted))
+        o3b.compute.get_instance, o3b.compute.list_instances = reads
+        rc = quiet(remote_mod.cmd_abort, s3b, args(op=OP))
+        check("(OCI groups) ...once Oracle shows it: terminated, and its group deleted", rc == 0
+              and o3b.instances[iid]["lifecycle_state"] == "TERMINATED" and o3b.deleted == [st.get("made_nsg")],
+              (rc, o3b.instances, o3b.deleted))
+        for k, v in looks.items():
+            setattr(remote_mod, k, v)
         # 7. (round 2) The group is re-read by its id right before its first rule is written: one re-tagged for another
         #    operation while the create waited for it gets no rule, the build stops, and the journal keeps its id.
         o4 = OracleStandIn()
@@ -3327,6 +4451,161 @@ def oci_groups():
         remote_mod.API_FACTORY = None
         remote_mod.user_data = old_ud
         shutil.rmtree(rd, ignore_errors=True)
+
+
+def oci_errors():
+    """What Oracle's SDK raises, on its way to a message: in words, its status kept, without a credential or a control
+    character and cut to length; credentials it doesn't take are a failed check of cloud doctor. And whatever this
+    program doesn't expect is one line that says where, never Python's traceback, which no filter would see."""
+    print("\nOracle Cloud: its SDK's errors, and the ones nothing expects")
+    import contextlib
+    import io
+    import types
+    import remote as remote_mod
+    ns = types.SimpleNamespace
+    env = {"OCI_USER": "ocid1.user.oc1..synthetic", "OCI_TENANCY": "ocid1.tenancy.oc1..synthetic",
+           "OCI_FINGERPRINT": "SYNTHETIC-FINGERPRINT", "OCI_REGION": "us-synthetic-1", "OCI_COMPARTMENT": "c",
+           "OCI_API_KEY_PEM": "SYNTHETIC-PRIVATE-KEY"}
+    shaped = "0123456789abcdef" * 4
+    raw = f"no\x1b[2J {env['OCI_FINGERPRINT']} {env['OCI_API_KEY_PEM']} {shaped} " + "z " * 3000
+
+    def error(name, base=Exception, **fields):
+        """An exception class of the SDK's own (its module says so), as oci.exceptions has them."""
+        return type(name, (base,), dict(fields, __module__="oci.exceptions"))
+
+    def quotes(why):
+        return not why or why.startswith("WRONG") or any(v in why for v in (
+            env["OCI_FINGERPRINT"], env["OCI_API_KEY_PEM"], env["OCI_USER"], shaped, "\x1b")) or len(why) > 700
+
+    def throw(e):
+        raise e
+
+    def got(fn, *a):
+        try:
+            return fn(*a)
+        except Exception as e:      # noqa: BLE001  (what it raised, for the check)
+            return e
+
+    def package(validate=lambda cfg: None, client=lambda cfg, retry_strategy=None: ns()):
+        m = types.ModuleType("oci")
+        m.config, m.retry = ns(validate_config=validate), ns(DEFAULT_RETRY_STRATEGY=None)
+        m.core, m.identity = ns(ComputeClient=client, VirtualNetworkClient=client), ns(IdentityClient=client)
+        return m
+    had, creds = sys.modules.get("oci"), dict(remote_mod.CREDS)
+    try:
+        # Credentials the SDK doesn't take: by the setting's name, never what's in it, and a check that failed.
+        bad = error("InvalidConfig", ValueError)("malformed")
+        bad.errors = {"fingerprint": "malformed", "region": "missing"}
+        key = error("InvalidPrivateKey")(raw)
+        for what, m, want in (
+                ("a fingerprint that isn't one", package(validate=lambda cfg: throw(bad)), "OCI_FINGERPRINT and OCI_REGION"),
+                ("a key that isn't one", package(client=lambda cfg, retry_strategy=None: throw(key)), "OCI_API_KEY_PEM")):
+            sys.modules["oci"] = m
+            why = raises(oci.SDK, env, kind=AdapterError)
+            check(f"{what}: said by the setting's name, never with what's in it", not quotes(why) and want in why, why)
+            d = got(oci.OCI(env=env).doctor)
+            check("...and cloud doctor says it as a check that failed", isinstance(d, list) and len(d) == 1
+                  and d[0]["check"] == "credentials" and not d[0]["ok"] and want in d[0]["detail"], d)
+        # What a call says: a refusal, a connection that failed, a wait that ran out.
+        o = OracleStandIn()
+        sdk = o.sdk()
+        sdk.cfg = {"tenancy": env["OCI_TENANCY"], "user": env["OCI_USER"], "fingerprint": env["OCI_FINGERPRINT"]}
+        ocid = "ocid1.instance.oc1.iad." + "abuwcljr" * 7
+        said = f"{raw[:120]} {env['OCI_USER']} {ocid} " + "z " * 3000
+        refused = OracleStandIn.ServiceError(401, "NotAuthenticated", said.replace(env["OCI_API_KEY_PEM"], ""))
+        o.compute.list_instances = lambda compartment: throw(refused)
+        why = raises(sdk.instances, kind=AdapterError)
+        check("a call Oracle refuses: its status and code, its words without a credential or control character and cut "
+              "to length; an OCID stays, to look it up by", not quotes(why) and "401 NotAuthenticated" in why
+              and ocid in why, why)
+        check("...the error keeps the status", getattr(_err(sdk.instances), "status", None) == 401)
+        # Its own names and its key's fingerprint, wherever they stand in a long message: out of it before it's cut (a
+        # part of one is nothing that any later look knows).
+        sdk.compartment = "ocid1.compartment.oc1..synthetic"
+        own = {"user": env["OCI_USER"], "tenancy": env["OCI_TENANCY"], "fingerprint": env["OCI_FINGERPRINT"],
+               "compartment": sdk.compartment}
+        for how, call in (("a call", sdk.instances),
+                          ("a launch", lambda: sdk.launch("box", "AD-1", "VM.Standard.A1.Flex", 1, 6, "img", "sub", "x"))):
+            left = []
+            for what, v in own.items():
+                for n in range(200, 1200, 2):
+                    e = OracleStandIn.ServiceError(401, "NotAuthenticated", "z " * (n // 2) + v + " z" * 2000)
+                    o.compute.list_instances = lambda compartment, e=e: throw(e)
+                    o.compute.launch_instance = lambda d, retry_strategy=None, e=e: throw(e)
+                    why = raises(call, kind=AdapterError) or v
+                    if v[:-5] in why or len(why) > 700:
+                        left.append((what, n, why[-60:]))
+            check(f"{how} Oracle refuses with a long message that quotes this account's names or its key's fingerprint, "
+                  "wherever they stand in it: cut to length, with no part of them left", not left, left[:4])
+        for name, base, want in (("RequestException", OSError, "OCI_REGION"), ("ConnectTimeout", Exception, "OCI_REGION"),
+                                 ("MaximumWaitTimeExceeded", Exception, "in time"), ("ClientError", Exception, "ClientError")):
+            e = error(name, base)(raw)
+            o.compute.list_instances = lambda compartment, e=e: throw(e)
+            why = raises(sdk.instances, kind=AdapterError)
+            check(f"...{name}: in words, without its text", not quotes(why) and want in why, why)
+        o.compute.list_instances = lambda compartment: throw(KeyError(f"cut {raw}"))
+        why = raises(sdk.instances, kind=KeyError)
+        check("...an error that isn't the SDK's stays what it is, scrubbed", why and shaped not in why
+              and "\\x1b" not in why and "\x1b" not in why, why)
+        o.identity.list_availability_domains = lambda tenancy: throw(refused)
+        d = got(oci.OCI(api=sdk).doctor)
+        check("cloud doctor with credentials Oracle refuses: that check fails, and says why", isinstance(d, list)
+              and [c["ok"] for c in d] == [False] and "401 NotAuthenticated" in d[0]["detail"], d)
+        o = OracleStandIn()
+        sdk = o.sdk()
+        o.compute.launch_instance = lambda d, retry_strategy=None: throw(OracleStandIn.ServiceError(400, "LimitExceeded", raw))
+        e = _err(sdk.launch, "box", "AD-1", "VM.Standard.A1.Flex", 1, 6, "img", "sub", "x")
+        check("a launch Oracle refuses is said the same way, and stays known as refused (its status)",
+              isinstance(e, AdapterError) and e.status == 400 and "400 LimitExceeded" in str(e) and shaped not in str(e)
+              and "\x1b" not in str(e) and len(str(e)) < 700, str(e)[:900])
+
+        # The command line: an error nothing expects.
+        def command(fn):
+            out, err, run, real = io.StringIO(), io.StringIO(), remote_mod.run, (sys.stdout, sys.stderr)
+            remote_mod.run = lambda argv: fn()
+            sys.stdout, sys.stderr = out, err
+            try:
+                rc = got(remote_mod.main, [])
+            finally:
+                sys.stdout, sys.stderr = real
+                remote_mod.run = run
+            return rc, out.getvalue(), err.getvalue().splitlines()
+
+        def a_bug():
+            try:
+                throw(RuntimeError(f"first {raw}"))
+            except RuntimeError:
+                return {}[f"{raw}"]
+        rc, out, err = command(a_bug)
+        check("an error lib/remote.py doesn't expect: one line, its kind and where it was, nothing of its text, exit 1",
+              rc == 1 and not out and len(err) == 1 and not quotes(err[0]) and "KeyError" in err[0]
+              and "tests/test_remote.py:" in err[0] and "a_bug" in err[0], (rc, out, err))
+        rc, out, err = command(lambda: open("/nonexistent/key.pub"))
+        check("...the system's own error: what it says, of which file", rc == 1 and len(err) == 1
+              and "No such file or directory: /nonexistent/key.pub" in err[0], (rc, err))
+        rc, out, err = command(lambda: throw(OSError(f"api.example.com: HTTP 401 {shaped}")))
+        check("...a connection's error: its words, scrubbed", rc == 1 and len(err) == 1 and "api.example.com: HTTP 401" in err[0]
+              and shaped not in err[0], (rc, err))
+
+        def stopped():
+            with contextlib.suppress(ValueError):
+                try:
+                    throw(RuntimeError(raw))
+                except RuntimeError:
+                    raise KeyboardInterrupt
+        try:
+            command(stopped)
+            e = None
+        except KeyboardInterrupt as x:
+            e = x
+        check("...Ctrl-C ends it as before, and what it was doing when it came isn't printed after it",
+              e is not None and (e.__suppress_context__ or e.__context__ is None), repr(e))
+    finally:
+        sys.modules.pop("oci", None)
+        if had is not None:
+            sys.modules["oci"] = had
+        remote_mod.CREDS.clear()
+        remote_mod.CREDS.update(creds)
 
 
 def elsewhere():
@@ -3466,10 +4745,14 @@ def elsewhere():
             s, h = box(prov), StandInREST(prov)
             api = use(h)
             run(remote_mod.cmd_create, s, args(op=OP))
-            real = api.delete_keys
-            api.delete_keys = lambda name: (_ for _ in ()).throw(AdapterError("the connection dropped"))
+            real = api.delete_key_by_id
+
+            def dropped(kid, name):
+                real(kid, name)
+                raise AdapterError("the connection dropped")
+            api.delete_key_by_id = dropped
             _rc, _o, _e, why = run(remote_mod.cmd_delete, s, args())
-            api.delete_keys = real
+            api.delete_key_by_id = real
             gone = left(h)
             rc, _o, _e, why2 = run(remote_mod.cmd_delete, s, args())
             check(f"{label}: a delete cut off after the server ended (this Mac saw it end): the next one finishes it",
@@ -3970,6 +5253,7 @@ def review(td):
         b.run("vm", "create", "arm1", "--on", "oci", "--size", "arm-1x6", "--no-build", "--yes")
         for part in (review_credentials, review_identity, review_default, review_egress, review_delete_recheck,
                      review_remove_from_server, review_build_cleanup, review_resumed_failure, review_resume_setup,
+                     review_setup_deadline,
                      review_start_owners, delete_there_first,
                      review_create_journal):
             if REVIEW_GUARD:
@@ -4138,6 +5422,8 @@ def review_build_cleanup(c):
     b, td, real, tmv = c["b"], c["td"], c["real"], c["tmv"]
     fakepy = os.path.join(td, "fake-oci-python")
     oplog = os.path.join(td, "ops.log")
+    no_answer = os.path.join(td, "launch-got-no-answer")
+    slow, go = os.path.join(td, "abort-is-slow"), os.path.join(td, "abort-goes-on")
     with open(fakepy, "w") as f:
         f.write("\n".join([
             "#!" + tmv.PY,
@@ -4150,7 +5436,16 @@ def review_build_cleanup(c):
             "elif cmd == 'create':",
             "    rd = os.path.join(%r, '.run-vms', 'arm1')" % b.co,
             "    os.makedirs(rd, exist_ok=True)",
-            "    json.dump({'instance': 'i-fake', 'host': '192.0.2.1', 'provider': 'oci'}, open(os.path.join(rd, 'remote.json'), 'w'))",
+            "    lost = os.path.exists(%r)" % no_answer,
+            "    json.dump({'launching': sys.argv[-1], 'launch_state': 'sent', 'provider': 'oci'} if lost else",
+            "              {'instance': 'i-fake', 'host': '192.0.2.1', 'provider': 'oci'}, open(os.path.join(rd, 'remote.json'), 'w'))",
+            "    sys.exit(1 if lost else 0)",
+            "elif cmd == 'abort' and os.path.exists(%r):" % slow,
+            "    import time",
+            "    end = time.monotonic() + 60",
+            "    while not os.path.exists(%r) and time.monotonic() < end:" % go,
+            "        time.sleep(0.05)",
+            "    open(%r, 'a').write('abort finished' + chr(10))" % oplog,
             ""]))
     os.chmod(fakepy, 0o755)
     for keep, want in (([], "abort --vm arm1 --op"), (["--keep-on-failure"], "abort --vm arm1 --op")):
@@ -4177,12 +5472,75 @@ def review_build_cleanup(c):
               and ("--keep" in ab) == bool(keep) and not any(o.startswith("delete ") for o in ops)
               and ("nothing this build made is left billing" in r.stdout or "bills its disk" in r.stdout + r.stderr),
               (ops, r.stdout[-400:], r.stderr[-300:]))
+    # With --keep-on-failure the computer's own firewall is asked to close first. Whatever comes of that, the clean-up goes on
+    # to its end: a server that nothing has stopped or recorded would run, and bill, with nobody told.
+    fakessh = os.path.join(td, "fakessh-gone")
+    os.makedirs(fakessh)
+    with open(os.path.join(fakessh, "ssh"), "w") as f:
+        f.write("#!/bin/sh\nexit 255\n")
+    os.chmod(os.path.join(fakessh, "ssh"), 0o755)
+    path = f"{fakessh}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+    def fresh():
+        for f in (oplog, os.path.join(b.co, ".run-vms", "arm1", "remote.json")):
+            if os.path.exists(f):
+                os.remove(f)
+
+    def to_its_end(ops, said):
+        kept = [i for i, o in enumerate(ops) if o.startswith("abort --vm arm1 --op ") and o.endswith(" --keep")]
+        closed = [i for i, o in enumerate(ops) if o == "egress --vm arm1 --set internet"]
+        return kept and closed and kept[0] < closed[0] and "an instance this build made is stopped" in said
+    fresh()
+    open(no_answer, "w").close()
+    r = subprocess.run([b.mc, "--vm", "arm1", "build", "--keep-on-failure"], capture_output=True, text=True, timeout=300,
+                       stdin=subprocess.DEVNULL, env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", PATH=path))
+    os.remove(no_answer)
+    ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+    check("build --keep-on-failure whose launch got no answer, so that there's no address to reach it at: what the launch made is "
+          "looked for and stopped all the same, its provider's rules are set back, and it says what bills",
+          r.returncode != 0 and to_its_end(ops, r.stdout + r.stderr), (ops, (r.stdout + r.stderr)[-500:]))
+    fresh()
+    said = os.path.join(td, "closed-terminal.out")
+    with open(said, "w") as f:
+        pr = subprocess.Popen([b.mc, "--vm", "arm1", "build", "--keep-on-failure"], stdin=subprocess.DEVNULL, stdout=f,
+                              stderr=subprocess.STDOUT, start_new_session=True,
+                              env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_REMOTE_SSH_WAIT="600", PATH=path))
+    until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
+    os.killpg(pr.pid, signal.SIGHUP)        # as the system does it: to every program of the build, its log's too
+    pr.wait(timeout=120)
+    ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+
+    def log():
+        logs = glob.glob(os.path.join(b.co, "logs-vms", "arm1", "build-*.log"))
+        return open(max(logs, key=os.path.getmtime)).read() if logs else ""
+    until(lambda: "is stopped" in log(), 10)        # (what writes it ends after the build)
+    check("a build whose terminal is closed: its clean-up runs to its end, and the build's log says how that went",
+          pr.returncode == 129 and to_its_end(ops, log()), (pr.returncode, ops, log()[-500:]))
+    # Another one while the clean-up is at the provider: a terminal that's closed can send two, and Ctrl-C is easily pressed
+    # again.
+    for sig, what in ((signal.SIGHUP, "a second hangup"), (signal.SIGINT, "a second Ctrl-C")):
+        fresh()
+        open(slow, "w").close()
+        said = os.path.join(td, f"twice-{int(sig)}.out")
+        with open(said, "w") as f:
+            pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                  start_new_session=True, env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k",
+                                                                    MCOMP_REMOTE_SSH_WAIT="600", PATH=path))
+        until(lambda: "waiting for its first boot" in open(said).read() or pr.poll() is not None)
+        os.killpg(pr.pid, sig)
+        until(lambda: any(o.startswith("abort ") for o in open(oplog).read().splitlines()) or pr.poll() is not None)
+        os.killpg(pr.pid, sig)
+        open(go, "w").close()
+        pr.wait(timeout=120)
+        os.remove(slow)
+        os.remove(go)
+        ops = open(oplog).read().splitlines() if os.path.exists(oplog) else []
+        until(lambda: "nothing this build made is left" in log(), 10)
+        check(f"a build's clean-up and {what}: what it made is deleted all the same, and the log says so",
+              pr.returncode == 128 + sig and "abort finished" in ops and "nothing this build made is left billing" in log(),
+              (pr.returncode, ops, log()[-500:]))
     # Interrupted (found live: bash runs the EXIT trap with the last command's status, often 0): still cleaned up.
-    if os.path.exists(oplog):
-        os.remove(oplog)
-    rec = os.path.join(b.co, ".run-vms", "arm1", "remote.json")
-    if os.path.exists(rec):
-        os.remove(rec)
+    fresh()
     said = os.path.join(td, "killed-build.out")
     with open(said, "w") as f:
         pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
@@ -4324,6 +5682,113 @@ def review_resume_setup(c):
     check("the setup never finishes without the computer's identity: checked just before finalize.sh (N5)",
           rb.rfind('[ -s "$SSH_DIR/computer-id" ] || die', 0, fin) > rb.rfind("setup_deadline_check", 0, fin) - 400 > 0
           and rb.rfind('[ -s "$SSH_DIR/computer-id" ] || die', 0, fin) > 0)
+
+
+def review_setup_deadline(c):
+    """The build's own deadline for the setup's downloads holds while a step hangs: a download on this Mac that never ends (nor
+    when it's asked to), and a computer that takes a connection and never answers. The provider's rules are closed, the build
+    ends, saying why in its log too, and nothing it started is left running, nor when the build itself is killed outright."""
+    import contextlib
+    b, td, tmv = c["b"], c["td"], c["tmv"]
+    fakepy, oplog = os.path.join(td, "fake-oci-python-5"), os.path.join(td, "ops5.log")
+    with open(fakepy, "w") as f:
+        f.write("\n".join([
+            "#!" + tmv.PY,
+            "import json, os, sys",
+            "cmd = sys.argv[2] if len(sys.argv) > 2 else ''",
+            "open(%r, 'a').write(' '.join(sys.argv[2:]) + chr(10))" % oplog,
+            "if cmd == 'plan':",
+            "    print('kind=made', 'arch=arm64', 'label=Oracle Cloud', 'idle_stop=15', 'egress=off', 'outside=yes',"
+            "          'billing_stopped=storage', 'soft_stop=api', 'provider=oci', 'resolvers=no', sep=chr(10))",
+            "elif cmd == 'status':",
+            "    print(json.dumps({'state': 'stopped', 'provider_state': 'STOPPED'}))",
+            "elif cmd == 'egress':",
+            "    print(sys.argv[-1] if '--set' in sys.argv else 'off')",
+            ""]))
+    os.chmod(fakepy, 0o755)
+    stand = os.path.join(td, "hangs")
+    os.makedirs(stand)
+    downloading, asked, mute = os.path.join(td, "downloading"), os.path.join(td, "asked-to-end"), os.path.join(td, "never-answers")
+    for name, text in (
+            ("curl", f'trap \'touch "{asked}"; exit 1\' TERM\n[ ! -e "{mute}" ] || trap "" HUP INT TERM\ntouch "{downloading}"\n'
+                     'sleep 900 &\nwait\n'),
+            ("mktemp", f'case "$*" in "-d /tmp/"*) set -- -d "{td}/tmp.XXXXXX" ;; esac\nexec /usr/bin/mktemp "$@"\n'),
+            ("ssh", 'for a in "$@"; do last="$a"; done\ncase "$last" in true) exit 0 ;; *metacomputer/finalized*) echo unfinished ;; '
+                    f'*print-architecture*) echo arm64 ;; *setup-egress*) [ ! -e "{mute}" ] || exec sleep 900 ;; *) exit 255 ;; esac\n')):
+        with open(os.path.join(stand, name), "w") as f:
+            f.write("#!/bin/sh\n" + text)
+        os.chmod(os.path.join(stand, name), 0o755)
+    rd, rb = os.path.join(b.co, ".run-vms", "arm1"), os.path.join(b.co, "scripts", "remote-build.sh")
+    os.makedirs(rd, exist_ok=True)
+    os.makedirs(os.path.join(b.home, ".ssh", "metacomputer-arm1"), exist_ok=True)
+    open(os.path.join(b.home, ".ssh", "metacomputer-arm1", "known_hosts"), "w").write("mcomp-arm1 " + KEY + "\n")
+
+    def left(pr):
+        """What still runs of the build's programs (each in its process group), but for ones that ended and wait to be told."""
+        ps = subprocess.run(["/bin/ps", "-axo", "pgid=,stat=,pid=,command="], capture_output=True, text=True).stdout
+        rows = [ln.split(None, 3) for ln in ps.splitlines()]
+        return [" ".join(r[2:]) for r in rows if r[0] == str(pr.pid) and not r[1].startswith("Z")]
+
+    def ops():
+        return open(oplog).read().splitlines() if os.path.exists(oplog) else []
+
+    def build(limit, *stop):
+        """A build that sets a kept computer up again and hangs at its first download: (the process, what it said's file).
+        With a limit that this Mac reached before the download began, once more with a longer one."""
+        for limit in (limit, 5 * limit, 25 * limit):
+            for f in (oplog, downloading):
+                if os.path.exists(f):
+                    os.remove(f)
+            json.dump({"instance": "i-kept", "host": "192.0.2.1", "provider": "oci", "op": "c" * 32, "kept": "x"},
+                      open(os.path.join(rd, "remote.json"), "w"))
+            said = os.path.join(td, "deadline.out")
+            with open(said, "w") as f:
+                pr = subprocess.Popen([b.mc, "--vm", "arm1", "build"], stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                      start_new_session=True,
+                                      env=b.env(OCI_PYTHON=fakepy, OCI_USER="u", OCI_API_KEY_PEM="k", MCOMP_SETUP_DEADLINE_S=str(limit),
+                                                PATH=f"{stand}:{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"))
+            until(lambda: os.path.exists(downloading) or pr.poll() is not None, 120)
+            if os.path.exists(downloading):
+                break
+        return pr, said
+
+    def end(pr):
+        with contextlib.suppress(OSError):
+            os.killpg(pr.pid, signal.SIGKILL)
+        pr.wait(timeout=30)
+    real = open(rb).read()
+    for hangs, what in ((False, "a download that hangs"),
+                        (True, "a download that hangs and ignores being asked to end, and a computer that doesn't answer either")):
+        if hangs:
+            open(mute, "w").close()
+            check("the computer's own part of the closing has two minutes", real.count("timeout=120") == 1)
+            open(rb, "w").write(real.replace("timeout=120", "timeout=2"))
+        pr, said = build(6)
+        ended = until(lambda: pr.poll() is not None, 60)
+        gone = until(lambda: not left(pr), 10)
+        rest, out, did = left(pr), open(said).read(), ops()
+        end(pr)
+        log = open(sorted(glob.glob(os.path.join(b.co, "logs-vms", "arm1", "build-*.log")))[-1]).read()
+        check(f"past the setup's deadline, at {what}: the build ends, saying why, and the provider's rules are closed",
+              ended and pr.returncode == 1 and "the setup's downloads may stay open" in out and "failed at" not in out
+              and "egress --vm arm1 --set internet" in did and did.index("egress --vm arm1 --set internet")
+              < (did.index("egress --vm arm1 --set off") if "egress --vm arm1 --set off" in did else -1),
+              (ended, pr.returncode, did, out[-600:]))
+        check("...and its log has all of it", "the setup's downloads may stay open" in log and "Oracle Cloud's rules: EGRESS=off" in log,
+              log[-600:])
+        check("...and nothing the build started is left running" + ("" if hangs else ", asked to end first"),
+              gone and os.path.exists(asked), rest)
+    open(rb, "w").write(real)
+    os.remove(mute)
+    # Killed outright, the build can close nothing any more; what kept its deadline goes too.
+    pr, said = build(900)
+    keeps = [r for r in left(pr) if " 900" in r and "sleep" not in r]
+    os.kill(pr.pid, signal.SIGKILL)
+    pr.wait(timeout=30)
+    check("a build that's killed outright: the program that keeps its deadline ends by itself",
+          len(keeps) == 1 and until(lambda: not [r for r in left(pr) if r in keeps], 30), (keeps, left(pr)))
+    end(pr)
+    os.remove(os.path.join(rd, "remote.json"))
 
 
 def review_start_owners(c):
@@ -4925,6 +6390,37 @@ def cli(td):
                              "_", b.co], capture_output=True, text=True, timeout=60, env=b.env(HCLOUD_TOKEN="t1"))
         check("remote_can_ask: a provider's own token, and no other's", r.stdout.strip() == "yes" and r2.stdout.strip() == "no",
               (r.stdout, r2.stdout, r.stderr))
+        # A provider that isn't asked, here since the credentials are for another region than the computer was made in: what
+        # status and net status say of it is why.
+        tmv.write(os.path.join(b.co, ".run-vms", "arm1", "remote.json"), json.dumps({
+            "provider": "oci", "instance": "ocid1.instance.x", "op": "a1" * 16,
+            "made_in": {"OCI_REGION": "us-ashburn-1", "OCI_TENANCY": "t1", "OCI_COMPARTMENT": "c1"}}))
+        env = b.env(OCI_USER="u1", OCI_API_KEY_PEM="pem", OCI_FINGERPRINT="f1", OCI_TENANCY="t1", OCI_COMPARTMENT="c1",
+                    OCI_REGION="eu-frankfurt-1")
+        for argv in (["status"], ["net", "status"]):
+            r = b.run("--vm", "arm1", *argv, env=env)
+            line = next((ln for ln in r.stdout.splitlines() if "Oracle Cloud" in ln), "")
+            check(f"{' '.join(argv)} with credentials for another region than the computer's: it says why its provider isn't "
+                  "asked, and what to set", "us-ashburn-1" in line and "OCI_REGION" in line, (r.stdout[-900:], r.stderr[-300:]))
+        # One that is asked, by a Python that has warnings of its own to print around the answer (an SDK's, say), and around
+        # its reason when there's no answer: only the answer, or the reason, is shown.
+        warns = os.path.join(td, "warns-python")
+        with open(warns, "w") as fh:
+            fh.write("#!/bin/bash\necho 'sdk.py:1: DeprecationWarning: this Python is old' >&2; rc=0\n"
+                     "[ -z \"${OCI_FINGERPRINT#f1}\" ] || { echo 'metacomputer: no such key' >&2; rc=1; set -- \"$1\" none; }\n"
+                     "case \"$2\" in egress) echo internet ;; status) echo '{\"state\": \"stopped\", \"where\": \"Oracle Cloud\"}' ;; "
+                     "esac\necho 'sdk.py:2: ResourceWarning: a connection was left open' >&2; exit \"$rc\"\n")
+        os.chmod(warns, 0o755)
+        got = {(argv, fp): b.run("--vm", "arm1", *argv, env=dict(env, OCI_PYTHON=warns, OCI_FINGERPRINT=fp)).stdout
+               for argv in (("net", "status"), ("status",)) for fp in ("f1", "f2")}
+        check("net status and status, the provider's Python printing warnings before and after its answer: only the answer is shown",
+              "  outside the computer (Oracle Cloud)  internet" in got[("net", "status"), "f1"].splitlines()
+              and "stopped" in got[("status",), "f1"] and not any("Warning" in got[a, "f1"] for a in (("net", "status"), ("status",))),
+              [v[-600:] for (_a, fp), v in got.items() if fp == "f1"])
+        check("...and when it has none, only its reason is",
+              all("no such key" in got[a, "f2"] and "Warning" not in got[a, "f2"] for a in (("net", "status"), ("status",))),
+              [v[-600:] for (_a, fp), v in got.items() if fp == "f2"])
+        os.remove(os.path.join(b.co, ".run-vms", "arm1", "remote.json"))
         r = b.run("default", "hz1")
         rj = b.run("default", "hz1", "--json")
         try:
@@ -5458,6 +6954,7 @@ def main():
     idle_stop_use()
     oci_driver()
     vps_drivers()
+    provider_answers_unread()
     vps_journal()
     audit_fixes()
     network_race()
@@ -5466,6 +6963,7 @@ def main():
     journal_r4()
     abort_scoped()
     oci_groups()
+    oci_errors()
     elsewhere()
     cloud_lock()
     remote_helpers()

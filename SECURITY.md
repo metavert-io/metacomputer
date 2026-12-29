@@ -2835,13 +2835,15 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Out, outside the VM (only where the provider enforces it).** On Oracle Cloud the subnet's security list lets
   nothing out, and each computer's own network security group lets out public IPv4 addresses only (`EGRESS=internet`)
   or nothing (`EGRESS=off`, from the end of its setup: while it's set up it lets out public addresses, for the
-  packages); nothing in the guest can change that. **What it can't do:** OCI applies no security rule
+  packages); nothing in the guest can change that. OCI adds the two up, so `net status` and `cloud doctor oci` read
+  every security list on the computer's subnet as well as its group, and say so when a list lets anything out.
+  **What it can't do:** OCI applies no security rule
   to 169.254.0.0/16, so the instance metadata service (and the VCN's resolver and clock there) stays reachable at the
   network level; only the guest firewall refuses it. On Hetzner Cloud and DigitalOcean each computer's own firewall
   lets in SSH only and lets out public IPv4 addresses only (at DigitalOcean, also DNS, port 53 only, to exactly
   DigitalOcean's own resolver for the Droplet's VPC: read once at its first boot, refused unless it's the VPC's
-  `resolver_ip`, pinned, never read from the computer again; nothing else on that network), or nothing; neither is
-  claimed to refuse the metadata
+  `resolver_ip`, pinned, never read from the computer again; a Droplet that names none yet gets the documented one;
+  nothing else on that network), or nothing; neither is claimed to refuse the metadata
   service (both answer it past their firewalls, `EGRESS=off` included: tested live). Vultr's firewall filters only
   what comes in (SSH only): nothing outside a Vultr computer limits what it sends, so its own firewall is the only
   egress layer there. Your own server gets no outside layer from metacomputer. The provider's manifest says which of
@@ -2855,12 +2857,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   destinations (68 to 67: broadcast, private and link-local; 546 to 547: ff02::1:2 and link-local). `EGRESS=off` lets
   nothing else out (while the computer is being set up, apt's downloads too: the `_apt` account, TCP 80 and 443,
   public addresses only; a successful setup ends that and reads both layers back, every failure ends it inside and
-  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says. Inside,
+  outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says, also while
+  a download or a connection hangs (a build killed outright can't: the provider's rules then stay open until the
+  computer is built again or deleted, or `net egress` sets them). Inside,
   it also ends by itself after 3 hours of the guest's uptime in the same boot, on a monotonic timer: a marker of
   another boot or from the future counts for nothing. The rule's own wall-clock end is only a backstop. A computer set
   up again opens both layers again for its setup and closes them the same ways). It
   has no allowlist of names (`net allow` is refused). A tightened rule applies to connections already open (only replies to connections made to the computer
-  pass as part of one), and `net egress` changes nothing unless it can apply the change and read it back.
+  pass as part of one), and `net egress` writes the setting only once each layer has taken the change and reads back
+  so: when one hasn't, it fails, and `net status` says what's in force.
 - **Fail closed.** The firewall's service runs before the network, and the network requires it (systemd-networkd or
   NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused): rules that don't
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
@@ -2910,7 +2915,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   project or region they're for (each provider's manifest names them: `account`), which a computer's record keeps
   (`remote.json`, 0600, under its runtime folder) and a refusal may name. What a provider says in an error (Hetzner Cloud, DigitalOcean,
   Vultr) is printed only scrubbed: the token and anything credential-shaped removed, never a raw answer, capped; an
-  error inside a successful answer (Hetzner's failed actions) too.
+  error inside a successful answer (Hetzner's failed actions) too. What Oracle's SDK raises is put into words the same
+  way, and one of its credentials that it doesn't take is named by its setting, never quoted.
   Everything it makes is in the one compartment you name, tagged
   `metacomputer` (at Hetzner Cloud, DigitalOcean and Vultr: in your account, marked with the computer's name and the
   build's operation; a server not marked so is never touched). The REST calls to those three go only to their API
@@ -2932,17 +2938,21 @@ provider's rules outside it where the provider enforces them, and no more than t
 - **Nothing left billing by surprise, and nothing deleted that a build didn't make.** A build that fails or is
   interrupted after making an instance deletes what that build made, found by the operation it tagged its launch with,
   and never an instance it found (or, with `--keep-on-failure`, records it as kept, so no later try takes it for a
-  lost launch, then stops it and says what still bills). At Hetzner Cloud, DigitalOcean and Vultr, and at Oracle Cloud,
-  the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
+  lost launch, and with the firewall that was made for it, so the provider's rules go back to `EGRESS`; then stops it
+  and says what still bills). That clean-up runs to its end when the terminal is closed or Ctrl-C is pressed again, and
+  when the computer can't be reached; the build's log says how it went. At Hetzner Cloud, DigitalOcean and Vultr, and
+  at Oracle Cloud, the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
-  answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
-  and no new one is made under that name until it's found. `vm delete` refuses such a computer until you say you've
+  answer was lost and that shows nowhere, or whose answer named a server that the provider hasn't shown yet, leaves its
+  journal unresolved: the clean-up says a server may exist and fails, and no new one is made under that name until it's
+  found. `vm delete` refuses such a computer until you say you've
   looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a
   teardown finds what it made: a possibly billing server is never forgotten silently. That list is changed under one
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and
   `--forget` run only at your own terminal. Whatever deletes, stops, starts or forgets an instance reads it by its own
   id first and acts only if it carries, now, the computer's name and the recorded operation (a listing's row is only a
-  candidate); anything else stops the command with nothing done and the record kept. A provider's "not found" isn't
+  candidate, and so is the id a launch was just answered with); anything else stops the command with nothing done and
+  the record kept. A provider's "not found" isn't
   taken for gone either: it says the same of a server in another account, project or region, which would go on billing.
   A command whose settings say another one than the computer's record (its region, tenancy and compartment, its team and
   project, its account) is refused before the provider is asked; where the settings or the record don't say, a server
@@ -2950,10 +2960,15 @@ provider's rules outside it where the provider enforces them, and no more than t
   with the same credentials, or this Mac saw it end. Otherwise `status` says `unknown`, and a clean-up, a start, a stop
   and `vm delete` refuse with nothing deleted, there or here, until you've looked and say so. `net egress` (and DigitalOcean's
   resolver exception) changes a firewall only after the same check, and only the firewall recorded for the computer,
-  read by its id and marked for its operation. Every error from a provider's
-  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed, and
+  read by its id, marked for its operation and on the computer now. `net status` and `cloud doctor` read every firewall
+  the provider applies to the computer, added up, never one found by its name. Every error from a provider's
+  facade or adapter is scrubbed in one place (its token, anything credential-shaped) before it's printed (at Hetzner
+  Cloud, DigitalOcean, Vultr, Amazon EC2 and Oracle Cloud also before it's cut to length), and
   everything `lib/remote.py` prints passes a last filter for the credentials it was given (each line of an API key's
-  PEM too); what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped. What a build makes of the shared network and its computer's
+  PEM too), also when it stops at an error it doesn't know, which is one line saying where it was and not what the error
+  said; what Fly's `sprite` command says, whose sign-in it never sees, is scrubbed of anything credential-shaped.
+  What a provider calls its things (an image's name, say) reaches your terminal with control characters written out,
+  and the address it gives for a computer is recorded, shown and connected to only if it is one. What a build makes of the shared network and its computer's
   group is recorded under the network lock, by their OCIDs, as it's made, and the clean-up deletes those exact
   resources and no others; at Oracle Cloud each build makes a group of its own, tagged with the computer and its
   operation, never one found by its name, and `net egress` and `vm delete` act only on the OCIDs the computer's record
@@ -2967,7 +2982,8 @@ provider's rules outside it where the provider enforces them, and no more than t
   computer is being made in it. At Hetzner Cloud, DigitalOcean and Vultr a server is made by one call, never retried;
   its firewall and first-boot key are made first, under that provider's lock, each by this operation's own create
   (never one a listing shows) and recorded by id the moment that create returns, before anything configures it; the
-  clean-up and `vm delete` delete those exact ones. A stopped server there is billed in full, which `vm create`, `stop` and
+  clean-up and `vm delete` delete those exact ones, and what carries the mark of an operation recorded for the computer,
+  never one that only has its name. A stopped server there is billed in full, which `vm create`, `stop` and
   `status` say: only deleting it stops the charges. Vultr neither asks a guest to shut down nor sees one that powered
   itself off, and its start restarts a running instance: there `stop` asks the guest over SSH and then believes only
   Vultr's own state; SSH going quiet is no proof, so without that it halts nothing and says the guest may still be on
@@ -3041,7 +3057,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   host. A host is released only with nothing on it, past its 24 hours, by its id after reading it again, only one
   tagged as metacomputer's, and never while a setup has a live claim on it.
 - **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
-  asks EC2 (or `host remove`, even before the host's settings exist). Each host's record names its region, and commands
+  asks EC2 (or `host remove`, even before the host's settings exist). A host that keeps no VM of yours but wasn't ended
+  (its last create failed, say), or whose end was cut off, goes on billing until you end it: each command that asks EC2
+  says so, with what it bills and the command that ends it. Each host's record names its region, and commands
   look after it there whatever region they work in: `cloud status aws` and `cloud teardown aws` say which region each
   thing is in, and a command printed for a region names it. A host that isn't found, nor anything else recorded for it,
   may be in another AWS account: nothing is ended or forgotten then, and its record goes only once it's found, once your
