@@ -850,7 +850,11 @@ or Keychain is read or touched.
 - The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
   the consents asked again while the driver can't tell yet (its daemon starting), each ask bounded (15 s), then its
   baseline and its mark; a check that never says all three (a minute by the clock) gives no baseline and no mark, nor
-  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`.
+  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`. A copy
+  that isn't finished (a step that fails, each in turn; Ctrl-C, the terminal closed, a kill) is powered off, so it
+  doesn't go on answering to the source's keys, and the private half of its host key is gone from this Mac; one that
+  only lacks the consents is shut down the usual way; one that can't be powered off is said to run. A source whose
+  setup admin's password can't be had is refused before anything is copied.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
   and `gs_macos_clone_from` checks it before any key is made.
 - `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,

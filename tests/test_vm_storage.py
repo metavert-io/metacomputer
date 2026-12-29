@@ -1443,6 +1443,8 @@ mc_loc_of() { echo home; }
 mc_create_args() { MC_CR=(); [ -z "${VM_STORAGE:-}" ] || MC_CR=(--storage "$VM_STORAGE"); }
 mc_sa() { MC_SA=(); }
 lume_field() { echo none; }
+gs_macos_admin_password() { echo ADMIN-PW; }     # (never this Mac's own Keychain)
+vm_may_run() { return 1; }
 vm_start() { step "start $1"; exit 0; }
 LUME="$TD/lume"
 VM_NAME=copy; BASELINE_NAME=copy-baseline; RUN_DIR="$TD/run"; SSH_DIR="$TD/ssh"; KNOWN_HOSTS="$TD/ssh/known_hosts"

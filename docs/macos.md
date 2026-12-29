@@ -189,7 +189,8 @@ in place by the source's admin, its marking renamed, then restarted and its thre
 check (asked again for up to a minute while the driver starts in the copy, each ask at most 15 s; a no for all three is
 its answer) before its own baseline is taken. Its setup admin's password is the source's (in its own Keychain item
 too). The source must have been approved here (`macos approve` leaves a mark). macOS's limit of two running counts the
-copy.
+copy. A copy that can't be finished is turned off, whatever stopped it (until its own keys are in place it answers to
+the source's); `metacomputer vm delete` removes it.
 
 A Cua Driver update is a new app with the same signature (Developer ID team YCK386LBJ7, `com.trycua.driver`): macOS
 keys the consents to that signature, so a signed update keeps them; an unsigned or differently signed build would need

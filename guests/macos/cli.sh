@@ -666,6 +666,22 @@ gs_macos_cli_run() { # SUB ARGS...
 # its SSH only), then the copy restarts as itself, its consents are checked by Cua Driver's own check, and it gets a
 # baseline of its own. The setup admin's password is the source's (kept for this VM too).
 gs_macos_approved_marker() { printf '%s/macos-approved' "$1"; }    # RUN_DIR -> the marker macos approve leaves
+# However the command ends before the copy is done (an error, a signal), the copy doesn't go on running: until its own
+# keys are in, it answers to the source's. Off, it can be deleted or approved, as the messages say. The private half of
+# its host key goes from this Mac either way.
+GS_MACOS_COPY=""      # never from the environment: new, then whole (it has its own keys and its desktop)
+gs_macos_copy_leave() {
+  local how=--force                               # (nothing in it to keep)
+  [ -n "$GS_MACOS_COPY" ] || return 0
+  [ "$GS_MACOS_COPY" = new ] || how=""
+  GS_MACOS_COPY=""
+  trap ':' HUP INT TERM                           # (a second Ctrl-C doesn't cut this short)
+  rm -f "${SSH_DIR:?}/hostkey"
+  vm_may_run "$VM_NAME" || return 0
+  say "turning the copy $VM_NAME off" || true     # (a terminal that's gone doesn't stop the rest)
+  vm_stop "$VM_NAME" ${how:+"$how"} || true
+  if vm_may_run "$VM_NAME"; then warn "the copy $VM_NAME still runs, maybe with the original's SSH keys: metacomputer --vm $VM_NAME stop --force ends it" || true; fi
+}
 gs_macos_clone_from() { # APPROVED
   local src="$1" s_ssh s_run s_port s_store tmpk a r c k
   [[ "$src" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || die "--from: a VM's name"
@@ -696,9 +712,13 @@ gs_macos_clone_from() { # APPROVED
   [ "$(MC_LOC="$s_store" vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline${s_store:+ in $s_store, where its settings keep it}"
   [ "$(MC_LOC="$s_store" vm_status "$src-baseline")" = stopped ] || die "--from $src: its baseline isn't stopped"
   [ "$(vm_lookup "$VM_NAME")" = absent ] || die "the runner has a VM named $VM_NAME already"
+  # What puts the copy's own keys in place, the source's setup admin: its password has to be there.
+  ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_sudo_ready "nothing was copied" ) || exit $?
   # The copy starts once it's made: macOS's own limit of running VMs is checked before anything is copied, not at that
   # start (which would leave a clone that can't run).
   vm_running_limit_ok "$VM_NAME" || die "not copying $src to $VM_NAME: $MC_REFUSAL; nothing was copied"
+  GS_MACOS_COPY=new
+  trap gs_macos_copy_leave EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
   for k in admin ops mcp hostkey; do
     [ -f "$SSH_DIR/$k" ] || { mkdir -p -m 700 "$SSH_DIR"; rm -f "${SSH_DIR:?}/${k:?}.pub"; ssh-keygen -q -t ed25519 -N '' -C "mcomp-$k" -f "$SSH_DIR/$k"; }
   done
@@ -765,9 +785,11 @@ gs_macos_clone_from() { # APPROVED
     || rm -f "${SSH_DIR:?}/admin-password.tmp"
   mc_gs_load; mc_gs_opt lume_done
   rm -f "${SSH_DIR:?}/hostkey"
+  GS_MACOS_COPY=whole
   printf 'build=%s\n' "$(date +%Y%m%d-%H%M%S)" > "$SSH_DIR/guest-features"
   # Its consents first: a copy without them gets no baseline (a reset would bring back an unapproved computer).
   [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents (Accessibility $a, Screen Recording $r, direct screen capture $c), so no baseline was taken: approve it (metacomputer --vm $VM_NAME macos approve), or remove it (metacomputer vm delete $VM_NAME)"
+  GS_MACOS_COPY=""; trap - EXIT HUP INT TERM      # (from here it's stopped below, which says what's left when that fails)
   hub_stop; vm_stop "$VM_NAME"
   vm_stopped_or_die "$VM_NAME" "copying it to its baseline" "No baseline was taken: metacomputer vm delete $VM_NAME removes the copy, to make it again"
   mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now

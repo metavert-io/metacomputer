@@ -17,7 +17,8 @@
 - What else a macOS computer refuses or says without a VM: `view --open` from an agent, `vm create --os macos`'s options
   and places, `vm delete` keeping the setup admin's Keychain item.
 - The copy itself (guests/macos/cli.sh gs_macos_clone_from, its runner and guest stood in for): Cua Driver's check
-  asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on.
+  asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on; a copy that isn't
+  finished, whatever stopped it, isn't left running.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied.
 - `record start`, `stop` and `status`: refused on a macOS computer before the guest is asked.
 - A handoff on a macOS computer (`macos approve` from an agent, an agent's `handoff`): its own live-view words, and no
@@ -1003,28 +1004,32 @@ def from_checks():
 
 # guests/macos/cli.sh gs_macos_clone_from under /bin/bash with stand-ins for the runner, the start, SSH and Cua Driver's
 # check: each step is logged. LIMIT=refused: two macOS VMs run; YES_AT=N: the driver's check can tell (all three on)
-# from its Nth answer (before that, its daemon isn't up: "? ? no"). STAYS=1: the copy still runs after its stop.
+# from its Nth answer (before that, its daemon isn't up: "? ? no"). STAYS=1: the copy still runs after its stop. FAIL_AT:
+# the step that fails (password: the source admin's isn't there; up: its SSH never answers; lists: its key lists can't be
+# made; keys: its own keys can't be put in; back, desktop: it doesn't come up again), or hang: its SSH says nothing.
 CLONE_HARNESS = r"""
-set -u
-LOG="$1"; TD="$2"
+set -euo pipefail
+LOG="$1"; TD="$2"; FAIL_AT="${FAIL_AT:-}"
 . guests/macos/cli.sh
 die() { echo "DIE: $*" >&2; exit 3; }
-say() { :; }; ok() { :; }; warn() { :; }
+say() { :; }; ok() { :; }; warn() { echo "WARN: $*" >&2; }
 step() { echo "$*" >> "$LOG"; }
 vm_lock_or_die() { :; }; handoff_hold_unless_user() { :; }; hub_stop() { :; }; mc_gs_load() { :; }
 vm_lock_name() { echo "vm-$1.lock"; }; lock_hold() { step "lock $1 $4"; }     # its source's lock (scripts/lib.sh)
 eval "$(sed -n '/^mc_key_lines() {/,/^}/p' scripts/lib.sh)"                    # the copy's key lines, as lib.sh makes them
+[ "$FAIL_AT" != lists ] || eval 'mc_key_lines() { return 1; }'
 mc_load_settings() { GUEST=macos; SSH_DIR="$TD/src-ssh"; RUN_DIR="$TD/src-run"; SSH_PORT=2999; }
 vm_lookup() { case "$1" in src-baseline) echo present ;; *) echo absent ;; esac; }
 vm_status() { echo stopped; }
 vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC_REFUSAL="macOS allows at most 2 (a and b)"; return 1; }
 lume_field() { echo none; }
 mc_sa() { MC_SA=(); }; mc_clone_args() { MC_CA=(); }; mc_create_args() { MC_CR=(); }   # no VM_STORAGE: as before
-vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
-vm_stopped_or_die() { [ -z "${STAYS:-}" ] || die "the virtual computer $1 is still running. Not $2. $3"; step "stopped $1"; }
-wait_ssh() { return 0; }; wait_session() { return 0; }
+vm_start() { step "start $1"; : > "$TD/runs"; }; vm_stop() { step "stop $*"; [ -n "${STAYS:-}" ] || rm -f "$TD/runs"; }
+vm_may_run() { [ -e "$TD/runs" ]; }
+vm_stopped_or_die() { ! vm_may_run || die "the virtual computer $1 is still running. Not $2. $3"; step "stopped $1"; }
+wait_ssh() { [ "$FAIL_AT" != back ]; }; wait_session() { [ "$FAIL_AT" != desktop ]; }
 sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps
-gs_macos_admin_password() { echo ADMIN-PW; }
+gs_macos_admin_password() { [ "$FAIL_AT" != password ] || return 1; echo ADMIN-PW; }
 gs_macos_consents_now() {
   local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; step "consents $n"
   step "asked for at most ${1:-?} s"
@@ -1039,7 +1044,22 @@ gs_macos_clone_from src
 """
 
 
-def clone_run(**env):
+# The copy's ssh: nothing answers (FAIL_AT=up), the root commands that put its keys in fail (keys), or it says nothing
+# until it's ended (hang).
+CLONE_SSH = r'''#!/bin/sh
+case "$FAIL_AT $*" in
+  up*) exit 255 ;;
+  hang*) echo hanging >> "$1"; exec sleep 60 ;;
+  keys*sudo*) cat > /dev/null; exit 1 ;;
+  *sudo*) cat > /dev/null ;;
+esac
+'''
+
+
+def clone_run(sig=None, **env):
+    """The copy: (its result, its steps, whether it's marked approved, whether its keys were made, whether it still
+    runs, whether the private half of its host key is still here). SIG: sent to it once its SSH hangs, as its terminal
+    does (to all of it)."""
     with tempfile.TemporaryDirectory(dir="/tmp") as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
@@ -1048,16 +1068,24 @@ def clone_run(**env):
         write(os.path.join(td, "src-run", "macos-approved"), "2026-11-29T21:28:01Z\n")    # the source's approval
         write(os.path.join(td, "src-ssh", "known_hosts"), "[127.0.0.1]:2999 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIx\n")
         write(os.path.join(td, "lume"), f'#!/bin/sh\necho "lume $*" >> "{log}"\n', 0o755)
-        write(os.path.join(td, "fakebin", "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
-        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO", "STAYS")}
+        write(os.path.join(td, "fakebin", "ssh"), CLONE_SSH.replace("$1", log), 0o755)
+        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO", "STAYS", "FAIL_AT")}
         e.update(PATH=os.path.join(td, "fakebin") + ":" + e.get("PATH", "/usr/bin:/bin"),
-                 FAKE_SSH_LOG=os.path.join(td, "ssh.log"), **{k: str(v) for k, v in env.items()})
-        r = subprocess.run(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, capture_output=True,
-                           text=True, timeout=120, stdin=subprocess.DEVNULL)
+                 **{k: str(v) for k, v in env.items()})
+        p = subprocess.Popen(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, text=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             start_new_session=True)
+        if sig:
+            until = time.time() + 60
+            while "hanging" not in open(log).read() and p.poll() is None and time.time() < until:
+                time.sleep(0.05)
+            os.killpg(p.pid, sig)
+        out, err = p.communicate(timeout=120)
+        r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
         steps = [x for x in open(log).read().splitlines() if x]
-        marked = os.path.exists(os.path.join(td, "run", "macos-approved"))
-        keys = os.path.exists(os.path.join(td, "ssh", "admin"))
-    return r, steps, marked, keys
+        there = lambda *a: os.path.exists(os.path.join(td, *a))  # noqa: E731
+        out = r, steps, there("run", "macos-approved"), there("ssh", "admin"), there("runs"), there("ssh", "hostkey")
+    return out
 
 
 def in_order(steps, *items):
@@ -1068,27 +1096,28 @@ def in_order(steps, *items):
 
 def clone_flow_checks():
     print("\nvm create --from's copy (gs_macos_clone_from), its runner and guest stood in for")
-    r, steps, marked, keys = clone_run(LIMIT="refused")
+    r, steps, marked, keys, runs, hostkey = clone_run(LIMIT="refused")
     check("two macOS VMs running: refused at the limit's check, before any key is made or anything cloned or started "
           "(its source's lock taken first, on descriptor 8)",
           r.returncode == 3 and "not copying src to copy: macOS allows at most 2 (a and b); nothing was copied" in r.stderr
           and steps == ["lock vm-src.lock 8", "limit copy"] and not keys and not marked, (r.returncode, steps, r.stderr[-300:]))
-    r, steps, marked, keys = clone_run(YES_AT=3)
+    r, steps, marked, keys, runs, hostkey = clone_run(YES_AT=3)
     cons = [x for x in steps if x.startswith("consents")]
     check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
           "three, and only then its baseline and its mark", r.returncode == 0 and cons == ["consents 1", "consents 2",
                                                                                          "consents 3"]
-          and in_order(steps, "consents 3", "stop copy", "stopped copy", "lume clone copy copy-baseline") and marked,
+          and in_order(steps, "consents 3", "stop copy", "stopped copy", "lume clone copy copy-baseline") and marked
+          and [x for x in steps if x.startswith("stop ")] == ["stop copy"],
           (r.returncode, steps, r.stderr[-300:]))
     check("...the limit checked before the clone, and the clone made from the source's baseline, then started",
           in_order(steps, "limit copy", "lume clone src-baseline copy", "start copy"), steps)
     check("...each ask bounded (at most 15 s, SSH included)", set(x for x in steps if x.startswith("asked for"))
           == {"asked for at most 15 s"}, steps)
-    r, steps, marked, keys = clone_run(STAYS=1)
+    r, steps, marked, keys, runs, hostkey = clone_run(STAYS=1)
     check("a copy that still runs after its stop: no baseline of it (its disk is changing) and no mark, saying so",
           r.returncode == 3 and "stop copy" in steps and "lume clone copy copy-baseline" not in steps and not marked
           and "still running" in r.stderr and "No baseline was taken" in r.stderr, (r.returncode, steps, r.stderr[-300:]))
-    r, steps, marked, keys = clone_run(YES_AT=999)
+    r, steps, marked, keys, runs, hostkey = clone_run(YES_AT=999)
     cons = [x for x in steps if x.startswith("consents")]
     waited = 3 * sum(1 for x in steps[steps.index("consents 1"):] if x == "sleep 3") if "consents 1" in steps else 0
     check("...and when the check never says all three: asked for a minute by the clock, then given up (no baseline, no "
@@ -1096,11 +1125,35 @@ def clone_flow_checks():
           and "lume clone copy copy-baseline" not in steps and not marked
           and "doesn't have all three consents" in r.stderr and "macos approve" in r.stderr,
           (r.returncode, len(cons), waited, r.stderr[-300:]))
-    r, steps, marked, keys = clone_run(ALL_NO=1)
+    r, steps, marked, keys, runs, hostkey = clone_run(ALL_NO=1)
     check("...and a definite no for all three is its answer: asked once, not again, and no baseline",
           r.returncode == 3 and [x for x in steps if x.startswith("consents")] == ["consents 1"]
           and "lume clone copy copy-baseline" not in steps and not marked
           and "Accessibility no, Screen Recording no, direct screen capture no" in r.stderr, (steps, r.stderr[-300:]))
+    # Until its own keys are in, a copy answers to the source's, so one that isn't finished doesn't go on running; and
+    # vm delete, what the messages say, takes only one that's off.
+    r, steps, marked, keys, runs, hostkey = clone_run(FAIL_AT="password")
+    check("the source's setup admin's password can't be had: said before any key is made or anything copied",
+          r.returncode == 3 and "nothing was copied" in r.stderr and not keys
+          and not [x for x in steps if x.startswith(("lume", "start"))], (r.returncode, steps, r.stderr[-300:]))
+    for at, words in (("up", "the copy's SSH didn't come up"), ("lists", "key lists"), ("keys", "own keys"),
+                      ("back", "didn't come back as itself"), ("desktop", "desktop didn't come up")):
+        r, steps, marked, keys, runs, hostkey = clone_run(FAIL_AT=at)
+        check(f"a copy that fails ({words}): it's powered off, the private half of its host key goes from this Mac, and "
+              "the command still says why", r.returncode == 3 and words in r.stderr and "start copy" in steps
+              and steps[-1] == "stop copy --force" and not runs and not hostkey and not marked,
+              (r.returncode, steps[-3:], runs, hostkey, r.stderr[-300:]))
+    r, steps, marked, keys, runs, hostkey = clone_run(ALL_NO=1)
+    check("...a whole one that only lacks the consents is shut down the usual way (it can be approved)",
+          r.returncode == 3 and steps[-1] == "stop copy" and not runs and not hostkey, (r.returncode, steps[-3:], runs))
+    for name, sig in (("Ctrl-C", signal.SIGINT), ("its terminal closed", signal.SIGHUP), ("ended", signal.SIGTERM)):
+        r, steps, marked, keys, runs, hostkey = clone_run(sig, FAIL_AT="hang")
+        check(f"...and one left while it's made ({name}) is powered off the same way", r.returncode == 128 + sig
+              and steps[-1] == "stop copy --force" and not runs and not hostkey, (r.returncode, steps[-3:], runs, hostkey))
+    r, steps, marked, keys, runs, hostkey = clone_run(FAIL_AT="keys", STAYS=1)
+    check("...one that can't be powered off: it says that it runs on the source's keys, and what ends it",
+          r.returncode == 3 and "still runs" in r.stdout + r.stderr and "stop --force" in r.stdout + r.stderr,
+          (r.returncode, r.stdout[-300:], r.stderr[-300:]))
     # The ask itself (gs_macos_consents_now): bin/metacomputer's run_until around the guest's check, which never
     # answers here, is ended at its bound and read as "can't tell".
     src = open(os.path.join(LAB, "bin", "metacomputer")).read()
