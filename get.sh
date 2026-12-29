@@ -488,17 +488,18 @@ data_problems() { # DIR
 }
 # Whether PATH is the folder DIR or something in it. The disk is asked about each folder from PATH up (from its nearest one,
 # when it isn't there yet), since a path can go through a link, or have a name in another case. A link to what isn't there
-# counts by where it leads. Can't tell counts as in it, and so does what's there but can't be entered.
+# counts by where it leads. Can't tell counts as in it, and so does what's there but can't be entered. ($(...) takes the
+# line breaks off the end of what it reads, and a name can end in one: another folder's then.)
 inside() ( # PATH DIR
   links=0
   while ! cd -P "$1" 2>/dev/null; do
     set -- "${1%"${1##*[!/]}"}" "$2"            # (with a slash after its name, a link or a closed folder isn't seen)
     if [ -L "$1" ] && [ ! -e "$1" ] && [ "$((links += 1))" -le 40 ]; then
-      to="$(readlink "$1")" && [ -n "$to" ] || exit 0
-      case "$to" in /*) ;; *) cd -P "$(dirname "$1")" 2>/dev/null || exit 0; to="./$to" ;; esac     # (from the link's own folder)
+      to="$(readlink -n "$1" && echo .)" && to="${to%.}" && [ -n "$to" ] || exit 0
+      case "$to" in /*) ;; *) cd -P "${1%/*}/" 2>/dev/null || exit 0; to="./$to" ;; esac     # (from the link's own folder)
       set -- "$to" "$2"
     elif [ -e "$1" ] || [ -L "$1" ]; then exit 0
-    else set -- "$(dirname "$1")" "$2"; fi
+    else set -- "${1%/*}/" "$2"; fi
   done
   while [ ! . -ef / ]; do [ ! . -ef "$2" ] && cd -P .. || exit 0; done
   [ . -ef "$2" ]

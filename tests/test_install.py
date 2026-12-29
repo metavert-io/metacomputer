@@ -1753,6 +1753,9 @@ def test_get_confirm_local_state():
         vms = os.path.join(d, ".cache", "vms")
         write(os.path.join(vms, "work", "disk.img"), "my VM's disk\n")
         write(os.path.join(vms, "work", "config.json"), "{}\n")
+        os.mkdir(os.path.join(b.t, "outside"))
+        os.makedirs(os.path.join(d, "logs"), exist_ok=True)
+        os.symlink(os.path.join(b.t, "outside"), os.path.join(d, "logs", "x"))       # (its name with a line break after it: another one)
         before = tree(d)
         other = os.path.join(b.t, "VMStore", ".cache", "vms")       # (the same folder, unless the disk tells case apart)
         # Links to a folder in there that isn't there yet: one by its whole path, one to that one from beside it. A folder that
@@ -1760,6 +1763,9 @@ def test_get_confirm_local_state():
         # Then a row of links in a folder with a long name, each leading to the next by way of the folder above.
         soon, chain, shut, away = (os.path.join(b.t, "vm-" + x) for x in ("soon", "chain", "shut", "away"))
         os.symlink(os.path.join(d, ".cache", "later"), soon)
+        ended, below = os.path.join(b.t, "vm-ended"), os.path.join(b.t, "vm-below")
+        os.symlink(os.path.join(d, "logs", "x\n"), ended)
+        os.symlink(os.path.join(d, "logs", "x\n", "vms"), below)
         os.symlink("vm-soon/", chain)
         os.mkdir(shut, 0o000)
         row = os.path.join(b.t, "vm-row-" + "x" * 200)
@@ -1770,6 +1776,7 @@ def test_get_confirm_local_state():
                                 (" (a link to a folder there that isn't made yet)", soon, ()), (" (a link to that link)", chain, ()),
                                 (" (such a link with a slash after its name)", soon + "//", ()), (" (a folder below it)", soon + "/vms", ()),
                                 (" (a row of links, one to the next)", os.path.join(row, "0"), ()),
+                                (" (a link to a folder there whose name ends in a line break)", ended, ()), (" (one to a folder below that)", below, ()),
                                 (" (in a folder that can't be entered: it can't be told)", os.path.join(shut, "vms"), ()),
                                 (" (that folder itself)", shut + "/", ())):
             write(os.path.join(b.home, ".local", "bin", "mcomp-vm"),
