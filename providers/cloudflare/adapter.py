@@ -51,6 +51,7 @@ IDLE_MAX = 350
 STOP_KEEPS = "files, packages and settings are kept; every program closes (open apps are closed)"
 DAY_MS = 86400000
 EXPIRE_DAYS = 30
+RENEW_DAYS = 25                 # how long after its last use an earlier Worker renews a snapshot it keeps
 # Cloudflare's list prices (USD, developers.cloudflare.com/containers/platform/pricing, read 2026-11-26), past what
 # Workers Paid includes each month (25 GiB-hours of memory, 375 vCPU-minutes, 200 GB-hours of disk): memory and disk
 # as provisioned while it runs, CPU as used. Snapshots: free during the beta.
@@ -217,21 +218,41 @@ def days(ms):
 
 
 def newer_checkpoint(s):
-    """(name, when) of the checkpoint to go back to after a stop by Cloudflare, from the Worker's status: the newest,
-    when it was made after the snapshot the Worker would start from was last in use; else None. Only the Worker of a
-    computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there. A checkpoint
-    restored since was in use later than any made before it was, so a restore is never undone."""
-    used = (s.get("latest") or {}).get("fresh") or 0
-    made = [((c or {}).get("made") or 0, name) for name, c in (s.get("checkpoints") or {}).items()
-            if ((c or {}).get("expires") or 0) > (s.get("now") or 0)]
-    when, name = max(made, default=(0, None))
-    return (name, when) if s.get("lost") and when > used else None
+    """(name, when, restored) of the checkpoint to go back to after a stop by Cloudflare, from the Worker's status: the
+    newest, when it was made after the snapshot the Worker would start from was last in use; else None. Only the Worker of
+    a computer made by an earlier metacomputer has one: a checkpoint didn't become its latest snapshot there. A checkpoint
+    restored since was in use later than any made before it was, so a restore is never undone.
+    Such a Worker writes a renewal down as a use too. Where its date can be a renewal's, a stop's snapshot counts from when
+    it was made: whatever was checkpointed later began from it. For a restored checkpoint it can't be told then: `restored`
+    is its name (else None), and the Worker's own start, which goes back to it, is left as it is."""
+    latest, kept = s.get("latest") or {}, s.get("checkpoints") or {}
+    made, used = latest.get("made") or 0, latest.get("fresh") or 0
+    when, name = max([((c or {}).get("made") or 0, n) for n, c in kept.items()
+                      if ((c or {}).get("expires") or 0) > (s.get("now") or 0)], default=(0, None))
+    if not s.get("lost") or (s.get("v") or 1) > 1 or when <= made:
+        return None
+    if when > used:
+        return name, when, None
+    if used - made < RENEW_DAYS * DAY_MS:
+        return None
+    return name, when, next((n for n, c in kept.items() if (c or {}).get("id") == latest.get("id")), None)
 
 
 def lost_since(s):
     """The date of the snapshot a start brings back after a stop by Cloudflare: what changed after it was lost."""
     newer = newer_checkpoint(s)
-    return days(newer[1] if newer else (s.get("lost") or {}).get("since"))
+    return days(newer[1] if newer and not newer[2] else (s.get("lost") or {}).get("since"))
+
+
+def other_checkpoint(name, s):
+    """Where a start can't tell which of two checkpoints is computer `name`'s newer state: the one it goes back to, and
+    how to have the other. Else None."""
+    newer = newer_checkpoint(s)
+    if not newer or not newer[2]:
+        return None
+    later, when, restored = newer
+    return (f"back to its checkpoint {restored}, the last one restored. {later} was made later ({days(when)}) and may have "
+            f"newer work: metacomputer --vm {name} restore {later} goes back to that one")
 
 
 class Facade:
@@ -523,7 +544,7 @@ class Cloudflare(RemoteVM):
         was = bool(s.get("running"))
         lost = s.get("lost")
         newer = newer_checkpoint(s)
-        if newer:
+        if newer and not newer[2]:
             self.ask("settings", {"idle_min": idle}, 60)
             out = self.ask("restore", {"label": newer[0]}, 900)
         else:
@@ -534,6 +555,9 @@ class Cloudflare(RemoteVM):
         if lost:
             notes.append(f"Cloudflare had stopped it on {days(lost.get('at'))} without warning: what changed after its "
                          f"last snapshot ({lost_since(s)}) was lost")
+        other = other_checkpoint(name, s)
+        if other:
+            notes.append(f"it went {other}")
         return dict(self.status(name), woke_in_s=round((out.get("started_ms") or 0) / 1000.0, 2),
                     booted_in_s=round((out.get("booted_ms") or 0) / 1000.0, 2), total_s=round(time.monotonic() - t0, 2),
                     note="; ".join(notes) or None)
@@ -684,6 +708,9 @@ class Cloudflare(RemoteVM):
         if lost:
             notes.append(f"Cloudflare stopped it on {days(lost.get('at'))} without warning: what changed after its last "
                          f"snapshot ({lost_since(s)}) was lost")
+        other = other_checkpoint(name, s)
+        if other:
+            notes.append(f"a start goes {other}")
         if word == "stopping":
             p = s.get("stop_pending") or {}
             notes.append(f"stopping: its disk was saved, but Cloudflare hasn't ended its container yet "

@@ -230,7 +230,7 @@ export class Computer extends DurableObject {
     const cps = {};
     for (const [l, id] of Object.entries(r.checkpoints)) cps[l] = L.snapInfo(r, id);
     return {
-      computer: r.computer, op: r.op, do: this.ctx.id.toString(), running: this.c.running, state: r.state,
+      v: r.v, computer: r.computer, op: r.op, do: this.ctx.id.toString(), running: this.c.running, state: r.state,
       size: r.size, idle_min: r.idle_min, setup_done: r.setup_done,
       egress: { setting: L.egressWord(r.internet, r.allow), allow: r.allow, in_force: this.c.running ? r.force : null },
       latest: L.snapInfo(r, r.latest), checkpoints: cps, lost: r.lost, stop_reason: r.stop_reason || null,

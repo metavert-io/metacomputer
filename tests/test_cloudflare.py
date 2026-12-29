@@ -122,8 +122,9 @@ class FakeDO:
         self.fail_destroy = 0          # stops whose container Cloudflare doesn't end (the Worker's "stopping")
         self.fail_restore = None       # the Worker's words for a restore that fails
         self.refresh = []              # the Worker's refresh trouble (logic.js refreshTrouble), as status says it
-        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot, and before a
-        #                                change of the egress was recorded only as far as it worked
+        self.older = False             # a Worker uploaded before a checkpoint became its latest snapshot (its record's
+        #                                version, which status says since), and before a change of the egress was recorded
+        #                                only as far as it worked
         self.fail_net = None           # the step at which a change of the egress fails: its restart's "stop" or "start"
         self.skew = 0                  # ms its clock is ahead
 
@@ -144,6 +145,11 @@ class FakeDO:
                                   "expires": now + 30 * 86400000}
         return sid
 
+    def renew(self, days=25):
+        """Its latest snapshot renewed, `days` after its last use: its 30 days start again."""
+        self.skew += days * 86400000
+        self.rec["snaps"][self.rec["latest"]].update(fresh=self.now(), expires=self.now() + 30 * 86400000)
+
     def status(self):
         r = self.rec
         out = {"computer": self.plain("MCOMP_COMPUTER"), "op": self.plain("MCOMP_OP"), "do": do_id(self.cf.namespaces[self.name]),
@@ -153,7 +159,8 @@ class FakeDO:
                           "allow": r["allow"], "in_force": r["force"] if r["running"] else None},
                "latest": r["snaps"].get(r["latest"]), "checkpoints": {k: r["snaps"].get(v) for k, v in r["checkpoints"].items()},
                "lost": r["lost"], "residue": [dict(v, labels=[]) for v in r["snaps"].values()] + r["dropped"],
-               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": self.now()}
+               "stop_pending": r.get("stop_pending"), "refresh": self.refresh, "now": self.now(),
+               **({} if self.older else {"v": 2})}
         out.update(self.answer_as or {})
         return out
 
@@ -1762,6 +1769,65 @@ def _older_worker_start():
     e = raises(a.wake, "box")
     check("...a newer checkpoint that has expired isn't tried: the start is the Worker's own", e is None and do.rec["latest"] == base,
           (e, do.rec["latest"]))
+
+    def lost(do, when):
+        """Ended by Cloudflare, and the snapshot it would start from renewed before that or after."""
+        for step in ((do.renew, lambda: ended(do)) if when == "while it ran" else (lambda: ended(do), do.renew)):
+            step()
+    for when in ("while it ran", "while it was stopped"):
+        a, do, base = computer_with("baseline")
+        a.sleep("box")
+        a.wake("box")
+        do.skew += 86400000
+        ck, day = a.snapshot("box", "ck")["version"], cf.days(do.now())
+        lost(do, when)
+        said = a.status("box")["note"]
+        out = a.wake("box")
+        check(f"...the older stop's snapshot renewed since, {when}: a renewal is no use of it, so it's the checkpoint all the same",
+              do.rec["latest"] == ck and f"its last snapshot ({day})" in said and f"its last snapshot ({day})" in (out["note"] or ""),
+              (do.rec["latest"], ck, said, out["note"]))
+        for first in ("ck", "baseline"):
+            a, do, base = computer_with("baseline")
+            for step in ("ck", "baseline") if first == "ck" else ("baseline", "ck"):
+                do.skew += 86400000
+                (a.snapshot if step == "ck" else a.restore)("box", step)
+            day = cf.days(do.rec["snaps"][do.rec["checkpoints"]["ck"]]["made"])
+            lost(do, when)
+            said = a.status("box")["note"]
+            out = a.wake("box")
+            words = (f"back to its checkpoint baseline, the last one restored. ck was made later ({day}) and may have newer "
+                     "work: metacomputer --vm box restore ck goes back to that one")
+            check(f"...a checkpoint restored, renewed since {when}, and another made {'before' if first == 'ck' else 'after'} "
+                  "the restore: which is the newer state can't be told. It goes back to the restored one and names the other, "
+                  "with the command for it; status says so before", do.rec["latest"] == base
+                  and f"a start goes {words}" in said and f"it went {words}" in (out["note"] or ""),
+                  (do.rec["latest"], said, out["note"]))
+    a, do, base = computer_with("baseline")
+    do.skew += 86400000
+    a.snapshot("box", "ck")
+    do.skew += 86400000
+    a.restore("box", "baseline")
+    a.delete_snapshot("box", "baseline")
+    ended(do)
+    said = a.status("box")["note"]
+    a.wake("box")
+    check("...a restored checkpoint whose name was deleted since: that one stays too, and nothing is said of another",
+          do.rec["latest"] == base and "restore ck" not in said, (do.rec["latest"], said))
+    # With today's Worker the latest snapshot is always the newest state: no date is looked at.
+    a, do, base = computer_with("baseline")
+    do.older = False
+    do.skew += 86400000
+    a.snapshot("box", "ck")
+    do.skew += 25 * 86400000
+    a.restore("box", "baseline")
+    a.delete_snapshot("box", "baseline")
+    ended(do)
+    do.renew()
+    do.rec["snaps"][do.rec["checkpoints"]["ck"]]["expires"] = do.now() + 86400000
+    said = a.status("box")["note"]
+    out = a.wake("box")
+    check("...with today's Worker: the start is always its own, renewed or not", do.rec["latest"] == base
+          and "restore ck" not in said + (out["note"] or ""), (do.rec["latest"], said, out["note"]))
 
 
 def _egress_failed():

@@ -196,9 +196,11 @@ export function checkIdle(m) {
 
 export const backstopMs = (idleMin) => Math.min(360, idleMin + BACKSTOP_MIN) * MINUTE;
 
+// v: 2 since a checkpoint becomes its latest snapshot, so that one is always its newest state. In a record of version 1 a
+// checkpoint can be newer than it: the Mac, which status tells the version, looks for one (adapter.py newer_checkpoint).
 export function newRecord(env) {
   return {
-    v: 1, computer: String(env.MCOMP_COMPUTER || ""), op: String(env.MCOMP_OP || ""),
+    v: 2, computer: String(env.MCOMP_COMPUTER || ""), op: String(env.MCOMP_OP || ""),
     size: SIZES.includes(env.MCOMP_SIZE) ? env.MCOMP_SIZE : "standard-3", idle_min: 15,
     internet: true, allow: [], state: "never", latest: null, snaps: {}, checkpoints: {}, dropped: [],
     setup_done: false, ever_started: false, force: null, lost: null, last_activity: 0, idle_failures: 0,

@@ -112,7 +112,9 @@ Everything works as on any computer: `metacomputer --vm work status`, the MCP to
 - **Cloudflare can stop it without warning.** A container has no guaranteed runtime: a host event can end it. What
   changed since its last snapshot (its last stop, checkpoint or baseline) is then lost. The Worker sees it as a stop by
   Cloudflare, and `status` and `start` say so, with the date of the snapshot it went back to. Take a checkpoint before
-  work you don't want to redo.
+  work you don't want to redo. On a computer that an earlier metacomputer made, it can't always be told which of two
+  checkpoints is the newer state: one that was restored, or one made later. `start` then goes back to the restored one,
+  and both commands name the other, with the `restore` that brings it.
 - **Checkpoints.** `metacomputer --vm work checkpoint NAME [--replace]`, `checkpoints`, `restore NAME`,
   `checkpoint --delete NAME`, `baseline` and `reset` are snapshots of the whole disk, named by the Worker. **Taking one
   doesn't interrupt the computer.** A restore discards what runs now and starts the computer from the checkpoint (open

@@ -656,6 +656,7 @@ await section("a start after a stop by Cloudflare, a checkpoint newer than the l
   let st = (await d.call("status")).body;
   check("status: what was lost is what came after the checkpoint", st.state === "stopped" && st.lost
         && st.lost.since === ck.snapshot.made && st.latest.id === ck.snapshot.id, [st.lost, stop, ck.snapshot]);
+  check("...and its record's version says that its latest snapshot is its newest state", st.v === 2, st.v);
   let r = await d.call("start", { boot: false });
   check("...the start brings the checkpoint back, not the older stop", r.status === 200 && c.disk === "tuesday", [r, c.disk]);
   check("...the stop's snapshot, which no start needs any more, is let go: listed with its date, not renewed; the "
@@ -667,6 +668,7 @@ await section("a start after a stop by Cloudflare, a checkpoint newer than the l
   r = await d.call("start", { boot: false });
   check("...put back to an older checkpoint since: that one, never the newer one", r.status === 200 && c.disk === "Ubuntu's image", [r, c.disk]);
   // A record an older Worker wrote: a checkpoint left its latest as the last stop's.
+  older.v = 1;
   older.checkpoints.ck = ck.snapshot.id;
   older.snaps[ck.snapshot.id] = { id: ck.snapshot.id, size: 1, made: ck.snapshot.made, fresh: ck.snapshot.made };
   store.set("rec", older);
@@ -674,7 +676,8 @@ await section("a start after a stop by Cloudflare, a checkpoint newer than the l
   st = (await d.call("status")).body;
   r = await d.call("restore", { label: "ck", boot: false });
   check("...a record an older Worker wrote: its status shows the checkpoint is newer than its latest, and it's there to go back to",
-        st.lost && st.latest.id === stop.id && st.checkpoints.ck.made > st.latest.fresh && r.status === 200 && c.disk === "tuesday", [st, r]);
+        st.v === 1 && st.lost && st.latest.id === stop.id && st.checkpoints.ck.made > st.latest.fresh && r.status === 200
+        && c.disk === "tuesday", [st, r]);
   skew = 0;
 });
 
