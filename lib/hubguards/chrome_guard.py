@@ -22,7 +22,11 @@ from hubguards.runtime_ids import SID_WORD
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, names_target
 
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
-NUMBER_RE = re.compile(r"\b(?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})\b")      # a whole number in a script (a pid, a window id)
+# The whole numbers in a script that count as a window's id: one beside window_id or windowId, and any other from
+# LOOSE_WINDOW_ID up. On some computers a window's id is as small as any number a script has (a pause, a row, a size).
+NUMBER_RE = re.compile(r"\b(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})\b")
+WINDOW_NUMBER_RE = re.compile(r"window_?id[\"'`\]\s]*[:=,][=\"'`\s]*" + NUMBER_RE.pattern, re.I)
+LOOSE_WINDOW_ID = 1 << 16
 GUARDED = browsers.guarded()                              # the browsers whose windows get this guard
 GUARDED_RE = re.compile(browsers.apps(GUARDED), re.I)     # their windows, by the driver's app names
 G = browsers.labels(GUARDED)                              # their name in the guard's messages
@@ -78,7 +82,9 @@ def stricter(v1, v2):
 
 class ChromeGuard:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: guard_lock (its input resets, one at a
-    time), mpx_dirty (whether a virtual-device route was used since the last reset; unknown for a new runtime)."""
+    time), mpx_dirty (whether a virtual-device route was used since the last reset; unknown for a new runtime),
+    closed_windows (those the last list of every window no longer had: site_secrets remember_listed)."""
+    closed_windows = frozenset()
 
     def guarded_verdict(self, args, outer=None):
         """Is a call (or a run_steps step; outer = its batch, whose target applies when the step names none) aimed at
@@ -128,14 +134,19 @@ class ChromeGuard:
                     "app (its old pair is gone); read that window again then, since element tokens from before are stale.")
         return None
     def script_guarded(self, script):
-        """Does a run_script's script name a guarded browser: by its name, its pid, one of its windows' ids or an element
-        token (or snapshot id) of a read of it? What the hub has learned of them; what a script finds out for itself
-        while it runs can't be seen here."""
+        """Does a run_script's script name a guarded browser: by its name, its pid, the id of one of its open windows or an
+        element token (or snapshot id) of a read of it? What the hub has learned of them; what a script finds out for
+        itself while it runs can't be seen here."""
         if GUARDED_RE.search(script):
             return True
         pids = {p for p, app in list(self.app_of.items()) if GUARDED_RE.search(app or "")}
-        wids = {w for w, p in list(self.window_pid.items()) if p in pids}
-        if (pids | wids) & {int(n, 16 if n[:2] in ("0x", "0X") else 10) for n in NUMBER_RE.findall(script)}:
+        if any(re.search(rf"\b{p}\b", script) for p in pids):
+            return True
+        wids = {w for w, p in list(self.window_pid.items()) if p in pids} - self.closed_windows
+        numbers = ([(n, 0) for n in WINDOW_NUMBER_RE.findall(script)]
+                   + [(n, LOOSE_WINDOW_ID) for n in NUMBER_RE.findall(script)])
+        if any(w in wids and w >= least for w, least in ((int(n, 16 if n[1:2] in ("x", "X") else 10), least)
+                                                         for n, least in numbers)):
             return True
         reads = [self.snapshots.get(s) or (None, None, None) for s in set(SID_WORD.findall(script))]
         return any(p in pids or w in wids or GUARDED_RE.search(app or "") for p, w, app in reads)

@@ -540,7 +540,9 @@ the hub, and the hub applies, to each one:
   don't all belong to one app (`target_conflict`). A `run_script` is refused when its
   script names Chrome: by name, or by a pid, a window id or an element token the hub
   knows is Chrome's (what a script finds out for itself while it runs, a window it picks
-  from its own list, say, the hub can't see). A `run_steps` step is judged by
+  from its own list, say, the hub can't see). A number counts as a window's id beside
+  `window_id` or `windowId`, and elsewhere from 65,536 up: a smaller one can be a pause or
+  a size. The id of a window that a whole list no longer has doesn't count. A `run_steps` step is judged by
   the window the driver runs it in, by the driver's own rules (`step_targets`): the
   batch's window, then the last window a step's own pid, window_id, app or window
   named, or a `wait_for` named (or an `expect` on a step that is only a check); a read

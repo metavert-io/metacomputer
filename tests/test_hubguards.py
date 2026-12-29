@@ -1521,6 +1521,35 @@ def chrome_guard_checks():
               "await cua.sleep(158720262); const id77 = 5872026; return [177, 770, 'xs0000000b', 's0000000b1']", "")
     got = [g.chrome_guard("run_script", {"script": s})[0] for s in others]
     check("...one that names another program's window, or only numbers like it, goes on", got == [None] * 3, got)
+    # On some computers window ids are as small as any number in a script.
+    g = type("G", (chrome_guard.ChromeGuard, site_secrets.SiteSecrets, TargetsHub), {})()
+    g.__dict__.update(env={}, up_gen=1, desk_lock=threading.Lock(), listed_apps=collections.OrderedDict())
+    rows = [(500, 77, "Google Chrome", "Inbox", None, 1), (70000, 77, "Google Chrome", "News", None, 2), (9, 50, "TextEdit", "Notes", None, 3)]
+
+    def lists(seq, named, whole=True):
+        g.learn_apps({"windows": [{"window_id": w, "pid": p, "app_name": a} for w, p, a, *_ in rows if w in named]})
+        g.remember_listed([r for r in rows if r[0] in named], 0, seq, whole=whole, gen=1)
+
+    def refused(scripts):
+        return [g.chrome_guard("run_script", {"script": s})[0] == chrome_guard.SCRIPT_REFUSED for s in scripts]
+    lists(1, (500, 70000, 9))
+    beside = ("const a = await cua.getApp({pid: p, windowId: 500})", 'await cua.call("click", {"window_id":500, x: 1, y: 2})',
+              "const window_id = 500; await cua.call('press_key', {window_id, key})", "args.set('windowId', 0x1F4)", "WINDOW_ID=500",
+              "a['window_id'] = 500", "if (w.windowId === 500) await w.focus()", "await cua.getApp({windowId: '500'})")
+    got = refused(beside)
+    check("a small window id of the browser's counts where the script uses it as one: beside window_id or windowId",
+          got == [True] * len(beside), got)
+    plain = ("await cua.sleep(500)", "for (let i = 0; i < 500; i++) n += 9", "await cua.getApp({pid: 50, windowId: 9}); await cua.sleep(500)",
+             "await a.click({window_id: 9, x: 500, y: 500})", "a.waitFor({text: 'windowId', timeout_ms: 500})", "return 0x1f4 + 0x4d")
+    got = refused(plain)
+    check("...any other small number is only a number", got == [False] * len(plain), got)
+    big = ("const id = 70000; await a.focus(id)", "const a = await cua.getApp({windowId: 70000})")
+    got = [refused(big)]
+    for seq, named, whole in ((2, (500, 9), False), (3, (500, 9), True), (4, (500, 70000, 9), True)):
+        lists(seq, named, whole)
+        got.append(refused(big) + refused(beside[:1]))
+    check("...a larger one counts anywhere, until a list of every window no longer has it; a list of some says nothing",
+          got == [[True] * 2, [True] * 3, [False, False, True], [True] * 3], got)
     c = call_of("click")
     chrome_guard.check(Stand(chrome_guard=lambda n, a: (None, "metacomputer bridge (x): note")), c)
     check("input it sends in the foreground goes on, with its note", c.notes == ["metacomputer bridge (x): note"])

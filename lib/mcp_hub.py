@@ -1781,6 +1781,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             self.target_pid.clear()     # (a new runtime's target ids are new)
             self.target_win.clear()
             self.listed_apps.clear()
+            self.closed_windows = frozenset()
         self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None

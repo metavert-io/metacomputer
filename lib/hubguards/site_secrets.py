@@ -459,7 +459,8 @@ class SiteSecrets:
         """What a list_windows reply (its request numbered seq) says of each window it names: {pid, app, title, shape},
         the hub's own record for desktop_blank, kept only from a whole list (every window, each with an id). A reply
         to an older request than a window's record changes nothing for it; one that showed a key or kept value leaves
-        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name. Returns, for a
+        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name, and those are the
+        ones that closed (closed_windows: chrome_guard). Returns, for a
         whole list that showed nothing, {window id: its desk_key} for each window it shows as one of the desktop's (what
         windows_listed checks the windows counted through the exemption against); else None. gen: the driver connection
         its call went out on: a reply on an older one records nothing (same_gen)."""
@@ -494,7 +495,8 @@ class SiteSecrets:
                                     != (pid, title)):
                     put(wid, None)      # (a key in it, or a window that changed: unrecorded)
             if whole and not n:
-                for wid in [w for w, (s_, r_) in self.listed_apps.items() if w not in named and s_ < seq]:
+                self.closed_windows = frozenset(w for w, (s_, r_) in self.listed_apps.items() if w not in named and s_ < seq)
+                for wid in self.closed_windows:
                     self.listed_apps[wid] = (seq, None)
             while len(self.listed_apps) > MAX_LISTED_APPS:
                 self.listed_apps.popitem(last=False)
