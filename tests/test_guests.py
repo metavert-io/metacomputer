@@ -719,8 +719,9 @@ python() { note "root: python"; "$PY" "$@"; }
 
 
 def macos_home_checks():
-    """The macOS setup works in the desktop user's home as that user, as the Ubuntu one does (home_checks)."""
-    print("\nmacOS's setup: what it does in a home, that account does")
+    """Once something has run as the desktop user, the macOS setup works in that home as that user, as the Ubuntu one does
+    (home_checks): Cua Driver's settings and the old key lists."""
+    print("\nmacOS's setup: Cua Driver's settings and the old key lists, by the account whose home it is")
     here = os.path.join(LAB, "guests", "macos", "provision")
     texts = {n: open(os.path.join(here, n)).read() for n in ("provision.sh", "finalize.sh")}
     lines = texts["provision.sh"].splitlines()

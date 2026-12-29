@@ -117,6 +117,8 @@ defaults write /Library/Preferences/com.apple.loginwindow DisableScreenLock -boo
 step "$GUSER's first login: Setup Assistant's panes skipped, no widgets, no lock, no sleep"
 # The skip settings device-management tools use (configuration, not a way around a protection): the per-user "seen"
 # keys at this release, and the managed Setup Assistant settings (the same keys as a profile's), for every user.
+# (As root in that home, which is given over at the end of the step: the account is new and nothing has run as it yet,
+# so nothing of its own can be in the way. From its first program on, below, what goes into its home it writes itself.)
 P="/Users/$GUSER/Library/Preferences"; mkdir -p "$P/ByHost"
 SA="$P/com.apple.SetupAssistant.plist"
 for k in DidSeeCloudSetup DidSeePrivacy DidSeeSiriSetup DidSeeTouchIDSetup DidSeeTrueToneSetup DidSeeScreenTime \

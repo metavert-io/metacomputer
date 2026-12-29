@@ -2187,8 +2187,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   owner still signs in (a real `sshd -T` is asked about the settings that are there by then), and a setup where an earlier
   version's ended that way; the setup taken off, and the server set up once more; a setup while another program uses apt,
   and one from a checkout that only its owner may read; a finished computer refused by each provider's bootstrap; and each
-  sandbox's start after a stop, with every browser profile's lock and the X server's left behind. Of the macOS setup, what
-  it does in an account's home, done by that account.
+  sandbox's start after a stop, with every browser profile's lock and the X server's left behind. Of the macOS setup,
+  the old key lists taken out of each home and Cua Driver's settings written there, by the account whose home it is.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile
