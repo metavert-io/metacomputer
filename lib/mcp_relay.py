@@ -9,6 +9,8 @@ Messages pass through unchanged, in order. tools/call requests and their
 responses are recorded (actionlog.py). A response counts only for a request that
 went out and has none yet: another (made up before its request was sent, or a
 second one) is dropped, so a call's result in the log is the one its client got.
+So is a message from the VM under one of the names below: they are the relay's
+and the hub's.
 A client's message that the log can't record (over wirelimits' limits, not one
 JSON object, a tools/call with no id) isn't passed on.
 Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driver:
@@ -56,6 +58,7 @@ TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub 
 MALFORMED = ("the VM's answer was malformed (not one result or one error, as an object, or its structured part isn't one); "
              "the hub answered the call with an error")
 UNASKED = "the VM answered a request that wasn't waiting for an answer (not sent yet, or answered before): not passed on"
+POSED = "the VM sent a message in metacomputer's own name (notifications/metacomputer/...): not passed on"
 UNREAD = (f"the action log can't record this message (over {wirelimits.MAX_JSON_NODES:,} values, nested more than "
           f"{wirelimits.MAX_JSON_DEPTH} levels deep, not one JSON object, or a call with no id), so it wasn't sent to the VM")
 # The ids the hub gives its requests (mcp_hub.HUB_ID_RE): an answer too complex to parse is recorded for the request
@@ -166,7 +169,7 @@ def main(cmd):
     client_done = threading.Event()
 
     def downstream():           # VM -> client
-        why, unasked = None, False
+        why, unasked, posed = None, False, False
         try:
             while True:
                 try:
@@ -189,6 +192,11 @@ def main(cmd):
                     msg = {"id": key, "error": {"message": TOO_COMPLEX}} if own else None
                 except ValueError:
                     msg = None                       # not JSON: passed on unlogged (the hub skips it)
+                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):
+                    if not posed:                    # (said once for a connection)
+                        posed = True
+                        log.event("protocol_error", reason=POSED)
+                    continue                         # what the client reads under these names is this relay's own
                 if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
                     mid, call = msg["id"], answered(msg["id"])
                     if call:

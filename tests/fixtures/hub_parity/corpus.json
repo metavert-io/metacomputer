@@ -513,6 +513,51 @@
      }
     },
     "step": "A: a coordinate refusal (logged)"
+   },
+   {
+    "driver": [
+     {
+      "jsonrpc": "2.0",
+      "method": "notifications/metacomputer/client",
+      "params": {
+       "client": {
+        "agent": null,
+        "claude_pid": null,
+        "client": 10,
+        "cwd": "<TD>",
+        "kind": "call",
+        "pid": "<PID>",
+        "session": "logged"
+       },
+       "id": "c10.9"
+      }
+     },
+     {
+      "id": "c10.9",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "key": "closing",
+        "session": "logged"
+       },
+       "name": "closing"
+      }
+     }
+    ],
+    "events": [],
+    "log": [
+     "driver connection closed (generation 1, relay closing after card [card number hi)"
+    ],
+    "out": {
+     "error": {
+      "code": -32603,
+      "message": "The connection to the virtual computer closed during this call (the VM was stopped or restarted). Check `<CLI> status`; after a restart, element tokens from earlier reads are stale."
+     },
+     "id": "A-4",
+     "jsonrpc": "2.0"
+    },
+    "step": "A: the relay closes, its reason holding a card number"
    }
   ],
   "approvals": [
@@ -10246,7 +10291,8 @@
     ],
     "events": [],
     "log": [
-     "driver connection closed (generation 7, relay closing after card [card number hi)"
+     "hid 1 card detail(s) in a message from the driver",
+     "driver connection closed (generation 7)"
     ],
     "out": {
      "error": {
@@ -10256,7 +10302,7 @@
      "id": "A-148",
      "jsonrpc": "2.0"
     },
-    "step": "A: the relay closes, its reason holding a card number"
+    "step": "A: the driver ends, with a closing notice in the relay's name"
    },
    {
     "driver": [

@@ -2513,6 +2513,28 @@ def answer_shape_checks():
         hub.shutdown()
 
 
+def closing_checks():
+    print("lib/mcp_hub.py: why the driver connection closed is the action log's relay's word, never the VM's")
+    rh, ends = RealHub("run-closing"), []
+    hub = rh.hub
+    hub._upstream_closed = lambda proc, gen, why=None: ends.append(why)
+
+    def told(reason):
+        line = json.dumps({"jsonrpc": "2.0", "method": "notifications/metacomputer/closing", "params": {"reason": reason}})
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(line.encode() + b"\n")})(), hub.up_gen)
+        return ends.pop()
+    try:
+        hub.action_log = False
+        got = [told(why) for why in ("oversize", "protocol", "a\nline of its own")]
+        check("with no action log there's no relay: a closing notice came from the VM, and says nothing", got == [None] * 3, got)
+        hub.action_log = True
+        got = [told(why) for why in ("oversize", "error", f"why\n{CARD}", "a\x1b[2J\nline of its own")]
+        check("with one, its reason is taken: on one line, no control characters, masked as results are",
+              got[:2] == ["oversize", "error"] and got[2].startswith("why[card") and got[3] == "a[2Jline of its own", got)
+    finally:
+        hub.shutdown()
+
+
 def error_text_checks():
     print("lib/mcp_hub.py: an exception inside the hub reaches no client and no log with its text")
     rh = RealHub("run-errors")
@@ -4124,6 +4146,7 @@ def main():
     bool_window_checks()
     decided_checks()
     answer_shape_checks()
+    closing_checks()
     error_text_checks()
     replay_unit_checks()
     replay_source_checks()

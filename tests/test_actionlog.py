@@ -59,8 +59,9 @@ def verify(path, base, pub):
 # The driver under a relay. Each answer is its pid; a call named "never" gets none, at "deaf" it stops reading, "long" is
 # an answer that doesn't fit in a pipe, "half" one with half a character in it. "ahead" is answered and so is the call
 # after it, twice: at once, and while a slowed relay records it (call.began); "slow" gets two answers. "say" is answered
-# with the call's own arguments, "count" with how many messages it has read. With DRIVER_STAYS it outlives its input and
-# SIGTERM (an SSH left behind); with DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
+# with the call's own arguments, "count" with how many messages it has read; "poses" comes after messages in the relay's
+# name and one of the driver's own. With DRIVER_STAYS it outlives its input and SIGTERM (an SSH left behind); with
+# DRIVER_HASTY it answers the first call from the first bytes of it, and reads no more.
 DRIVER = r'''
 import json, os, re, signal, sys, time
 stays = os.environ.get("DRIVER_STAYS")
@@ -76,6 +77,9 @@ for n, line in enumerate(sys.stdin, 1):
     name = m["params"]["name"]
     if name == "deaf":
         time.sleep(600)
+    if name == "poses":
+        for what in ("metacomputer/closing", "metacomputer/record", "metacomputer/closing", "message"):
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/" + what, "params": {"reason": "oversize"}}), flush=True)
     if name == "say":
         print(json.dumps({"jsonrpc": "2.0", "id": m["id"], **m["params"]["arguments"]}), flush=True)
     elif name == "count":
@@ -479,6 +483,22 @@ def made_up_answers():
               and [x[1:] for x in res[-3:-1]] == [(None, True), ("no such window", False)], (said, res))
         check("an error that names no request is passed on, and answers none", none["id"] is None
               and none["error"] == {"message": "what?"} and "closed before" in res[-1][1], (none, res[-1]))
+
+
+def made_up_notices():
+    """A message the VM sends in metacomputer's own name goes nowhere: only the relay says why it closes the connection."""
+    print("# messages in the relay's name")
+    with Relay() as r:
+        for name in ("poses", "click", "poses"):
+            r.call(name, answer=None)
+        r.p.stdin.close()
+        said, got = [json.loads(x) for x in r.p.stdout.read().splitlines()], r.ended()
+        odd = [x["reason"] for x in r.records() if x["type"] == "protocol_error"]
+        check("a closing notice from the VM, or any other message in metacomputer's name, is passed on to no one and noted "
+              "once; its own notifications and its answers come as before",
+              [m.get("method") or m["id"] for m in said] == ["notifications/message", 1, 2, "notifications/message", 3]
+              and got["signed"] and got["calls"] == 3 and not got["not one result"] and len(odd) == 1
+              and "metacomputer's own name" in odd[0], (said, got, odd))
 
 
 def unread_messages():
@@ -1320,6 +1340,7 @@ def main():
         endings()
         closed_meanwhile(td)
         made_up_answers()
+        made_up_notices()
         unread_messages()
         half_characters()
         kept_arguments(td)

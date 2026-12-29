@@ -105,7 +105,9 @@ so on where there's a file of that name: two logs never share one). The file hol
   noted too (`protocol_error`);
 - each result's error flag, a keyed fingerprint (HMAC-SHA256 under a per-install secret, taken after card details
   are masked), image count and timing. It's the answer the call's client got: one the VM gives before the call
-  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`);
+  went out, or a second one, is dropped, and the first on a connection is noted (`protocol_error`). So is a message
+  from the VM in metacomputer's own name (`notifications/metacomputer/...`), such as the relay's own notice of why it
+  closes the connection; with no action log there's no relay, and the hub takes no such notice;
 - every call the hub refused, and for whom;
 - every answer the hub withheld because the driver connection its call went out on was replaced while it ran (the
   call's id and tool, never the answer; one withheld during a reconnect's handshake is recorded once the new

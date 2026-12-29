@@ -2006,11 +2006,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 except ValueError:
                     msg, bad = None, "not JSON"
                 usable = False
-                if isinstance(msg, dict) and msg.get("method") == "notifications/metacomputer/closing":
+                # The action log's relay says why it closes, and passes on none of the VM's messages in this name. With
+                # no relay there the VM wrote it: a notification like any other of the driver's.
+                if self.action_log and isinstance(msg, dict) and msg.get("method") == "notifications/metacomputer/closing":
                     p = msg.get("params")
                     t = hubguards.Text(str((p.get("reason") if isinstance(p, dict) else None) or "closed")[:200])
                     hubguards.run(pipeline.TEXT, self, t)     # masked as results are
-                    why = t.text[:40]                        # the relay's
+                    why = hubguards.clean(t.text, 40)
                     continue
                 if isinstance(msg, dict):
                     try:

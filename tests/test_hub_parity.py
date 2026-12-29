@@ -1110,8 +1110,8 @@ def scenario_main():
     s.act("the trace's records", None)
     s.attach("files", {"trace": trace})
 
-    # the relay's closing reason, and the driver's stderr
-    s.call("A", "closing", {"key": "closing"}, label="A: the relay closes, its reason holding a card number")
+    # the relay's closing notice where there's no relay (the VM's own words: not taken), and the driver's stderr
+    s.call("A", "closing", {"key": "closing"}, label="A: the driver ends, with a closing notice in the relay's name")
     s.call("A", "whoami", label="A: a fresh connection after it")
     return s.stop()
 
@@ -1194,6 +1194,7 @@ def scenario_actionlog():
     change(MP, height=500)
     s.call("A", "click", {"pid": 50, "window_id": MP, "x": 40, "y": 60}, label="A: a coordinate refusal (logged)")
     set_windows(base_windows())
+    s.call("A", "closing", {"key": "closing"}, label="A: the relay closes, its reason holding a card number")
     return s.stop()
 
 

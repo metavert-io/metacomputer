@@ -3007,6 +3007,14 @@ CLAIMS = [
      and "return pending.pop(json.dumps(mid), None)" in raw("lib/mcp_relay.py")
      and raw("lib/mcp_relay.py").count("pending[") == 1
      and "log.call(msg[\"id\"], name, p.get(\"arguments\") or {}, client=client)\n                if acting:" in raw("lib/mcp_relay.py")),
+    ("SECURITY.md", r"\(`protocol_error`\)\. So is a message\s+from the VM in metacomputer's own name \(`(notifications/metacomputer/)\.\.\.`\), "
+     r"such as the relay's own notice of why it\s+closes the connection; with no action log there's no relay, and the hub takes no such notice",
+     lambda m: f'OURS = "{m[1]}"' in raw("lib/mcp_relay.py") and f'CLOSING = "{m[1]}closing"' in raw("lib/mcp_relay.py")
+     and '                if isinstance(msg, dict) and str(msg.get("method")).startswith(OURS):\n'
+     "                    if not posed:                    # (said once for a connection)\n                        posed = True\n"
+     '                        log.event("protocol_error", reason=POSED)\n                    continue' in raw("lib/mcp_relay.py")
+     and f'if self.action_log and isinstance(msg, dict) and msg.get("method") == "{m[1]}closing":' in raw("lib/mcp_hub.py")
+     and raw("lib/mcp_hub.py").count(f'"{m[1]}closing"') == 1),
     ("SECURITY.md", r"A message that the log can't record \(over a million values, nested\s+more than (\d+) levels deep, not one JSON "
      r"object, a call with no id\) isn't sent to the VM: its client gets an error, and it's\s+noted too",
      lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH and wirelimits.MAX_JSON_NODES == 1_000_000
