@@ -65,6 +65,7 @@ TIMEOUT = 30
 TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
 PERMISSION_ID = re.compile(r"^[0-9a-f]{32}$")
 NAME_MAX = 120                  # Cloudflare's longest token name
+MAX_LIFETIME = 365 * 86400      # the longest the vault asks for (vault/Mint.swift maxMintLifetime)
 
 
 CODES = ("bad_request", "bad_credential", "bad_target", "bad_template", "endpoint_refused", "unreachable", "no_answer",
@@ -139,7 +140,7 @@ def check_template(t):
             return "a policy's `resources` name Cloudflare resources (com.cloudflare....)"
         groups = p.get("permission_groups")
         if not isinstance(groups, list) or not groups or not all(
-                isinstance(g, dict) and isinstance(g.get("id"), str) and PERMISSION_ID.match(g["id"])
+                isinstance(g, dict) and isinstance(g.get("id"), str) and PERMISSION_ID.fullmatch(g["id"])
                 and not set(g) - {"id", "name"} for g in groups):
             return "a policy's `permission_groups` are objects with a permission group's `id` (32 hex digits)"
     if "condition" in t:
@@ -155,9 +156,9 @@ class API_:
     def __init__(self, credential, settings, endpoint=None, send=None):
         self.token = credential.get("token") or ""
         acct = (settings or {}).get("account_id")
-        if acct is not None and not re.match(KINDS["cloudflare-token"]["settings"][0]["pattern"], str(acct)):
+        if acct is not None and not re.fullmatch(KINDS["cloudflare-token"]["settings"][0]["pattern"], str(acct)):
             raise Refused("bad_request")
-        if endpoint is not None and not TEST_ENDPOINT.match(endpoint):
+        if endpoint is not None and not TEST_ENDPOINT.fullmatch(endpoint):
             raise Refused("endpoint_refused")
         self.base = (endpoint or API) + ("/accounts/{}/tokens".format(acct) if acct else "/user/tokens")
         self.send = send or http
@@ -186,7 +187,7 @@ def create(req, api, now=None):
     if check_template(t):
         raise Refused("bad_template")
     life = req.get("lifetime_s")
-    if not isinstance(life, int) or life < 3600:
+    if not isinstance(life, int) or not 3600 <= life <= MAX_LIFETIME:
         raise Refused("bad_request")
     name = req.get("name")
     if not isinstance(name, str) or not 1 <= len(name) <= NAME_MAX:
@@ -206,10 +207,10 @@ def create(req, api, now=None):
     if not isinstance(res, dict):
         return {"outcome": "unknown", "error": "bad_answer", "http": status}
     kid, value = res.get("id"), res.get("value")
-    if not isinstance(kid, str) or not re.match(KINDS["cloudflare-token"]["key_id_pattern"], kid) \
+    if not isinstance(kid, str) or not re.fullmatch(KINDS["cloudflare-token"]["key_id_pattern"], kid) \
             or (isinstance(value, str) and (kid in value or value in kid)):
         return {"outcome": "unknown", "error": "bad_answer", "http": status}
-    if not isinstance(value, str) or not re.match(r"^[\x21-\x7e]{20,200}$", value):
+    if not isinstance(value, str) or not re.fullmatch(r"^[\x21-\x7e]{20,200}$", value):
         return {"outcome": "unknown", "error": "bad_answer", "http": status, "key_id": kid}
     exp = res.get("expires_on")
     return {"outcome": "created", "key_id": kid, "value": value,
@@ -218,7 +219,7 @@ def create(req, api, now=None):
 
 def delete(req, api):
     kid = req.get("key_id")
-    if not isinstance(kid, str) or not re.match(KINDS["cloudflare-token"]["key_id_pattern"], kid):
+    if not isinstance(kid, str) or not re.fullmatch(KINDS["cloudflare-token"]["key_id_pattern"], kid):
         raise Refused("bad_request")
     try:
         status, ans = api.call("DELETE", "/" + kid)
@@ -248,7 +249,7 @@ def handle(req, send=None, now=None):
         if op in ("create", "delete"):
             cred = req.get("credential")
             f = KINDS[req["kind"]]["credential"][0]
-            if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.match(f["pattern"], cred["token"]):
+            if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.fullmatch(f["pattern"], cred["token"]):
                 raise Refused("bad_credential")
             api = API_(cred, req.get("settings"), endpoint=req.get("endpoint"), send=send)
             return create(req, api, now) if op == "create" else delete(req, api)

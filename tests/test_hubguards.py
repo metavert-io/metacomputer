@@ -1753,6 +1753,8 @@ def capture_requests_checks():
     check("a capture's name is NS/NAME, a destination a plain word (as vault/Capture.swift)",
           capture_requests.CAPTURE_NAME_RE.match("proj/API_KEY") and not capture_requests.CAPTURE_NAME_RE.match("../x")
           and capture_requests.DEST_NAME_RE.match("vault") and not capture_requests.DEST_NAME_RE.match("a b"))
+    check("...and nothing after it, a line break neither", not capture_requests.CAPTURE_NAME_RE.match("proj/API_KEY\n")
+          and not capture_requests.DEST_NAME_RE.match("vault\n"))
     check("its answer's fields hold no value (no field is named for one)", "value" not in capture_requests.CAPTURE_ANSWER)
 
 

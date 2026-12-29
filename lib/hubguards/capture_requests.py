@@ -20,8 +20,8 @@ from hubguards import CLI, clean
 # A capture's answer from the vault: an approval may wait 2 minutes (the vault's promptTimeout), then its destinations'
 # checks and deliveries 3 minutes in all (vault/Capture.swift captureDeliveryBudget), then its record and audit.
 CAPTURE_VAULT_S = 360
-CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")   # vault/Capture.swift
-DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
+CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}\Z")  # vault/Capture.swift
+DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}\Z")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
 PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a card mask "
