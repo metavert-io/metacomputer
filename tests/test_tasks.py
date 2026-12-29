@@ -1599,11 +1599,21 @@ def quoted_checks():
         code = ["token = os.environ", "secret = hashlib.sha256(data).hexdigest()", "password=$(cat ~/pw_file_2)",
                 "token = read_token_file_v2", 'url = f"postgres://{user}:{password}@localhost/db"',
                 "psql postgres://app:$DB_PASSWORD@localhost/db", "psql postgres://app:$(cat~/pw)@localhost/db",
+                "psql postgres://app:${PW:-x}@db.example.com/db", "psql postgres://${U:-app}:${PW}@db.example.com/db",
+                "psql postgres://app:${PW?unset}@db.example.com/db", "url = 'postgres://%(user)s:%(password)s@db/x' % env",
+                "psql postgres://postgres:postgres@localhost/db", "postgres://app:pass4tests@127.0.0.1:5432/db",
+                "redis://app:pass4tests@[::1]:6379/0", "(see http://app:pass4tests@localhost).",
+                "mongodb://app:pass4tests@localhost:1,localhost:2/x", "psql postgres://postgres:postgres@db/app",
                 "sha = '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08'"]
         sys.path.insert(0, os.path.join(LAB, "lib"))
         import tasks as tasksmod
         got = [c for c in code if tasksmod.credential_in(c)]
         check("code that reads a credential, or has a script fill one in, isn't taken for one", not got, got)
+        held = ["postgres://app:pass4tests" + at for at in ("@db.example.com/x", "@localhost.example.com/x", "@localhost,db.example.com/x",
+                                                            "@localhost@db.example.com/x", "@127.0.0.1.example.com/x")]
+        held += ["postgres://app:" + "aB3dE5fG7h" + "@db.example.com/x", "postgres://$USER:pass4tests@db.example.com/x"]
+        got = [h for h in held if not tasksmod.credential_in(h)]
+        check("a password for another machine is, whatever its address starts with", not got, got)
     finally:
         b.close()
     tasksmod, tdir, rec = frozen_task("oldkey")

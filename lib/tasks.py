@@ -87,8 +87,10 @@ DETAIL_WITHHELD = "[withheld: metacomputer couldn't check these words for secret
 # on its own and a sign-in header.
 SECRET_SHAPES = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b[Bb]earer\s+[A-Za-z0-9._~+/-]{32,}")
 NAMED_KEY = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
-# postgres://{user}:{password}@host, :$PASSWORD@ or :$(cat file)@: a script fills it in, so it holds none.
-FILLED_IN = re.compile(r"://[^\s:/@]*:(?:\{[^{}\s]*\}|\$\w+|\$\{\w+\}|\$\([^()\s]*\))@")
+# postgres://{user}:{password}@host, :$PASSWORD@, :${PASSWORD:-x}@, :$(cat file)@ or :%(password)s@: a script fills it in, so
+# it holds none (the name before it may be filled in the same way).
+FILLED_IN = re.compile(r"://(?:\$\{[^{}\s]*\}|[^\s:/@])*:(?:\$?\{[^{}\s]*\}|\$\w+|\$\([^()\s]*\)|%\(\w+\)s)@")
+LOOPBACK = re.compile(r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?!\.?[\w-])", re.I)
 
 
 class Refused(Exception):
@@ -289,6 +291,20 @@ def _rel_ok(rel):
     return all(p not in ("", ".", "..") for p in parts) and os.path.normpath(rel) == rel and rel != "contract.toml"
 
 
+def stands_for_none(address):
+    """Whether an address with a name and a password in it (NAME://user:password@host) holds no credential to keep: a script
+    fills the password in, every host in it is this machine (a test's own database), or the password is an everyday word."""
+    import secretmask
+    if FILLED_IN.search(address):
+        return True
+    m = re.match(r"[^:/]+://([^/]*)@([^/@]+)", address)
+    if not m:
+        return False
+    pw = m.group(1).partition(":")[2]
+    return (all(LOOPBACK.match(h) for h in m.group(2).split(",") if h)
+            or (pw.isascii() and pw.isalpha() and secretmask.reads_as_name(pw)))
+
+
 def credential_in(text):
     """Whether text holds something shaped like a credential. The format that goes by a name before the value (token=...)
     counts only when that value could be a key: `token = os.environ` is what a check's code says."""
@@ -302,7 +318,7 @@ def credential_in(text):
         if kind in named and not (NAMED_KEY.fullmatch(v) and secretmask.entropic(v, *det.labelled)
                                   and not secretmask.reads_as_name(v)):
             continue
-        if not FILLED_IN.search(v):
+        if not stands_for_none(v):
             return True
     return False
 
