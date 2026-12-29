@@ -1203,7 +1203,7 @@ vm_delete_remote() {
   elif [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then printf '%s\n' "  nothing on $(remote_where), which doesn't answer (--forget): what may be left there is said at the end"
   elif [ "${PROVIDER:-}" = mac-host ]; then printf '%s\n' "  its VM on $(remote_where), through the host's agent: its disk, baseline and checkpoints there, and its settings and keys there"
   elif remote_made; then printf '%s\n' "  its server on $(remote_where) and the server's disk (everything on it), its firewall and its first-boot SSH key there"
-  elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours put back), its firewall, its sudo rules and its accounts' access (their homes and the packages stay)"
+  elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours stay as they are), its firewall, its sudo rules and its accounts' access (their homes and the packages stay)"
   else printf '%s\n' "  nothing on your server: $VM_NAME is your own server at ${SSH_HOST:-?}, which stays as it is (--remove-from-server takes metacomputer's setup off it)"; fi
   printf '%s\n' "  its identity, so its vault binding and every API token made for it stop working (a computer made again under this name is bound again); its own vault is locked if it's unlocked"
   printf '%s\n' "  its settings, config/vms/$VM_NAME.env, and its runtime folder"
@@ -1257,7 +1257,8 @@ vm_delete_remote() {
     # process that authenticates on its own; nothing of this Mac's is forwarded (scripts/lib.sh mc_owner_ssh_opts).
     mc_owner_ssh_opts "${SSH_HOST_PORT:-22}"
     local own=(ssh -o BatchMode=yes "${MC_OWNER_OPTS[@]}" "${SETUP_USER:-}@${SSH_HOST:-}")
-    "${own[@]}" 'sudo -n /opt/metacomputer/bin/remote-uninstall all' </dev/null \
+    # This version's remote-uninstall, sent there for the server's sh: the one it has is the version's that set it up.
+    "${own[@]}" 'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall" \
       || die "it couldn't be taken off (above: your own SSH, with sudo that doesn't ask, is needed); nothing here was deleted"
     "${own[@]}" true </dev/null || die "after the removal your own account can't sign in to ${SSH_HOST:-?}: use your provider's console. Nothing here was deleted"
     ok "your own account still signs in"
@@ -1305,8 +1306,8 @@ except Exception: print("ID")' "$LAB_ROOT/lib" "${SSH_HOST:-}" 2>/dev/null || ec
   if ! remote_made && [ "$remove_from_server" = 0 ]; then
     printf '%s\n' "Your server still has metacomputer's setup: its accounts (cua, cuaadmin, mcfill, mcproxy), its desktop, its" \
       "SSH settings and its firewall, and its keys here still sign in to it. To take it off: on the server, with sudo," \
-      "/opt/metacomputer/bin/remote-uninstall all (it puts your SSH settings back and turns the firewall off); or delete" \
-      "$(mc_tilde "$SSH_DIR") here so this Mac can't sign in."
+      "/opt/metacomputer/bin/remote-uninstall all (if an earlier version set the server up, that also puts back what was in" \
+      "/etc/ssh/sshd_config.d then: look there afterwards); or delete $(mc_tilde "$SSH_DIR") here so this Mac can't sign in."
   fi
   return 0
 }

@@ -480,18 +480,17 @@ def fail_closed():
           in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", '\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /',
                    'step "apt: update + full upgrade"'))
     fn = prov.split("remote_ssh_and_firewall() {", 1)[1].split("\n}\n", 1)[0] if "remote_ssh_and_firewall() {" in prov else ""
-    check("...the server's own SSH settings saved first; sshd is asked about the new ones before any goes in and again before "
-          "it's told to read them, and either no puts the server's own back (tests/test_guests.py interrupted_checks runs it)",
-          in_order(fn, "/var/lib/metacomputer/rollback/sshd_config.d", "no_way_in() {")
-          and in_order(fn[fn.find("no_way_in() {"):], "remote-uninstall rollback",
+    check("...sshd is asked about the new SSH settings before any goes in and again before it's told to read them, and either no "
+          "takes them out again (tests/test_guests.py interrupted_checks runs it)",
+          in_order(fn[fn.find("no_way_in() {"):], "remote-uninstall rollback",
                        'lets_in "$who" "$keys" -f "$new/sshd_config" || no_way_in', '"$new/sshd_config.d/10-metacomputer.conf"; do put ',
                        'lets_in "$who" "$keys" || no_way_in', "systemctl reload ssh"))
     un = readf("guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")
     check("remote-uninstall (review item 13): the service disabled, the network's dependency removed, only its own "
-          "table deleted, the server's SSH settings put back, sshd checked before reload",
+          "table deleted, sshd checked before reload (which SSH settings go: tests/test_guests.py taken_off_checks)",
           "systemctl disable --now metacomputer-firewall.service" in un and "10-metacomputer-firewall.conf" in un
           and "nft delete table inet metacomputer" in un and "flush ruleset" not in un
-          and in_order(un, "sshd -t", "systemctl reload ssh") and 'cp -pR "$BACKUP/sshd_config.d/."' in un)
+          and in_order(un, "sshd -t", "systemctl reload ssh"))
     r = subprocess.run(["/bin/sh", "-n", os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin",
                                                        "remote-uninstall")], capture_output=True)
     check("remote-uninstall parses", bool(un) and r.returncode == 0, r.stderr)
@@ -3708,7 +3707,7 @@ def owner_master(td):
     os.chmod(ak, 0o600)
     hostkey = " ".join(open(os.path.join(d, "hostkey.pub")).read().split()[:2])
     # What the server does with each command it's sent (ForceCommand): the bootstrap reports a host key and, like a
-    # setup that locks its owner out, stops taking the owner's key; remote-uninstall all does the same.
+    # setup that locks its owner out, stops taking the owner's key; the removal (remote-uninstall all, sent) does the same.
     force = os.path.join(d, "force.sh")
     with open(force, "w") as f:
         f.write("#!/bin/sh\n"
@@ -3718,7 +3717,7 @@ def owner_master(td):
                 '  *"tar -xf -"*) cat > /dev/null ;;\n'
                 '  "sudo -n true") exit 0 ;;\n'
                 f'  *bootstrap.sh*) : > {ak}; echo "HOSTKEY {hostkey}" ;;\n'
-                f'  *"remote-uninstall all"*) : > {ak} ;;\n'
+                f'  "sudo -n sh -s all") grep "^# remote-uninstall" > /dev/null && : > {ak} ;;\n'
                 '  *) exit 0 ;;\nesac\n')
     os.chmod(force, 0o755)
     s = socket.socket()
@@ -4122,8 +4121,10 @@ def review_remove_from_server(c):
     fakessh = os.path.join(td, "fakessh")
     os.makedirs(fakessh)
     sshlog = os.path.join(td, "ssh.log")
+    program = os.path.join(td, "program")
     with open(os.path.join(fakessh, "ssh"), "w") as f:
-        f.write(f'#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> {sshlog}\nexit 0\n')
+        f.write(f'#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> {sshlog}\n'
+                f'case "$last" in *"sh -s"*) cat > {program} ;; esac\nexit 0\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
     r = subprocess.run([b.mc, "vm", "delete", "own1", "--confirm", "own1", "--remove-from-server"],
                        env=b.env(PATH=f"{fakessh}:{real}"), capture_output=True, text=True, timeout=120,
@@ -4131,9 +4132,13 @@ def review_remove_from_server(c):
     sent = open(sshlog).read().splitlines() if os.path.exists(sshlog) else []
     check("vm delete --remove-from-server: remote-uninstall all through your own SSH with sudo, then a fresh "
           "connection of yours checked, then the settings and identity removed",
-          r.returncode == 0 and sent[:2] == ["sudo -n /opt/metacomputer/bin/remote-uninstall all", "true"]
+          r.returncode == 0 and sent[:2] == ["sudo -n sh -s all", "true"]
           and not os.path.exists(os.path.join(b.co, "config", "vms", "own1.env")) and not os.path.exists(idf),
           (sent, r.stdout[-300:], r.stderr[-300:]))
+    with open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")) as f:
+        ours = f.read()
+    check("...with this version's remote-uninstall, sent there: a server that an earlier version set up has that one's",
+          os.path.exists(program) and open(program).read() == ours)
 
 
 def review_build_cleanup(c):

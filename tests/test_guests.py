@@ -2780,6 +2780,59 @@ def way_back_checks(td):
           and s.keys_from("jon") == ".ssh/authorized_keys .ssh/authorized_keys2", (rc, on, was, firewall_on(s), ours))
 
 
+def taken_off_checks(td):
+    """The setup taken off a server again: only what it brought goes. Its owner's SSH settings are as they have them by then,
+    not as they were when the setup came; and the program that does it can come from the Mac, over the connection."""
+    print("\nyour own server: the setup taken off again")
+    conf = "/etc/ssh/sshd_config.d/"
+    with open(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")) as f:
+        program = f.read()
+
+    def one(how):
+        """A server that was set up; then its owner changed one of their own SSH settings files, took away one that let
+        passwords in and added a third; then the setup is taken off."""
+        s = WholeSetup(td, "own")
+        g = s.g
+        g.write(conf + "50-mine.conf", "MaxAuthTries 4\n")
+        g.write(conf + "60-old.conf", "PasswordAuthentication yes\n")
+        rcs = [step()[0] for step in (s.bootstrap, s.provision, s.finalize)]
+        copies = "/var/lib/metacomputer/rollback/sshd_config.d/"      # an earlier version's setup kept some
+        for n in ("50-mine.conf", "60-old.conf"):
+            g.write(copies + n, g.read(conf + n))
+        g.write(conf + "50-mine.conf", "MaxAuthTries 3\n")
+        os.unlink(g.p(conf + "60-old.conf"))
+        g.write(conf + "70-later.conf", "LogLevel VERBOSE\n")
+        g.write(conf + ".16-metacomputer-proxy.conf.new", "Match Us")  # (one that a setup was cut off in)
+        g.note()
+        if how == "sent":
+            os.symlink("/bin/dash" if os.path.exists("/bin/dash") else "/bin/sh", g.p("/usr/bin/dash"))      # Ubuntu's sh
+            text = g.moved(program)
+            cuts = [*range(200, len(text), len(text) // 9), text.rstrip().rindex("\n") + 1]
+            early = []
+            for n in cuts:
+                g.run("exec dash -s all\n", stdin=text[:n])
+                early += [(n, c) for c in g.calls() if c != "root: id -u"]
+            rc, said = g.run("exec dash -s all\n", stdin=text)
+        else:
+            early, (rc, said) = [], g.run(f"exec sh /opt/metacomputer/bin/remote-uninstall {how}\n")
+        now = {f: g.read(conf + f) for f in sorted(os.listdir(g.p("/etc/ssh/sshd_config.d")))}
+        return rcs, rc, now, early, firewall_on(s), said[-400:]
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        got = dict(zip(("rollback", "all", "sent"), pool.map(one, ("rollback", "all", "sent"))))
+    theirs = {"50-mine.conf": "MaxAuthTries 3\n", "70-later.conf": "LogLevel VERBOSE\n"}
+    for how, what in (("rollback", "remote-uninstall rollback"), ("all", "remote-uninstall all")):
+        rcs, rc, now, _early, on, said = got[how]
+        check(f"{what}: the server's own SSH settings files stay as their owner has them now (one that was taken away since the "
+              "setup doesn't come back), and none of the setup's stays", rcs == [0, 0, 0] and rc == 0 and now == theirs
+              and on == (False, False), (rcs, rc, now, on, said))
+    rcs, rc, now, early, on, said = got["sent"]
+    check("the program sent over the connection and run from there does the same", rcs == [0, 0, 0] and rc == 0 and now == theirs
+          and on == (False, False), (rcs, rc, now, on, said))
+    check("...and one that comes only in part, wherever it's cut off, does nothing", not early, early[:6])
+
+
 def interrupted_checks(td):
     """The setup of a computer elsewhere can end at any moment (a full disk, a connection that drops, the power), and
     what's there then is what sshd and the network start with next. Whatever it is, the server's owner can still sign in
@@ -3002,6 +3055,7 @@ def root_checks():
         first_look_checks(td)
         owner_again_checks(td)
         way_back_checks(td)
+        taken_off_checks(td)
         interrupted_checks(td)
         private_umask_checks(td)
         early_reader_checks(td)

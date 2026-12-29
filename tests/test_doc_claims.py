@@ -4485,15 +4485,24 @@ CLAIMS = [
     ("SECURITY.md", r"A tightened rule applies to connections already open",
      lambda m: "ct direction reply accept" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
      and "ct state established" not in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall").split("chain output")[1]),
-    ("SECURITY.md", r"checks your account's access before its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
+    ("SECURITY.md", r"leaves the server's own SSH\s+settings files as they are \(its own go beside them, and only those come out again\)",
+     lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"The setup leaves your server's own SSH settings files as they are: its own go\s+beside them, in "
+                       r"`/etc/ssh/sshd_config\.d`, with `metacomputer` in their names", lambda m: owner_ssh_left()),
+    ("docs/remote.md", r"your Mac's `remote-uninstall all` \(the server has one too, in `/opt/metacomputer/bin`, to run by hand\)\s+takes "
+                       r"metacomputer's SSH settings out, leaving yours as you have them by then",
+     lambda m: owner_ssh_left() and """'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall\""""
+     in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
+    ("SECURITY.md", r"checks your account's access before\s+its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
      lambda m: 'owner_check "after the setup"' in raw("scripts/remote-build.sh")
      and 'owner_check "after the reboot' in raw("scripts/remote-build.sh")
      and "remote-uninstall rollback" in raw("scripts/remote-build.sh").split("  owner_check() {", 1)[1].split("\n  }\n", 1)[0]
      and "sshd -T -C" in raw("guests/ubuntu/provision/provision.sh")),
     ("SECURITY.md", r"What sshd and the network start with goes in one file after the other, each whole and on the disk before the next,\s+"
                     r"in an order that lets your account in at every step, so a setup that's cut off", lambda m: owner_cut_off()),
-    ("docs/remote.md", r"puts its settings together with yours in a folder that sshd\s+doesn't read, your account's access among them "
-                       r"\(`AllowUsers` lists it; a `Match` block keeps its keys where sshd reads\s+them now", lambda m: owner_cut_off()),
+    ("docs/remote.md", r"Before any of those can apply, it puts them\s+together with yours in a folder that sshd doesn't read, your account's "
+                       r"access among them \(`AllowUsers` lists it; a\s+`Match` block keeps its keys where sshd reads them now",
+     lambda m: owner_cut_off()),
     ("docs/remote.md", r"each file whole and on the disk\s+before the next, your account's access before the list that turns other accounts "
                        r"away, and the firewall before what\s+makes the network wait for it", lambda m: owner_cut_off()),
     ("SECURITY.md", r"VNC server listens on the computer's own `127.0.0.1:5900` only",
@@ -8959,6 +8968,19 @@ def owner_cut_off():
     return (-1 not in at and at == sorted(at) and 'new="$PAYLOAD/ssh"' in fn
             and ' "$new" && sync "$new" && mv -f "$new" "$2" && sync "$(dirname "$2")" ' in fn_src(f, "put")
             and 0 < whole.find("then remote_ssh_and_firewall; fi\n") < whole.find('\ncp -r --preserve=mode,timestamps "$PAYLOAD/rootfs/." /\n'))
+
+
+def owner_ssh_left():
+    """The setup of your own server, and what takes it off, change no SSH settings file but metacomputer's own: every line of
+    theirs that writes or deletes in /etc/ssh/sshd_config.d names one of those (tests/test_guests.py taken_off_checks
+    changes a server's own after its setup, then takes that off)."""
+    lines = [ln.strip() for f in ("remote/bootstrap.sh", "provision/provision.sh", "provision/finalize.sh",
+                                  "remote/rootfs/opt/metacomputer/bin/remote-uninstall")
+             for ln in raw("guests/ubuntu/" + f).splitlines()
+             if re.search(r"/etc/ssh/sshd_config\.d|\$live\b", ln) and re.search(r"\b(?:rm|mv|cp|put|install|sed -i)\b|>|\bfor f in /", ln)
+             and not ln.lstrip().startswith(("#", "found ", "||"))]
+    reads = 'for c in /etc/ssh/sshd_config.d/*.conf; do if [ -f "$c" ]; then cp "$c" "$w/sshd_config.d/"; fi; done'
+    return len(lines) > 6 and reads in lines and all("metacomputer" in ln for ln in lines if ln != reads)
 
 
 def owner_looked_first():

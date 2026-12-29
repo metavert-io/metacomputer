@@ -623,8 +623,8 @@ the CLI checks run in a copy of the checkout with its own HOME and a fake runner
   listens on; out, metadata, link-local and private ranges refused for every account, the system services'
   exceptions by account and port, `EGRESS=off`, only replies let out as part of an open connection), the SSH-only
   fallback, `apply` with a stand-in `nft` (the full rules, the fallback, or exit 1), the network's dependency on
-  it, the order of `bootstrap.sh` and `provision.sh` (firewall and SSH settings before accounts and upgrades, the
-  server's own SSH settings saved first) and `remote-uninstall`.
+  it, the order of `bootstrap.sh` and `provision.sh` (firewall and SSH settings before accounts and upgrades, sshd asked
+  about the new ones before any goes in) and `remote-uninstall`.
 - The OCI driver: sizes, each availability domain tried once when one is full, then a refusal (a launch never
   retried by the SDK); a stop waited for through OCI's shutdown window; the console capture read to its end; one network whatever runs at once (the lock across processes, `vm delete` leaving a network
   another computer is being made in, the oldest of two used); each computer's

@@ -2818,17 +2818,18 @@ provider's rules outside it where the provider enforces them, and no more than t
   load give way to an SSH-only fallback (nothing out but replies, and nothing of the full rules in it), and if that
   doesn't load either, the network stays down. On a provider's first boot, `bootstrap.sh` loads the firewall before it
   makes any account.
-- **Your own server keeps your access.** Setup keeps every port sshd listens on open, saves the server's own SSH
-  settings first, checks your account's access before its settings apply and with a fresh connection of yours after
-  the bootstrap, the setup and the reboot, and takes its SSH settings and firewall back off if your account can't sign
-  in. What sshd and the network start with goes in one file after the other, each whole and on the disk before the next,
-  in an order that lets your account in at every step, so a setup that's cut off (a full disk, the power) leaves you your
-  access. A fresh connection is never one shared with a connection you have open (`ControlMaster=no`, `ControlPath=none`):
+- **Your own server keeps your access.** Setup keeps every port sshd listens on open, leaves the server's own SSH
+  settings files as they are (its own go beside them, and only those come out again), checks your account's access before
+  its settings apply and with a fresh connection of yours after the bootstrap, the setup and the reboot, and takes its
+  SSH settings and firewall back off if your account can't sign in. What sshd and the network start with goes in one file
+  after the other, each whole and on the disk before the next, in an order that lets your account in at every step, so a
+  setup that's cut off (a full disk, the power) leaves you your access. A fresh connection is never one shared with a
+  connection you have open (`ControlMaster=no`, `ControlPath=none`):
   it authenticates on its own. And no connection as your account forwards anything of your Mac's to the server, even
   if your ssh config would (no agent, X11, port forwardings, tunnel, local or remote command, delegated credentials):
-  your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (`remote-uninstall
-  all`, which removes the network's dependency on the firewall before stopping it, so the network keeps running), with
-  the same fresh check after.
+  your agent signs it in and stays on your Mac. `vm delete NAME --remove-from-server` takes the setup off again (your Mac's
+  `remote-uninstall all`, which removes the network's dependency on the firewall before stopping it, so the network keeps
+  running), with the same fresh check after.
 - **Your own server keeps what was on it.** Setup takes no package off it (apt is told to refuse whatever would), no
   snap and no data, stops and switches off no service (an upgrade, and its one restart, can restart them), and leaves
   how the server updates itself to you: when automatic updates are off, the desktop's packages and browsers get none

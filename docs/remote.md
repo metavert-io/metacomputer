@@ -73,14 +73,14 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
      Mac for this computer, and reports the server's host key, which is pinned on your Mac as `mcomp-work`;
   3. signs in again with a fresh connection of your own, to check your access survived, then uses only the new keys:
      uploads the payload and runs the same setup as every VM (below).
-- **Your access is kept and checked.** Before any of its SSH settings can apply, the setup saves your server's own
-  `sshd_config.d` (to `/var/lib/metacomputer/rollback`), puts its settings together with yours in a folder that sshd
-  doesn't read, your account's access among them (`AllowUsers` lists it; a `Match` block keeps its keys where sshd reads
-  them now, usually `~/.ssh/authorized_keys`), and checks them there with `sshd -t` and `sshd -T`; if the new settings
-  would lock your account out, it puts the server's own back and stops. Then they go in, each file whole and on the disk
-  before the next, your account's access before the list that turns other accounts away, and the firewall before what
-  makes the network wait for it: a setup that's cut off (a full disk, the power) leaves you your access, and can be
-  run again. After the setup and again after its reboot, a fresh
+- **Your access is kept and checked.** The setup leaves your server's own SSH settings files as they are: its own go
+  beside them, in `/etc/ssh/sshd_config.d`, with `metacomputer` in their names. Before any of those can apply, it puts them
+  together with yours in a folder that sshd doesn't read, your account's access among them (`AllowUsers` lists it; a
+  `Match` block keeps its keys where sshd reads them now, usually `~/.ssh/authorized_keys`), and checks them there with
+  `sshd -t` and `sshd -T`; if the new settings would lock your account out, it takes its own out again and stops. Then
+  they go in, each file whole and on the disk before the next, your account's access before the list that turns other
+  accounts away, and the firewall before what makes the network wait for it: a setup that's cut off (a full disk, the
+  power) leaves you your access, and can be run again. After the setup and again after its reboot, a fresh
   connection of yours is checked; if it can't sign in, the setup's SSH settings and firewall are taken back off
   (`/opt/metacomputer/bin/remote-uninstall rollback`) and the build stops, saying so. A fresh connection is a new ssh
   process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over your own ssh config), so
@@ -92,11 +92,11 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
 - metacomputer never powers your server on or off; `metacomputer --vm work stop` only closes this Mac's connection.
 - `metacomputer vm delete work` removes it here (settings, runtime folder, its identity) and leaves the server as it
   is, saying how to take the setup off. `vm delete work --remove-from-server` does that first, over your own SSH with
-  your `sudo`: `/opt/metacomputer/bin/remote-uninstall all` puts your SSH settings back, turns metacomputer's
-  firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table
-  and its service; other rules are untouched), turns the idle stop off, removes
-  its sudo rules, and locks its four accounts and removes their key lists; then a fresh connection of yours is checked
-  before anything is removed here.
+  your `sudo`: your Mac's `remote-uninstall all` (the server has one too, in `/opt/metacomputer/bin`, to run by hand)
+  takes metacomputer's SSH settings out, leaving yours as you have them by then, turns its firewall off (the network's
+  dependency on it first, so stopping it doesn't stop the network; its one nftables table and its service; other rules
+  are untouched), turns the idle stop off, removes its sudo rules, and locks its four accounts and removes their key
+  lists; then a fresh connection of yours is checked before anything is removed here.
 - **What that doesn't put back:** the four accounts stay, locked, with their home folders, and so do the packages it
   installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers.
   The desktop's sign-in still starts with the server (`sudo systemctl set-default multi-user.target` and `sudo systemctl

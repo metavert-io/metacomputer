@@ -215,16 +215,8 @@ lets_in() { # ACCOUNT KEYS [-f SETTINGS]: sshd takes the settings, with the acco
 remote_ssh_and_firewall() {
   local tree="$PAYLOAD/remote/rootfs" live=/etc/ssh/sshd_config.d new="$PAYLOAD/ssh" who="$AUSER" keys=/etc/ssh/metacomputer-keys/%u f ports
   step "SSH settings and the guest firewall (before anything is upgraded)"
-  install -d -m 0700 /var/lib/metacomputer/rollback
-  if [ ! -d /var/lib/metacomputer/rollback/sshd_config.d ]; then
-    install -d -m 0755 /var/lib/metacomputer/rollback/sshd_config.d
-    for f in /etc/ssh/sshd_config.d/*; do
-      [ -f "$f" ] || continue
-      case "$(basename "$f")" in 09-metacomputer*|1[0-9]-metacomputer*|20-metacomputer*) ;; *) cp -p "$f" /var/lib/metacomputer/rollback/sshd_config.d/ ;; esac
-    done
-  fi
   # The network must require the firewall (fail closed): systemd-networkd and NetworkManager have the drop-in; a
-  # server whose network something else manages is refused, with the server's own settings put back.
+  # server whose network something else manages is refused, with the setup's first step taken back.
   if ! systemctl is-enabled --quiet systemd-networkd.service 2>/dev/null && ! systemctl is-enabled --quiet NetworkManager.service 2>/dev/null; then
     echo "this server's network isn't managed by systemd-networkd or NetworkManager: the firewall couldn't keep it down when it fails to load; metacomputer sets up only those"
     /opt/metacomputer/bin/remote-uninstall rollback || true
