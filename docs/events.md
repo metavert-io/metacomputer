@@ -93,10 +93,10 @@ you about changes:
   replaced one included, at its old address;
 - the change and its announcement are one transaction: the announcement is
   written to a journal (with a copy of each target sink as it was) before the
-  configuration is, so an interruption either announces what was written or
-  drops what wasn't. If the sinks changed while you were answering the question
-  (someone else added or replaced the same name), the command refuses and asks
-  you to run it again;
+  configuration is, so an interruption either announces what was written (before
+  anything else is done with the sinks) or drops what wasn't. If the sinks
+  changed while you were answering the question (someone else added or replaced
+  the same name), the command refuses and asks you to run it again;
 - announcements don't go through the sinks' backlogs: each is retried (with
   backoff, up to 20 times) until that sink has it, so a sink that's down or being
   removed still hears about it later. A phone gets them under its cap, several
@@ -107,10 +107,14 @@ you about changes:
   configuration `events sink` wrote), journaled, and announced as
   `security.sink_config_changed` (sinks added, removed or changed, masked) to the
   sinks of that last known configuration. The edited configuration is used from
-  then on. If the file can't be read, nothing is sent until it's fixed: events
-  still reach the local log, `events status` says why, and that is announced
-  too. This is best effort: a program that also edits the state folder can hide
-  its change.
+  then on, and the next edit is compared with it. An entry in it that isn't a sink
+  (it has no kind or URL, say, its families aren't a list, or its name has a `/` in
+  it) is named in that announcement, by `events status` and by `events sink list`,
+  and left alone: the sinks go on getting their events. A name with a `/` may be a
+  sink's address, so it's said to be there, not shown. If the file can't be read,
+  or is a link, nothing is sent until it's fixed: events still reach the local log,
+  `events status` says why, and that is announced too. This is best effort: a
+  program that also edits the state folder can hide its change.
 
 ## Families and what they emit
 
@@ -129,9 +133,9 @@ you about changes:
 | `task` | `recording_stopped` | info; warn when the stream had ended before `record stop` (the VM stopped sending) | `metacomputer record stop` saved a recording | name, duration (this Mac's clock, record start to record stop, never the video's own), path, description file, key-moment count (this and the duration are `null` when `record stop` had been interrupted and only the video says when the recording ended), audio yes/no, mode, `size_bound` (the smallest of 0, 1 KiB, 64 KiB, 1 MiB, 16 MiB, 256 MiB, 4 GiB and 1 TiB that holds the file: the VM decides its size), `ended_early` |
 | `task` | `recording_failed` | error | `record stop` couldn't save it. The message is fixed text written on the Mac | name, mode, and `reason`: `no_stream`, `no_room`, `not_converted`, `recorder_answer` (the VM's recorder answered with something other than the video), `copy_failed`, `not_blanked` (a key a site made was on screen and the recording couldn't be blanked, so it was removed) or `other`. Nothing the VM's recorder said is sent. One that `record stop` can still finish sends nothing |
 | `security` | `blocked_connections` | warn | New lines in the gateway's `netgw-blocked.jsonl`. The first blocked connection after 5 minutes with none goes out at once (the watcher looks every 2 seconds), at most 6 times in any hour. What follows it is batched: at most one event a minute, and when the same destinations come back each time, the wait doubles (2, 4, 8 minutes, up to an hour); a different set starts over | count; per destination: host, port, protocol, reason, count, first and last time; `same_as_before`; `first` (true for the one sent at once). Never payloads. |
-| `security` | `net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted` | info (a change someone made that lets out more: warn) | `metacomputer net allow` started or widened a network allowlist, `net remove` narrowed it, `net clear` lifted it, or it ended (SECURITY.md, "Network allowlists"). A list that a computer elsewhere has at its provider sends the same events (`net egress` ends it too), once each; a change whose answer was lost, or that was made at the provider, at the latest with the next `net` command that reads the list. A command that leaves the list as it was sends none of its own | `names` (how many patterns), `added`, `removed`, `why` (`cleared`, `ended`), and for a list on this Mac `minutes` and `longer`. Never the names |
+| `security` | `net_allowlist_started`, `net_allowlist_changed`, `net_allowlist_lifted` | info (a change someone made that lets out more: warn) | `metacomputer net allow` started or widened a network allowlist, `net remove` narrowed it, `net clear` lifted it, or it ended (SECURITY.md, "Network allowlists"). A list that a computer elsewhere has at its provider sends the same events (`net egress` ends it too), once each; a change whose answer was lost, whose event couldn't be recorded, or that was made at the provider, at the latest with the next `net` command that reads the list. A command that leaves the list as it was sends none of its own | `names` (how many patterns), `added`, `removed`, `why` (`cleared`, `ended`), and for a list on this Mac `minutes` and `longer`. Never the names |
 | `security` | `sink_added`, `sink_removed` | warn | `events sink add`, `--replace` or `remove`, sent to the sinks that existed before the change, kept until each has it (outside the family limit; a phone gets them under its cap, several at once as one `sink_changes` message) | the sink's name, kind, masked URL, families, minimum severity, `replaced` |
-| `security` | `sink_config_changed` | warn | `events.json` was changed other than through `events sink` (or can't be read any more); sent to the sinks of the last configuration `events sink` wrote, kept until each has it | `added`, `removed`, `changed` (name, kind, masked URL, families each), `readable` |
+| `security` | `sink_config_changed` | warn | `events.json` was changed other than through `events sink` (or can't be read any more); sent to the sinks of the last known configuration, kept until each has it | `added`, `removed`, `changed` (name, kind, masked URL, families each), `unusable` (the names of entries that aren't a sink; one with a `/` isn't shown), `readable` |
 | `security` | `chrome_input_refused` | warn | The bridge's Chrome guard refused `set_value` or `run_script` aimed at Chrome; once per session and tool per 5 min | tool (never the value) |
 | `security` | `actions_verify_failed` | error | `metacomputer actions verify` found a changed log | files that failed, how many were checked |
 | `security` | `lesson_approved`, `lesson_edited`, `lesson_removed`, `lessons_resealed` | warn | `metacomputer learn approve`, `add`, `edit`, `remove` or `reseal` changed what every new session gets in its MCP instructions (docs/learn.md) | the lesson's id, a short title (at most 60 characters), its source (built-in, claude-draft, edited, you), how many are active, `text_hash` (the lesson's text), `store_hash` (the whole store after the change), `store_id` (which store) and `change_id` (the matching entry in `approvals.jsonl`; lessons are sent only while the record's last entry has its event). Never the lesson's text. Outside the family limit: queued to every matching sink and delayed, never held back, while a sink is down (lost only past the backlog's 10,000 events, or if the sink is removed first). The id and hashes also go to `lesson-events.jsonl` beside the local log, which isn't rotated. |
@@ -147,7 +151,7 @@ you about changes:
 | `lifecycle` | `controller_connected`, `controller_released` | info | A Claude Code session's first acting call; the session ending; `metacomputer release` | bridge and Claude Code process ids |
 | `lifecycle` | `handoff_opened`, `handoff_done`, `handoff_cancelled`, `handoff_timed_out` | info (timed out: warn) | `metacomputer handoff` gave you the computer (Claude's acting calls wait), and how it ended: `handoff done` or Enter, `handoff cancel` or Ctrl-C, or its time limit. Sent once, by the process that made the change. The message is fixed words | `handoff_id`, `why`, `timeout_s`; when it ends, `open_s`, `ended_from` (`terminal`, `enter`, `ctrl_c`, `claude_session`, `process`, `time_limit`) and `has_note`. Never the note itself. |
 | `lifecycle` | `health` | warn or error; info when it clears | The watcher's probe every 5 min, one event per change. A condition that comes back within 30 min of being announced stays quiet (and so does its recovery), so a flapping one doesn't ping you every probe. Nothing from inside the VM reaches the message or data, not even a number: the VM's report becomes fixed categories (the doctor's check failing or not reporting a result, under 3 GB free), since a VM could spell a value it was given in an "exit code" or a disk size | `condition`: `vm_off`, `gateway`, `ssh`, `not_ready`, `doctor`, `disk_low` (under 3 GB), `recording_failed`; `state`: `problem` or `ok` |
-| any | `suppressed` | info | The family limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
+| any | `suppressed` | info | A rate limit held events back (below); sent before the next one that goes through, or by the watcher | how many, the limit |
 | `lifecycle` | `test` | info | `events sink test` | |
 | `actions` | `start`, `call`, `result`, `refused`, `withheld`, `protocol_error` (a message over a limit, or one the log can't record, or an answer that nothing waited for), `checkpoint`, `end`, `sign_failed`, `uncertain_outcome`, `replay_refused` (the hub's replay guard, SECURITY.md "Uncertain outcomes"), `capture_refused` (a command outside the hub refused while a key a site made may show, SECURITY.md "Keys a site makes (capture)"), `secrets_fill`, `secrets_token` and the other `secrets_…` (what a `metacomputer secrets` command did) | info (refused, sign_failed: warn) | Each record of the signed action log as it's written (`ACTION_LOG=on`), whichever command writes it: the driver's connections, `metacomputer sh`, `claude` and `secrets`, and a refusal outside the hub | record type, sequence number, hash and previous hash, file name, tool, error or refused, time taken; for a signature, the record it covers and whether it's the last. Never arguments, typed text or output, nor which secret or site. |
 
@@ -197,7 +201,7 @@ Before anything is logged or sent:
 - control characters, terminal escape sequences, bidirectional-text controls, zero-width and invisible characters (U+00AD, U+061C, U+200B-U+200F, U+2028-U+202E, U+2060-U+2064, U+2066-U+2069, U+FEFF, tag characters) are removed, and lone surrogates replaced, in every string;
 - links lose any `user:password@`, `;path=parameters`, the query and the fragment, everywhere: every link in a word (`a.example/,https://b.example/...`), from `?` or `#` to the next space whatever the characters, also without a scheme (`site.example/a?token=x`, `127.0.0.1/x#y`, `[::1]:8080/x?y`, `localhost/x?y`), protocol-relative (`//host/a?x`) or `mailto:`-style, credentials before any host (`alice:pw@host`), and the words right after a cut query when they look like more of it (contain `=` or `&`). Words with `%XX` escapes are decoded once before anything else is decided, so an encoded link, or an encoded `token=` after a query, is cleaned too. `https://site.example/a?token=x` becomes `https://site.example/a`;
 - keys in `data` that look secret are dropped. Key names are compared in one form first (`%XX` decoded, invisible characters removed, camelCase split, `-`, `.` and spaces as `_`, lowercase), so `signingKey`, `access-key`, `API.Key` and `pa%73sword` count: password, passphrase, passcode, pwd, secret, token, cookie, header(s), credential, session, jwt, bearer, api key, private key, anything ending in `key` or `_code`, sig/signature, auth/authorization, and the exact keys text, value, values, script, typed, otp, totp, code, pin, vnc…;
-- these are replaced by `[redacted]` wherever they appear: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs (ntfy topics, webhook paths, query values), and the live-view password when it's kept in `$SSH_DIR/vnc-pass`. When it lives in your own secret store (`VNC_PASSWORD_STORE=command`), the event code never fetches it and keeps nothing derived from it, and no code path puts it into an event; but the VM itself knows it (it runs the live view), so a hostile VM could still slip it into a name it controls, such as a file name in a task's data. One earlier build of this branch (f615a13) kept a short verifier of that password in `events-state/redact.json`; current builds delete that file. If yours lives in your own secret store and that build ran, consider changing the password. A long-running process (the hub, a bridge) reads this list again whenever `events.json` changes, so the values of a sink added meanwhile are hidden from that process's very next event;
+- these are replaced by `[redacted]` wherever they appear, as they were given or with their `%XX` escapes decoded: any sink's header values, webhook signing keys, the secret-looking parts of sink URLs (ntfy topics, webhook paths, query values), and the live-view password when it's kept in `$SSH_DIR/vnc-pass`. When it lives in your own secret store (`VNC_PASSWORD_STORE=command`), the event code never fetches it and keeps nothing derived from it, and no code path puts it into an event; but the VM itself knows it (it runs the live view), so a hostile VM could still slip it into a name it controls, such as a file name in a task's data. One earlier build of this branch (f615a13) kept a short verifier of that password in `events-state/redact.json`; current builds delete that file. If yours lives in your own secret store and that build ran, consider changing the password. A long-running process (the hub, a bridge) reads this list again whenever `events.json` changes, so the values of a sink added meanwhile are hidden from that process's very next event. What an entry there that isn't a sink holds is hidden too, and while the file can't be read, what the last known configuration held;
 - sizes are capped: message 500 characters, action 300, each string in `data` 300, 50 keys or list items, 4 levels deep, `data` 4 KB (in bytes) in all.
 
 Typed text, passwords, tokens, page contents and the note you leave with
@@ -314,7 +318,8 @@ Severity: info = 9 `INFO`, warn = 13 `WARN`, error = 17 `ERROR`. Each record als
 has `metacomputer.origin`. A URL with a query gets `/v1/logs` before the query.
 When the receiver refuses a batch outright (HTTP 400, 413, 415, 422), its events
 are retried one at a time, so only the bad one is dropped.
-`service.version` is `git describe` of the checkout.
+`service.version` is `git describe` of metacomputer's checkout, whatever repository your shell's `GIT_*`
+variables name.
 
 The usual setup is an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/)
 on this Mac, listening on loopback only, that forwards wherever you keep logs:
@@ -435,12 +440,18 @@ every sink whose filters it passes.
   it's in its backoff it isn't tried at all, so it costs the emitter nothing.
 - **Never fatal.** A failing or slow sink never fails or blocks the command
   that emitted. `events sink list` and `events status` show each sink's
-  backlog and last error; problems in the event code itself, and an event that a
+  backlog and last error, in metacomputer's own words or the system's: it never
+  quotes the sink's URL, a header or what the server sent (but for a collector's
+  message about records it refused, below, which is cleaned like an event);
+  problems in the event code itself, and an event that a
   command of metacomputer's couldn't send, go to `events-state/errors.log`, also
   shown by `events status`.
 - **Rate limit per family.** At most 10 events of a family in any 10 minutes
   reach the sinks: a strict sliding window, so there's no burst after a quiet
-  spell. Events beyond that are still written to the local log, marked
+  spell. What a VM can set off by itself (`blocked_connections`, `hidden_text`,
+  `symlink_neutralized`, `special_file_removed` and `quarantine_restored`) counts
+  apart, with the same limit for each VM, so a flood of it holds back no other
+  event. Events beyond a limit are still written to the local log, marked
   `rate_limited`, and the next event that goes through is preceded by one
   `<family>.suppressed` summary saying how many were held back; the watcher sends
   that summary on its own if nothing else comes. Only metacomputer's own code can
@@ -451,8 +462,9 @@ every sink whose filters it passes.
   sink-change announcements alike. It applies when sending: every attempt takes
   a slot, retries included, so a phone that was down doesn't get its whole
   backlog at once when it's back. What's waiting isn't dropped; it goes in order
-  as slots free up (`events sink list` shows the wait). `events status` shows
-  what the family limit is holding back.
+  as slots free up (`events sink list` shows the wait), so on a phone that takes
+  `security`, a flood of blocked connections makes other events late. `events
+  status` shows what the limits are holding back.
 - **Duplicates.** `notify` doesn't send the same message again within 5 minutes,
   and `events emit` drops the same event within 60 s.
 - **Replacing or removing a sink** waits until nothing is sending its backlog
@@ -460,14 +472,25 @@ every sink whose filters it passes.
   that still holds the old one sends nothing more to the old address; the old
   backlog is dropped (`--replace` says how many).
 - **The rules are checked again when sending,** so a URL edited by hand into
-  `events.json` that `sink add` would refuse (plain http off this Mac, a bad port)
-  isn't used; the sink shows the error.
+  `events.json` that `sink add` would refuse (plain http off this Mac, a bad port,
+  a space in its path) isn't used; the sink shows the error.
 - **At least once.** An event can arrive twice (a timeout after the receiver
   had already stored it); drop duplicates by `id`.
 - **Limits.** A backlog keeps at most 10,000 events (the oldest are dropped
   and counted). An event a receiver refuses outright (HTTP 400, 413, 415 or
   422) three times is dropped so the rest can move. OTLP sends up to 50 events
   per request, syslog up to 100 per connection, webhook and ntfy one.
+- **A full disk.** An event is added to the local log and to a backlog whole, or not
+  at all. It's recorded once it's in the local log. One that couldn't be is noted in
+  `events-state/errors.log`, when there's room for that line; what the watcher found
+  (blocked connections, the VM's health), the files in the spool and the counts of
+  what a limit held back are kept then, and told at a later look. One that was recorded
+  isn't recorded again: a sink whose backlog couldn't be written doesn't get that
+  event, later either, which is noted there (`events status` shows it) and holds up
+  neither the other sinks nor what comes after. An event whose place in its limit
+  couldn't be written is sent all the same. If a backlog holds an event that can't be
+  read back (the Mac went down while it was written, say), the others are sent, and
+  that one is counted as dropped and noted there too.
 - **OTLP partial success.** A collector that answers 2xx with
   `partialSuccess.rejectedLogRecords` above 0 stored only part of the batch:
   the rejected events are counted as dropped (not delivered), its
@@ -535,10 +558,12 @@ are kept), and never hold up the rest; one that can't be moved there (no
 `left`) and reported once, and is never deleted. Before any file is taken, the
 spool folder is checked like every delete (`lib/safedelete.py`): a spool that is,
 holds or reaches another protected folder, such as another VM's vault, isn't
-consumed at all (said once; checked again after a minute). The spool is read through a pinned folder
-descriptor, files are opened without following links or waiting (so a pipe or
-link swapped in can't block or redirect it), checked on the open file and read
-only up to the size limit. The contract is in
+consumed at all (said once; checked again after a minute). Nor is one that can't
+be written, or is open to others and can't be closed to them, until it can: other
+events are recorded meanwhile. The spool is read
+through a pinned folder descriptor, files are opened without following links or
+waiting (so a pipe or link swapped in can't block or redirect it), checked on the
+open file and read only up to the size limit. The contract is in
 [architecture.md](../architecture.md#event-spool).
 
 ## Where things live
@@ -546,7 +571,7 @@ only up to the size limit. The contract is in
 | What | Where |
 | --- | --- |
 | Sinks (kinds, URLs, headers, filters, signing keys) | `~/.config/metacomputer/events.json` (0600; folder 0700). `MCOMP_EVENTS_DIR` moves the whole folder. |
-| Sequence numbers, each sink's backlog, count and delivery status per generation (`sinks/NAME.GENERATION.*`, a new generation each time a sink is added or replaced) and its lock (`sinks/NAME.lock`), debounce marks, the limits (`ratelimit.json`, `phonelimit.json`), pending sink-change announcements (`admin/`) and their outcomes (`admin.log`), the last configuration `events sink` wrote (`config.sha256`, `config.good.json`), the watcher's place in the gateway log | `~/.config/metacomputer/events-state/` (0700, files 0600). The next number is always one more than the highest anywhere (the counter, the log, the backlogs, what the sinks have), so a lost or restored counter doesn't go back. |
+| Sequence numbers, each sink's backlog, count and delivery status per generation (`sinks/NAME.GENERATION.*`, a new generation each time a sink is added or replaced) and its lock (`sinks/NAME.lock`), debounce marks, the limits (`ratelimit.json`, `phonelimit.json`), pending sink-change announcements (`admin/`) and their outcomes (`admin.log`), the last known configuration (`config.sha256`, `config.good.json`), the watcher's place in the gateway log | `~/.config/metacomputer/events-state/` (0700, files 0600). The next number is always one more than the highest anywhere (the counter, the log, the backlogs, what the sinks have), so a lost or restored counter doesn't go back. |
 | The spool | `~/Library/Application Support/metacomputer/events/spool/` (`MCOMP_EVENTS_SPOOL`); a VM made with `metacomputer vm create NAME` has its own, `.../metacomputer-vms/NAME/events/spool/` (its `EVENTS_SPOOL`), which its vault writes to and its watcher takes |
 | The local log of every event (except `actions`) | `$LOG_DIR/events.jsonl` (0600; `logs/` in the checkout by default); kept to 10 MB plus one older file |
 | The watcher | `$RUN_DIR/events-watcher.pid`, `$LOG_DIR/events-watcher.log` |

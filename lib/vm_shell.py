@@ -1139,8 +1139,9 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
 
     def refuse(msg):
         if open_log() is None:
-            log.refused(args, msg)
-            log.close()
+            with contextlib.suppress(OSError):      # (no room for it on the disk: refused all the same)
+                log.refused(args, msg)
+                log.close()
         return {**base, "status": "refused", "message": msg}, EXIT_REFUSED
 
     allowed, why = shell_allowed(s["vm_shell"], s["driver_mode"])
@@ -1218,11 +1219,16 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     err = open_log()
     if err:
         return {**base, "status": "refused", "message": err}, EXIT_REFUSED
-    log.call(args)
-    if not log.sign_now():
-        msg = "the action log couldn't be signed (ACTION_LOG_KEY); not running unsigned"
-        log.result(0, {"status": "refused", "kind": "log", "error": True, "message": msg})
-        log.close()
+    msg = None
+    try:
+        log.call(args)
+        if not log.sign_now():
+            msg = "the action log couldn't be signed (ACTION_LOG_KEY); not running unsigned"
+            log.result(0, {"status": "refused", "kind": "log", "error": True, "message": msg})
+            log.close()
+    except OSError as e:
+        msg = msg or f"the action log couldn't be written ({e.strerror or type(e).__name__}); not running unlogged"
+    if msg:
         return {**base, "status": "refused", "kind": "log", "message": msg}, EXIT_REFUSED
 
     header = {"cwd": cwd, "timeout": o["timeout"], "max_output": o["max_output"], "desktop": not o["read_only"],
@@ -1287,11 +1293,17 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
                 res = {**base, "status": "error", "kind": "internal", "exit_code": None,
                        "message": "metacomputer sh stopped unexpectedly"}
             if log.log:
-                log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
-                if not log.close():
+                why = None
+                try:
+                    log.result(int((time.monotonic() - t0) * 1000), result_fields(res, log.keep, mac_key))
+                    if not log.close():
+                        why = "signed (ACTION_LOG_KEY)"
+                except OSError as e:
+                    why = f"written ({e.strerror or type(e).__name__})"
+                if why:
                     res = {**res, "status": "error", "kind": "log", "message":
                            (f"the script ended ({res.get('status')}, exit code {res.get('exit_code')}) but its "
-                            "action-log record couldn't be signed (ACTION_LOG_KEY); treat this run as unlogged")}
+                            f"action-log record couldn't be {why}; treat this run as unlogged")}
                     code = EXIT_FAILED
             if not o["read_only"]:
                 refresh()

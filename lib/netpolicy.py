@@ -291,12 +291,13 @@ def gateway_running():
 
 
 def emit(type_, message, data, severity=None, vm=None):
-    """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails."""
+    """A security event (docs/events.md): counts and minutes only, never the names. Best effort, never fails; False when
+    it couldn't be recorded (`events status` says why)."""
     try:
         import events
-        events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli")
+        return events.emit("security", type_, message, severity=severity, data=data, vm=vm, origin="cli") is not None
     except Exception:
-        pass
+        return False
 
 
 class Elsewhere:
@@ -308,7 +309,7 @@ class Elsewhere:
 
     def __init__(self, run_dir, vm, instance, adapter):
         self.path, self.vm, self.instance, self.adapter = os.path.join(run_dir, "net-told.json"), vm, instance, adapter
-        self.told = None
+        self.told, self.ending = None, False
 
     def read(self, clear=False):
         """What's in force, as the adapter's egress() says it; a change of it that wasn't told yet is told now. clear:
@@ -327,9 +328,10 @@ class Elsewhere:
         """make() changes what's in force and returns it as read back; the event follows. ended: it ends the list (net
         clear, net egress); setup: the computer's setup makes it. An error of make() goes on to the caller, but the
         provider may have taken the change: what's in force is read once more, and told, first."""
-        with self.alone():
-            if not self.record():
-                self.keep(self.told)      # if this command is cut off, the next one tells what it changed
+        with self.alone():                # (if this command is cut off, the next one tells what it changed)
+            last = self.record()
+            if ended or self.ending or not last:
+                self.keep(last or self.told, ending=ended)
         try:
             now = make()
         except Exception:
@@ -338,27 +340,36 @@ class Elsewhere:
         self.tell(now, ended, terminal=not setup)
         return now
 
-    def tell(self, now, ended=False, terminal=False, failed=False):
-        """The event of a change of the list since the stream was last told, if there's one, and the record of it.
+    def tell(self, now, ended=None, terminal=False, failed=False):
+        """The event of a change of the list since the stream was last told, if there's one, and the record of it. ended:
+        whether this command ends the list (None: it only reads it, and the record says whether the last one was to end it);
         failed: the change this command asked for failed, and may have been made all the same."""
         with self.alone():
             last = self.record()
             if last and last != self.told:          # another command told a change since this one read: read again
                 self.told, now = last, self.look()
-            if failed and now.get("outside") == self.told["outside"]:
+            if ended is None:
+                ended = self.ending
+            elif failed and now.get("outside") == self.told["outside"]:
                 ended = False                       # (what's in force is as it was: nothing says that this ended the list)
             was, new = self.told, self.state(now, ended)
-            if not new["outside"] or new == was:    # (what can't be told now is left to the next command)
+            if not new["outside"]:                  # (what can't be told now is left to the next command)
                 return
+            if new == was:
+                if self.ending:                     # (the change that was to end it wasn't made)
+                    self.keep(new)
+                return
+            told = None
             try:
                 if new["names"] != was["names"]:
-                    self.event(was, new, terminal)
+                    told = self.event(was, new, terminal)
             finally:
-                self.keep(new)
+                if told is not False:               # (one that couldn't be recorded is left to the next command too)
+                    self.keep(new)
 
     def event(self, was, new, terminal):
         """One event, as one of a list here: a warning when it lets out more, and if this command made it (terminal), it
-        did at the user's own terminal (the provider's hooks refuse it anywhere else)."""
+        did at the user's own terminal (the provider's hooks refuse it anywhere else). Returns emit()'s answer."""
         before, after = was["names"], new["names"]
         if before is None:
             wider = was["outside"] not in ("internet", "open", "none")      # every name went out already
@@ -366,16 +377,15 @@ class Elsewhere:
             wider = new["outside"] != "off" if after is None else bool(set(after) - set(before))
         severity, where = "warn" if wider else "info", " at the terminal" if wider and terminal else ""
         if before is None:
-            emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names", {"names": len(after)},
-                 severity, self.vm)
-        elif after is None:
-            emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, self.vm)
-        elif wider:
-            emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
-                 {"names": len(after), "added": len(set(after) - set(before))}, severity, self.vm)
-        else:
-            emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
-                 {"names": len(after), "removed": len(set(before) - set(after))}, severity, self.vm)
+            return emit("net_allowlist_started", f"network allowlist started{where}: {len(after)} names",
+                        {"names": len(after)}, severity, self.vm)
+        if after is None:
+            return emit("net_allowlist_lifted", "network allowlist lifted" + where, {"why": "cleared"}, severity, self.vm)
+        if wider:
+            return emit("net_allowlist_changed", f"network allowlist widened{where}: {len(after)} names",
+                        {"names": len(after), "added": len(set(after) - set(before))}, severity, self.vm)
+        return emit("net_allowlist_changed", f"network allowlist narrowed: {len(after)} names",
+                    {"names": len(after), "removed": len(set(before) - set(after))}, severity, self.vm)
 
     def state(self, now, ended=False):
         """What the stream is told of what's in force: what it lets out, and the list's names (None: no list). A list
@@ -395,20 +405,25 @@ class Elsewhere:
             return {}
 
     def record(self):
-        """What the stream was last told; None without a record of this instance of the computer that can be read."""
+        """What the stream was last told; None without a record of this instance of the computer that can be read. ending:
+        whether a command was about to end the list then, which what's in force may not show (state)."""
+        self.ending = False
         try:
-            d = read_json(self.path)
-            d = {k: d[k] for k in ("instance", "outside", "names")}
+            kept = read_json(self.path)
+            d = {k: kept[k] for k in ("instance", "outside", "names")}
             sound = isinstance(d["outside"], str) and (
                 d["names"] is None or isinstance(d["names"], list) and all(isinstance(n, str) for n in d["names"]))
         except (OSError, ValueError, TypeError, KeyError):
             return None
-        return d if sound and d["instance"] == self.instance else None
+        if not sound or d["instance"] != self.instance:
+            return None
+        self.ending = kept.get("ending") is True
+        return d
 
-    def keep(self, state):
-        self.told = state
+    def keep(self, state, ending=False):
+        self.told, self.ending = state, ending
         with contextlib.suppress(OSError):          # (at worst a later command tells the same change again)
-            os.replace(write_private(self.path, json.dumps(state) + "\n"), self.path)
+            os.replace(write_private(self.path, json.dumps(dict(state, ending=True) if ending else state) + "\n"), self.path)
 
     @contextlib.contextmanager
     def alone(self):

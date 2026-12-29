@@ -1794,6 +1794,24 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - 50 action-log records with `events.json` unchanged parse it zero times, and once after it changes (the redaction
     list's own refresh, every 30 s and when `events.json` changes, made due in both halves, isn't the cache's parse);
   - the state lock: a second holder gets `Busy` after its wait, with no file left open; leaving unlocks it.
+- what can go wrong around it:
+  - a disk that fills in the middle of a line: nothing of it stays in the local log or in a backlog, the next event is
+    whole, and a line that can't be read back is counted as dropped and said;
+  - blocked connections, health, spool files and the counts of held-back events, when they can't be recorded: each told at
+    the next look, once, and counted once against its limit however often it was tried;
+  - a sink whose backlog can't be written: each event recorded once, counted once and noted, and neither another sink nor
+    the spool held up by it, also when it's the only one; `notify`, a hand-over, `events emit` and `sink test` say that
+    nobody has it, also when that sink got a later one; a limit's count that can't be written keeps no event back;
+  - a spool that can't be written or closed to others, or whose bad files have nowhere to go, holds up no other event, and
+    its own are recorded once, when they can be taken; one closed for writing stays so;
+  - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
+    deleted, and a link or a pipe in its place: each announced once;
+  - entries of `events.json` that aren't a sink (13 shapes, and names that its files can't have or that lead to another
+    folder): named, left as they are, what they hold hidden, and the sinks beside them go on; a name that may be an
+    address said to be there, and shown nowhere;
+- a flood of what a VM sets off by itself holds back no other `security` event; a sink's secret written with `%XX` is
+  hidden; why a delivery failed is said without quoting the URL, a header or the answer; the version sent is this
+  checkout's while `GIT_DIR` names another repository.
 
 Sink changes in these tests run on a pseudo-terminal with `--yes`, since they refuse without a terminal.
 
@@ -1828,6 +1846,12 @@ clock was set back; six processes' at once) get a file each: each verifies, and
 `list`, `show`, `verify --all`, a recording's key moments, learn's report and a
 task's evidence have them all, in the order they were made. A log begun as the day
 ends is in the folder of that moment's day.
+When the disk fills in the middle of a record, whoever makes it hears of it and the
+connection ends, and the log verifies: nothing of that record stays, what comes after
+it follows the one before, a signature is made once there's room, and a follower that
+finishes such a log says a record is missing.
+Whether a sink takes the log's records is read from an ordinary file of this user's only:
+a link, a folder or a pipe in place of `events.json` holds up no command.
 It also runs the relay against a fake driver and checks that
 messages pass through unchanged, and that the hub's own records (the replay
 guard's `uncertain_outcome` and `replay_refused`) are logged with their known
@@ -1941,6 +1965,9 @@ the rest. It checks:
   killed before the VM half exits;
 - interrupts arriving all through the Mac's cleanup (a transport that ignores
   SIGTERM and SIGINT): ssh is still killed and reaped, exit 130;
+- a disk with no room for a record of the run's log: before the script is sent the run is refused and nothing
+  runs; after it, exit 255, said to be unlogged, with the output; a refusal is still that refusal; and what's left
+  of the log reads as cut short, not as changed;
 - a signer that hangs (a fake `ssh-keygen`): refused at the start, exit 255
   at the end, within the bound, the signer killed, the failure sticky;
 - a claim refresh doesn't read the process table, and the deadline is checked
@@ -2151,11 +2178,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring;
   the events of a list's changes (counts, no name, none for a change that changes nothing), and the same events, in the
   same words, for a list that a computer elsewhere has at its provider; the record of what was told of that one (0600, for
-  one instance of the computer, unreadable or not writable, two commands at once). The suites of the providers that hold
+  one instance of the computer, unreadable or not writable, two commands at once), and a change whose event couldn't be
+  recorded, told by the next command that reads the list, the end of a list as that. The suites of the providers that hold
   one run `net allow|remove|clear` and `net egress` through their hooks and stand-in and check what each sends
   (tests/list_events.py: a warning exactly when the adapter says the change lets out more; what's in force and not what
   EGRESS says; a change that fails after the provider took it, told once, at the latest by the next command that reads the
-  list; nothing for a refused one).
+  list, and as the end of the list when it was that, with EGRESS=off too; nothing for a refused one).
 - `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
   few minutes, most of it whole setups of a stand-in guest).
   The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
@@ -2709,7 +2737,8 @@ results, window titles, app names, typed text, errors and the model's own text.
   `add` need one (refused through a pipe or a file; done through a pseudo-terminal);
   reject, re-approve, remove; `security` and `security --json` count the lessons.
 - Store: 0700 and 0600; a group-writable file, a world-writable folder, a link and
-  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson.
+  another user's store are never loaded; `LESSONS=off`; the caps; one line per lesson; a
+  change's record that doesn't fit on the disk is an error, and no part of it stays.
 - Events (`security.lesson_*`, reserved, without the text), terminal escaping, the
   benchmark's `--lessons` switch (MCP env, `run.json`, the summary header), `learn
   bench`'s refusals (no terminal or `--yes`, no test VM, the main VM), and

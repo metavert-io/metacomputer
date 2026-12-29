@@ -104,6 +104,27 @@ All notable changes to metacomputer are recorded here. The format follows
   waits longer for larger volumes, and says after a minute that it's still at it: let it finish. A computer built by an
   earlier version still cuts it off, until you rebuild it (`metacomputer build --replace`; volumes stay). Until then,
   don't enlarge a large volume on a slow drive.
+- **An event goes into the local log and a sink's backlog whole or not at all**, so a disk that fills up in the middle of
+  one no longer spoils the next one too. One that an earlier version left half written is counted as dropped, and the
+  backlog's count gets back to 0. The records that `metacomputer learn` keeps of its changes are written the same way.
+- **What couldn't be recorded is told later.** When an event couldn't be recorded (the disk was full, or another program
+  had the event state for too long), the blocked connections, the VM's health, the files in the spool, the count of what a
+  limit held back, and a change of a network allowlist that a computer elsewhere has at its provider are kept for a later
+  look. The end of such a list is told as its end then, with `EGRESS=off` too.
+- **A sink whose backlog can't be written holds up nothing else.** It doesn't get the events that come meanwhile, later
+  either: each is in the local log and noted, and `metacomputer events status` shows the last of these notes. When an event
+  could be queued for no sink, `metacomputer notify`, `events emit` (not with `--quiet`) and `events sink test` say so and
+  fail, and a hand-over says that nobody was notified.
+- **A spool folder that can't be written, or can't be closed to other users, no longer keeps other events from being
+  recorded.** Its files wait there until it can be. One that you closed for writing stays so.
+- **A pipe in the place of `events.json` no longer holds up commands**, nor those that keep an action log.
+- **A full disk no longer makes an honest action log read as changed.** A record goes in whole or not at all; a call whose
+  record has no room isn't sent, and its connection ends there. A log that a full disk damaged under an earlier version
+  still reads as changed.
+- **`metacomputer sh` says so when its action log has no room**: the run is refused (exit 125) before anything runs, or,
+  when only its result can't be logged, the output is shown and the run is said to be unlogged (exit 255).
+- **The version that a collector gets is your metacomputer's**, also when it runs in a git hook or in a shell with
+  `GIT_DIR` set.
 
 ### Security
 
@@ -120,6 +141,23 @@ All notable changes to metacomputer are recorded here. The format follows
   that aren't text included, and fails when there's a file, a deny-list or a part of the history that it couldn't read.
   `-a` also takes in the commit that's checked out when it's on no branch, and needs gitleaks now: `brew install gitleaks`.
 - **`scripts/release.sh VERSION --tag` runs that check on the commit it tags**, not on the checkout it's started from.
+- **What a VM sets off by itself has a limit of its own in the event stream**: blocked connections, marked page text and
+  what the folder watcher undoes. Every other security event keeps its places in the family's limit (10 in 10 minutes).
+  So up to 10 more security events for each VM can reach a sink in 10 minutes. A phone's own limit (10 in 10 minutes, 30
+  an hour) is as it was, so there they can still make other events late.
+- **A secret in a sink's URL or header that's written with `%XX` is hidden from events in its decoded form too.** While
+  `events.json` can't be read, the last known sinks' secrets stay hidden as well.
+- **`metacomputer events status` and `events sink list` say why a delivery failed in metacomputer's own words, or the
+  system's.** They don't quote the sink's URL, a header or what its server sent (a collector's message about records it
+  refused is still shown, cleaned like an event). `events sink add` refuses a URL with a space, or a character that isn't
+  ASCII, in its path or query: no request can be made with one. Write it as `%XX`.
+- **A change of your sinks that was interrupted is announced too, and so is an edit of `events.json` made after it.** The
+  interrupted change is finished, or dropped if it was never written, before anything else is done with the sinks. A link
+  in place of `events.json` was never read; it's announced now, like any other file that can't be.
+- **An entry in `events.json` that isn't a sink (one without a kind or a URL, or with a `/` in its name, say) keeps no event
+  from the others.** It's left as it is, and named in the announcement of the edit, by `metacomputer events status` and by
+  `events sink list`: correct it or take it out. A name with a `/` may be a sink's address, so it's said to be there, not
+  shown. If you added a sink by hand under such a name, give it another one: it gets no events until then.
 
 ## [0.11.0] - 2026-12-28
 

@@ -307,9 +307,10 @@ the script contains, its arguments, everything it printed and everything the
 VM said in its own words is a size and a keyed hash.
 
 If logging applies, the log must open and sign the call before anything
-runs; otherwise the run is refused (125) rather than run unlogged. If the
-final signature fails, the command exits 255 and says the run is unlogged,
-though the script did run and its output is shown. A signer that doesn't
+runs; otherwise the run is refused (125) rather than run unlogged. If its
+result can't be logged (the disk is full, say) or the final signature fails,
+the command exits 255 and says the run is unlogged, though the script did run
+and its output is shown. A signer that doesn't
 answer within 10 s is stopped and counts as a failure. `metacomputer actions show` prints a run as
 `-> vm_shell {...}` and `<- vm_shell exit 0 (82 ms; stdout 18 B, stderr 0 B)`;
 `metacomputer actions verify` checks these files like any other, and a
