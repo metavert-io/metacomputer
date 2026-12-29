@@ -3816,8 +3816,9 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   there (no tab on the site yet, no field focused) leaves the request `given`, since nothing reached the VM:
   `metacomputer secrets fill --request ID [--selector CSS | --human]` tries again until it expires. **Once the value
   is sent, the request is used**, whatever the VM answers: a VM that says "refused" after it got the value can't have
-  it sent again. A link has no such check: it's used once it's sent. Without `--into`, a given request waits for
-  `fill --request`.
+  it sent again. Anything written to ssh counts as sent; a step that ends before that (the computer's provider refuses,
+  or can't be asked) leaves the request as a refused check does. A link has no such check: it's used once it's sent.
+  Without `--into`, a given request waits for `fill --request`.
 - **Time and approval are checked at every step.** Right before anything goes to the VM (the check, the value), the
   request must not have expired, and an approval that came from a rule must still be covered by a live rule: a rule
   that expired or was removed while the request waited sends it back to waiting for `approve ID`. Both are looked at
@@ -3880,7 +3881,7 @@ with `--json`, `fill --request` always):
 **Audit.** The hash-chained audit log records each step with no value: `code_request` (the site, kind, `why`, target,
 requester), `code_give` (where the value came from: `terminal`, `dialog`, `stdin` or `relay`, and a link's host),
 `request` and `authorize` when you're asked, `code_fill` or `code_relay` (the outcome, the approval, `rule:ID` for a
-rule), `code_refuse` and `code_expire`. Events are cleaned the usual way.
+rule; `step` when it ended before the value was sent), `code_refuse` and `code_expire`. Events are cleaned the usual way.
 
 **Who types codes: `CODES_VIA`.** `CODES_VIA=vault` (the default) is guidance for Claude: it uses `secrets code`,
 `relay` or `ask` and never reads or types a one-time code itself. `CODES_VIA=claude` is your opt-in to let Claude read

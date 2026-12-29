@@ -794,6 +794,11 @@ extension UnlockServer {
             }
             return left
         }
+        /// What stopped it before anything was sent, if the vault is locking or the request ended (or waits for the person) by now.
+        func over() -> [String: Any]? {
+            if stopping { return lockedResult("the vault locked before the value was sent") }
+            return dispatchTime() == nil ? codeResult(cr) : nil
+        }
         guard dispatchTime() != nil else { return codeResult(cr) }
         let p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
@@ -801,7 +806,7 @@ extension UnlockServer {
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
             return denied(why)
         }
-        if let problem = runner.listenerProblem(t) { return problem.denied ? denied(problem.reason) : failed(problem.reason) }
+        if let problem = runner.listenerProblem(t) { return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason)) }
         if cr.kind == "link" && target.human {
             return denied("a sign-in link opens only in page-mode Chrome for now (human-mode browsers take codes)")
         }
@@ -819,19 +824,39 @@ extension UnlockServer {
         }
         // The same once more, right before the value is written to ssh (Guest.ssh's release): asking the provider about a
         // computer elsewhere comes between dispatchTime and that, and takes up to half a minute.
-        var late = false
         let release: () -> String? = { [self] in
-            late = cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)
-            return late ? "the request expired, or what allowed it ended, before the value was sent" : nil
+            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)
+                ? "the request expired, or what allowed it ended, before the value was sent" : nil
         }
         func step(_ request: [String: Any], _ value: [UInt8]?, _ timeout: TimeInterval) -> [String: Any] {
             codeInFlight = cr.id
             defer { codeInFlight = nil }
+            runner.sent = false
             do {
                 let rel = value == nil ? nil : release
                 return target.human ? try runner.human(t, request: request, value: value, timeout: timeout, deadline: cr.expires, release: rel)
                                     : try runner.fill(t, request: request, value: value, timeout: timeout, deadline: cr.expires, release: rel)
             } catch let e as VaultError { return failed(e.message) } catch { return failed("the step in the VM failed") }
+        }
+        /// A step that failed with nothing of the value sent (the check, or the value's own before any of it went). The request
+        /// isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
+        func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {
+            if status == "cancelled" {
+                codeFinish(cr, state: "refused", reason: requesterLeftReason)
+                return codeResult(cr)
+            }
+            if let out = over() { return out }
+            cr.reason = reason
+            record(["op": "code_fill", "result": status == "denied" ? "denied" : "error", "request_id": cr.id, "origin": cr.site,
+                    "kind": cr.kind, "vm": cr.vm, "approval": cr.approval, "target": target.record, "requester": cr.who.record,
+                    "reason": reason, "step": step])
+            say("          -> request \(cr.id) not \(cr.kind == "link" ? "opened" : "filled") (\(reason)); the value wasn't sent, so `fill --request \(cr.id)` can try again until \(clockTime(cr.expires))")
+            flushSinks(force: true)
+            var out = codeResult(cr)
+            out["ok"] = false
+            out["status"] = "denied"
+            out["reason"] = reason
+            return out
         }
         if cr.kind == "code" {
             var chk = rq
@@ -841,21 +866,7 @@ extension UnlockServer {
             if cr.final { return codeResult(cr) }
             guard c["ok"] as? Bool == true, originOK(c, [cr.site]) else {
                 let reason = (c["ok"] as? Bool == true) ? "the VM reported a site outside the request's site" : (c["reason"] as? String ?? "the check failed")
-                if c["status"] as? String == "cancelled" {
-                    codeFinish(cr, state: "refused", reason: requesterLeftReason)
-                    return codeResult(cr)
-                }
-                cr.reason = reason
-                record(["op": "code_fill", "result": c["status"] as? String == "denied" ? "denied" : "error", "request_id": cr.id, "origin": cr.site,
-                        "kind": cr.kind, "vm": cr.vm, "approval": cr.approval, "target": target.record, "requester": cr.who.record,
-                        "reason": reason, "step": "check"])
-                say("          -> request \(cr.id) not filled (\(reason)); the value wasn't sent, so `fill --request \(cr.id)` can try again until \(clockTime(cr.expires))")
-                flushSinks(force: true)
-                var out = codeResult(cr)
-                out["ok"] = false
-                out["status"] = "denied"
-                out["reason"] = reason
-                return out
+                return unsent(c["status"] as? String, reason, step: "check")
             }
             rq["mode"] = "fill"
         } else {
@@ -867,10 +878,8 @@ extension UnlockServer {
         }
         guard let left = dispatchTime() else { return codeResult(cr) }
         var r = step(rq, cr.value, left)
-        if late {
-            // Nothing went to the VM, so the request isn't used: it expired, or it waits for the person (dispatchTime says which).
-            guard !stopping else { return lockedResult("the vault locked before the value was sent") }
-            return dispatchTime() == nil ? codeResult(cr) : denied("nothing was sent: `metacomputer secrets fill --request \(cr.id)` tries again")
+        if r["ok"] as? Bool != true, !runner.sent {
+            return unsent(r["status"] as? String, r["reason"] as? String ?? "the step in the VM failed", step: "value")
         }
         let landed = (rq["final_origins"] as? [String]) ?? [cr.site]
         if r["ok"] as? Bool == true && !originOK(r, cr.kind == "link" ? landed : [cr.site]) {

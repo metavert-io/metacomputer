@@ -283,6 +283,9 @@ let secretFillCommand = "/opt/metacomputer/bin/secret-fill"
 final class GuestRunner {
     let sshPath: String
     let listenerNames: [String]
+    /// Whether a connection was given anything since this was last cleared (codeAct does, before a step). Once any of its
+    /// input is written to ssh it counts: what became of it can't be told here.
+    var sent = false
 
     init() {
         var ssh = "/usr/bin/ssh"
@@ -355,6 +358,7 @@ final class GuestRunner {
         let args = sshBaseOptions(key: key, port: b.ssh_port, remote: b.isRemote, proxy: proxy) + pin
             + ["-T", "-o", "ClearAllForwardings=yes", "-o", "LogLevel=ERROR", "\(user)@\(b.sshDestination)", remote]
         let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), deadline: deadline, maxStdout: maxStdout, release: release)
+        if r.written > 0 { sent = true }
         if let why = r.refused { throw VaultError(why, code: Exit.denied) }
         return r
     }

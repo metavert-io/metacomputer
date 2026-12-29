@@ -1104,11 +1104,12 @@ def run(td, procs):
           (made.stdout[-200:], made.stderr[-200:], r.stdout[-200:], r2.returncode, r2.stdout[-300:]))
     client("deny", rid)
     # Behind its provider's tunnel, a computer's provider is asked before every connection, the one that carries the value too,
-    # and may take a while to answer. (This stand-in is asked before the check, for the check and for the value: it waits with
-    # its third answer while far-hold is there.)
-    asked, hold, far = (os.path.join(td, x) for x in ("far-asked", "far-hold", "far-standin"))
-    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\n"
-                         f"if [ $(wc -l < {asked}) -eq 3 ]; then while [ -e {hold} ]; do sleep 0.1; done; fi\n"
+    # and may take a while to answer. (This stand-in is asked before the check, for the check and for the value: it waits with the
+    # answer whose number far-hold holds, while it does, and gives what far-says holds as its third, if that's there.)
+    asked, hold, says, far = (os.path.join(td, x) for x in ("far-asked", "far-hold", "far-says", "far-standin"))
+    open(far, "w").write(f"#!/bin/sh\n[ \"$1\" = check ] || exit 0\necho asked >> {asked}\nn=$(($(wc -l < {asked})))\n"
+                         f"while [ \"$(cat {hold} 2>/dev/null)\" = $n ]; do sleep 0.1; done\n"
+                         f"if [ $n = 3 ] && [ -e {says} ]; then cat {says}; exit; fi\n"
                          "echo '{\"id\": \"far-0001\"}'\n")
     os.chmod(far, 0o755)
     open(os.path.join(sshdir, "computer-id"), "w").write("a" * 64 + "\n")
@@ -1125,7 +1126,7 @@ def run(td, procs):
         for life in (4, 10, 24):
             if os.path.exists(asked):
                 os.remove(asked)
-            open(hold, "w").close()
+            open(hold, "w").write("3")
             n = len(calls())
             p = start(life)
             wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == 3, 60)
@@ -1158,6 +1159,48 @@ def run(td, procs):
     check("...nor when the rule that let it go ahead ends then: the request waits for you", went == 0 and rc == 7
           and (state(j.get("request_id")) or {}).get("needs_approval") is True, (rc, j, went))
     client("deny", j.get("request_id", "00000000"))
+    # A request is used once its value was sent, not when it never got that far.
+    tried = {}
+    for said, why in (('{"id": "far-9999"}', "isn't the one bound"), ("", "couldn't be asked")):
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(says, "w").write(said)
+        n = len(calls())
+        p = send("--site", SITE, "--into", SITE + "/#otp")
+        o, e = p.communicate(timeout=90)
+        outputs.append(o + e)
+        os.remove(says)
+        j, went = js(o), len(value_calls(n, CODE))
+        r = client("fill", "--request", j.get("request_id", "00000000"), "--vm", "farvm")
+        tried[why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went), (r.returncode, js(r.stdout).get("state"), len(value_calls(n, CODE)))
+    check("a code whose provider names another computer, or can't be asked, right before the value would go: nothing is sent, and `fill "
+          "--request` can still fill it", all(x == ((2, "given", True, 0), (0, "filled", 1)) for x in tried.values()), tried)
+    if os.path.exists(asked):
+        os.remove(asked)
+    open(hold, "w").write("3")
+    n = len(calls())
+    p = send("--site", SITE, "--into", SITE + "/#otp")
+    there = wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == 3, 60) and p.poll() is None
+    r = client("lock")
+    o, e = p.communicate(timeout=90)
+    os.remove(hold)
+    u.wait(15)
+    outputs.extend([o + e, u.text()])
+    check("...and when the vault locks then: it says so (exit 3), and nothing is sent", there and r.returncode == 0 and p.returncode == 3
+          and js(o).get("status") == "locked" and not value_calls(n, CODE), (there, r.returncode, p.returncode, o[-300:], e[-200:]))
+    slow_hook = os.path.join(td, "slow-hook")
+    u = start_unlock(extra={"MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_SLOW_HOOK": slow_hook})
+    for ttl in (4, 12, 40):                     # (longer when a busy Mac hadn't begun that connection by then)
+        open(slow_hook, "w").write(str(ttl + 1))
+        n, t0 = len(calls()), time.time()
+        r = client("code", "--vm", "cvm", "--site", SITE, "--into", SITE + "/#otp", "--ttl", f"{ttl}s", "--json", stdin=CODE + "\n")
+        begun = time.time() - t0 > ttl + 0.9
+        os.remove(slow_hook)
+        if begun:
+            break
+    check("a code whose request expires once the value's connection has begun, before any of it is written: it's expired, not refused",
+          begun and r.returncode == 6 and js(r.stdout).get("state") == "expired" and [x.get("mode") for x in calls()[n:]] == ["check"],
+          (begun, r.returncode, r.stdout[-300:], [x.get("mode") for x in calls()[n:]]))
     # Expiry holds during a step: a step can't outlast the request's time. (This one would take a minute; the request gets
     # longer when a busy Mac let it expire before the step began.)
     begun, step = os.path.join(stubdir, "slow-started"), None

@@ -5129,12 +5129,18 @@ CLAIMS = [
      and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
+    ("SECURITY.md", r"Anything written to ssh counts as sent; a step that ends before that \(the computer's provider refuses,\s+or can't be asked\) leaves "
+                    r"the request as a refused check does",
+     lambda m: "            runner.sent = false\n            do {\n                let rel = value == nil ? nil : release\n" in raw(CODES)
+     and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
+     and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
+     and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
      lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left",
      lambda m: "let left = min(Double(remaining()), cr.expires.timeIntervalSinceNow, 60)" in raw(CODES) and raw(CODES).count("deadline: cr.expires") == 2),
     ("SECURITY.md", r"Both are looked at\s+once more as the value is written to ssh, after a computer's provider was asked about it",
-     lambda m: "late = cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)" in raw(CODES)
+     lambda m: "            cr.final || stopping || Moment() >= cr.expires || !approvalStillHolds(cr)\n                ? \"the request expired" in raw(CODES)
      and "let rel = value == nil ? nil : release" in raw(CODES) and raw(CODES).count("release: rel)") == 2
      and 0 < raw("vault/Guest.swift").find("if let problem = providerProblem(b) {\n            throw VaultError(") < raw("vault/Guest.swift").find("if let why = release() {")
      and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")),
