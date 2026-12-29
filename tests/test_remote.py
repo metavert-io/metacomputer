@@ -32,6 +32,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -4804,8 +4805,12 @@ def own_server_look(td):
                 os.close(s)
             signs = os.path.join(d, "signs")
             out = r.stdout + r.stderr
+            sent = {}
+            if os.path.exists(os.path.join(d, "sent")):
+                with tarfile.open(os.path.join(d, "sent")) as t:
+                    sent = {m.name: t.extractfile(m).read().decode() for m in t.getmembers()}
             return {"rc": r.returncode, "out": out, "signs": open(signs).read() if os.path.exists(signs) else "",
-                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:])}
+                    "raw": "failed at " in out, "seen": (r.returncode, out[-900:]), "sent": sent}
 
         why = "bootstrap: the setup would end what's listed here, or can't work with it:\n  - nginx (80)\n"
         for asks in (False, True):
@@ -4822,6 +4827,12 @@ def own_server_look(td):
                   "tries to end the setup's downloads there", g["rc"] != 0 and "SSH settings refused" in g["out"]
                   and "the bootstrap on 192.0.2.9 didn't finish" in g["out"] and "nothing was changed" not in g["out"]
                   and "rm -f /etc/metacomputer/setup-egress" in g["signs"] and not g["raw"], g["seen"])
+        there = os.path.join(LAB, "guests", "ubuntu", "remote")
+        ours = {n: open(os.path.join(there, *([] if n.endswith(".sh") else ["rootfs", "opt", "metacomputer", "bin"]), n)).read()
+                for n in ("bootstrap.sh", "guest-firewall", "remote-uninstall")}
+        check("what the first step gets: its script, the key lists, the firewall, EGRESS, and what takes it all back",
+              {n: g["sent"].get(n) for n in ours} == ours and set(g["sent"]) == {*ours, "keys-guest", "keys-admin", "egress"},
+              sorted(g["sent"]))
     finally:
         b.close()
 

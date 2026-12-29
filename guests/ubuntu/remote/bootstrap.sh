@@ -7,13 +7,13 @@
 #   cua        the desktop user, no sudo (its keys: the shell, the driver, the live view's tunnel)
 #   cuaadmin   maintenance: full sudo only until the setup ends (finalize.sh then narrows it to metacomputer-admin)
 # Its folder ($1) holds keys-guest and keys-admin (authorized_keys lines, options included), guest-firewall and egress
-# (internet or off); the account it was run for, if any ($2, your own server), keeps signing in as before; $3 is the
-# SSH port metacomputer comes in on. On your own server it looks first, before any change, for what the setup would end
-# there (look_first), and stops when there's any. The guest firewall is loaded next, before the accounts exist (SSH in on
-# every port sshd listens on; out, no metadata, link-local or private ranges), so nothing runs unfiltered; provision.sh
-# makes it permanent. It prints the host's ed25519 public key last, which the Mac pins (read over a connection you
-# already trust), or UNCHANGED when it stopped before the first change. Running it again changes nothing that's already
-# right.
+# (internet or off), and remote-uninstall for your own server; the account it was run for, if any ($2, your own server),
+# keeps signing in as before; $3 is the SSH port metacomputer comes in on. On your own server it looks first, before any
+# change, for what the setup would end there (look_first), and stops when there's any. The guest firewall is loaded next,
+# before the accounts exist (SSH in on every port sshd listens on; out, no metadata, link-local or private ranges), so
+# nothing runs unfiltered; provision.sh makes it permanent. It prints the host's ed25519 public key last, which the Mac
+# pins (read over a connection you already trust), or UNCHANGED when it stopped before the first change. Running it again
+# changes nothing that's already right.
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -169,6 +169,8 @@ put() { # MODE TO, its text on standard input
   local new; new="$(dirname "$2")/.$(basename "$2").new"
   install -o root -g root -m "$1" /dev/stdin "$new" && sync "$new" && mv -f "$new" "$2" || { rm -f "$new"; return 1; }
 }
+# Your own server: what takes the setup back comes first (the build runs it when your account can't sign in after this).
+[ ! -s "$DIR/remote-uninstall" ] || put 0755 /opt/metacomputer/bin/remote-uninstall < "$DIR/remote-uninstall"
 printf '%s\n' "$EGRESS" | put 0644 /etc/metacomputer/egress
 printf '%s\n' $ports "$PORT" | sort -un | put 0644 /etc/metacomputer/ssh-ports
 put 0755 /opt/metacomputer/bin/guest-firewall < "$DIR/guest-firewall"

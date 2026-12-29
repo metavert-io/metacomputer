@@ -2304,8 +2304,8 @@ class WholeSetup:
             return self._run(f"providers/{self.provider}/guest/bootstrap.sh", self.g.provider(self.provider))
         d = "/run/metacomputer-bootstrap"
         self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "bootstrap.sh"), d + "/bootstrap.sh")
-        self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall"),
-                    d + "/guest-firewall")
+        for n in ("guest-firewall", *(["remote-uninstall"] if self.kind == "own" else [])):
+            self.g.copy(os.path.join(guest_root.UBUNTU, "remote", "rootfs", "opt", "metacomputer", "bin", n), f"{d}/{n}")
         for n in ("keys-guest", "keys-admin"):
             self.g.write(f"{d}/{n}", f"restrict,pty ssh-ed25519 AAAA {n}\n")
         self.g.write(d + "/egress", self.egress + "\n")
@@ -2587,7 +2587,7 @@ def first_look_checks(td):
             was.pop(n, None)
         now = {f: v for f, v in tree(s.g).items() if not f.startswith("run/metacomputer-bootstrap") and f not in ("etc", "opt", "run")}
         left = sorted(set(os.listdir(s.g.p("/run/metacomputer-bootstrap"))) - {
-            "bootstrap.sh", "guest-firewall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
+            "bootstrap.sh", "guest-firewall", "remote-uninstall", "keys-guest", "keys-admin", "egress"}) if kind == "own" else []
         return {"s": s, "rc": rc, "said": said, "same": now == was, "left": left, "seen": (rc, said[-900:], sorted(
             f for f in set(was) | set(now) if was.get(f) != now.get(f))[:8])}
 
@@ -2764,6 +2764,20 @@ def mac_closes(kind):
                         "close_guest_setup_egress() {" + fn + "\n}\nclose_guest_setup_egress 3>&1"], capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin", "SETUP_OPEN": "1", "ROLLED_BACK": "0", "GUEST_FIREWALL": "yes", "KIND": kind})
     return re.sub(r"\bsudo ", "", r.stdout)
+
+
+def way_back_checks(td):
+    """The build signs in to your own server as you right after the setup's first step, which has loaded a firewall and
+    changed sshd's settings: if you can't, it takes that back, and so could you from the server's console."""
+    print("\nyour own server: the way back is there from the setup's first step on")
+    s = WholeSetup(td, "own")
+    rc = s.bootstrap()[0]
+    on, was = firewall_on(s)[0], s.g.run("exec sh /opt/metacomputer/bin/remote-uninstall rollback\n")
+    ours = sorted(f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if "metacomputer" in f)
+    check("after its first step alone, remote-uninstall rollback is there and turns the firewall off again; the maintenance "
+          "account still signs in (the Mac reads what went wrong as it)",
+          rc == 0 and on and was[0] == 0 and firewall_on(s) == (False, False) and ours == ["09-metacomputer-bootstrap.conf"]
+          and s.keys_from("jon") == ".ssh/authorized_keys .ssh/authorized_keys2", (rc, on, was, firewall_on(s), ours))
 
 
 def interrupted_checks(td):
@@ -2987,6 +3001,7 @@ def root_checks():
         stale_lock_checks(td)
         first_look_checks(td)
         owner_again_checks(td)
+        way_back_checks(td)
         interrupted_checks(td)
         private_umask_checks(td)
         early_reader_checks(td)

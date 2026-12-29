@@ -370,9 +370,9 @@ else
   cp "$LAB_ROOT/$(mc_guest bootstrap)" "$BS/"
   remote_py key-lists --vm "$VM_NAME" --dir "$BS" || die "couldn't write the key lists"
   rdir="metacomputer-bootstrap-$TS"
-  cp "$LAB_ROOT/$(mc_guest firewall)" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest firewall)" "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall" "$BS/"
   printf '%s\n' "$(plan egress)" > "$BS/egress"
-  ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress ) \
+  ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress remote-uninstall ) \
     | "${OWN[@]}" "umask 077; mkdir -p ~/$rdir && tar -xf - -C ~/$rdir" || die "couldn't copy the bootstrap to $SSH_HOST"
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"
   say "bootstrap on $SSH_HOST as $SETUP_USER (with sudo)"
