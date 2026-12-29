@@ -1003,8 +1003,10 @@ def replace_asks_who():
     calls = [m.start() for m in re.finditer(r"^build_owners_check$", build, re.M)]
     return (len(calls) == 2 and calls[0] < build.index('if [ "$found" != " " ] && [ $YES = 0 ]; then')
             and build.index('/fetch-artifacts.sh"\n') < calls[1] < build.index("_build-save ${DISCARD") < build.index('runner_delete "$vm"')
-            and '"$PY" "$LAB_ROOT/lib/owners.py" check || rc=$?' in look and "case $rc in 0|4) return 0 ;; esac" in look
-            and 'was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0' in look and 'die "another session is using $VM_NAME' in look)
+            and 0 < look.find('was_found "$VM_NAME" && [ $OVERRIDE = 0 ] || return 0\n')
+            < look.find('said="$(trap - ERR; "$PY" "$LAB_ROOT/lib/owners.py" check 2>&1)" || rc=$?\n') < look.find("[ $rc != 4 ] || return 0 ")
+            < look.find("[ $rc != 0 ] || return 0\n") < look.find('die "another session is using $VM_NAME')
+            and look.count("return 0") == 3)
 
 
 def unfinished_goes_on():
