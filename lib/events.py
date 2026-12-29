@@ -1009,8 +1009,8 @@ def _open_dir(name, dir_fd=None, create=False):
             return None
         try:
             os.mkdir(name, 0o700, dir_fd=dir_fd)
-        except FileExistsError:
-            pass
+        except OSError:
+            pass                            # (there by now, or it can't be made: the next step says which)
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
         except OSError:
@@ -1155,6 +1155,8 @@ def drain_spool(cfg):
         if not names:
             return 0, 0
         why = spool_guard(dfd)
+        if not why and not os.access(".", os.W_OK, dir_fd=dfd):     # (or each look would record the same files again)
+            why = "it can't be written, so its files can't be taken"
         if why:
             note_once(f"spool-guard:{why}", f"spool {spool_dir()} isn't consumed: {why}")
             return 0, 0
@@ -1203,7 +1205,8 @@ def drain_spool(cfg):
         if left:
             info["left"] = int(info.get("left", 0)) + len(left)
             info["last_left_at"] = now_iso()
-        write_private(s, json.dumps(info))
+        with noting("the spool's counts"):
+            write_private(s, json.dumps(info))
     if rejected:
         note_error(f"spool: {rejected} file(s) were not valid events; moved to {os.path.join(spool_dir(), '.quarantine')}")
     if left:

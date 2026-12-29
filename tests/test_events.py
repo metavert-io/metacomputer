@@ -1407,6 +1407,55 @@ def recorded_once():
     rx.close()
 
 
+def closed_spool():
+    """A spool whose files can't be taken, or whose bad files have nowhere to go, holds up no other event."""
+    print("a spool that can't be written")
+    d, real = events.spool_dir, os.mkdir
+
+    def drop(name, text='{"family": "task", "type": "spooled", "message": "from the spool"}'):
+        events.private_dir(d())
+        with open(os.path.join(d(), name), "w") as f:
+            f.write(text)
+
+    def said():
+        return [json.loads(x)["message"] for x in recorded()]
+    with own_folders("closed-spool"):
+        drop("a.json")
+        os.chmod(d(), 0o500)
+        try:
+            here = events.emit("task", "finished", "b", deliver_now=False)
+            there = [cli("emit", "task", "finished", "--message", m) for m in "cd"]
+        finally:
+            os.chmod(d(), 0o700)
+        meanwhile, waits = said(), os.listdir(d())
+        for _ in range(2):
+            events.drain()
+        check("events are recorded while the spool's folder can't be written, and what's in it is, once, when it can be again",
+              here and not any(r.returncode for r in there) and meanwhile == ["b", "c", "d"] and "a.json" in waits
+              and said() == ["b", "c", "d", "from the spool"] and "a.json" not in os.listdir(d()),
+              (meanwhile, waits, said(), there[-1].stderr, noted()[-300:]))
+
+    def full(path, *a, **kw):
+        if path == ".quarantine":
+            raise OSError(28, "No space left on device")
+        real(path, *a, **kw)
+    with own_folders("no-quarantine"):
+        drop("a.json")
+        drop("bad.json", "{")
+        os.mkdir = full
+        try:
+            first = events.emit("task", "finished", "b", deliver_now=False)
+        finally:
+            os.mkdir = real
+        left = os.listdir(d())
+        with unwritable("spool.json"):
+            drop("bad2.json", "{")
+            second = events.emit("task", "finished", "c", deliver_now=False)
+        check("...also while a bad file there can't be moved aside, or counted: that one is never deleted", first and second
+              and said() == ["from the spool", "b", "c"] and left == ["bad.json"] and ".quarantine" in os.listdir(d()),
+              (said(), left, os.listdir(d()), noted()[-300:]))
+
+
 # --- the version that goes out with an event --------------------------------------------------------------
 def own_version():
     """The version a receiver is told is this checkout's, whatever repository the caller's environment names, as a git hook's
@@ -1452,6 +1501,7 @@ def main():
         odd_entries()
         told_later()
         recorded_once()
+        closed_spool()
         own_version()
         print("sinks and configuration")
         r = cli("emit", "lifecycle", "started", "--message", "before any sink")

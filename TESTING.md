@@ -1773,6 +1773,8 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   - a sink whose backlog can't be written: each event recorded once, counted once and noted, and neither another sink nor
     the spool held up by it, also when it's the only one; `notify`, a hand-over, `events emit` and `sink test` say that
     nobody has it; a limit's count that can't be written keeps no event back;
+  - a spool that can't be written, or whose bad files have nowhere to go, holds up no other event, and its own are recorded
+    once, when they can be taken;
   - a sink change cut short, then another one, an edit by hand or just an event; an older `events.json` put back, one
     deleted, and a link or a pipe in its place: each announced once;
   - entries of `events.json` that aren't a sink (13 shapes, and names that its files can't have or that lead to another

@@ -3359,6 +3359,11 @@ CLAIMS = [
                        r"later either, which is noted there \(`events status` shows it\) and holds up neither the other sinks nor what "
                        r"comes after\. An event whose place in its limit couldn't be written is sent all the same\.",
      lambda m: recorded_is_final()),
+    ("docs/events.md", r"isn't consumed at all \(said once; checked again after a minute\)\. Nor is one that can't be written, until it "
+                       r"can: other events are recorded meanwhile\.",
+     lambda m: said_in_turn(function_src("lib/events.py", "drain_spool"), "why = spool_guard(dfd)",
+                            'if not why and not os.access(".", os.W_OK, dir_fd=dfd):', "return 0, 0\n        qfd = _open_dir(")
+     and "        except OSError:\n            pass " in function_src("lib/events.py", "_open_dir")),
     ("docs/events.md", r"An event is added to the local log and to a backlog whole, or not at all\. .{0,900}? If a backlog holds an "
                        r"event that can't be read back [^.]*, the others are sent, and that one is counted as dropped and noted "
                        r"there too\.",

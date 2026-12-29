@@ -558,10 +558,11 @@ are kept), and never hold up the rest; one that can't be moved there (no
 `left`) and reported once, and is never deleted. Before any file is taken, the
 spool folder is checked like every delete (`lib/safedelete.py`): a spool that is,
 holds or reaches another protected folder, such as another VM's vault, isn't
-consumed at all (said once; checked again after a minute). The spool is read through a pinned folder
-descriptor, files are opened without following links or waiting (so a pipe or
-link swapped in can't block or redirect it), checked on the open file and read
-only up to the size limit. The contract is in
+consumed at all (said once; checked again after a minute). Nor is one that can't
+be written, until it can: other events are recorded meanwhile. The spool is read
+through a pinned folder descriptor, files are opened without following links or
+waiting (so a pipe or link swapped in can't block or redirect it), checked on the
+open file and read only up to the size limit. The contract is in
 [architecture.md](../architecture.md#event-spool).
 
 ## Where things live
