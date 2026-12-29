@@ -875,7 +875,8 @@ images            STORAGE_DIR/volumes/NAME.img  --disk  ─▶     metacomputer-
   folders except that folder, its config and itself (rclone's HOME and TMPDIR are in there
   too), capped with `--max-transfer` to its claim and killed if the disk falls below the
   reserve while it runs. Backups are pruned to `S3_BACKUP_MAX_GB` before and after. A resync
-  runs only on `volume sync NAME --resync` (or for the first sync of an empty copy). rclone
+  runs only on `volume sync NAME --resync` (or for a first sync, unless both sides hold files;
+  one after a sync that found no file on either side is a first one too). rclone
   itself is `.cache/rclone-vVERSION/rclone`, from `scripts/fetch-artifacts.sh rclone` (signed
   `SHA256SUMS`, pinned key and zip digest), checked before each use against the program's own
   pinned digest (`RCLONE_BIN_SHA256`; `rclone_bin`), and unpacked again from the verified zip

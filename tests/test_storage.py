@@ -44,6 +44,7 @@ import io
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -53,6 +54,7 @@ import sys
 import tempfile
 import time
 import types
+import unicodedata
 import uuid
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,6 +77,11 @@ os.chmod(os.path.join(TMP, "runner"), 0o755)
 os.environ["MCOMP_LUME"] = os.path.join(TMP, "runner")
 import procinfo  # noqa: E402
 import storage  # noqa: E402
+# The Keychain, stood in for: nothing in it, which `security` says with exit 44. Never this Mac's.
+with open(os.path.join(TMP, "security"), "w") as _f:
+    _f.write("#!/bin/sh\nexit 44\n")
+os.chmod(os.path.join(TMP, "security"), 0o755)
+storage.SECURITY = os.path.join(TMP, "security")
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "tests"))
@@ -728,6 +735,17 @@ def refusal(fn, *a):
     return None
 
 
+def said_by(fn, *a):
+    """(fn's refusal, or None when it went ahead; what it printed)"""
+    out, e = io.StringIO(), None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            fn(*a)
+        except storage.StorageError as refused:
+            e = str(refused)
+    return e, out.getvalue()
+
+
 def test_held_strictly():
     """Codex check r5, #2: every decision whether something is held reads the holder records strictly. A record, a
     disk's lock file or the locks folder that's there and can't be read or parsed refuses, naming it and how to clear a
@@ -886,9 +904,24 @@ def test_network():
         storage.fs_info = real
 
 
+def checkpoint(a):
+    """A step of a checkpoint (its op and name), as bin/metacomputer takes it: once a save has gone through, it copies the VM, and
+    then has the checkpoint's list say that it's whole."""
+    rc = storage.cmd_checkpoint(a)
+    if a.op == "save":
+        storage.cmd_checkpoint(Args(op="saved", name=a.name))
+    return rc
+
+
 def quiet(fn, *a):
     with contextlib.redirect_stdout(io.StringIO()):
         return fn(*a)
+
+
+def snapshot_of(volume, name):
+    """The file that holds volume's snapshot in this VM's checkpoint name, by the checkpoint's list."""
+    with open(storage.ckpt_manifest(storage.vm_name(), name)) as f:
+        return next(v["snapshot"] for v in json.load(f)["volumes"] if v["name"] == volume)
 
 
 def test_webdav_standin():
@@ -1062,26 +1095,28 @@ def test_copies_and_checkpoints():
     os.environ["MCOMP_VOLUMES"] = "pv"
     with open(rec["path"], "r+b") as f:
         f.write(b"before")
-    quiet(storage.cmd_checkpoint, Args(op="save", name="c1"))
+    quiet(checkpoint, Args(op="save", name="c1"))
     with open(rec["path"], "r+b") as f:
         f.write(b"after!")
     check("the checkpoint lists its volume", storage.read_json(storage.ckpt_manifest("testvm", "c1"))["volumes"][0]["name"] == "pv")
-    quiet(storage.cmd_checkpoint, Args(op="restore", name="c1"))
+    quiet(checkpoint, Args(op="restore", name="c1"))
     check("restore puts the volume back as it was at the checkpoint", open(rec["path"], "rb").read(6) == b"before")
     img = rec["path"]
     storage.acquire([{"kind": "disk", "name": "pv", "path": img, "lock": storage.lock_key("disk", img)}],
                     "another-vm", "/lab", os.getpid())
     check("a checkpoint refuses while another VM holds the volume",
-          raises(storage.cmd_checkpoint, Args(op="save", name="c2")) is not None)
-    check("...and so does a restore", raises(storage.cmd_checkpoint, Args(op="restore", name="c1")) is not None)
+          raises(checkpoint, Args(op="save", name="c2")) is not None)
+    check("...and so does a restore", raises(checkpoint, Args(op="restore", name="c1")) is not None)
     check("...and resize and delete", raises(storage.cmd_volume_resize, Args(name="pv", size="32M")) is not None
           and raises(storage.cmd_volume_delete, Args(name="pv", yes=True)) is not None)
     storage.release_locks("another-vm", "/lab")
     check("volumes only grow", raises(storage.cmd_volume_resize, Args(name="pv", size="8M")) is not None)
     quiet(storage.cmd_volume_resize, Args(name="pv", size="32M"))
     check("resize grows the image", os.stat(img).st_size == 32 << 20)
-    storage.cmd_checkpoint(Args(op="delete", name="c1"))
-    check("deleting the checkpoint deletes its snapshot", not os.path.exists(storage.snapshot_path(img, "testvm", "c1")))
+    snap = snapshot_of("pv", "c1")
+    there = os.path.exists(snap)
+    checkpoint(Args(op="delete", name="c1"))
+    check("deleting the checkpoint deletes its snapshot", there and not os.path.exists(snap), snap)
 
 
 def test_put():
@@ -1316,6 +1351,58 @@ def test_bounded_replies():
                   rc != 0 and why and time.time() - t0 < 15, (rc, len(out), why))
 
 
+def test_attach_takes_its_time():
+    """Checking, growing or formatting a large volume's filesystem can take hours on a slow drive, and cut off half way it can be left
+    damaged. In the VM nothing cuts it off; the Mac, which powers the VM off once it gives up, waits longer the larger the volumes are,
+    and says what it's waiting for."""
+    h, ran, uuid_ = helper(), [], "11111111-2222-3333-4444-555555555555"
+
+    def program(cmd, timeout=0, **k):
+        ran.append((cmd[0], timeout))
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    h.subprocess = types.SimpleNamespace(run=program, DEVNULL=subprocess.DEVNULL)
+    h.blank, h.put_mount = (lambda dev: True), (lambda fd, mount: None)
+    h.open_mountpoint = lambda path, pw: os.open(os.devnull, os.O_RDONLY)
+    for what, size, fs, want in (("a new volume is formatted", 1 << 30, None, ["mkfs.ext4"]),
+                                 ("a volume is checked before it's mounted", 1 << 30, 1 << 30, ["e2fsck"]),
+                                 ("a resized one is checked and grown", 2 << 30, 1 << 30, ["e2fsck", "resize2fs"])):
+        ran.clear()
+        h.dev_size, h.fs_bytes = (lambda dev: size), (lambda dev: fs)
+        h.probe = lambda dev: {"TYPE": "ext4", "UUID": uuid_} if fs or ran else {}
+        h.attach_disk("vdb", {"name": "big", "uuid": uuid_, "size": size, "mount": "/volume"},
+                      types.SimpleNamespace(pw_uid=1000, pw_gid=1000), [])
+        check(f"in the VM, {what}, with no limit on how long it takes", [c for c, _ in ran] == want and all(t is None for _, t in ran), ran)
+
+    import boundedrun
+    real, limits, err = boundedrun.run, {}, io.StringIO()
+    say, storage.ATTACH_SAY = getattr(storage, "ATTACH_SAY", None), 0.01
+
+    def guest(cmd, timeout=None, **k):
+        verb = cmd[-1].split()[-1]
+        limits[verb] = timeout
+        if verb == "version":
+            return 0, b"1\n", b""
+        until(lambda: "volume" in err.getvalue(), 5)
+        return 0, b'{"ok": false, "error": "that will do"}', b""
+    boundedrun.run = guest
+    try:
+        for size in (1 << 30, 4 << 40):
+            storage.atomic_json(storage.state_files()["plan"], {"version": 1, "refdisks": [], "folders": [], "disks": [
+                {"name": "big", "uuid": uuid_, "size": size, "mount": "/volume"}]})
+            err.seek(0)
+            err.truncate()
+            with contextlib.redirect_stderr(err):
+                storage.cmd_attach(Args(transport=1, rest=["ssh"], running=False))
+            limits[size] = limits["attach"]
+    finally:
+        boundedrun.run, storage.ATTACH_SAY = real, say
+        os.unlink(storage.state_files()["plan"])
+    check("the Mac waits longer for a larger volume (4 TB: hours), and gives up on a small one's VM in minutes",
+          limits[4 << 40] >= 4 * 3600 and 600 < limits[1 << 30] <= 1200, limits)
+    check("...and says meanwhile what it waits for, and not to cut it off", "still" in err.getvalue() and "Let it finish" in err.getvalue()
+          and "damage" in err.getvalue(), err.getvalue())
+
+
 def test_reservations():
     """Audit F12: checkpoint, restore, resize and delete hold the volume while they work."""
     os.environ["MCOMP_VOLUMES"] = "rv"
@@ -1333,8 +1420,8 @@ def test_reservations():
         return real(src, dst, **kw)
     storage.clone_or_copy = probe
     try:
-        quiet(storage.cmd_checkpoint, Args(op="save", name="rc1"))
-        quiet(storage.cmd_checkpoint, Args(op="restore", name="rc1"))
+        quiet(checkpoint, Args(op="save", name="rc1"))
+        quiet(checkpoint, Args(op="restore", name="rc1"))
     finally:
         storage.clone_or_copy = real
     check("while a checkpoint is saved or restored, no VM can attach the volume",
@@ -1355,7 +1442,7 @@ def test_reservations():
     check("...and the volume is free again afterwards", storage.holder_of(img, "disk") is None
           and raises(storage.acquire, [other], "next-vm", "/lab", os.getpid()) is None)
     storage.release_locks("next-vm", "/lab")
-    storage.cmd_checkpoint(Args(op="delete", name="rc1"))
+    checkpoint(Args(op="delete", name="rc1"))
     os.environ["MCOMP_VOLUMES"] = ""
 
 
@@ -2279,7 +2366,7 @@ def test_s3_no_auto_resync():
     """Audit F11: when rclone asks for a resync, it's never run on its own; the first sync of a copy that
     already holds files needs it asked for too."""
     rec = s3_fixture("rs")
-    rcl, log = fake_rclone("rs", 'case "$*" in *--resync*) exit 0 ;; esac\n'
+    rcl, log = fake_rclone("rs", 'case "$*" in *--resync*|*" lsf "*) exit 0 ;; esac\n'
                                  'echo "ERROR : Bisync aborted. Must run --resync to recover." >&2\nexit 2\n')
     os.makedirs(os.path.join(storage.s3_dir("rs"), "bisync"), exist_ok=True)
     open(os.path.join(storage.s3_dir("rs"), "bisync", "x.path1.lst"), "w").close()   # not the first sync
@@ -2290,16 +2377,36 @@ def test_s3_no_auto_resync():
           and "--resync" in r.get("summary", ""), r.get("summary"))
     rec2 = s3_fixture("fs")
     open(os.path.join(rec2["path"], "already-here.txt"), "w").write("x")
-    rcl2, log2 = fake_rclone("fs", "exit 0\n")
+    rcl2, log2 = fake_rclone("fs", 'case "$*" in *" lsf "*) echo theirs.txt ;; esac\nexit 0\n')
     r = storage.s3_sync(rec2, reason="start", rclone=rcl2, security=FAKE_SEC_PATH[0])
     ran = os.path.exists(log2) and "--resync" in open(log2).read()
-    check("the first sync of a local copy that already holds files waits to be asked (it could overwrite)",
+    check("the first sync of a local copy that already holds files, with files in the bucket too, waits to be asked (it could overwrite)",
           not r["ok"] and not ran and "--resync" in r.get("summary", ""), (r.get("summary"), ran))
     if "resync" in storage.s3_sync.__code__.co_varnames:
         r = storage.s3_sync(rec2, reason="manual", rclone=rcl2, security=FAKE_SEC_PATH[0], resync=True)
         args = open(log2).read()
         check("asked for, it runs with the bucket-side backup folder too", r["ok"] and "--resync" in args
               and "--backup-dir2" in args, args[-300:])
+
+
+def test_s3_resync_said():
+    """What asks for a resync says what becomes of the older copy: the Mac's goes to the backup folder; the bucket's does too for
+    a volume with a prefix, and is lost for one on a whole bucket, unless versioning is on there."""
+    for name, prefix in (("rsp", "team"), ("rsw", "")):
+        rec = s3_fixture(name, prefix)
+        open(os.path.join(rec["path"], "already-here.txt"), "w").write("x")
+        r, log = sync_with(rec, 'case "$1" in lsf) echo theirs.txt ;; esac\nexit 0\n', resync=False)
+        said = {"the first sync": r.get("summary", "")}
+        _, log = sync_with(rec, 'case "$1" in bisync) : > "$5/x.path1.lst" ;; esac\nexit 0\n')
+        kept = "--backup-dir2" in log
+        r, _ = sync_with(rec, 'case "$1" in bisync) echo "ERROR : Bisync aborted. Must run --resync to recover." >&2; exit 2 ;; esac\n'
+                              'exit 0\n', resync=False)
+        said["one that rclone asks for"] = r.get("summary", "")
+        told = "a prefix: the older copy is kept on either side" if prefix else \
+            "a whole bucket: its older copies are lost without versioning, and it says so"
+        for what, s in said.items():
+            check(f"{what}, on {told}", kept == bool(prefix) and f"volume sync {name} --resync" in s and "backup folder" in s
+                  and ("lost" in s and "versioning" in s and f"volume test {name}" in s) == (not prefix), (kept, s))
 
 
 def test_s3_prepare_overflow():
@@ -2435,7 +2542,7 @@ def test_overlap_order():
 
 def test_reservation_lifetimes():
     """Recheck #12 (F12): a delete holds its reservation until the registry entry is gone; checkpoint delete takes
-    its turn with save and restore of the same volumes and checkpoint."""
+    its turn with save and restore of the same checkpoint, and needs none of its volumes."""
     rec = make_volume("lifevol")
     seen = []
     real = storage.reg_delete
@@ -2453,21 +2560,41 @@ def test_reservation_lifetimes():
     rec = make_volume("ckvol")
     os.environ["MCOMP_VOLUMES"] = "ckvol"
     try:
-        quiet(storage.cmd_checkpoint, Args(op="save", name="lc1"))
+        quiet(checkpoint, Args(op="save", name="lc1"))
         man = storage.ckpt_manifest(storage.vm_name(), "lc1")
-        snap = storage.snapshot_path(rec["path"], storage.vm_name(), "lc1")
-        with storage.reserved([rec], "restore"):
-            e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-        check("checkpoint delete is refused while a restore holds its volume (it would pull the snapshot away)",
+        snap = snapshot_of("ckvol", "lc1")
+        with storage.reserved([], "restore", [storage.ckpt_item(storage.vm_name(), "lc1")]):
+            e = raises(checkpoint, Args(op="delete", name="lc1"))
+        check("checkpoint delete is refused while a restore holds the checkpoint (it would pull the snapshot away)",
               e is not None and os.path.exists(man) and os.path.exists(snap), e)
-        if hasattr(storage, "ckpt_item"):
-            with storage.reserved([], "restore", [storage.ckpt_item(storage.vm_name(), "lc1")]):
-                e = raises(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-            check("...and while another operation holds the checkpoint itself", e is not None and os.path.exists(man), e)
-        else:
-            check("...and while another operation holds the checkpoint itself", False, "no checkpoint lock")
-        quiet(storage.cmd_checkpoint, Args(op="delete", name="lc1"))
-        check("(with nothing else holding them, it deletes)", not os.path.exists(man) and not os.path.exists(snap))
+        lock = {"kind": "disk", "name": "ckvol", "path": rec["path"], "lock": storage.lock_key("disk", rec["path"])}
+        storage.acquire([lock], "testvm", "/lab", os.getpid())
+        e = raises(checkpoint, Args(op="delete", name="lc1"))
+        check("...and goes ahead while a VM runs with its volume: the snapshot and the list go, the volume and its lock stay",
+              e is None and not os.path.exists(man) and not os.path.exists(snap) and os.path.exists(rec["path"])
+              and (storage.holder_of(rec["path"], "disk") or {}).get("vm") == "testvm", e)
+        storage.release_locks("testvm", "/lab")
+        # Saved again without a volume it had, which another VM runs with: that one's snapshot goes, nothing else of it.
+        make_volume("ckvol2")
+        quiet(checkpoint, Args(op="save", name="lc2"))
+        snap = snapshot_of("ckvol", "lc2")
+        storage.acquire([lock], "another-vm", "/lab", os.getpid())
+        os.environ["MCOMP_VOLUMES"] = "ckvol2"
+        e = raises(quiet, lambda: checkpoint(Args(op="save", name="lc2")))
+        check("...and so does a save that leaves out a volume another VM runs with", e is None and not os.path.exists(snap)
+              and os.path.exists(snapshot_of("ckvol2", "lc2")), e)
+        storage.release_locks("another-vm", "/lab")
+        # One of two snapshots can't go: neither does, nor the list.
+        os.environ["MCOMP_VOLUMES"] = "ckvol ckvol2"
+        quiet(checkpoint, Args(op="save", name="lc2"))
+        man, snaps = storage.ckpt_manifest(storage.vm_name(), "lc2"), [snapshot_of(v, "lc2") for v in ("ckvol", "ckvol2")]
+        os.chflags(snaps[1], stat.UF_IMMUTABLE)
+        e = raises(checkpoint, Args(op="delete", name="lc2"))
+        check("...and one with a snapshot that can't be deleted is refused whole, naming it", e is not None and snaps[1] in e
+              and all(map(os.path.exists, snaps + [man])), (e, [os.path.exists(p) for p in snaps + [man]]))
+        os.chflags(snaps[1], 0)
+        quiet(checkpoint, Args(op="delete", name="lc2"))
+        check("(with nothing in its way, it deletes)", not any(map(os.path.exists, snaps + [man])))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
 
@@ -3257,6 +3384,253 @@ def sync_with(rec, script, **kw):
     return r, (open(log).read() if os.path.exists(log) else "")
 
 
+def test_s3_deleted_whole():
+    """An S3 volume's delete takes its private folder (the sync copy, what its syncs go by, the older versions they kept) and its
+    keys, or says that it couldn't, and it's a volume still. What's left of one never becomes a new volume's."""
+    names = ["mine.txt", "theirs.txt"]
+    script = 'case "$1" in bisync) echo b > "$2/theirs.txt"; : > "$5/a.path1.lst"; : > "$5/a.path2.lst" ;; esac\nexit 0\n'
+
+    def synced(name):
+        """(its record, its two copies, its private folder) for a new one, after a sync that left both files in both copies"""
+        rec, shared, sync = s3_stage(name)
+        open(os.path.join(shared, "mine.txt"), "w").write("a\n")
+        r, _ = sync_with(rec, script)
+        check(f"({name} has synced: both copies have both files)", r["ok"] and sorted(os.listdir(sync)) == names
+              == sorted(os.listdir(shared)), (r.get("summary"), os.listdir(sync), os.listdir(shared)))
+        return rec, shared, sync, storage.s3_dir(name)
+
+    def delete(name):
+        return refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+    s3_stage("sdelkeys")
+    none, storage.SECURITY = storage.SECURITY, os.path.join(TMP, "security-closed")
+    with open(storage.SECURITY, "w") as f:
+        f.write("#!/bin/sh\nexit 36\n")                                 # (it can't be asked: locked, and nobody there)
+    os.chmod(storage.SECURITY, 0o755)
+    try:
+        e, said = said_by(storage.cmd_volume_delete, Args(name="sdelkeys", yes=True))
+    finally:
+        storage.SECURITY = none
+    check("volume delete of an S3 volume whose keys can't be taken out of the Keychain says so, and where they are",
+          e is None and "couldn't be taken out of the Keychain (security exited 36)" in said and "are gone" not in said, (e, said))
+    s3_stage("sdelnone")
+    e, said = said_by(storage.cmd_volume_delete, Args(name="sdelnone", yes=True))
+    check("...while with none there they're gone", e is None and "its keys are gone from the Keychain" in said, (e, said))
+
+    rec, shared, sync, d = synced("sdel")
+    entry = storage.reg_path("volume", "sdel")
+    os.chflags(entry, stat.UF_IMMUTABLE)
+    try:
+        e = delete("sdel")
+    finally:
+        os.chflags(entry, 0)
+    check("...one whose record is locked: refused, naming it, before anything goes", entry in str(e) and "it's locked" in str(e)
+          and os.path.isdir(sync) and sorted(os.listdir(sync)) == names, (e, os.path.isdir(sync)))
+    if not os.path.isdir(sync):
+        rec, shared, sync, d = synced("sdel2")
+    name = rec["name"]
+    locked, other = (os.path.join(sync, n) for n in reversed(names))
+    os.chflags(locked, stat.UF_IMMUTABLE)
+    try:
+        e = delete(name)
+        check("...one whose private folder can't be deleted: refused, naming the folder, and it's a volume still",
+              d in str(e) and "CRASH" not in str(e) and storage.reg_load("volume", name) and os.path.exists(locked), e)
+        # Whatever else had gone by then: a sync before the next delete mustn't take it for deleted by someone.
+        if os.path.exists(other):
+            os.remove(other)
+        r, _ = sync_with(rec, script)
+        check("...and a sync after that takes none of its files for deleted", r["ok"] and sorted(os.listdir(shared)) == names,
+              (r.get("summary"), os.listdir(shared)))
+    finally:
+        os.chflags(locked, 0)
+    if storage.reg_load("volume", name):
+        e = delete(name)
+        check("...and once it can, the delete takes all of it, and leaves the local copy", e is None and not os.path.exists(d)
+              and not storage.reg_load("volume", name) and sorted(os.listdir(shared)) == names, (e, os.path.exists(d)))
+
+    # What an earlier version's delete left behind.
+    d, local = storage.s3_dir("sdelleft"), os.path.join(os.path.dirname(shared), "sdelleft.noindex")
+    kept = os.path.join(d, "backup", "good.txt")
+    os.makedirs(os.path.dirname(kept))
+    open(kept, "w").write("the only one\n")
+    e = refusal(s3_fixture, "sdelleft")
+    check("a new S3 volume by a name whose private folder is still there: refused, naming it, with nothing made or touched",
+          d in str(e) and "CRASH" not in str(e) and not storage.reg_load("volume", "sdelleft") and not os.path.exists(local)
+          and not os.path.exists(storage.stage_folder({"name": "sdelleft", "path": local})) and os.path.exists(kept), e)
+    if os.path.exists(local):
+        os.rmdir(local)
+        storage.reg_delete("volume", "sdelleft")
+        shutil.rmtree(storage.stage_folder({"name": "sdelleft", "path": local}))
+    os.rename(d, d + ".aside")
+    e = refusal(s3_fixture, "sdelleft")
+    check("...and made once that's moved away", e is None and storage.reg_load("volume", "sdelleft"), e)
+    delete("sdelleft")
+
+
+def stop_with(rec):
+    """A computer that keeps the S3 volume in sync stops. (whether it has let go of its storage, what it ended on if it didn't get
+    that far)"""
+    it = {"kind": "s3", "name": rec["name"], "path": rec["path"], "rw": True, "sync": True}
+    held = storage.take_sync_lock(it, storage.vm_name(), storage.lab_root(), os.getpid())
+    storage.atomic_json(storage.state_files()["state"], {"vm": storage.vm_name(), "items": [it]})
+    e = refusal(storage.cmd_release, Args(quiet=False))
+    return held and not storage.holder_of(rec["path"], "s3sync") and not storage.load_state(), e
+
+
+def test_s3_turns_file():
+    """An S3 volume's syncs and its delete take turns by a file in its private folder. Where that can't be opened (it's locked, or
+    not there yet in a folder that is), each says so, and what unlocks it, and changes nothing, nor the older versions the syncs
+    keep. A sync only fails then, and a computer that stops lets go of its storage all the same."""
+    asked, none, emit = os.path.join(TMP, "security-asked"), storage.SECURITY, storage.emit
+    for name, what in (("sturn", "is locked"), ("sturnnew", "isn't there yet, in a folder that's locked")):
+        rec, shared, _ = s3_stage(name)
+        d = locked = storage.s3_dir(name)
+        open(os.path.join(shared, "mine.txt"), "w").write("a\n")
+        if name == "sturn":
+            r, _ = sync_with(rec, "exit 0\n")
+            check("(the volume has synced)", r["ok"], r.get("summary"))
+            locked = os.path.join(d, "sync.lock")
+        rcl, _ = fake_rclone(name, "exit 0\n")
+        old = os.path.join(d, "backup", "old.txt")
+        os.makedirs(os.path.dirname(old))
+        open(old, "w").write("before\n")
+        there, told = sorted(os.listdir(d)), []
+        os.environ["MCOMP_S3_BACKUP_MAX_GB"] = "0"              # (so any sync that has its turn deletes it)
+        storage.SECURITY = os.path.join(TMP, "security-asks")
+        with open(storage.SECURITY, "w") as f:
+            f.write(f'#!/bin/sh\necho "$1" >> {asked}\nexit 44\n')
+        os.chmod(storage.SECURITY, 0o755)
+        storage.emit = lambda family, type_, *a, **k: told.append(type_)
+        os.chflags(locked, stat.UF_IMMUTABLE)
+        try:
+            e = str(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
+            unlock = f"chflags -R nouchg {shlex.quote(d)}"
+            check(f"volume delete of an S3 volume whose sync.lock {what}: refused, with what unlocks it, and nothing has gone",
+                  "CRASH" not in e and unlock in e and storage.reg_load("volume", name) and not os.path.exists(asked)
+                  and os.path.isdir(storage.stage_folder(rec)) and sorted(os.listdir(d)) == there, (e, os.path.exists(asked)))
+            try:
+                r = storage.s3_sync(rec, reason="stop", rclone=rcl, security=FAKE_SEC_PATH[0], resync=True)
+            except Exception as x:      # noqa: BLE001  (it ended the stop there, and the watcher's syncs for good)
+                r = {"ok": None, "summary": f"CRASH {type(x).__name__}"}
+            check("...and a sync says the same, as one that failed", r["ok"] is False and unlock in r["summary"]
+                  and told == ["s3_sync_failed"], (r.get("summary"), told))
+            e = stop_with(rec)
+            check("...and a computer that stops with the volume attached lets go of it", e == (True, None), e)
+            check("...and an older version that's over the limit stays: a delete may be at work there", os.path.exists(old), old)
+        finally:
+            storage.SECURITY, storage.emit = none, emit
+            os.chflags(locked, 0)
+        os.chflags(locked, stat.UF_IMMUTABLE)
+        subprocess.run(shlex.split(unlock), check=True)
+        r, _ = sync_with(rec, "exit 0\n")
+        kept = os.path.exists(old)
+        e = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+        check("...and once that has run, it syncs, keeping to the limit again, and can be deleted", r["ok"] and not kept and e is None
+              and not os.path.exists(d), (r.get("summary"), kept, e))
+        os.environ.pop("MCOMP_S3_BACKUP_MAX_GB", None)
+
+
+def test_s3_sync_meets_delete():
+    """A sync of an S3 volume that was waiting for its turn, or about to ask for it, when the volume was deleted: it fails, and makes
+    neither the volume nor its private folder again (which a new volume by that name would be refused for)."""
+    flock, turn = storage.fcntl.flock, storage.open_sync_lock
+    for name, what in (("sdwait", "waits for its turn"), ("sdask", "is about to ask for its turn")):
+        rec, _, _ = s3_stage(name)
+        r, _ = sync_with(rec, "exit 0\n")
+        d, stage, told = storage.s3_dir(name), storage.stage_folder(rec), []
+        check("(the volume has synced)", r["ok"] and os.path.isdir(d) and os.path.isdir(stage), r.get("summary"))
+
+        def deleted():
+            storage.fcntl.flock, storage.open_sync_lock = flock, turn
+            told.append(refusal(storage.cmd_volume_delete, Args(name=name, yes=True)))
+
+        def waits(fd, how):
+            if os.path.samestat(os.fstat(fd), os.stat(os.path.join(d, "sync.lock"))):
+                deleted()
+            return flock(fd, how)
+
+        def asks(n):
+            deleted()
+            return turn(n)
+        if name == "sdwait":
+            storage.fcntl.flock = waits
+        else:
+            storage.open_sync_lock = asks
+        try:
+            r, ran = sync_with(rec, "exit 0\n")
+        finally:
+            storage.fcntl.flock, storage.open_sync_lock = flock, turn
+        left = [bool(storage.reg_load("volume", name)), os.path.lexists(d), os.path.lexists(stage)]
+        check(f"an S3 volume is deleted while a sync of it {what}: the sync fails, and nothing of the volume comes back",
+              told == [None] and r["ok"] is False and left == [False] * 3, (told, r.get("summary"), left))
+
+
+def test_s3_backups_unread():
+    """The folder of the older versions that an S3 volume's syncs keep can't be read, so they can't be kept to their limit: a sync
+    that finds it so fails; one that finds it so at the end has gone through; and a computer that stops lets go of its storage."""
+    rec, _, _ = s3_stage("sback")
+    backup = os.path.join(storage.s3_dir("sback"), "backup")
+    os.makedirs(backup)
+
+    def synced(script):
+        try:
+            return sync_with(rec, script)[0]["ok"]
+        except Exception as x:      # noqa: BLE001  (it ended the stop there, and the watcher's syncs for good)
+            return f"CRASH {type(x).__name__}"
+    try:
+        late = synced(f'case "$1" in bisync) chmod 0 "{backup}" ;; esac\nexit 0\n'), stat.S_IMODE(os.stat(backup).st_mode)
+        check("the older versions of an S3 volume can't be read once a sync is done: it went through", late == (True, 0), late)
+        first = synced("exit 0\n"), stop_with(rec)
+        check("...nor when the next one begins: it fails, and a computer that stops lets go of the volume", first == (False, (True, None)),
+              first)
+    finally:
+        os.chmod(backup, 0o700)
+    e = synced("exit 0\n"), refusal(storage.cmd_volume_delete, Args(name="sback", yes=True))
+    check("...and once they can, it syncs again, and can be deleted", e == (True, None), e)
+
+
+def test_s3_delete_asks():
+    """An S3 volume's delete asks first, like a disk volume's: the older versions of files that its syncs kept go with it, and may
+    be nowhere else. It says how many, before and after."""
+    def there(rec):
+        return [bool(storage.reg_load("volume", rec["name"])), os.path.isdir(storage.stage_folder(rec)),
+                os.path.isdir(storage.s3_dir(rec["name"])), os.path.isdir(rec["path"])]
+
+    def new(name):
+        rec, _, sync = s3_stage(name)
+        os.makedirs(sync)
+        return rec
+    rec = new("sask")
+    e = refusal(storage.cmd_volume_delete, Args(name="sask", yes=False))
+    check("volume delete of an S3 volume asks first (without a terminal it needs --yes), with all of it still there", e is not None
+          and "Remove volume 'sask'" in e and "--yes" in e and "older version" not in e and there(rec) == [True] * 4, (e, there(rec)))
+    rec = new("sask2")
+    backup = os.path.join(storage.s3_dir("sask2"), "backup")
+    os.makedirs(os.path.join(backup, "docs"))
+    for n, text in (("good.txt", "x" * 1000), ("docs/plan.txt", "y" * 1048)):
+        open(os.path.join(backup, n), "w").write(text)
+    asked, real = [], storage.confirm
+
+    def say_no(prompt, yes):
+        asked.append((prompt, yes, there(rec)))
+        raise storage.StorageError("cancelled")
+    storage.confirm = say_no
+    try:
+        e = refusal(storage.cmd_volume_delete, Args(name="sask2", yes=False))
+    finally:
+        storage.confirm = real
+    check("...naming the older versions its syncs kept (how many, how much, where), and what stays; a no leaves all of it",
+          e == "cancelled" and len(asked) == 1 and all(w in asked[0][0] for w in ("2 older versions", "2.0 KiB", backup, rec["path"]))
+          and asked[0][1:] == (False, [True] * 4) and there(rec) == [True] * 4, (e, asked, there(rec)))
+    if not storage.reg_load("volume", "sask2"):
+        rec = new("sask3")
+        os.makedirs(os.path.join(storage.s3_dir("sask3"), "backup", "docs"))
+        for n in ("good.txt", "docs/plan.txt"):
+            open(os.path.join(storage.s3_dir("sask3"), "backup", n), "w").write("z")
+    e, said = said_by(storage.cmd_volume_delete, Args(name=rec["name"], yes=True))
+    check("...and it says what went, once it's gone", e is None and "2 older versions" in said and rec["path"] in said
+          and there(rec) == [False, False, False, True], (e, said))
+
+
 def test_s3_two_stages():
     """Recheck P1 #1 and #2 (F1, F9): rclone works only on a private sync copy; the shared copy is reached
     through its own checked descriptor, and what comes from the bucket is quarantined before it has its name
@@ -3394,6 +3768,472 @@ def test_s3_exchange():
     check("...and nothing in the shared copy is left without the attribute", not unq, unq[:5])
 
 
+def test_s3_replaced_while_read():
+    """A folder or a file that a program in the VM swaps for another just as a sync reads the copy isn't deleted: the reading
+    passes over it, and what the bucket has of it stays until the next sync. What's really gone goes."""
+    rec, shared, sync = s3_stage("swap")
+    files = {"build/a.txt": "a1\n", "build/sub/b.txt": "b1\n", "notes.txt": "n1\n", "gone.txt": "g\n", "old/gone.txt": "g\n"}
+    for rel, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(shared, rel)), exist_ok=True)
+        open(os.path.join(shared, rel), "w").write(text)
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("swap"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    os.unlink(os.path.join(shared, "gone.txt"))
+    shutil.rmtree(os.path.join(shared, "old"))
+    os.makedirs(os.path.join(shared, "build.new", "sub"))
+    for rel, text in (("a.txt", "a2\n"), ("sub/b.txt", "b1\n")):
+        open(os.path.join(shared, "build.new", rel), "w").write(text)
+    real, did = storage._stat_at, []
+
+    def swaps(dfd, name):                  # each once, in the middle of the first reading of the shared copy
+        here = lambda n: os.path.join(shared, n)  # noqa: E731
+        if name in did or name not in ("build", "notes.txt"):
+            return real(dfd, name)
+        did.append(name)
+        if name == "build":
+            st = real(dfd, name)
+            os.rename(here("build"), here("build.old"))
+            os.rename(here("build.new"), here("build"))
+            return st
+        os.rename(here(name), here("notes.new"))
+        try:
+            return real(dfd, name)
+        finally:
+            os.rename(here("notes.new"), here(name))
+    seen = os.path.join(storage.s3_dir("swap"), "seen")
+    storage._stat_at = swaps
+    try:
+        r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    finally:
+        storage._stat_at = real
+    had = sorted(os.path.relpath(l, os.path.realpath(sync)) for l in open(seen).read().split())
+    check("(a folder and a file were swapped while the sync read the copy)", sorted(did) == ["build", "notes.txt"] and r["ok"], (did, r))
+    check("a folder that a program swaps for another while a sync reads it isn't deleted in the bucket",
+          {"build/a.txt", "build/sub/b.txt"} <= set(had), had)
+    check("...nor is a file that's replaced just then", "notes.txt" in had, had)
+    check("...what's really gone goes", not [n for n in had if "gone.txt" in n], had)
+    sync_with(rec, "exit 0\n", resync=False)
+    now_ = {rel: open(os.path.join(sync, rel)).read() if os.path.exists(os.path.join(sync, rel)) else None for rel in files}
+    check("...and the next sync takes what came in its place", now_ == {
+        "build/a.txt": "a2\n", "build/sub/b.txt": "b1\n", "notes.txt": "n1\n", "gone.txt": None, "old/gone.txt": None}, now_)
+
+
+def test_s3_renamed_by_case():
+    """A name in other capitals is the same file to a Mac's disk. A rename like that, of a file or of a folder, goes across as one,
+    from either side: neither copy is without the file meanwhile, and no second one is made of it."""
+    def put(root, files):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            open(os.path.join(root, rel), "w").write(text)
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+
+    def volume(name, files):
+        rec, shared, sync = s3_stage(name)
+        put(shared, files)
+        r, _ = sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir(name), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        check(f"({name}: both copies hold the files)", r["ok"] and tree(shared) == tree(sync) == files, (r, tree(sync)))
+        return rec, shared, sync, os.path.join(storage.s3_dir(name), "seen")
+
+    def look(seen, sync):                  # what rclone found in the sync copy
+        return {os.path.relpath(l, os.path.realpath(sync)) for l in open(seen).read().splitlines()}
+    old = {"report.txt": "r\n", "docs/a.txt": "a\n", "docs/sub/b.txt": "b\n", "other.txt": "o\n"}
+    new = {"Report.txt": "r\n", "Docs/a.txt": "a\n", "Docs/sub/b.txt": "b\n", "other.txt": "o\n"}
+    rec, shared, sync, seen = volume("casevm", old)
+    for a, b in (("report.txt", "Report.txt"), ("docs", "Docs")):
+        os.rename(os.path.join(shared, a), os.path.join(shared, b))
+    r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    check("a file and a folder renamed by case in the VM: the bucket gets them under their new names in that sync, and loses none",
+          r["ok"] and look(seen, sync) == set(new), (look(seen, sync), r))
+    check("...and both copies are in step after it", tree(shared) == tree(sync) == new, (tree(shared), tree(sync)))
+    rec, shared, sync, _ = volume("casebucket", old)
+    r, _ = sync_with(rec, 'case "$1" in bisync) mv "$2/report.txt" "$2/Report.txt"; mv "$2/docs" "$2/Docs" ;; esac\nexit 0\n', resync=False)
+    check("...renamed so in the bucket: the VM's copy has them under their new names after that sync, and loses none",
+          r["ok"] and tree(shared) == tree(sync) == new, (tree(shared), tree(sync), r))
+    rec, shared, sync, seen = volume("caseedit", {"notes.txt": "one\n", "docs/a.txt": "a\n"})
+    os.rename(os.path.join(shared, "notes.txt"), os.path.join(shared, "Notes.txt"))
+    put(shared, {"Notes.txt": "one, and more\n"})
+    r, _ = sync_with(rec, f'case "$1" in bisync) mv "$2/docs/a.txt" "$2/docs/A.txt"; echo changed > "$2/docs/A.txt" ;; esac\n'
+                          f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    want = {"Notes.txt": "one, and more\n", "docs/A.txt": "changed\n"}
+    check("...renamed and changed at once, on either side: the change goes with it, and it's no conflict",
+          r["ok"] and tree(shared) == tree(sync) == want and look(seen, sync) == set(want) and not r["conflicts"],
+          (tree(shared), tree(sync), r))
+    rec, shared, sync, _ = volume("casenew", {"keep.txt": "k\n"})
+    real_run = storage.run_rclone
+
+    def run_and_vm_writes(*a, **k):
+        out = real_run(*a, **k)
+        if a[0][0] != "bisync":
+            return out
+        put(shared, {"todo.txt": "the VM's\n", "same.txt": "same\n"})
+        shutil.copystat(os.path.join(sync, "Same.txt"), os.path.join(shared, "same.txt"))
+        return out
+    storage.run_rclone = run_and_vm_writes
+    try:
+        r, _ = sync_with(rec, 'case "$1" in bisync) echo "the bucket" > "$2/TODO.txt"; echo same > "$2/Same.txt"\n'
+                              'touch -t 200001010000 "$2/TODO.txt" ;; esac\nexit 0\n', resync=False)
+    finally:
+        storage.run_rclone = real_run
+    check("(they came at the same time, and the conflict is said)", r["conflicts"] == ["TODO.txt"], r)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    for what, root in (("the VM's", shared), ("the sync copy", sync)):
+        got = {k.lower(): v for k, v in tree(root).items()}
+        check(f"new files whose names differ only by case, one on each side ({what}): the same contents are one file, others a "
+              "conflict that keeps both", got == {"keep.txt": "k\n", "same.txt": "same\n", "todo.txt": "the VM's\n",
+                                                  "todo.conflict1.txt": "the bucket\n"}, tree(root))
+    one, two = "caf\u00e9/r\u00e9sum\u00e9.txt", unicodedata.normalize("NFD", "caf\u00e9/r\u00e9sum\u00e9.txt")
+    rec, shared, sync, seen = volume("caseaccent", {one: "cv\n"})
+    for d in (os.path.dirname(one), one):
+        os.rename(os.path.join(shared, d), os.path.join(shared, unicodedata.normalize("NFD", d)))
+    os.utime(os.path.join(shared, two), (1e9, 1e9))
+    r, _ = sync_with(rec, f'find "$2" -type f > {seen}\nexit 0\n', resync=False)
+    check("...an accent that's written the other way isn't another name either", r["ok"] and look(seen, sync) == {one}
+          and list(tree(shared).values()) == list(tree(sync).values()) == ["cv\n"] and not r["conflicts"], (look(seen, sync), tree(shared), r))
+    done = [storage.s3_sync(rec, reason="manual", rclone="/usr/bin/false", security=FAKE_SEC_PATH[0], sandbox=False)["before"] for _ in "12"]
+    check("...and is no change at the next sync", all(not d[k] for d in done for k in (
+        "to_vm", "from_vm", "deleted_in_vm", "deleted_from_vm", "conflicts", "skipped")), done)
+    real = getattr(storage.Exchange, "one_name", None)
+    storage.Exchange.one_name = lambda self, side, *names: side == 2 and real(self, side, *names)
+    try:
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+    finally:
+        storage.Exchange.one_name = real
+    check("...where the shared copy's disk keeps the two apart, the VM's file gets the bucket's spelling", r["ok"]
+          and tree(shared) == tree(sync) == {one: "cv\n"}, (tree(shared), tree(sync), r))
+
+
+def test_s3_renamed_on_both():
+    """A file or a folder that both sides renamed by case is in step under its new name: the next exchange goes by that, and says of
+    none that it wasn't synced. One renamed on one side and deleted on the other is there under its new name."""
+    def put(root, files):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            open(os.path.join(root, rel), "w").write(text)
+
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+    rec, shared, sync = s3_stage("both")
+    old = {"report.txt": "r\n", "docs/a.txt": "a\n", "docs/sub/b.txt": "b\n", "kept.txt": "k\n", "gone.txt": "g\n", "away.txt": "w\n"}
+    new = {"Report.txt": "r\n", "Docs/a.txt": "a\n", "Docs/sub/b.txt": "b\n", "Kept.txt": "k\n", "Gone.txt": "g\n"}
+    put(shared, old)
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("both"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    for root in (shared, sync):
+        for a, b in (("report.txt", "Report.txt"), ("docs", "Docs")):
+            os.rename(os.path.join(root, a), os.path.join(root, b))
+        os.unlink(os.path.join(root, "away.txt"))
+    os.rename(os.path.join(shared, "kept.txt"), os.path.join(shared, "Kept.txt"))        # renamed in the VM, deleted in the bucket
+    os.unlink(os.path.join(sync, "kept.txt"))
+    os.rename(os.path.join(sync, "gone.txt"), os.path.join(sync, "Gone.txt"))            # ...and the other way round
+    os.unlink(os.path.join(shared, "gone.txt"))
+    tries = [sync_with(rec, "exit 0\n", resync=False)[0] for _ in "12"]
+    check("renamed by case on both sides: both keep the new names, and no sync says of one that it wasn't synced",
+          tree(shared) == tree(sync) == new and all(r["ok"] and not r["skipped"] and not r["conflicts"] for r in tries),
+          (tree(shared), tree(sync), tries))
+    had = storage.read_json(storage.stage_base_path("both"))
+    check("...and what the next one goes by has the new names, and only those", set(had["one"]) == set(had["two"]) == set(new), had)
+    put(shared, {"Report.txt": "r, changed\n"})
+    os.unlink(os.path.join(sync, "Docs", "a.txt"))
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    new["Report.txt"] = "r, changed\n"
+    new.pop("Docs/a.txt")
+    check("...so a change and a deletion go across under them", tree(shared) == tree(sync) == new and not r["conflicts"] and not r["skipped"],
+          (tree(shared), tree(sync), r))
+
+
+def test_s3_rename_not_made():
+    """A rename by case that can't be made on the other side (the file is locked there, or its folder can't be written to) isn't taken
+    for made: what it's about stays as it is on both sides, and every sync names it, until it can. The old name never goes back."""
+    def tree(root):
+        return {os.path.relpath(os.path.join(d, f), root): open(os.path.join(d, f)).read() for d, _, fs in os.walk(root) for f in fs}
+    old = {"report.txt": "r\n", "box/docs/a.txt": "a\n", "box/docs/sub/b.txt": "b\n", "box/docs/gone.txt": "g\n", "other.txt": "o\n"}
+    new = {"Report.txt": "r\n", "box/Docs/A.txt": "a, changed\n", "box/Docs/sub/b.txt": "b\n", "box/Docs/new.txt": "n\n", "other.txt": "o\n"}
+    changes = ('mv "$D/report.txt" "$D/Report.txt"; D="$D/box/Docs"; mv "$D/../docs" "$D"; mv "$D/a.txt" "$D/A.txt"\n'
+               'echo a, changed > "$D/A.txt"; echo n > "$D/new.txt"; rm "$D/gone.txt"')
+    for name, where, other in (("stuckvm", "the bucket", "the VM's copy"), ("stucksync", "the VM", "the sync copy")):
+        rec, shared, sync = s3_stage(name)
+        for rel, text in old.items():
+            os.makedirs(os.path.dirname(os.path.join(shared, rel)), exist_ok=True)
+            open(os.path.join(shared, rel), "w").write(text)
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir(name), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        stuck, script = (shared, f'case "$1" in bisync) D="$2"; {changes} ;; esac\nexit 0\n') if where == "the bucket" else (sync, "exit 0\n")
+        os.chflags(os.path.join(stuck, "report.txt"), stat.UF_IMMUTABLE)
+        os.chmod(os.path.join(stuck, "box"), 0o555)
+        try:
+            if where == "the VM":
+                subprocess.run(["/bin/sh", "-c", changes], env={**os.environ, "D": shared}, check=True)
+            before, tries = tree(stuck), []
+            for s in (script, "exit 0\n", "exit 0\n"):
+                r, _ = sync_with(rec, s, resync=False)
+                tries.append((tree(shared), tree(sync), r))
+            both = (old, new) if stuck == shared else (new, old)
+            check(f"renamed by case in {where}, where {other} is locked: both sides stay as they are, at every sync",
+                  before == old and all((a, b) == both for a, b, _ in tries), [t[:2] for t in tries])
+            want = {*both[0], "box/Docs/new.txt", "box/docs/gone.txt"} - {"other.txt"}       # (as the VM has them, if it does)
+            check("...and each one names what isn't synced, a folder's files too",
+                  all(r["ok"] and sorted(r.get("skipped", [])) == sorted(want) for _, _, r in tries), [r.get("skipped") for *_, r in tries])
+        finally:
+            os.chflags(os.path.join(stuck, "report.txt"), 0)
+            os.chmod(os.path.join(stuck, "box"), 0o755)
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("...once it isn't, the next sync takes the renames across, and what was changed under them",
+              r["ok"] and tree(shared) == tree(sync) == new and not r["skipped"] and not r["conflicts"], (tree(shared), tree(sync), r))
+    rec, shared, sync = s3_stage("stuckaway")
+    box, away = os.path.join(shared, "box"), os.path.join(shared, "away")
+    os.makedirs(box)
+    open(os.path.join(box, "a.txt"), "w").write("a\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("stuckaway"), "bisync", "x.path1.lst"), "w").close()
+    real = storage.Exchange.respell
+
+    def moved_away(*a):                    # what a program in the VM does just then, for a moment
+        os.rename(box, away)
+        try:
+            return real(*a)
+        finally:
+            os.rename(away, box)
+    storage.Exchange.respell = moved_away
+    try:
+        r, _ = sync_with(rec, 'case "$1" in bisync) mv "$2/box/a.txt" "$2/box/A.txt" ;; esac\nexit 0\n', resync=False)
+    finally:
+        storage.Exchange.respell = real
+    check("...nor is it taken for made when the folder isn't there just then", r["skipped"] == ["box/a.txt"]
+          and tree(shared) == {"box/a.txt": "a\n"} and tree(sync) == {"box/A.txt": "a\n"}, (tree(shared), tree(sync), r))
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("...and the next sync makes it", tree(shared) == tree(sync) == {"box/A.txt": "a\n"} and not r["skipped"],
+          (tree(shared), tree(sync), r))
+
+
+def test_s3_left_is_named():
+    """What a sync leaves for the next one is counted and named: a file that's being written while it's read, also when that's over
+    by the time the sync ends (the bucket hasn't got it), and one that can't be read."""
+    rec, shared, sync = s3_stage("left")
+    log, bucket = os.path.join(shared, "log.txt"), os.path.join(storage.s3_dir("left"), "bucket.txt")
+    for n in ("log.txt", "other.txt"):
+        open(os.path.join(shared, n), "w").write("one\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("left"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+    real, scans = storage.stage_scan, []
+
+    def tried(until_scan):
+        """A sync while a program in the VM writes to its log after each of the first scans (there are two in each exchange): its
+        result, and what the bucket has."""
+        def scan(*a, **k):
+            out = real(*a, **k)
+            scans.append(1)
+            if len(scans) <= until_scan:
+                with open(log, "a") as f:
+                    f.write("more\n")
+            return out
+        scans.clear()
+        storage.stage_scan = scan
+        try:
+            r, _ = sync_with(rec, f'case "$1" in bisync) cp "$2/log.txt" "{bucket}" ;; esac\nexit 0\n', resync=False)
+            return r, open(bucket).read()
+        finally:
+            storage.stage_scan = real
+    for until_scan, what in ((4, "all the while a sync runs"), (2, "when a sync begins")):
+        r, has = tried(until_scan)
+        check(f"a file in the VM that's written to {what} isn't synced, and it's named", r["ok"] and has == "one\n"
+              and r["skipped"] == ["log.txt"] and "1 file(s) not synced" in r["summary"], (r.get("skipped"), r["summary"], has))
+    r, has = tried(0)
+    check("...and the next sync takes it", r["ok"] and has == open(log).read() and not r["skipped"] and "not synced" not in r["summary"],
+          (r.get("skipped"), r["summary"], has))
+
+    shut = [f"shut{i:02}.txt" for i in range(25)]
+    for n in shut:
+        open(os.path.join(shared, n), "w").write("s\n")
+        os.chmod(os.path.join(shared, n), 0)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("files that can't be read: all counted, and the first of them named", r["ok"] and r["skipped"] == shut[:20]
+          and "25 file(s) not synced" in r["summary"] and sorted(os.listdir(sync)) == ["log.txt", "other.txt"],
+          (r.get("skipped"), r["summary"], os.listdir(sync)))
+    for n in shut:
+        os.chmod(os.path.join(shared, n), 0o644)
+    r, _ = sync_with(rec, "exit 0\n", resync=False)
+    check("...until they can be", r["ok"] and not r["skipped"] and sorted(os.listdir(sync)) == ["log.txt", "other.txt", *shut],
+          (r.get("skipped"), os.listdir(sync)))
+
+
+def test_s3_two_names_in_bucket():
+    """A bucket can hold two files whose names a Mac's disk takes for one. A sync that finds that stops before rclone changes anything,
+    and names them: rclone would write one over the other, here and then in the bucket."""
+    rec, shared, sync = s3_stage("twice")
+    open(os.path.join(shared, "keep.txt"), "w").write("k\n")
+    sync_with(rec, "exit 0\n")
+    open(os.path.join(storage.s3_dir("twice"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+
+    def tried(names, rc=0):
+        """A sync of a bucket that lists names: (its result, whether rclone synced)."""
+        ran = os.path.join(storage.s3_dir("twice"), "ran")
+        if os.path.exists(ran):
+            os.unlink(ran)
+        r, _ = sync_with(rec, 'case "$1" in\n  lsf) ' + "".join(f"echo '{n}'; " for n in names) + f'exit {rc} ;;\n'
+                              f'  bisync) echo ran > {ran} ;;\nesac\nexit 0\n', resync=False)
+        return r, os.path.exists(ran)
+    accent = "docs/caf\u00e9.txt"
+    for what, one, two in (("two files whose names differ only by case", "docs/README.md", "docs/readme.md"),
+                           ("two folders", "Docs/a.txt", "docs/b.txt"),
+                           ("two files whose accents are encoded in two ways", accent, unicodedata.normalize("NFD", accent))):
+        r, ran = tried(["keep.txt", one, "docs/other.md", two])
+        parts = [os.path.dirname(n) if "folders" in what else n for n in (one, two)]
+        check(f"{what} in the bucket: the sync stops before rclone changes anything, and names them", not r["ok"] and not ran
+              and f"{parts[0]} and {parts[1]}" in r["summary"] and "volume sync twice" in r["summary"]
+              and os.listdir(shared) == os.listdir(sync) == ["keep.txt"], (r.get("summary"), ran))
+    r, ran = tried(["keep.txt", "docs/README.md", "docs/README.txt", "README.md", "a\u2028note.txt", "b\u2028Note.txt"])
+    check("...names that differ otherwise are synced", r["ok"] and ran, r)
+    r, ran = tried(["ERROR : no answer from the bucket"], rc=1)
+    check("...and when the bucket can't be listed, rclone doesn't sync it either, and the reason is said", not r["ok"] and not ran
+          and "no answer from the bucket" in r["summary"], (r, ran))
+    r, ran = tried(["all files were changed.txt", "ERROR : no answer from the bucket"], rc=1)
+    check("...whatever the names it had listed until then say", not r["ok"] and not ran and "--force" not in r["summary"], (r["summary"], ran))
+    r, ran = tried(["New or changed in both paths - a.txt", "Renaming Path1 copy - a.conflict1.txt", "ERROR : no answer"], rc=1)
+    check("...and none of them is taken for a file that was changed on both sides", not r["ok"] and not ran and r["conflicts"] == [],
+          (r["summary"], r["conflicts"], ran))
+
+
+def test_s3_nothing_yet():
+    """A new volume on an empty bucket: its first sync finds nothing on either side, and rclone doesn't go on from a record of nothing.
+    What comes after is a first sync still: files on one side only just go across; with files on both, it's asked for."""
+    rec, shared, sync = s3_stage("fresh")
+
+    def tried(bucket, record=()):
+        """A sync with these files in the bucket, that records these: (its result, the arguments rclone synced with)."""
+        head = "# bisync listing v1 from 2026-12-01T00:00:00.000000000+0000"
+        lines = "".join(f"echo '{ln}' >> $l; " for ln in [head, *(f'-        2 - - 2026-12-01T00:00:00.000000000+0000 "{n}"' for n in record)])
+        r, log = sync_with(rec, 'case "$1" in\n  lsf) ' + "".join(f"echo {n}; " for n in bucket) + "exit 0 ;;\nesac\n"
+                                'case "$*" in *--resync*) ;; *) if ! grep -q "^-" "$5/x.path1.lst"; then\n'
+                                'echo "ERROR : Bisync critical error: empty prior Path1 listing" >&2; exit 7; fi ;; esac\n'
+                                f'for l in "$5/x.path1.lst" "$5/x.path2.lst"; do : > $l; {lines}done\nexit 0\n', resync=False)
+        runs = [ln for ln in log.splitlines() if ln.startswith("--color NEVER bisync ")]
+        os.unlink(os.path.join(storage.s3_dir("fresh"), "fake-args.log"))
+        return r, runs[-1] if runs else ""
+    r, _ = tried([])
+    check("(a first sync with nothing on either side)", r["ok"] and os.listdir(shared) == [], r)
+    open(os.path.join(shared, "mine.txt"), "w").write("m\n")
+    r, args = tried([], record=["mine.txt"])
+    check("a file made in the VM after a first sync that found nothing goes to the bucket, still empty, without a question",
+          r["ok"] and "--resync" in args, (r.get("summary"), args))
+    r, args = tried(["mine.txt"], record=["mine.txt"])
+    check("...and once something is recorded, a sync isn't a first one any more", r["ok"] and args and "--resync" not in args,
+          (r.get("summary"), args))
+    for f in ("x.path1.lst", "x.path2.lst"):
+        with open(os.path.join(storage.s3_dir("fresh"), "bisync", f), "r+") as fh:
+            fh.readline()
+            fh.truncate(fh.tell())
+    r, args = tried(["mine.txt", "theirs.txt"])
+    check("...with files on both sides since a first sync that found nothing, it says so and waits for --resync",
+          not r["ok"] and not args and "already holds files" in r["summary"] and "volume sync fresh --resync" in r["summary"],
+          (r.get("summary"), args))
+
+
+def test_s3_real_nothing_yet():
+    """With the real rclone: a new volume on an empty bucket syncs what's made in the VM first, and one whose bucket is filled
+    first gets that."""
+    for name, here in (("rfresh", True), ("rfilled", False)):
+        with real_store(name) as store:
+            if store is None:
+                return
+            sync, put, drop, held = store
+            first = sync()
+            if here:
+                open(os.path.join(storage.reg_load("volume", name)["path"], "a.txt"), "w").write("a\n")
+            else:
+                put("a.txt", "a\n")
+            r = sync()
+            put("b.txt", "b\n")
+            r2 = sync()
+            check(f"the real rclone, a new volume on an empty bucket: a file made {'in the VM' if here else 'in the bucket'} crosses at "
+                  "the next sync, and so does what comes later", first["ok"] and r["ok"] and r2["ok"]
+                  and all(v == {"a.txt": "a\n", "b.txt": "b\n"} for v in held().values()), (held(), r["summary"], r2["summary"]))
+
+
+def test_s3_names_apart():
+    """A shared copy on a disk that keeps a.txt and A.txt apart, when the sync copy's doesn't: one of the two is synced, and the other
+    is named, never written over or lost. Once only that one is left, it's the file. When both are on such a disk, they're two files."""
+    base = os.path.join(TMP, "apart")
+    mnt, dmg = os.path.join(base, "mnt"), os.path.join(base, "drive.dmg")
+    os.makedirs(mnt)
+    for args in (("create", "-quiet", "-size", "64m", "-fs", "Case-sensitive APFS", "-volname", "mcapart", dmg),
+                 ("attach", "-quiet", "-nobrowse", "-mountpoint", mnt, dmg)):
+        r = subprocess.run(["hdiutil", *args], capture_output=True, text=True)
+        if r.returncode:
+            print(f"SKIP a disk that keeps names apart by case (hdiutil: {r.stderr.strip()[:200]})")
+            return
+    os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
+    try:
+        os.makedirs(os.path.join(mnt, "copies"))
+        quiet(storage.cmd_volume_create, Args(name="apart", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=os.path.join(mnt, "copies"), size=None, folder=None))
+        rec = storage.reg_load("volume", "apart")
+        shared, sync = rec["path"], os.path.join(storage.s3_dir("apart"), "sync")
+
+        def held(root):
+            return {n: open(os.path.join(root, n)).read() for n in os.listdir(root)}
+        open(os.path.join(shared, "a.txt"), "w").write("small\n")
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir("apart"), "bisync", "x.path1.lst"), "w").close()     # not a first sync now
+        open(os.path.join(shared, "A.txt"), "w").write("capital\n")
+        for _ in "12":
+            r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("two names that only the VM's disk keeps apart: neither file is written over or lost",
+              held(shared) == {"a.txt": "small\n", "A.txt": "capital\n"} and held(sync) == {"a.txt": "small\n"}, (held(shared), held(sync), r))
+        real = storage.s3_sync
+        storage.s3_sync = lambda *a, **k: r
+        try:
+            _, said = said_by(storage.cmd_volume_sync, Args(name="apart", force=False, resync=False))
+        finally:
+            storage.s3_sync = real
+        check("...and volume sync names the one that isn't synced", r.get("skipped") == ["A.txt"] and "A.txt" in said
+              and "1 file(s) not synced" in said, said)
+        os.unlink(os.path.join(shared, "a.txt"))
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        check("...once it's the only one, it's synced", held(shared) == held(sync) == {"A.txt": "capital\n"} and not r.get("skipped"),
+              (held(shared), held(sync), r))
+        # Both copies on such a disk: every name is its own there, on both sides.
+        os.environ["MCOMP_STORAGE_HOME"] = os.path.join(mnt, "state")
+        quiet(storage.cmd_volume_create, Args(name="twodisks", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=os.path.join(mnt, "copies"), size=None, folder=None))
+        rec = storage.reg_load("volume", "twodisks")
+        shared, sync = rec["path"], os.path.join(storage.s3_dir("twodisks"), "sync")
+        cafe = "caf\u00e9.txt"
+        for n in (cafe, "old.txt"):
+            open(os.path.join(shared, n), "w").write(f"{n[:3]}\n")
+        sync_with(rec, "exit 0\n")
+        open(os.path.join(storage.s3_dir("twodisks"), "bisync", "x.path1.lst"), "w").close()
+        os.rename(os.path.join(shared, "old.txt"), os.path.join(shared, "Old.txt"))
+        os.rename(os.path.join(shared, cafe), os.path.join(shared, unicodedata.normalize("NFD", cafe)))
+        real_run = storage.run_rclone
+
+        def run_and_vm_writes(*a, **k):        # what the VM makes while the bucket's files come down
+            out = real_run(*a, **k)
+            if a[0][0] == "bisync":
+                for n, text in (("report.txt", "the VM's\n"), ("same.txt", "same\n")):
+                    open(os.path.join(shared, n), "w").write(text)
+                shutil.copystat(os.path.join(sync, "Same.txt"), os.path.join(shared, "same.txt"))
+            return out
+        storage.run_rclone = run_and_vm_writes
+        try:
+            sync_with(rec, 'case "$1" in bisync) echo "the bucket" > "$2/Report.txt"; echo same > "$2/Same.txt" ;; esac\nexit 0\n', resync=False)
+        finally:
+            storage.run_rclone = real_run
+        r, _ = sync_with(rec, "exit 0\n", resync=False)
+        want = {"report.txt": "the VM's\n", "Report.txt": "the bucket\n", "same.txt": "same\n", "Same.txt": "same\n", "Old.txt": "old\n",
+                cafe: "caf\n"}
+        got = [{unicodedata.normalize("NFC", n): text for n, text in held(d).items()} for d in (shared, sync)]
+        check("two names on disks that both keep them apart, one made in the VM and one in the bucket, are two files on each side; a "
+              "renamed one is renamed, and an accent written the other way is still one name", got == [want, want]
+              and len(held(shared)) == len(held(sync)) == len(want) and not r["skipped"] and not r["conflicts"], (held(shared), held(sync), r))
+    finally:
+        os.environ["MCOMP_STORAGE_HOME"] = os.path.join(TMP, "state")
+        os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", mnt], capture_output=True)
+
+
 def test_s3_space_claims():
     """Recheck #9 (F10): concurrent operations can't spend the same free space; backups are pruned before rclone
     runs; rclone is stopped when the disk falls below the reserve during its run."""
@@ -3503,6 +4343,111 @@ def test_s3_real_rclone():
               r["ok"] and os.path.exists(p) and open(p).read() == "changed in the VM\n", (r.get("summary"), r.get("error")))
     finally:
         storage.s3_remote = real_remote
+
+
+@contextlib.contextmanager
+def real_store(name):
+    """The pinned rclone with its own S3 server on this Mac (127.0.0.1, in memory), a store that keeps names apart by case as buckets
+    do and a Mac's disk doesn't: yields (sync, put, drop, held) for an S3 volume on it. None without the pinned rclone."""
+    rclone = os.path.join(LAB, ".cache", f"rclone-v{storage.env('RCLONE_VERSION', '')}", "rclone")
+    if not os.path.isfile(rclone):
+        print("SKIP the real rclone with an S3 store (needs the pinned rclone: scripts/fetch-artifacts.sh rclone)")
+        yield None
+        return
+    said = os.path.join(TMP, f"store-{name}.log")
+    mine = {"PATH": "/usr/bin:/bin", "HOME": TMP, "RCLONE_CONFIG": "/dev/null", "RCLONE_CONFIG_B_TYPE": "s3", "RCLONE_CONFIG_B_PROVIDER": "Rclone",
+            "RCLONE_CONFIG_B_ACCESS_KEY_ID": "k", "RCLONE_CONFIG_B_SECRET_ACCESS_KEY": "s"}
+    with open(said, "w") as f:
+        server = subprocess.Popen([rclone, "serve", "s3", "--addr", "127.0.0.1:0", "--vfs-case-insensitive=false", ":memory:"], env=mine,
+                                  stdout=f, stderr=f)
+    try:
+        if not until(lambda: "http://127.0.0.1:" in open(said).read()):
+            raise AssertionError(f"rclone's S3 server didn't start: {open(said).read()[-300:]}")
+        mine["RCLONE_CONFIG_B_ENDPOINT"] = "http://127.0.0.1:" + open(said).read().split("http://127.0.0.1:")[1].split("/")[0]
+
+        def bucket(*args, text=None):
+            r = subprocess.run([rclone, *args], env=mine, input=text, capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                raise AssertionError(f"{args}: {r.stderr[-300:]}")
+            return r.stdout
+        bucket("mkdir", "b:my-bucket")
+        quiet(storage.cmd_volume_create, Args(name=name, s3=True, bucket="my-bucket", endpoint=mine["RCLONE_CONFIG_B_ENDPOINT"], region=None,
+                                              prefix="team", dir=None, size=None, folder=None))
+        rec = storage.reg_load("volume", name)
+        copies = {"shared": rec["path"], "sync": os.path.join(storage.s3_dir(name), "sync")}
+
+        def held():
+            """{the shared copy, the sync copy, the bucket: {name: contents}}"""
+            out = {k: {os.path.relpath(os.path.join(d, f), p): open(os.path.join(d, f)).read() for d, _, fs in os.walk(p) for f in fs}
+                   for k, p in copies.items()}
+            out["bucket"] = {n: bucket("cat", f"b:my-bucket/team/{n}") for n in bucket("lsf", "-R", "--files-only", "b:my-bucket/team").splitlines()}
+            return out
+        yield (lambda **kw: storage.s3_sync(rec, reason="manual", rclone=rclone, security=FAKE_SEC_PATH[0], **kw),
+               lambda n, text: bucket("rcat", f"b:my-bucket/team/{n}", text=text), lambda n: bucket("deletefile", f"b:my-bucket/team/{n}"), held)
+    finally:
+        server.kill()
+        server.wait()
+
+
+def test_s3_real_renamed_by_case():
+    """With the real rclone, a file and a folder renamed by case in the bucket, then in the VM, each time in one sync."""
+    with real_store("rcase") as store:
+        if store is None:
+            return
+        sync, put, drop, held = store
+        rest = {f"other{n}.txt": "o\n" for n in range(4)}        # (rclone stops at a sync that would delete half of the files)
+        for n, text in {"report.txt": "r\n", "docs/a.txt": "a\n", **rest}.items():
+            put(n, text)
+
+        def has(files):
+            return all(v == {**files, **rest} for v in held().values())
+        r = sync(resync=True)
+        check("(the bucket's files are here after a first sync)", r["ok"] and has({"report.txt": "r\n", "docs/a.txt": "a\n"}), (held(), r))
+        for old, new, text in (("report.txt", "Report.txt", "r\n"), ("docs/a.txt", "Docs/a.txt", "a\n")):
+            put(new, text)
+            drop(old)
+        r = sync()
+        check("the real rclone takes a file and a folder renamed by case in the bucket, and both copies have them so after it",
+              r["ok"] and has({"Report.txt": "r\n", "Docs/a.txt": "a\n"}), (held(), r))
+        shared = storage.reg_load("volume", "rcase")["path"]
+        for old, new in (("Report.txt", "REPORT.txt"), ("Docs", "DOCS")):
+            os.rename(os.path.join(shared, old), os.path.join(shared, new))
+        r = sync()
+        check("...and renamed so in the VM, the bucket has them so after one sync",
+              r["ok"] and has({"REPORT.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
+        put("Report.txt", "r\n")
+        drop("REPORT.txt")
+        os.chflags(os.path.join(shared, "REPORT.txt"), stat.UF_IMMUTABLE)
+        try:
+            tries = [sync() for _ in "123"]
+            got = held()
+        finally:
+            os.chflags(os.path.join(shared, "REPORT.txt"), 0)
+        check("...renamed in the bucket while the VM's file is locked: the bucket keeps its new name, and each sync says it isn't synced",
+              all(r["ok"] and r["skipped"] == ["REPORT.txt"] and "1 file(s) not synced" in r["summary"] for r in tries)
+              and "Report.txt" in got["bucket"] and "REPORT.txt" in got["shared"], (got, [r["summary"] for r in tries]))
+        r = sync()
+        check("...until it's unlocked", r["ok"] and not r["skipped"] and has({"Report.txt": "r\n", "DOCS/a.txt": "a\n"}), (held(), r))
+
+
+def test_s3_real_two_names():
+    """With the real rclone: a bucket with two names that a Mac's disk takes for one keeps both files, however often it's synced."""
+    with real_store("rtwice") as store:
+        if store is None:
+            return
+        sync, put, drop, held = store
+        files = {"readme.txt": "one\n", "README.txt": "two\n", **{f"other{n}.txt": "o\n" for n in range(4)}}
+        for n, text in files.items():
+            put(n, text)
+        tries = [sync(resync=True), sync(), sync()]
+        check("the real rclone with README.txt and readme.txt in the bucket: both are still there after three syncs, which say so",
+              held()["bucket"] == files and all(not r["ok"] and "README.txt and readme.txt" in r["summary"] for r in tries),
+              (held()["bucket"], [r["summary"] for r in tries]))
+        if "readme.txt" in held()["bucket"]:
+            drop("readme.txt")
+        r = sync(resync=True)
+        files.pop("readme.txt")
+        check("...and once one of them is gone from there, it's synced", r["ok"] and all(v == files for v in held().values()), (held(), r))
 
 
 def test_s3_sandbox():
@@ -3758,8 +4703,8 @@ def test_reconnected_drive():
         full = storage.reg_load("volume", "rcdata")
         old = dict(full, ident=[was, full["ident"][1]])
         for what, op in (("grown", lambda: storage.cmd_volume_resize(Args(name="rcdata", size="24M"))),
-                         ("checkpointed", lambda: storage.cmd_checkpoint(Args(op="save", name="rc"))),
-                         ("rolled back", lambda: storage.cmd_checkpoint(Args(op="restore", name="rc")))):
+                         ("checkpointed", lambda: checkpoint(Args(op="save", name="rc"))),
+                         ("rolled back", lambda: checkpoint(Args(op="restore", name="rc")))):
             storage.reg_save("volume", dict(storage.reg_load("volume", "rcdata"), ident=old["ident"]))
             os.environ["MCOMP_VOLUMES"] = "rcdata"
             try:
@@ -3787,6 +4732,133 @@ def test_reconnected_drive():
             hdiutil("detach", "-quiet", "-force", at)
 
 
+def test_drive_not_connected():
+    """What's on a drive that isn't connected isn't taken for deleted: volumes, reference disks and checkpoints with a file on it
+    stay, saying so, until it's connected again, or they're given up (--keep-image: the files stay there)."""
+    base = os.path.join(TMP, "away")
+    mnt, dmg = os.path.join(base, "mnt"), os.path.join(base, "drive.dmg")
+
+    def hdiutil(*args):
+        r = subprocess.run(["hdiutil", *args], capture_output=True, text=True)
+        return r.stderr.strip()[:200] or f"exit {r.returncode}" if r.returncode else ""
+
+    def connect():
+        return hdiutil("attach", "-quiet", "-nobrowse", "-mountpoint", mnt, dmg)
+
+    def take_off():
+        return hdiutil("detach", "-quiet", "-force", mnt)
+
+    def step(op, name="aw", volumes=""):
+        os.environ["MCOMP_VOLUMES"] = volumes
+        try:
+            return said_by(checkpoint, Args(op=op, name=name))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def drop(kind, name, **more):
+        return said_by(storage.cmd_volume_delete if kind == "volume" else storage.cmd_refdisk_delete, Args(name=name, yes=True, **more))
+
+    def listed(c, which="volumes"):
+        """{volume: its snapshot} of checkpoint c, by its list."""
+        try:
+            with open(storage.ckpt_manifest(storage.vm_name(), c)) as f:
+                return {v["name"]: v["snapshot"] for v in json.load(f).get(which, [])}
+        except FileNotFoundError:
+            return {}
+
+    def told(e, name, verb="volume"):
+        return e is not None and "connected" in e and f"metacomputer {verb} delete {name} --keep-image" in e
+    os.makedirs(mnt)
+    bad = hdiutil("create", "-quiet", "-size", "400m", "-fs", "APFS", "-volname", "mcaway", dmg) or connect()
+    if bad:
+        print(f"SKIP a drive that isn't connected (hdiutil: {bad})")
+        return
+    os.environ["MCOMP_IMPORT_MIN_FREE_GB"] = "0.01"          # it's a small drive
+    try:
+        vols, copies, src = (os.path.join(mnt, d) for d in ("vols", "copies", "src"))
+        for d in (vols, copies, src):
+            os.makedirs(d)
+        open(os.path.join(src, "f.txt"), "w").write("x\n")
+        for n, d in (("awvol", vols), ("awroot", mnt), ("awlost", vols)):
+            quiet(storage.cmd_volume_create, Args(name=n, size="16M", dir=d))
+        for n in ("awref", "awlostref"):
+            quiet(storage.cmd_refdisk_create, Args(name=n, src=src, dir=vols))
+        quiet(storage.cmd_volume_create, Args(name="aws3", s3=True, bucket="my-bucket", endpoint="http://127.0.0.1:9", region=None,
+                                              prefix="team", dir=copies, size=None, folder=None))
+        here = make_volume("awhere")
+        vol = {n: storage.reg_load("volume", n) for n in ("awvol", "awroot", "awlost", "aws3")}
+        ref = {n: storage.reg_load("refdisk", n) for n in ("awref", "awlostref")}
+        r, _ = sync_with(vol["aws3"], 'case "$1" in bisync) echo b > "$2/from-bucket.txt" ;; esac\nexit 0\n')
+        stage = storage.stage_folder(vol["aws3"])
+        check("(an S3 volume there has synced)", r["ok"] and os.path.isdir(stage), r.get("summary"))
+        step("save", "aw", "awvol awhere")
+        step("save", "awlost", "awlost awhere")
+        saved = listed("aw")
+        snap = {"awvol": saved["awvol"], "awlost": listed("awlost")["awlost"]}
+        bad = take_off()
+        if bad or os.path.exists(vols):
+            print(f"SKIP a drive that isn't connected ({bad or 'it stayed'})")
+            return
+
+        for n, where in (("awvol", "in a folder on"), ("awroot", "right on")):
+            e, _ = drop("volume", n)
+            check(f"volume delete, its image {where} a drive that isn't connected: refused, saying so, and it's still a volume",
+                  told(e, n) and storage.reg_load("volume", n) and listed("aw") == saved, e)
+        e, _ = drop("refdisk", "awref")
+        check("...and so is a reference disk's", told(e, "awref", "refdisk") and storage.reg_load("refdisk", "awref"), e)
+        e, _ = step("delete")
+        check("a checkpoint's delete, with a snapshot on it: refused, saying so, with all of the checkpoint still there",
+              told(e, "awvol") and listed("aw") == saved and os.path.exists(saved["awhere"]), e)
+        check("...and none of them makes a folder where the drive's was", os.listdir(mnt) == [], os.listdir(mnt))
+        e, said = step("save", "aw", "awhere")
+        check("one saved again, without that volume: it's saved, its old snapshot there stays listed, and it says so",
+              e is None and snap["awvol"] in said and "connected" in said and listed("aw", "unfinished") == {"awvol": snap["awvol"]}
+              and list(listed("aw")) == ["awhere"] and not os.path.exists(saved["awhere"]), (e, said))
+        # Given up: a drive that's gone for good.
+        e, said = drop("volume", "awlost", keep_image=True)
+        check("--keep-image removes the volume alone, says what stays on its drive, and takes it out of the checkpoint",
+              e is None and not storage.reg_load("volume", "awlost") and vol["awlost"]["path"] in said and "snapshot" in said
+              and list(listed("awlost")) == ["awhere"], (e, said, listed("awlost")))
+        e, _ = step("delete", "awlost")
+        check("...which can be deleted then", e is None and not listed("awlost"), e)
+        e, said = drop("refdisk", "awlostref", keep_image=True)
+        check("...and so for a reference disk", e is None and not storage.reg_load("refdisk", "awlostref")
+              and ref["awlostref"]["path"] in said, (e, said))
+        e, said = drop("volume", "aws3")
+        check("an S3 volume whose local copy is on it says that the folder beside the copy stays there too",
+              e is None and stage in said and not storage.reg_load("volume", "aws3"), (e, said))
+        bad = connect()
+        there = [vol["awvol"]["path"], vol["awroot"]["path"], ref["awref"]["path"], snap["awvol"], vol["awlost"]["path"], snap["awlost"],
+                 ref["awlostref"]["path"], stage]
+        check("connected again, every file is still there", not bad and all(map(os.path.exists, there)),
+              (bad, [p for p in there if not os.path.exists(p)]))
+        got = [step("delete")[0], drop("volume", "awvol")[0], drop("volume", "awroot")[0], drop("refdisk", "awref")[0]]
+        check("...and what wasn't given up is deleted now", got == [None] * 4 and not any(map(os.path.exists, there[:4])),
+              (got, [p for p in there[:4] if os.path.exists(p)]))
+        # A folder that someone deleted, on a drive that is there: nothing's left, and nothing keeps the volume from going.
+        lone = os.path.join(TMP, "away-folder")
+        os.makedirs(lone)
+        for n in ("awgone", "awgone2"):
+            quiet(storage.cmd_volume_create, Args(name=n, size="16M", dir=lone))
+        as_recorded_before("volume", storage.reg_load("volume", "awgone2"))
+        shutil.rmtree(lone)
+        e, _ = drop("volume", "awgone")
+        check("a volume whose folder was deleted from a drive that's there is deleted", e is None
+              and not storage.reg_load("volume", "awgone"), e)
+        e, _ = drop("volume", "awgone2")
+        check("...one whose record (an earlier version's) doesn't name the drive can't be told: refused, with the way out",
+              told(e, "awgone2") and drop("volume", "awgone2", keep_image=True)[0] is None
+              and not storage.reg_load("volume", "awgone2"), e)
+        storage.cmd_volume_delete(Args(name=here["name"], yes=True))
+    finally:
+        os.environ.pop("MCOMP_IMPORT_MIN_FREE_GB", None)
+        for n in ("awvol", "awroot", "awlost", "aws3", "awhere", "awgone", "awgone2"):
+            storage.reg_delete("volume", n)
+        for n in ("awref", "awlostref"):
+            storage.reg_delete("refdisk", n)
+        take_off()
+
+
 def test_delete_refused_whole():
     """A volume's delete that can't go through leaves all of it there, its checkpoint's snapshot included; an image its
     owner has no permission to read still goes."""
@@ -3794,10 +4866,10 @@ def test_delete_refused_whole():
         rec = make_volume(name)
         os.environ["MCOMP_VOLUMES"] = name
         try:
-            quiet(storage.cmd_checkpoint, Args(op="save", name="dw"))
+            quiet(checkpoint, Args(op="save", name="dw"))
         finally:
             os.environ["MCOMP_VOLUMES"] = ""
-        return rec, storage.snapshot_path(rec["path"], storage.vm_name(), "dw")
+        return rec, snapshot_of(name, "dw")
 
     def left(rec, snap):
         """What's still there: the image (or what's in its place), the snapshot, the record, the checkpoint's list."""
@@ -3953,10 +5025,10 @@ def test_told_by_drive():
     storage.reg_save("volume", rec)
     os.environ["MCOMP_VOLUMES"] = "tbd"
     try:
-        e = raises(quiet, lambda: storage.cmd_checkpoint(Args(op="save", name="tbd")))
+        e = raises(quiet, lambda: checkpoint(Args(op="save", name="tbd")))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
-    snap = storage.snapshot_path(rec["path"], storage.vm_name(), "tbd")
+    snap = snapshot_of("tbd", "tbd")
     check("(the volume has a checkpoint)", e is None and os.path.exists(snap), e)
     os.rename(rec["path"], rec["path"] + ".orig")
     shutil.copyfile(rec["path"] + ".orig", rec["path"])
@@ -4032,12 +5104,12 @@ def test_checkpoint_order():
     man_path = storage.ckpt_manifest(vm, "race")
     try:
         os.environ["MCOMP_VOLUMES"] = "ckb"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
+        quiet(checkpoint, Args(op="save", name="race"))
         man_b = open(man_path).read()                 # the manifest a concurrent save of [ckb] writes
-        snap_b = storage.snapshot_path(b["path"], vm, "race")
+        snap_b = snapshot_of("ckb", "race")
         shutil.copy2(snap_b, snap_b + ".keep")
         os.environ["MCOMP_VOLUMES"] = "cka"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race"))
+        quiet(checkpoint, Args(op="save", name="race"))
         os.replace(snap_b + ".keep", snap_b)          # that save's snapshot of ckb, as it would be
         with open(b["path"], "r+b") as f:
             f.write(b"B-NOW!")
@@ -4053,7 +5125,7 @@ def test_checkpoint_order():
             return real(items, holder, lab, p)
         storage.acquire = racing
         try:
-            e = raises(storage.cmd_checkpoint, Args(op="restore", name="race"))
+            e = raises(checkpoint, Args(op="restore", name="race"))
         finally:
             storage.acquire = real
             storage.release_locks("vm-b", "/lab")
@@ -4061,7 +5133,7 @@ def test_checkpoint_order():
               "volume)", open(b["path"], "rb").read(6) == b"B-NOW!", e)
         c = make_volume("ckc")
         os.environ["MCOMP_VOLUMES"] = "ckc"
-        quiet(storage.cmd_checkpoint, Args(op="save", name="race2"))
+        quiet(checkpoint, Args(op="save", name="race2"))
         with storage.reserved([], "other", [storage.ckpt_item(vm, "race2")]):
             e = raises(storage.cmd_volume_delete, Args(name="ckc", yes=True))
         check("a volume delete takes its turn with the checkpoints that hold it (refused while one is busy)",
@@ -4070,6 +5142,669 @@ def test_checkpoint_order():
         check("(and goes ahead once it's free)", not storage.reg_load("volume", "ckc"))
     finally:
         os.environ["MCOMP_VOLUMES"] = ""
+
+
+def test_checkpoint_list_damaged():
+    """A checkpoint's list of volumes that's there and can't be read, or isn't one, is never taken for a checkpoint without
+    volumes: every step that goes by it refuses, naming the file, and leaves the volume, its snapshot and the list alone."""
+    def step(op, name):
+        return refusal(checkpoint, Args(op=op, name=name))
+
+    def saved(name):
+        """A volume that says "now!", with a checkpoint (of the same name) of when it said "then": its record, the
+        checkpoint's list and what's in that."""
+        rec = make_volume(name)
+        with open(rec["path"], "r+b") as f:
+            f.write(b"then")
+        os.environ["MCOMP_VOLUMES"] = name
+        quiet(checkpoint, Args(op="save", name=name))
+        with open(rec["path"], "r+b") as f:
+            f.write(b"now!")
+        man_path = storage.ckpt_manifest(storage.vm_name(), name)
+        return rec, man_path, open(man_path).read()
+
+    def holds(path):
+        return open(path, "rb").read(4) if os.path.exists(path) else None
+    try:
+        for i, (what, text) in enumerate((
+                ("cut short", lambda whole: whole[:len(whole) // 2]), ("emptied", lambda whole: ""), ("null", lambda whole: "null"),
+                ("holding something else", lambda whole: "[]"), ("with no volumes in it", lambda whole: "{}"),
+                ("that doesn't say where a snapshot is", lambda whole: whole.replace('"snapshot"', '"was"')),
+                ("with something else for what a save left", lambda whole: json.dumps(dict(json.loads(whole), unfinished=[3]))),
+                ("nobody may read", None))):
+            name = f"ckdam{i}"
+            rec, man_path, whole = saved(name)
+            snap = json.loads(whole)["volumes"][0]["snapshot"]
+            with open(man_path, "w") as f:
+                f.write(text(whole) if text else whole)
+            os.chmod(man_path, 0o600 if text else 0)
+            said = {op: step(op, name) for op in ("list", "restore", "save", "delete")}
+            said["volume delete"] = refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+            if os.path.exists(man_path):
+                os.chmod(man_path, 0o600)
+            check(f"a checkpoint's list of volumes {what}: refused at each step that goes by it, naming the file, and nothing is "
+                  "changed", all(e and "CRASH" not in e and man_path in e for e in said.values()) and os.path.exists(man_path)
+                  and open(man_path).read() == (text(whole) if text else whole) and storage.reg_load("volume", name)
+                  and [holds(snap), holds(rec["path"])] == [b"then", b"now!"], (said, holds(snap), holds(rec["path"])))
+            with open(man_path, "w") as f:       # (put back: while it's damaged, no other volume can be deleted either)
+                f.write(whole)
+        rec, man_path, whole = saved("ckdam")
+        os.rename(man_path, man_path + ".away")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = checkpoint(Args(op="list", name="ckdam"))
+        check("no list at all is a checkpoint without volumes", rc == 0 and out.getvalue().strip() == "", (rc, out.getvalue()))
+        e = step("restore", "ckdam")
+        check("...and volumes asked to be rolled back with it all the same are refused, never passed over", e is not None
+              and "CRASH" not in e, e)
+        os.rename(man_path + ".away", man_path)
+        e = step("restore", "ckdam")
+        check("...while with its list it's rolled back", e is None and holds(rec["path"]) == b"then", (e, holds(rec["path"])))
+    finally:
+        os.environ["MCOMP_VOLUMES"] = ""
+
+
+def test_checkpoint_all_volumes():
+    """checkpoint --with-volumes holds every disk volume VOLUMES lists, or isn't saved: one it can't find or read, and a
+    VOLUMES it can't make sense of, are refused by name before anything is copied."""
+    a, b = make_volume("cwa"), make_volume("cwb")
+    entry, man_path = storage.reg_path("volume", "cwb"), storage.ckpt_manifest(storage.vm_name(), "all")
+    whole = open(entry).read()
+
+    def save(volumes):
+        os.environ["MCOMP_VOLUMES"] = volumes
+        try:
+            return refusal(checkpoint, Args(op="save", name="all"))
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def made():
+        return [f for f in os.listdir(os.path.dirname(a["path"])) if ".cwa." in f or ".cwb." in f] + [man_path] * os.path.exists(man_path)
+    for what, volumes, text, says in (
+            ("isn't there", "cwa cwb", None, "cwb"), ("is damaged", "cwa cwb", whole[:20], entry),
+            ("is another volume's", "cwa cwb", json.dumps(a), entry)):
+        os.remove(entry)
+        if text is not None:
+            with open(entry, "w") as f:
+                f.write(text)
+        e = save(volumes)
+        check(f"checkpoint --with-volumes, where the record of one of them {what}: refused, saying which, with nothing copied",
+              e is not None and "CRASH" not in e and says in e and not made(), (e, made()))
+        with open(entry, "w") as f:
+            f.write(whole)
+    for volumes in ("cwa cwb:/etc", "cwa cwa", "cwa CWB"):
+        e = save(volumes)
+        check(f"...with VOLUMES={volumes!r}, which start refuses too: refused, saying what's wrong with it, not that it lists none",
+              e is not None and "VOLUMES: " in e and "no disk volumes" not in e and not made(), (e, made()))
+    e = save("cwa cwb")
+    check("(with both there, both are saved)", e is None and [v["name"] for v in json.load(open(man_path))["volumes"]] == ["cwa", "cwb"], e)
+
+
+def snapshots_beside(*recs):
+    """The snapshots of these volumes there are, listed by a checkpoint or not: the hidden files beside their images."""
+    return sorted(os.path.join(os.path.dirname(r["path"]), f) for r in recs for f in os.listdir(os.path.dirname(r["path"]))
+                  if f.startswith("." + os.path.basename(r["path"]) + ".ckpt-"))
+
+
+def test_checkpoint_snapshots_apart():
+    """Each checkpoint keeps a volume's snapshot in a file of its own, also where two computers' names and labels read the
+    same once a dash joins them (lab's a-b, lab-a's b). Of two that an earlier version kept in one file, the one saved last has
+    it: the other isn't rolled back to it, and deleting or replacing the other leaves it there."""
+    rec = make_volume("apt")
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def holds(path):
+        return open(path, "rb").read(4) if os.path.exists(path) else None
+
+    def step(vm, op, name):
+        os.environ.update(MCOMP_VM_NAME=vm, MCOMP_VOLUMES="apt")
+        try:
+            return refusal(checkpoint, Args(op=op, name=name))
+        finally:
+            os.environ.update(MCOMP_VM_NAME="testvm", MCOMP_VOLUMES="")
+
+    def saved():
+        """lab's a-b of when the volume said "one.", lab-a's b of when it said "two.", and the volume says "now!"."""
+        write(b"one.")
+        first = step("lab", "save", "a-b")
+        write(b"two.")
+        second = step("lab-a", "save", "b")
+        write(b"now!")
+        return first, second
+
+    def one_file():
+        """The two as an earlier version left them: one file, named by both, that holds the one saved last."""
+        saved()
+        shared = os.path.join(os.path.dirname(rec["path"]), ".apt.img.ckpt-lab-a-b")
+        for (vm, name), when in ((("lab", "a-b"), "2026-12-01T10:00:00-0500"), (("lab-a", "b"), "2026-12-01T09:00:00-0800")):
+            path = storage.ckpt_manifest(vm, name)
+            man = json.load(open(path))
+            if man["volumes"][0]["snapshot"] != shared:
+                os.replace(man["volumes"][0]["snapshot"], shared)
+            man["volumes"][0]["snapshot"], man["saved"] = shared, when
+            storage.atomic_json(path, man)
+        write(b"now!")
+        return shared
+    e = saved()
+    back = [(step(vm, "restore", name), holds(rec["path"])) for vm, name in (("lab", "a-b"), ("lab-a", "b"))]
+    check("two computers' checkpoints whose names read the same once joined: each rolls the volume back to its own moment",
+          e == (None, None) and back == [(None, b"one."), (None, b"two.")], (e, back))
+    e = step("lab-a", "delete", "b")
+    back = step("lab", "restore", "a-b"), holds(rec["path"])
+    check("...and deleting one leaves the other's snapshot", e is None and back == (None, b"one."), (e, back))
+    step("lab", "delete", "a-b")
+    check("...(with both deleted, no snapshot is left)", snapshots_beside(rec) == [], snapshots_beside(rec))
+
+    shared = one_file()
+    e = step("lab", "restore", "a-b")
+    man_path = storage.ckpt_manifest("lab", "a-b")
+    check("two that an earlier version kept in one file: the one saved first is refused, saying which one has it and how to go "
+          "back without its volumes, and nothing is rolled back", e is not None and "CRASH" not in e and "lab-a" in e
+          and man_path in e and holds(rec["path"]) == b"now!", (e, holds(rec["path"])))
+    e = step("lab-a", "restore", "b")
+    check("...the one saved last is rolled back", e is None and holds(rec["path"]) == b"two.", (e, holds(rec["path"])))
+    e = step("lab", "delete", "a-b")
+    check("...deleting the one saved first leaves the file to the other", e is None and not os.path.exists(man_path)
+          and holds(shared) == b"two.", (e, holds(shared)))
+    step("lab-a", "delete", "b")
+    check("...(and the other's delete takes it)", snapshots_beside(rec) == [], snapshots_beside(rec))
+    shared = one_file()
+    write(b"new!")
+    e = step("lab", "save", "a-b")
+    write(b"now!")
+    back = [(step(vm, "restore", name), holds(rec["path"])) for vm, name in (("lab", "a-b"), ("lab-a", "b"))]
+    check("...saving the first again leaves the file to the other too, and each goes back to its own moment", e is None
+          and back == [(None, b"new!"), (None, b"two.")], (e, back))
+    step("lab", "delete", "a-b")
+    step("lab-a", "delete", "b")
+    shared = one_file()
+    e = step("lab-a", "delete", "b")
+    after = step("lab", "restore", "a-b")
+    check("...and when the one saved last is deleted, its file goes: the other has none, and says so", e is None
+          and not os.path.exists(shared) and after is not None and "CRASH" not in after and "missing" in after, (e, after))
+    step("lab", "delete", "a-b")
+
+
+def test_checkpoint_save_whole():
+    """Saving a checkpoint with its volumes again: whatever stops it, the one that was there stays whole, its list and its
+    snapshots, and nothing is left that no list names. Its old snapshots go once the new ones are listed."""
+    a, b = make_volume("swa"), make_volume("swb")
+    man_path = storage.ckpt_manifest(storage.vm_name(), "whole")
+    real_copy, real_json = storage.clone_or_copy, storage.atomic_json
+
+    def write(text):
+        for r in (a, b):
+            with open(r["path"], "r+b") as f:
+                f.write(text)
+
+    def holds(paths):
+        return [open(p, "rb").read(4) if os.path.exists(p) else None for p in paths]
+
+    def step(op):
+        """One step of the checkpoint: None, or what it said (or what ended it) when it didn't go through."""
+        os.environ["MCOMP_VOLUMES"] = "swa swb"
+        try:
+            return refusal(checkpoint, Args(op=op, name="whole"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def listed():
+        """The snapshots the checkpoint's list names, and what its volumes go back to."""
+        return sorted(v["snapshot"] for v in json.load(open(man_path))["volumes"]) if os.path.exists(man_path) else []
+
+    def second(error):
+        """clone_or_copy, whose second copy ends with ERROR."""
+        n = [0]
+
+        def copy(*args, **kw):
+            n[0] += 1
+            if n[0] == 2:
+                raise error
+            return real_copy(*args, **kw)
+        return copy
+
+    def last_write(path, obj, *args, **kw):
+        """atomic_json on a disk that's full once the list is to name the new snapshots."""
+        if path == man_path and obj["volumes"] and holds([v["snapshot"] for v in obj["volumes"]]) == [b"now!", b"now!"]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_json(path, obj, *args, **kw)
+    ways = (("there's no room for the second copy", storage.StorageError("not enough free space for a copy of 20 GB")),
+            ("the second copy fails on the disk", OSError(errno.EIO, "Input/output error")),
+            ("its user stops it at the second copy", KeyboardInterrupt()), ("its list can't be written", None))
+    for what, error in ways:
+        for there in (True, False):
+            if there:
+                write(b"then")
+                e = step("save")
+                whole = listed()
+            else:
+                whole = []
+            write(b"now!")
+            storage.clone_or_copy, storage.atomic_json = (second(error), real_json) if error else (real_copy, last_write)
+            try:
+                e = step("save")
+            finally:
+                storage.clone_or_copy, storage.atomic_json = real_copy, real_json
+            left = snapshots_beside(a, b)
+            back = (step("restore"), holds([a["path"], b["path"]])) if there else None
+            check(f"a save where {what}: " + ("the checkpoint there is stays whole, and goes back to its own moment" if there else
+                                              "no checkpoint, and none of its snapshots stays"),
+                  e is not None and "CRASH" not in e and left == whole and len(whole) == 2 * there
+                  and (back == (None, [b"then", b"then"]) if there else not os.path.exists(man_path)), (e, whole, left, back))
+            if os.path.exists(man_path):
+                step("delete")
+            for f in snapshots_beside(a, b):
+                os.remove(f)
+
+    killed = ("import os, signal, types\nreal, n = storage.clone_or_copy, [0]\ndef copy(*args, **kw):\n    n[0] += 1\n"
+              "    if n[0] == 2:\n        os.kill(os.getpid(), signal.SIGKILL)\n    return real(*args, **kw)\n"
+              "storage.clone_or_copy = copy\nstorage.cmd_checkpoint(types.SimpleNamespace(op='save', name='whole'))\nprint('SAVED')\n")
+    write(b"then")
+    step("save")
+    whole = listed()
+    write(b"now!")
+    said = elsewhere(killed, MCOMP_VOLUMES="swa swb")
+    left = [f for f in snapshots_beside(a, b) if f not in whole]
+    back = step("restore"), holds([a["path"], b["path"]])
+    check("a save killed at the second copy: the checkpoint there is stays whole", "SAVED" not in said and listed() == whole
+          and holds(whole) == [b"then", b"then"] and back == (None, [b"then", b"then"]), (said, whole, back))
+    check("...(it had made a snapshot)", len(left) == 1, left)
+    e = step("save")
+    check("...and the next save removes what it left", e is None and snapshots_beside(a, b) == listed() != whole
+          and len(listed()) == 2, (e, snapshots_beside(a, b), listed()))
+    step("delete")
+    def names():
+        """`storage.py checkpoints`: the checkpoints that something is listed of."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            storage.cmd_checkpoints(Args())
+        return out.getvalue().split()
+    none = names()
+    for how in ("the checkpoint's delete", "the volume's delete"):
+        said = elsewhere(killed, MCOMP_VOLUMES="swa swb")
+        left, told = snapshots_beside(a, b), names()
+        e = step("delete") if how.startswith("the checkpoint") else refusal(storage.cmd_volume_delete, Args(name="swa", yes=True))
+        check(f"...what a first save left when it was killed is listed as something of that checkpoint, and goes with {how}",
+              len(left) == 1 and set(told) - set(none) == {"whole"} and e is None and not os.path.exists(left[0]),
+              (said, left, told, e, snapshots_beside(b)))
+    a = make_volume("swa")
+    step("delete")
+
+    write(b"then")
+    step("save")
+    whole = listed()
+    os.chflags(whole[0], stat.UF_IMMUTABLE)
+    write(b"now!")
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        e = step("save")
+    new = listed()
+    check("an old snapshot that can't be deleted: the new checkpoint is saved all the same, and it says what's left", e is None
+          and len(new) == 2 and not set(new) & set(whole) and holds(new) == [b"now!", b"now!"] and whole[0] in err.getvalue()
+          and not os.path.exists(whole[1]), (e, whole, new, err.getvalue()))
+    os.chflags(whole[0], 0)
+    e = step("delete")
+    check("...and the checkpoint's delete takes it too, once it can", e is None and snapshots_beside(a, b) == [],
+          (e, snapshots_beside(a, b)))
+
+
+def test_checkpoint_not_whole():
+    """From the moment a checkpoint's snapshots change until its VM's copy has too, its list says that it isn't whole: `list` does
+    (3), with what to do, and no volume is rolled back to it. Another save, or its delete, goes ahead. A checkpoint that nothing
+    of this happened to is whole, one without volumes included."""
+    rec = make_volume("hlf")
+    man_path = storage.ckpt_manifest(storage.vm_name(), "half")
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def step(op, error=None):
+        """One step of the checkpoint, as lib/storage.py's own command: None, or what it said when it didn't go through. ERROR: what
+        the copy of the volume ends with."""
+        real = storage.clone_or_copy
+        os.environ["MCOMP_VOLUMES"] = "hlf"
+        if error:
+            storage.clone_or_copy = lambda *a, **kw: (_ for _ in ()).throw(error)
+        try:
+            return refusal(storage.cmd_checkpoint, Args(op=op, name="half"))
+        finally:
+            os.environ["MCOMP_VOLUMES"], storage.clone_or_copy = "", real
+
+    def told():
+        """`checkpoint list`: its exit code, the volumes it names, and whether it says what to do about one that isn't whole."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = storage.cmd_checkpoint(Args(op="list", name="half"))
+        said = err.getvalue()
+        return rc, out.getvalue().strip(), ("isn't whole" in said and "checkpoint half --replace" in said
+                                            and "checkpoint --delete half" in said) if said else None
+
+    def back():
+        """A restore of it: what it said, and what the volume holds after it (it held "last")."""
+        write(b"last")
+        said = step("restore")
+        with open(rec["path"], "rb") as f:
+            return ("not whole" if "isn't whole" in (said or "") else said), f.read(4)
+    whole, half = (0, "hlf", None), (3, "hlf", True)
+    write(b"one.")
+    first = step("save"), told(), back()
+    done = step("saved"), told(), back()
+    check("a save of the volumes: the checkpoint isn't whole, and isn't rolled back to, until its VM's copy is there too",
+          first == (None, half, ("not whole", b"last")) and done == (None, whole, (None, b"one.")), (first, done))
+    write(b"two.")
+    e = step("save", storage.StorageError("not enough free space for a copy of 20 GB"))
+    check("...a save over it that doesn't get to its snapshots leaves it whole", e is not None and told() == whole
+          and back() == (None, b"one."), (e, told()))
+    write(b"two.")
+    again = step("save"), told(), back()
+    check("...one that does, whose VM's copy isn't there yet, doesn't: the old copy isn't taken for the new one's",
+          again == (None, half, ("not whole", b"last")), again)
+    e = step("save", storage.StorageError("not enough free space for a copy of 20 GB"))
+    check("...nor is it whole again after a save that didn't get far", e is not None and told() == half, (e, told()))
+    write(b"tri.")
+    e = step("save"), step("saved")
+    check("...and is once one has gone through", e == (None, None) and told() == whole and back() == (None, b"tri."), (e, told()))
+
+    clear = step("clear"), told(), snapshots_beside(rec), back()
+    check("its snapshots taken away, for a save without volumes or its delete: it isn't whole while its VM's copy is there",
+          clear == (None, (3, "", True), [], ("not whole", b"last")), clear)
+    e = step("delete"), told(), os.path.exists(man_path)
+    check("...and once the new copy is, it's a checkpoint without volumes, with no list", e == (None, (0, "", None), False), e)
+    e = step("clear"), step("delete"), os.path.exists(man_path)
+    check("...as one that never had any stays", e == (None, None, False), e)
+    write(b"for.")
+    e = step("save"), step("clear"), step("delete"), snapshots_beside(rec), os.path.exists(man_path)
+    check("one that isn't whole can be deleted", e == (None, None, None, [], False), e)
+
+    step("save")
+    step("saved")
+    snap = storage.ckpt_read(man_path)["volumes"][0]["snapshot"]
+    os.chflags(snap, stat.UF_IMMUTABLE)
+    try:
+        e = step("clear")
+        after = told(), snapshots_beside(rec)
+    finally:
+        os.chflags(snap, 0)
+    check("a snapshot that can't be taken away: refused, naming it, and the checkpoint is as whole as it was", e is not None
+          and snap in e and after == (whole, [snap]) and back() == (None, b"for."), (e, after))
+    real = storage.atomic_json
+
+    def full(path, *args, **kw):
+        if path == man_path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, *args, **kw)
+    storage.atomic_json = full
+    try:
+        e = step("clear"), snapshots_beside(rec), step("restore")
+    finally:
+        storage.atomic_json = real
+    check("...on a disk too full for its list to say so, the snapshots go all the same (that makes room), and it isn't rolled back to",
+          e[:2] == (None, []) and e[2] is not None and "CRASH" not in e[2] and snap in e[2], e)
+    e = step("delete"), os.path.exists(man_path)
+    check("...and its list goes all the same, with its VM's copy or once that's a new one without volumes", e == (None, False), e)
+    e = step("save"), refusal(storage.cmd_volume_delete, Args(name="hlf", yes=True)), step("saved"), told(), os.path.exists(man_path)
+    check("a volume that's deleted while the VM is copied: the checkpoint is one without it, and has no list if that was all",
+          e == (None, None, None, (0, "", None), False), e)
+
+
+def test_checkpoint_restore_whole():
+    """Restoring a checkpoint with two volumes: while either can't be rolled back, neither is, nothing of it stays beside their
+    images, and both can still be used. Where that can only be seen half way, it says which one was."""
+    a, b = make_volume("rwa"), make_volume("rwb")
+    both, copies = [a["path"], b["path"]], [r["path"] + ".restoring" for r in (a, b)]
+    real_copy, real_rename = storage.clone_or_copy, os.rename
+
+    def write(text):
+        for p in both:
+            with open(p, "r+b") as f:
+                f.write(text)
+
+    def holds():
+        return [open(p, "rb").read(4) if os.path.exists(p) else None for p in both]
+
+    def step(op):
+        os.environ["MCOMP_VOLUMES"] = "rwa rwb"
+        try:
+            return refusal(checkpoint, Args(op=op, name="back"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def usable():
+        """What each volume says when it's opened as a start, a checkpoint or a resize opens it."""
+        return [refusal(lambda n=n: os.close(storage.open_image(storage.reg_load("volume", n)))) for n in ("rwa", "rwb")]
+
+    def second(error):
+        n = [0]
+
+        def copy(*args, **kw):
+            n[0] += 1
+            if n[0] == 2:
+                raise error
+            return real_copy(*args, **kw)
+        return copy
+    write(b"then")
+    step("save")
+    for what, error in (("there's no room for the second copy", storage.StorageError("not enough free space for a copy of 20 GB")),
+                        ("the second copy fails on the disk", OSError(errno.EIO, "Input/output error")),
+                        ("its user stops it at the second copy", KeyboardInterrupt())):
+        write(b"now!")
+        storage.clone_or_copy = second(error)
+        try:
+            e = step("restore")
+        finally:
+            storage.clone_or_copy = real_copy
+        check(f"a restore where {what}: neither volume is rolled back, no copy stays, and both can be used", e is not None
+              and "CRASH" not in e and holds() == [b"now!", b"now!"] and not any(map(os.path.exists, copies))
+              and usable() == [None, None], (e, holds(), copies, usable()))
+    write(b"now!")
+    os.chflags(b["path"], stat.UF_IMMUTABLE)
+    e = step("restore")
+    os.chflags(b["path"], 0)
+    check("a restore where the second image is locked: refused before the first is rolled back, naming it", e is not None
+          and "CRASH" not in e and b["path"] in e and holds() == [b"now!", b"now!"] and not any(map(os.path.exists, copies)),
+          (e, holds()))
+    write(b"now!")
+
+    def rename(src, dst, *args, **kw):
+        if os.path.basename(dst) == "rwb.img":
+            raise OSError(errno.EIO, "Input/output error")
+        return real_rename(src, dst, *args, **kw)
+    os.rename = rename
+    try:
+        e = step("restore")
+    finally:
+        os.rename = real_rename
+    check("a restore whose second image can't be put in its place: it says which one was rolled back and which wasn't, and to run "
+          "it again; both can be used", e is not None and "CRASH" not in e and "'rwa'" in e and "'rwb'" in e and "again" in e
+          and holds() == [b"then", b"now!"] and not any(map(os.path.exists, copies)) and usable() == [None, None],
+          (e, holds(), usable()))
+    e = step("restore")
+    check("...and run again, it rolls both back", e is None and holds() == [b"then", b"then"] and usable() == [None, None],
+          (e, holds(), usable()))
+    for n, after, says in ((1, [b"then", b"now!"], ("'rwa'", "'rwb'")), (2, [b"then", b"then"], ("the VM isn't",))):
+        write(b"now!")
+        seen = [0]
+
+        def stopped(src, dst, *args, **kw):
+            real_rename(src, dst, *args, **kw)
+            seen[0] += dst in ("rwa.img", "rwb.img")
+            if seen[0] == n:
+                seen[0] += 1
+                raise KeyboardInterrupt
+        os.rename = stopped
+        try:
+            e = step("restore")
+        finally:
+            os.rename = real_rename
+        check(f"a restore that its user stops right after it put image {n} of 2 in its place: it says what's rolled back and to run it "
+              "again; both can be used", e is not None and "CRASH" not in e and all(w in e for w in says) and "again" in e
+              and holds() == after and not any(map(os.path.exists, copies)) and usable() == [None, None], (e, holds(), usable()))
+    killed = ("import os, signal, types\nreal, n = storage.clone_or_copy, [0]\ndef copy(*args, **kw):\n    n[0] += 1\n"
+              "    if n[0] == 2:\n        os.kill(os.getpid(), signal.SIGKILL)\n    return real(*args, **kw)\n"
+              "storage.clone_or_copy = copy\nstorage.cmd_checkpoint(types.SimpleNamespace(op='restore', name='back'))\nprint('DONE')\n")
+    write(b"now!")
+    said = elsewhere(killed)
+    left = [p for p in copies if os.path.exists(p)]
+    check("a restore killed at the second copy: neither volume is rolled back, and both can be used", "DONE" not in said
+          and holds() == [b"now!", b"now!"] and usable() == [None, None] and left == copies[:1], (said, holds(), left, usable()))
+    e = step("restore")
+    check("...and the next one goes through, with no copy left", e is None and holds() == [b"then", b"then"]
+          and not any(map(os.path.exists, copies)), (e, holds()))
+    elsewhere(killed)
+    left = os.path.exists(copies[0])
+    e = refusal(storage.cmd_volume_delete, Args(name="rwa", yes=True))
+    check("...or the volume's delete takes what it left", left and e is None and not os.path.exists(copies[0])
+          and not os.path.exists(a["path"]), (left, e))
+    step("delete")
+
+
+def test_checkpoint_restore_recorded():
+    """A volume can be used after a restore however that ended: its record says which file is to be its image before that one is
+    put in place, so one killed between the two, or whose last write to the record fails, leaves nothing to put right."""
+    rec = make_volume("rrec")
+    entry, copy = storage.reg_path("volume", "rrec"), rec["path"] + ".restoring"
+    real_json, real_rename = storage.atomic_json, os.rename
+
+    def write(text):
+        with open(rec["path"], "r+b") as f:
+            f.write(text)
+
+    def holds():
+        return open(rec["path"], "rb").read(4)
+
+    def step(op):
+        os.environ["MCOMP_VOLUMES"] = "rrec"
+        try:
+            return refusal(checkpoint, Args(op=op, name="rec"))
+        except KeyboardInterrupt:
+            return "(stopped by its user)"
+        finally:
+            os.environ["MCOMP_VOLUMES"] = ""
+
+    def usable():
+        """What the volume says when it's opened for a start and, held, for a checkpoint or a resize: each None, and its record
+        names the file there is, that one alone."""
+        out = [refusal(lambda: os.close(storage.open_image(storage.reg_load("volume", "rrec"), held=h))) for h in (False, True)]
+        now = json.load(open(entry))
+        return out + [now["ident"] == numbers(rec["path"]) and not set(now) - set(rec)]
+    fine = [None, None, True]
+    write(b"then")
+    step("save")
+    for what, full, after in (
+            ("whose record can't be written", lambda: True, b"now!"),
+            ("whose record can't be written any more once the image is in place", lambda: holds() == b"then", b"then")):
+        write(b"now!")
+
+        def on_full_disk(path, obj, *args, **kw):
+            if path == entry and full():
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_json(path, obj, *args, **kw)
+        storage.atomic_json = on_full_disk
+        try:
+            e = step("restore")
+        finally:
+            storage.atomic_json = real_json
+        now = holds()
+        check(f"a restore of a volume {what}: " + ("it isn't rolled back" if after == b"now!" else "it's rolled back")
+              + ", and can be used", (e is None) == (after == b"then") and "CRASH" not in str(e) and now == after
+              and not os.path.exists(copy) and usable() == fine, (e, now, usable()))
+    killed = ("import os, signal, types\nreal = os.rename\ndef rename(src, dst, *args, **kw):\n    if dst == 'rrec.img':\n"
+              "        if sys.argv[1] == 'after':\n            real(src, dst, *args, **kw)\n        os.kill(os.getpid(), signal.SIGKILL)\n"
+              "    return real(src, dst, *args, **kw)\nos.rename = rename\n"
+              "storage.cmd_checkpoint(types.SimpleNamespace(op='restore', name='rec'))\nprint('DONE')\n")
+    for when, after in (("before", b"now!"), ("after", b"then")):
+        write(b"now!")
+        said = [elsewhere(killed, when) for _ in range(2)]        # (twice: a second one doesn't undo what the first recorded)
+        now = holds()
+        check(f"a restore killed right {when} the image is put in place, twice: the volume can be used", "DONE" not in "".join(said)
+              and now == after and usable() == fine, (said, now, usable()))
+    # The same by its user (Ctrl-C), with the program still there to tidy up: what it goes by is the file that's there.
+    def stopped(src, dst, *args, **kw):
+        if when == "after":
+            real_rename(src, dst, *args, **kw)
+        raise KeyboardInterrupt
+    for known in (True, False):
+        for when, after in (("before", b"now!"), ("after", b"then")):
+            write(b"now!")
+            if not known:
+                os.remove(entry)
+            os.rename = stopped
+            try:
+                e = step("restore")
+            finally:
+                os.rename = real_rename
+            there = usable() if os.path.exists(entry) else None
+            check(f"a restore stopped by its user right {when} the image is put in place" + ("" if known else ", its record moved away")
+                  + (": there's still no record" if not known and when == "before" else ": the volume can be used"),
+                  e is not None and "CRASH" not in e and holds() == after and not os.path.exists(copy)
+                  and there == (fine if known or when == "after" else None), (e, holds(), there))
+            if not there:
+                storage.reg_save("volume", rec)
+    write(b"now!")
+    e = step("restore")
+    check("...and a restore after that goes through", e is None and holds() == b"then" and not os.path.exists(copy)
+          and usable() == fine, (e, holds(), usable()))
+    # After the drive was connected again, the numbers alone don't tell the file that a killed restore put there from the one
+    # that was there before: the volume's own filesystem on it does.
+    formatted(rec)
+    step("save")
+    elsewhere(killed, "after")
+    found, drive = json.load(open(entry)), storage.drive_of
+    storage.reg_save("volume", {k: ({**x, "ident": [x["ident"][0] + 1, x["ident"][1]], "drive": None} if k == "next" else
+                                    [x[0] + 1, x[1]] if k == "ident" else None if k == "drive" else x)
+                                for k, x in found.items()})
+    storage.drive_of = lambda fd: (None, True)
+    try:
+        e = refusal(lambda: os.close(storage.open_image(storage.reg_load("volume", "rrec"))))
+    finally:
+        storage.drive_of = drive
+    check("...a volume whose restore was killed, on a drive that was connected again since: known by what's on it",
+          "next" in found and e is None, (e, found))
+    storage.reg_save("volume", found)
+    step("restore")
+    # A record that's there and can't be read may be another volume's by now: it isn't written over, nor its image.
+    write(b"now!")
+    whole = open(entry).read()
+    with open(entry, "w") as f:
+        f.write(whole[:20])
+    e = step("restore")
+    check("a restore of a volume whose record is damaged: refused, naming it, with nothing rolled back", e is not None
+          and "CRASH" not in e and entry in e and holds() == b"now!" and open(entry).read() == whole[:20], (e, holds()))
+    os.remove(entry)
+    e = step("restore")
+    check("...while with none (moved away, as that says) it's rolled back, and registered again", e is None and holds() == b"then"
+          and usable() == fine, (e, holds()))
+    # One of two that can't be put in place: neither is rolled back, and the registry is as it was, for both.
+    other = make_volume("rrec2")
+    os.environ["MCOMP_VOLUMES"] = "rrec rrec2"
+    quiet(checkpoint, Args(op="save", name="rec"))
+    write(b"now!")
+    whole = open(entry).read()
+    os.remove(storage.reg_path("volume", "rrec2"))
+    real = os.rename
+
+    def refused(src, dst, *args, **kw):
+        if dst in ("rrec.img", "rrec2.img"):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(src, dst, *args, **kw)
+    os.rename = refused
+    try:
+        e = step("restore")
+    finally:
+        os.rename = real
+    left = [open(entry).read() == whole, os.path.exists(storage.reg_path("volume", "rrec2")), holds(),
+            [os.path.exists(r["path"] + ".restoring") for r in (rec, other)]]
+    check("a restore that can put no volume in place says so, and leaves the registry as it was", "none of them was" in str(e)
+          and left == [True, False, b"now!", [False, False]], (e, left))
+    step("delete")
 
 
 def test_space_pools():
@@ -4329,6 +6064,7 @@ def main():
         test_case_aliases()
         test_refdisk_swap()
         test_bounded_replies()
+        test_attach_takes_its_time()
         test_reservations()
         test_manifest_parsing()
         test_folders()
@@ -4349,6 +6085,7 @@ def main():
         test_s3_quarantine_failed_run()
         test_s3_space()
         test_s3_no_auto_resync()
+        test_s3_resync_said()
         test_s3_prepare_overflow()
         test_overlap_order()
         test_reservation_lifetimes()
@@ -4362,17 +6099,41 @@ def main():
         test_start_again()
         test_start_cant_look()
         test_guest_mounts()
+        test_s3_deleted_whole()
+        test_s3_turns_file()
+        test_s3_sync_meets_delete()
+        test_s3_backups_unread()
+        test_s3_delete_asks()
         test_s3_two_stages()
         test_s3_exchange()
+        test_s3_replaced_while_read()
+        test_s3_renamed_by_case()
+        test_s3_renamed_on_both()
+        test_s3_rename_not_made()
+        test_s3_left_is_named()
+        test_s3_two_names_in_bucket()
+        test_s3_nothing_yet()
+        test_s3_names_apart()
         test_s3_space_claims()
         test_rclone_planted()
         test_s3_real_rclone()
+        test_s3_real_renamed_by_case()
+        test_s3_real_two_names()
+        test_s3_real_nothing_yet()
         test_image_paths()
         test_reconnected_drive()
+        test_drive_not_connected()
         test_told_by_drive()
         test_delete_refused_whole()
         test_s3_staging()
         test_checkpoint_order()
+        test_checkpoint_list_damaged()
+        test_checkpoint_all_volumes()
+        test_checkpoint_snapshots_apart()
+        test_checkpoint_save_whole()
+        test_checkpoint_not_whole()
+        test_checkpoint_restore_whole()
+        test_checkpoint_restore_recorded()
         test_space_pools()
         test_s3_same_size_time()
         test_s3_copy_destination()

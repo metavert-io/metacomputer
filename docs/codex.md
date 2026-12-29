@@ -54,7 +54,8 @@ and a rules file like `config/codex/metacomputer.rules.in`, with `@COMMANDS@` re
 command (`["metacomputer", "mcomp", "/Users/you/.local/bin/metacomputer"]`).
 
 A `default_tools_approval_mode` or `tool_timeout_sec` you set yourself stays as you set it; `"writes"` (or
-`"prompt"`) makes Codex ask you before the tools that act.
+`"prompt"`) makes Codex ask you before the tools that act. The install never replaces a `config.toml` that is a link (a
+file you keep elsewhere) or that changed while it ran: it leaves the file as it is and says what to do.
 
 The install changes Codex's MCP server `metacomputer` only when it's metacomputer's own, by the rule it uses for Claude
 Code's: a local command that is exactly the checkout's `bin/metacomputer`, a path earlier versions registered in the

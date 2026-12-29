@@ -1012,7 +1012,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   [ "$DP_PREV" = absent ] || printf '%s\n' "  its previous baseline $BASELINE_NAME-prev ($(vm_human "$DP_PREV_BYTES"))"
   [ -z "$settings_file" ] || printf '%s\n' "  its settings, config/vms/$VM_NAME.env, and its runtime folder"
   [ "$del_vault" = 0 ] || printf '%s\n' "  its vault folder $(mc_tilde "$own_vault"), with every secret in it"
-  [ -z "$DP_VOLS" ] || printf '%s\n' "  its volumes: $DP_VOLS(each asks again)"
+  [ -z "$DP_VOLS" ] || printf '%s\n' "  its volumes: $DP_VOLS(each asks again; a folder volume is only forgotten, its files stay)"
   [ -z "$hosted_mark" ] || printf '%s\n' "  its SSH keys ($(mc_tilde "$SSH_DIR"), the controlling Mac's public keys with them) and its entry in that Mac's list here (.hosted/${hosted_mark%% *}/vms.json): it's a VM kept for the controlling Mac ${hosted_mark%% *}"
   printf '%s\n' "It keeps:"
   [ "$del_vault" = 1 ] || printf '%s\n' "  the vault folder $(mc_tilde "$(mc_vault_dir)") (--delete-vault deletes a VM's own)"
