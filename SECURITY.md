@@ -5746,6 +5746,11 @@ both:
 | `syslog` | RFC 5424 over TLS, octet-counted (RFC 5425), up to 100 messages a connection: facility user, severity 6 info, 4 warn, 3 error; APP-NAME `metacomputer-vault`, PROCID `-`, MSGID the op; structured data `[metacomputer@32473 seq family vm id hash prev sig]` (32473 is the enterprise number for documentation, RFC 5612); MSG the event's line, no byte-order mark | `syslog+tls://host:6514` |
 | `ntfy` | ntfy's JSON publishing to the server's root, with the URL's query if it has one (ntfy's `?auth=` access token; `list` masks it like the topic): `topic` (the URL's last part), `title` `<vm> - vault: <op>`, `message` one line such as `#42 fill name=x-login field=password vm=metacomputer -> ok https://x.com [Claude in ~/Projects/foo]`, `priority` 4 for refusals and errors, 3 otherwise, `tags`. No signature | `https://ntfy.sh/<topic>` |
 
+The time each gives is the event's `ts`. A refusal written while the vault is locked can
+hold anything there, so one that isn't an RFC 3339 time isn't passed on as one: a
+CloudEvent has no `time` then, an OTLP record's is 0 (unknown), and a syslog header has
+`-`. The event's own line has it as it was written.
+
 ```
 metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.example:6514 [--ca ca.pem]
 metacomputer secrets audit-sink add otel --kind otlp --url http://127.0.0.1:4318 --required   # uses wait for it to accept their record

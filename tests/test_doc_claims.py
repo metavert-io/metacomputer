@@ -7915,6 +7915,11 @@ CLAIMS = [
     ("docs/commands.md", r"\(exit 0 passed, 1 failed, 3 inconclusive, 5 not-run\); (\d) is an error that recorded nothing",
      lambda m: int(m[1]) == 7 and "EXIT_ERROR = 7" in raw("lib/tasks.py") and "return EXIT_ERROR" in raw("lib/tasks.py")
      and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
+    ("SECURITY.md", r"one that isn't an RFC 3339 time isn't passed on as one: a\s+CloudEvent has no `time` then, an OTLP record's is 0 "
+                    r"\(unknown\), and a syslog header has\s+`-`",
+     lambda m: 'if let t = eventTime(e) { s += ",\\"time\\":" + canonicalString(t) }' in raw(SINKS)
+     and '"timeUnixNano": epochNanos(eventTime(e) ?? "")' in raw(SINKS) and '>1 \\(eventTime(e) ?? "-") \\(hostLabel())' in raw(SINKS)
+     and raw(SINKS).count('e["ts"]') == 1),
     ("SECURITY.md", r"An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error \(`audit-sink list`,\s+`test`, the "
                     r"unlock terminal\), never taken for one with nothing left to send",
      lambda m: "guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }" in raw("vault/Sinks.swift")

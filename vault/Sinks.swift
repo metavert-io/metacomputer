@@ -337,22 +337,34 @@ let hostLabelValue: String = {
 
 func hostLabel() -> String { hostLabelValue }
 
-/// "2026-11-17T18:04:05.123456Z" (or an older event's offset form) as Unix nanoseconds.
+/// A record's `ts` when it's a time as RFC 3339 and a syslog header write one ("2026-11-17T18:04:05.123456Z", or an older
+/// event's offset form), else nil: a refusal written while the vault was locked has no creation MAC, so any program of yours can
+/// write one, with anything as its `ts`.
+func eventTime(_ e: [String: Any]) -> String? {
+    guard let t = e["ts"] as? String,
+          matches(t, "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+                     + "(\\.[0-9]{1,6})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z") else { return nil }
+    return t
+}
+
+/// "2026-11-17T18:04:05.123456Z" (or an older event's offset form) as Unix nanoseconds; "0" (unknown, in OTLP) for anything
+/// else, a time before 1970 and one past what 64 bits hold (in 2262).
 func epochNanos(_ iso: String) -> String {
+    func nanos(_ secs: Int, _ rest: Int) -> String {
+        secs >= 0 && secs < Int.max / 1_000_000_000 ? String(secs * 1_000_000_000 + rest) : "0"
+    }
     if iso.hasSuffix("Z"), let dot = iso.firstIndex(of: ".") {
         var t = tm()
         let base = String(iso[..<dot])
         let frac = String(iso[iso.index(after: dot)..<iso.index(before: iso.endIndex)])
         guard frac.allSatisfy(\.isNumber), frac.count <= 9,
               base.withCString({ strptime($0, "%Y-%m-%dT%H:%M:%S", &t) }) != nil else { return "0" }
-        let secs = Int64(timegm(&t))
-        let nanos = Int64(frac + String(repeating: "0", count: 9 - frac.count)) ?? 0
-        return String(secs * 1_000_000_000 + nanos)
+        return nanos(timegm(&t), Int(frac + String(repeating: "0", count: 9 - frac.count)) ?? 0)
     }
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime]
     guard let d = f.date(from: iso) else { return "0" }
-    return String(Int64(d.timeIntervalSince1970) * 1_000_000_000)
+    return nanos(Int(d.timeIntervalSince1970), 0)
 }
 
 /// CloudEvents 1.0, structured mode, as the events stream sends them: `id` the event's UUID
@@ -369,8 +381,8 @@ func cloudEventBody(_ ev: OutEvent) -> String {
     s += ",\"mcompverified\":" + (ev.verified ? "true" : "false")
         + ",\"source\":" + canonicalString("metacomputer/" + hostLabel()) + ",\"specversion\":\"1.0\""
     if let vm = e["vm"] as? String { s += ",\"subject\":" + canonicalString(vm) }
-    return s + ",\"time\":" + canonicalString((e["ts"] as? String) ?? "") + ",\"type\":"
-        + canonicalString(cloudEventsTypePrefix + ".vault." + op) + "}"
+    if let t = eventTime(e) { s += ",\"time\":" + canonicalString(t) }
+    return s + ",\"type\":" + canonicalString(cloudEventsTypePrefix + ".vault." + op) + "}"
 }
 
 /// OTLP/HTTP JSON logs, as the events stream sends them (family "vault", type = op), plus the
@@ -396,7 +408,7 @@ func otlpBody(_ events: [OutEvent], key: [UInt8]) -> String {
         }
         attrs.append(s("metacomputer.signature", recordSignature(key, raw, verified: ev.verified)))
         let sev = severityOf(e)
-        return ["timeUnixNano": epochNanos((e["ts"] as? String) ?? ""), "observedTimeUnixNano": observed, "severityNumber": sev.otlp,
+        return ["timeUnixNano": epochNanos(eventTime(e) ?? ""), "observedTimeUnixNano": observed, "severityNumber": sev.otlp,
                 "severityText": sev.text, "body": ["stringValue": raw], "attributes": attrs]
     }
     let resource: [String: Any] = ["attributes": [s("service.name", "metacomputer-vault"), s("service.version", buildSourceHash),
@@ -418,12 +430,12 @@ func syslogMessage(_ ev: OutEvent, key: [UInt8]) -> String {
     let pri = syslogFacility * 8 + severityOf(e).syslog
     let op = syslogField((e["op"] as? String) ?? "event", max: 32)
     let sig = recordSignature(key, raw, verified: ev.verified)
+    // (cleaned too: a line break here would begin a message of its own in a collector's file)
+    func param(_ k: String) -> String { sdEscape(clean(e[k] as? String ?? "")) }
     var sd = "[\(syslogSDID) seq=\"\((e["seq"] as? NSNumber)?.intValue ?? 0)\" family=\"vault\""
-    if let vm = e["vm"] as? String { sd += " vm=\"\(sdEscape(vm))\"" }
-    sd += " id=\"\(sdEscape((e["id"] as? String) ?? ""))\" hash=\"\(sdEscape((e["hash"] as? String) ?? ""))\""
-        + " prev=\"\(sdEscape((e["prev"] as? String) ?? ""))\" verified=\"\(ev.verified)\" sig=\"\(sig)\"]"
-    let ts = (e["ts"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "-"
-    return "<\(pri)>1 \(ts) \(hostLabel()) metacomputer-vault - \(op) \(sd) \(raw)"
+    if e["vm"] is String { sd += " vm=\"\(param("vm"))\"" }
+    sd += " id=\"\(param("id"))\" hash=\"\(param("hash"))\" prev=\"\(param("prev"))\" verified=\"\(ev.verified)\" sig=\"\(sig)\"]"
+    return "<\(pri)>1 \(eventTime(e) ?? "-") \(hostLabel()) metacomputer-vault - \(op) \(sd) \(raw)"
 }
 
 /// A syslog header field (the MSGID): printable ASCII only, at most max characters; "-" when nothing is left.

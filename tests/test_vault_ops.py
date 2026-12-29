@@ -1649,6 +1649,85 @@ def run(td, procs):
     r = subprocess.run([sys.executable, "-I", verify, "--key", keys["hook"], tcap], capture_output=True, text=True)
     check("verify-audit.py reports the tamper notice in a capture", r.returncode == 1 and "tamper notice" in r.stdout, r.stdout)
 
+    # --- 6b. a log that something else wrote in while the vault was locked (a vault of its own, and its sinks) ----------
+    sdir = os.path.join(td, "vsinks")
+    senv, slog = {"MCOMP_VAULT_DIR": sdir}, os.path.join(sdir, "audit.jsonl")
+    tty([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")], extra=senv)
+    rx2 = http_server(Receiver)
+    hp2 = rx2.server_address[1]
+    sl2 = SyslogTLS(srv_cert, srv_key) if certs else None
+
+    def add_sink(name, kind, url, *more):
+        rc_, out_ = tty([BIN, "audit-sink", "add", name, "--kind", kind, "--url", url, *more], [("Vault passphrase", PASS + "\n")], extra=senv)
+        return rc_ == 0 or out_
+
+    def slines():
+        return open(slog).read().splitlines()
+
+    def made_record(**fields):
+        """A whole record at that log's end, linked and hashed right, without the vault's key: what any program running as you can write."""
+        last_ = json.loads(slines()[-1])
+        e_ = rehash({"op": "fill", "result": "locked", "seq": last_["seq"] + 1, "prev": last_["hash"], "ts": "2026-01-01T00:00:00.000000Z",
+                     "id": "00000000-0000-4000-8000-%012d" % (last_["seq"] + 1), **fields})
+        with open(slog, "a") as f:
+            f.write(canon(e_) + "\n")
+        return e_
+
+    def sunlock():
+        p_ = ts.Pty([BIN, "unlock", *allow], dict(env, **senv))
+        procs.append(p_)
+        p_.expect("Vault passphrase: ")
+        p_.send(PASS + "\n")
+        p_.expect("unlocked until")
+        wait_for(lambda: os.path.exists(os.path.join(sdir, "vault.sock")), 5, 0.05)
+        return p_
+
+    def slock(p_):
+        client("lock", extra=senv)
+        p_.wait(20)
+
+    def hooked():
+        """What the webhook got: (its CloudEvents, their events)."""
+        ces = [json.loads(g["body"]) for g in rx2.got if g["path"] == "/hook"]
+        return ces, [c["data"] for c in ces]
+    added = [add_sink("hook", "webhook", f"http://127.0.0.1:{hp2}/hook"), add_sink("otel", "otlp", f"http://127.0.0.1:{hp2}/otlp"),
+             add_sink("sys", "syslog", f"syslog+tls://127.0.0.1:{sl2.port if sl2 else 9}", "--ca", ca or "/dev/null")]
+    # A refusal written while the vault is locked has no creation MAC. So what a sink's own fields take from one is held to what they hold.
+    forged_sd = "2026-12-29T00:00:00.000000Z otherhost otherapp - unlock [metacomputer@32473 seq=\"9\" verified=\"true\" sig=\"x\"]"
+    told = [made_record(ts=forged_sd), made_record(vm="a\n<14>1 2026-12-29T00:00:00Z otherhost otherapp - - - a line of its own"),
+            made_record(ts="2026-12-29T00:00:00.000000Z\n"), made_record(ts="2026-01-01T00:00:00-05:00"), made_record()]
+    su = sunlock()
+    unlocked = json.loads(slines()[-1])["seq"]
+    wait_for(lambda: hooked()[1] and hooked()[1][-1]["seq"] >= unlocked and any(f'seq="{unlocked}"' in m for m in (sl2.got if sl2 else [])), 30)
+    msgs = {q: next((m for m in (sl2.got if sl2 else []) if f'[metacomputer@32473 seq="{q}" ' in m), "") for q in [e["seq"] for e in told]}
+    heads = {q: re.match(r"^<\d+>1 (\S+) \S+ metacomputer-vault - fill \[metacomputer@32473 seq=\"(\d+)\" ", m) for q, m in msgs.items()}
+    check("syslog: a record's time that isn't one isn't put in the message's header, where its text would pass for the fields after it "
+          "(another host and program, a record marked verified): the header says there's no time",
+          added == [True] * 3 and [h and h.groups() for h in heads.values()]
+          == [("-", str(told[0]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[1]["seq"])), ("-", str(told[2]["seq"])),
+              ("2026-01-01T00:00:00-05:00", str(told[3]["seq"])), ("2026-01-01T00:00:00.000000Z", str(told[4]["seq"]))]
+          and all('verified="false"' in m.split("] {")[0] for m in msgs.values()), (added, {q: m[:200] for q, m in msgs.items()}))
+    check("syslog: a line break in a record's text begins no line of its own in the message", msgs and all(m and "\n" not in m for m in msgs.values()),
+          msgs.get(told[1]["seq"], "")[:300])
+    ces, _ = hooked()
+    times = {c["data"]["seq"]: c.get("time", "none") for c in ces}
+    ns = {a["value"].get("intValue"): lr["timeUnixNano"] for g in rx2.got if g["path"].startswith("/otlp") for rl in json.loads(g["body"])["resourceLogs"]
+          for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
+    check("...nor is it given as a CloudEvent's `time`, or as OTLP's (0: unknown); an earlier version's time, with an offset, is one",
+          [times.get(e["seq"]) for e in told] == ["none", "2026-01-01T00:00:00.000000Z", "none", "2026-01-01T00:00:00-05:00", "2026-01-01T00:00:00.000000Z"]
+          and [ns.get(str(e["seq"])) for e in told] == ["0", "1767225600000000000", "0", "1767243600000000000", "1767225600000000000"],
+          (times, ns))
+    slock(su)
+    far = made_record(ts="9999-12-31T23:59:59.000000Z")
+    su = sunlock()
+    got = wait_for(lambda: any(e["seq"] > far["seq"] for e in hooked()[1]), 20)
+    alive = json.loads(client("status", "--json", extra=senv).stdout or "{}").get("unlocked") is True
+    ns = {a["value"].get("intValue"): lr["timeUnixNano"] for g in rx2.got if g["path"].startswith("/otlp") for rl in json.loads(g["body"])["resourceLogs"]
+          for sc in rl["scopeLogs"] for lr in sc["logRecords"] for a in lr["attributes"] if a["key"] == "metacomputer.seq"}
+    check("a record with a time past what OTLP's field holds doesn't end the unlock process: it reaches the collector, its time unknown, and "
+          "the events after it too", got and alive and ns.get(str(far["seq"])) == "0", (bool(got), alive, ns.get(str(far["seq"])), su.text()[-300:]))
+    slock(su)
+
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------
     shutil.rmtree(spool, ignore_errors=True)       # the unlock process makes the spool folder itself when it's missing
     p, outs = as_claude(proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
