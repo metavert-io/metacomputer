@@ -301,6 +301,8 @@ let maxRuleSeconds = 30 * 86400
 
 /// The longest text a confirmation (macOS's dialog) is given: a rule whose text is longer can't be confirmed there.
 let maxConfirmText = 400
+/// Room for a whole rule on one line: the most targets, names and destinations one can have, and its folder's path.
+let maxRuleLine = 10_000
 
 /// What macOS's dialog says for a request: its id, how far allowing it reaches, and what it would do.
 func confirmRequestText(_ id: String, _ scope: ApprovalScope, name: String, _ summary: String) -> String {
@@ -944,7 +946,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             rec["op"] = "rule_add"
             rec["result"] = "ok"
             audit(paths, rec, macKey: vaultAuditKey(paths, key))
-            oprint(clean("Rule \(rule.id): \(rule.what) without asking, for Claude Code sessions in \(tildePath(project)), until \(rule.expires).", max: 500))
+            oprint(clean("Rule \(rule.id): \(rule.what) without asking, for Claude Code sessions in \(tildePath(project)), until \(rule.expires).", max: maxRuleLine))
             return Exit.ok
         }
         var req: [String: Any] = ["op": "rule_add", "project": project, "for_s": seconds]
@@ -953,7 +955,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let s = a.last("session") { req["session"] = s }
         let res = try requestRule(paths, req)
         if res["ok"] as? Bool == true {
-            oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: 500))
+            oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: maxRuleLine))
             return Exit.ok
         }
         eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 400))
@@ -970,7 +972,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         for r in list {
             let whom = (r["project"] as? String ?? "").isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(r["project"] as? String ?? "?"))"
             oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? "") \(whom), "
-                         + "until \(r["expires"] ?? "?") (\((r["expires_in_s"] as? Int ?? 0) / 60) min left), confirmed with \(r["confirmed"] ?? "?")", max: 500))
+                         + "until \(r["expires"] ?? "?") (\((r["expires_in_s"] as? Int ?? 0) / 60) min left), confirmed with \(r["confirmed"] ?? "?")", max: maxRuleLine))
         }
         return Exit.ok
     case "remove":
@@ -1068,7 +1070,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
         oprint(clean("Rule \(rule.id): \(rule.what) without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
-                     + ", until \(rule.expires).", max: 500))
+                     + ", until \(rule.expires).", max: maxRuleLine))
         return Exit.ok
     }
     var req: [String: Any] = ["op": "rule_add", "use": kind, "site": site, "for_s": seconds, "project": project]
@@ -1077,7 +1079,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
-                     + ", until \(res["expires"] ?? "?").", max: 500))
+                     + ", until \(res["expires"] ?? "?").", max: maxRuleLine))
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 400))

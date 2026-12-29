@@ -2203,7 +2203,7 @@ def shown_whole_or_not_asked(limit):
             and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
             and 0 < d.find("            park(cr)") < d.find('approve("code", ')
             and "    func park(_ cr: CodeRequest) {\n        guard cr.askable else { return codeFinish(cr, state: \"refused\", reason: tooLongToAsk) }" in d
-            and '"continue_url", "requests"]' in s)
+            and '"continue_url", "requests", "rules"]' in s)
 
 
 def every_question_says_where_and_who():

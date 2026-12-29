@@ -1467,8 +1467,9 @@ final class UnlockServer {
 
     func reply(_ c: Int32, _ obj: [String: Any]) {
         // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable). So do
-        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole.
-        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests"]
+        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole. And the
+        // rules: what each allows without asking is judged there.
+        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests", "rules"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))

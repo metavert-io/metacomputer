@@ -697,6 +697,16 @@ def run(td, procs):
           "not confirmed with a shortened text", r.returncode == 2 and "can't be shown whole" in r.stdout + r.stderr
           and not [x for x in lst3 if x.get("project") == deep], (r.stdout, r.stderr, shown_dialogs[-1:]))
     lst = lst + [x for x in lst3 if x not in lst]
+    # What a rule allows is judged by its listing too.
+    hosts = [f"links{i}." + "h" * 60 + ".example" for i in range(8)]
+    rc, out = tty([BIN, "rule", "add", "code", "--site", SITE, "--from", "stdin", *sum((["--link-host", h] for h in hosts), []), "--passphrase"],
+                  [("Vault passphrase", PASS + "\n")])
+    as_text, as_json = client("rule", "list").stdout, json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])
+    long_rule = [x for x in as_json if x["use"] == "code"]
+    check("rule list, its JSON and the answer when a rule is made show what it allows whole, however many hosts it names", rc == 0 and long_rule
+          and all(", ".join(hosts) in t for t in (long_rule[0]["what"], as_text, out.split("Vault passphrase")[-1])), (out[-300:], as_text, long_rule))
+    for x in long_rule:
+        client("rule", "remove", x["id"])
     # The folder a rule is for is checked by the unlock process too: any program of the user's can ask it directly.
     here, linked = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), os.path.join(os.path.realpath(td), "linked")
     os.symlink(proj1, linked)
