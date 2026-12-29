@@ -75,6 +75,11 @@ os.chmod(os.path.join(TMP, "runner"), 0o755)
 os.environ["MCOMP_LUME"] = os.path.join(TMP, "runner")
 import procinfo  # noqa: E402
 import storage  # noqa: E402
+# The Keychain, stood in for: nothing in it, which `security` says with exit 44. Never this Mac's.
+with open(os.path.join(TMP, "security"), "w") as _f:
+    _f.write("#!/bin/sh\nexit 44\n")
+os.chmod(os.path.join(TMP, "security"), 0o755)
+storage.SECURITY = os.path.join(TMP, "security")
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "tests"))
@@ -726,6 +731,17 @@ def refusal(fn, *a):
     except Exception as e:      # noqa: BLE001  (an older reader's PermissionError: not a refusal)
         return f"CRASH {type(e).__name__}: {e}"
     return None
+
+
+def said_by(fn, *a):
+    """(fn's refusal, or None when it went ahead; what it printed)"""
+    out, e = io.StringIO(), None
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            fn(*a)
+        except storage.StorageError as refused:
+            e = str(refused)
+    return e, out.getvalue()
 
 
 def test_held_strictly():
@@ -3277,6 +3293,88 @@ def sync_with(rec, script, **kw):
     return r, (open(log).read() if os.path.exists(log) else "")
 
 
+def test_s3_deleted_whole():
+    """An S3 volume's delete takes its private folder (the sync copy, what its syncs go by, the older versions they kept) and its
+    keys, or says that it couldn't, and it's a volume still. What's left of one never becomes a new volume's."""
+    names = ["mine.txt", "theirs.txt"]
+    script = 'case "$1" in bisync) echo b > "$2/theirs.txt"; : > "$5/a.path1.lst"; : > "$5/a.path2.lst" ;; esac\nexit 0\n'
+
+    def synced(name):
+        """(its record, its two copies, its private folder) for a new one, after a sync that left both files in both copies"""
+        rec, shared, sync = s3_stage(name)
+        open(os.path.join(shared, "mine.txt"), "w").write("a\n")
+        r, _ = sync_with(rec, script)
+        check(f"({name} has synced: both copies have both files)", r["ok"] and sorted(os.listdir(sync)) == names
+              == sorted(os.listdir(shared)), (r.get("summary"), os.listdir(sync), os.listdir(shared)))
+        return rec, shared, sync, storage.s3_dir(name)
+
+    def delete(name):
+        return refusal(storage.cmd_volume_delete, Args(name=name, yes=True))
+    s3_stage("sdelkeys")
+    none, storage.SECURITY = storage.SECURITY, os.path.join(TMP, "security-closed")
+    with open(storage.SECURITY, "w") as f:
+        f.write("#!/bin/sh\nexit 36\n")                                 # (it can't be asked: locked, and nobody there)
+    os.chmod(storage.SECURITY, 0o755)
+    try:
+        e, said = said_by(storage.cmd_volume_delete, Args(name="sdelkeys", yes=True))
+    finally:
+        storage.SECURITY = none
+    check("volume delete of an S3 volume whose keys can't be taken out of the Keychain says so, and where they are",
+          e is None and "couldn't be taken out of the Keychain (security exited 36)" in said and "are gone" not in said, (e, said))
+    s3_stage("sdelnone")
+    e, said = said_by(storage.cmd_volume_delete, Args(name="sdelnone", yes=True))
+    check("...while with none there they're gone", e is None and "its keys are gone from the Keychain" in said, (e, said))
+
+    rec, shared, sync, d = synced("sdel")
+    entry = storage.reg_path("volume", "sdel")
+    os.chflags(entry, stat.UF_IMMUTABLE)
+    try:
+        e = delete("sdel")
+    finally:
+        os.chflags(entry, 0)
+    check("...one whose record is locked: refused, naming it, before anything goes", entry in str(e) and "it's locked" in str(e)
+          and os.path.isdir(sync) and sorted(os.listdir(sync)) == names, (e, os.path.isdir(sync)))
+    if not os.path.isdir(sync):
+        rec, shared, sync, d = synced("sdel2")
+    name = rec["name"]
+    locked, other = (os.path.join(sync, n) for n in reversed(names))
+    os.chflags(locked, stat.UF_IMMUTABLE)
+    try:
+        e = delete(name)
+        check("...one whose private folder can't be deleted: refused, naming the folder, and it's a volume still",
+              d in str(e) and "CRASH" not in str(e) and storage.reg_load("volume", name) and os.path.exists(locked), e)
+        # Whatever else had gone by then: a sync before the next delete mustn't take it for deleted by someone.
+        if os.path.exists(other):
+            os.remove(other)
+        r, _ = sync_with(rec, script)
+        check("...and a sync after that takes none of its files for deleted", r["ok"] and sorted(os.listdir(shared)) == names,
+              (r.get("summary"), os.listdir(shared)))
+    finally:
+        os.chflags(locked, 0)
+    if storage.reg_load("volume", name):
+        e = delete(name)
+        check("...and once it can, the delete takes all of it, and leaves the local copy", e is None and not os.path.exists(d)
+              and not storage.reg_load("volume", name) and sorted(os.listdir(shared)) == names, (e, os.path.exists(d)))
+
+    # What an earlier version's delete left behind.
+    d, local = storage.s3_dir("sdelleft"), os.path.join(os.path.dirname(shared), "sdelleft.noindex")
+    kept = os.path.join(d, "backup", "good.txt")
+    os.makedirs(os.path.dirname(kept))
+    open(kept, "w").write("the only one\n")
+    e = refusal(s3_fixture, "sdelleft")
+    check("a new S3 volume by a name whose private folder is still there: refused, naming it, with nothing made or touched",
+          d in str(e) and "CRASH" not in str(e) and not storage.reg_load("volume", "sdelleft") and not os.path.exists(local)
+          and not os.path.exists(storage.stage_folder({"name": "sdelleft", "path": local})) and os.path.exists(kept), e)
+    if os.path.exists(local):
+        os.rmdir(local)
+        storage.reg_delete("volume", "sdelleft")
+        shutil.rmtree(storage.stage_folder({"name": "sdelleft", "path": local}))
+    os.rename(d, d + ".aside")
+    e = refusal(s3_fixture, "sdelleft")
+    check("...and made once that's moved away", e is None and storage.reg_load("volume", "sdelleft"), e)
+    delete("sdelleft")
+
+
 def test_s3_two_stages():
     """Recheck P1 #1 and #2 (F1, F9): rclone works only on a private sync copy; the shared copy is reached
     through its own checked descriptor, and what comes from the bucket is quarantined before it has its name
@@ -3822,16 +3920,6 @@ def test_drive_not_connected():
 
     def take_off():
         return hdiutil("detach", "-quiet", "-force", mnt)
-
-    def said_by(fn, a):
-        """(what fn was refused with, or None; what it printed)"""
-        out, e = io.StringIO(), None
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            try:
-                fn(a)
-            except storage.StorageError as refused:
-                e = str(refused)
-        return e, out.getvalue()
 
     def step(op, name="aw", volumes=""):
         os.environ["MCOMP_VOLUMES"] = volumes
@@ -5032,6 +5120,7 @@ def main():
         test_start_again()
         test_start_cant_look()
         test_guest_mounts()
+        test_s3_deleted_whole()
         test_s3_two_stages()
         test_s3_exchange()
         test_s3_space_claims()

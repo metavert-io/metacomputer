@@ -352,6 +352,12 @@ again, and its first sync brings the bucket's files back.
   go in arguments, rclone.conf, logs, events or the VM, and rclone's output is scrubbed of
   them before it's logged (`storage/s3/NAME/rclone.log`). `volume delete` removes them
   from the Keychain (the bucket and the local copy stay).
+- **Deleting.** `volume delete NAME` takes the keys out of the Keychain and deletes the
+  volume's private folder (`storage/s3/NAME`: the sync copy, what its syncs go by, the
+  backups). The bucket and the local copy stay. When that folder can't be deleted, or only in
+  part, the volume stays too and the command says so: run it again. What the syncs go by goes
+  first, so one that comes in between takes no missing file for a deleted one. A new S3 volume
+  isn't made while the private folder of an earlier one by that name is still there.
 - **rclone** is pinned by version and SHA-256 in `config/defaults.env` and downloaded on
   first use by `scripts/fetch-artifacts.sh rclone`, like the build's other artifacts:
   rclone's `SHA256SUMS` must be signed by rclone's release key (fingerprint pinned; only

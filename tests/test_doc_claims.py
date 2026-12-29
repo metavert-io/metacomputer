@@ -7093,6 +7093,14 @@ CLAIMS = [
      lambda m: (lambda f: f.count("unlink_walked(") == 2 and 0 < f.find("if keep:") < f.find("else:")
                 < f.find('unlink_walked(rec["path"], rec, kind="refdisk", look=True)') < f.find('confirm(f"Delete reference disk')
                 < f.find('unlink_walked(rec["path"], rec, kind="refdisk")\n'))(py_top_fn("lib/storage.py", "cmd_refdisk_delete"))),
+    ("docs/storage.md", r"When that folder can't be deleted, or only in part, the volume stays too and the command says so: run it again\. "
+                        r"What the syncs go by goes first, so one that comes in between takes no missing file for a deleted one\. A new S3 "
+                        r"volume isn't made while the private folder of an earlier one by that name is still there",
+     lambda m: (lambda f: 0 < f.find('safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)')
+                < f.find("except OSError as e:\n                    raise StorageError(") < f.rfind('reg_delete("volume", a.name)'))(
+         py_top_fn("lib/storage.py", "cmd_volume_delete"))
+     and (lambda f: 0 < f.find("kept = s3_dir(a.name)\n    if os.path.lexists(kept):\n        raise StorageError(") < f.find("with reserved("))(
+         py_top_fn("lib/storage.py", "create_s3"))),
     ("docs/storage.md", r"also snapshots every disk volume in `VOLUMES` \([^)]*\)\. When one of them can't be found, or its record can't "
                         r"be read, nothing is saved",
      lambda m: (lambda f: 'parse_list(env("VOLUMES"), "volume")' in f and "safe_parse(" not in f

@@ -46,6 +46,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -2471,6 +2472,7 @@ def cmd_volume_delete(a):
                 delete_disk(a, rec, snaps)
                 reg_delete("volume", a.name)
     else:
+        unlink_walked(os.path.realpath(reg_path("volume", a.name)), look=True)      # (its record goes last)
         if rec.get("kind") in FOLDER_KINDS:
             h = holder_of(rec.get("path", ""), "folder", strict=True)
             if h:
@@ -2487,7 +2489,7 @@ def cmd_volume_delete(a):
                     safedelete.check(d, safedelete.protected())
                 except safedelete.Refused as e:
                     raise StorageError(f"not deleting volume '{a.name}': {e}")
-            lockf = None
+            lockf, keys_kept = None, 0
             if os.path.isdir(d):
                 lockf = os.open(os.path.join(d, "sync.lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
                                 0o600)
@@ -2499,20 +2501,28 @@ def cmd_volume_delete(a):
             try:
                 remove_stage(rec)
                 for what in ("access_key_id", "secret_access_key"):
-                    subprocess.run([SECURITY, "delete-generic-password", "-s", keychain_service(a.name), "-a", what],
-                                   capture_output=True)
+                    rc = subprocess.run([SECURITY, "delete-generic-password", "-s", keychain_service(a.name), "-a", what],
+                                        capture_output=True).returncode
+                    if rc not in (0, NO_SUCH_ITEM):
+                        keys_kept = rc
+                # What its syncs go by goes first: with the rest gone in part, and that still there, the next one would
+                # take the files that are missing in the sync copy for deleted, and delete them everywhere.
                 try:
-                    safedelete.rmtree(d)
+                    safedelete.rmtree(stage_base_path(a.name), os.path.join(d, "bisync"), d)
                 except safedelete.Refused as e:
                     raise StorageError(f"volume '{a.name}': its state folder was kept: {e}")
-                except OSError:
-                    pass
+                except OSError as e:
+                    raise StorageError(f"volume '{a.name}' is still there: its private folder {d} couldn't be deleted "
+                                       f"({e.strerror}), or only in part. If something in it is locked, this unlocks it: chflags -R "
+                                       f"nouchg {shlex.quote(d)}. Then run this again") from None
             finally:
                 if lockf is not None:
                     os.close(lockf)
         reg_delete("volume", a.name)
     if rec.get("kind") == "s3":
-        print(f"  its keys are gone from the Keychain; the bucket and the local copy ({esc(rec.get('path', ''))}) are untouched")
+        print("  " + (f"! its keys couldn't be taken out of the Keychain (security exited {keys_kept}): delete the items named "
+                      f"\"metacomputer S3 volume {a.name}\" in Keychain Access" if keys_kept else "its keys are gone from the Keychain")
+              + f"; the bucket and the local copy ({esc(rec.get('path', ''))}) are untouched")
     if rec.get("kind") in FOLDER_KINDS:
         print(f"volume '{a.name}' removed; the folder {esc(rec.get('path', ''))} and its files are untouched")
     elif getattr(a, "keep_image", False):
@@ -3264,6 +3274,7 @@ def swap_image(v, copy):
 # stores them through `security`'s own prompt); for each run they're read into rclone's environment
 # only (an rclone remote defined by RCLONE_CONFIG_MCS3_*), never into argv, rclone.conf, logs or events.
 SECURITY = "/usr/bin/security"
+NO_SUCH_ITEM = 44            # its exit code when the Keychain has no such item
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 ENDPOINT_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$")
 REGION_RE = re.compile(r"^[a-z0-9-]{1,32}$")
@@ -4432,6 +4443,11 @@ def create_s3(a):
     prefix = (a.prefix or "").strip("/")
     if prefix and (not PREFIX_RE.match(prefix) or ".." in prefix.split("/")):
         raise StorageError("--prefix: folder names of letters, digits, . _ - separated by /")
+    kept = s3_dir(a.name)
+    if os.path.lexists(kept):
+        raise StorageError(f"{kept} is still there, the private folder of an earlier volume '{a.name}'. A new one by that name would "
+                           "go by what's in it, and could delete files that were never in it. Its backup folder has the older "
+                           "versions that the syncs kept: take out what you want, move the folder away, then run this again")
     d, create = destination("volumes", a.dir, "copy")
     dfd = None
     leaf = a.name + ".noindex"
