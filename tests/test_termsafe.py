@@ -98,6 +98,33 @@ def main():
           guest.command_line(fill + word + " more") == fill + "…" and guest.command_line(fill + word[:12]) == fill + word[:12],
           (guest.command_line(fill + word + " more"), guest.command_line(fill + word[:12])))
 
+    # A secret in a command line, however its program takes it (\0 between the arguments, as /proc has them; or one text,
+    # as a program that writes its own title has, or a shell's -c). All made up.
+    shown = {}
+    for line in ("mysql\0--password\0hunter2", "mysql\0--password\0hunter2 two\0db", "x\0--db-password\0-hunter2", "x\0--password=hunter2 two",
+                 "x\0--password\0--api-key\0hunter2", "x\0-passphrase\0hunter2", "x\0--secret-key\0hunter2", "curl\0-u\0bob:hunter2",
+                 "curl\0-u\0bob:hunter2 two\0u", "curl\0-ubob:hunter2", "curl\0--proxy-user\0bob:hunter2", "curl\0--user=bob:hunter2",
+                 "curl\0-H\0Authorization: Bearer hunter2", "curl\0-H\0authorization: hunter2", "curl\0-H\0Authorization: Odd hunter2",
+                 "curl\0-H\0Proxy-Authorization: Basic hunter2", "curl\0-H\0Cookie: a=b; s=hunter2", "curl\0-H\0X-Api-Key: hunter2",
+                 "git\0clone\0https://bob:hunter2@example.com/x", "git\0clone\0https://hunter2@example.com/x",
+                 "curl\0-d\0{\"password\": \"hunter2 two\"}", "TOKEN=hunter2", "TOKEN=\"\"hunter2"):
+        shown[line] = guest.command_line(line)
+        text = line.replace("\0", " ")
+        if "hunter2 two" not in line:
+            shown[text] = guest.command_line(text)
+            shown["sh -c"] = shown.get("sh -c", "") + guest.command_line("sh\0-c\0" + text)
+    check("inspect: a password, a token or a key in a command line is masked, also after a space, in `-u NAME:...`, a header "
+          "or an address", not any("hunter2" in v or "two" in v for v in shown.values()),
+          {k: v for k, v in shown.items() if "hunter2" in v or "two" in v})
+    check("...and the rest of the line stays: the program, its options, the account's name",
+          shown["curl\0-u\0bob:hunter2 two\0u"] == "curl -u bob:<masked> u" and shown["mysql\0--password\0hunter2 two\0db"]
+          == "mysql --password <masked> db" and shown["curl\0-H\0Authorization: Bearer hunter2"]
+          == "curl -H Authorization: Bearer <masked>", shown)
+    plain = ("ssh -p 22 -u https://example.com/a", "firefox --profile /home/u/x --author me", "python3 -m http.server 8000",
+             "chrome --password-store=basic --type=renderer", "vim notes: a b")
+    check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p)
+                                                          for p in plain), [guest.command_line(p) for p in plain])
+
     # web: the report, progress messages and errors
     import browser_tools
     td = tempfile.mkdtemp(prefix="mcomp-termsafe-")
