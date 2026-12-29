@@ -98,7 +98,8 @@ def call_of(name, args=None, acting=True, **kw):
 # steps (key_guard.*) came later, each right after the coordinate guard's at its point (and its count of acting calls
 # right before the coordinate guard's); the corpus was recorded again with them at their default (KEY_GUARD=note). The
 # replay guard's (replay.*) came later still: its gate first of the guards a read of the window satisfies (before the
-# coordinate guard's), its marker last at the send, its settling after the bot check's marks (REPLAY_GUARD=on).
+# coordinate guard's), its marker last at the send, its settling after the bot check's marks (REPLAY_GUARD=on). The look
+# at the owner's sitting (controller.sitting) is made again right before each send: one can begin while the guards run.
 ORDER = {
     "CALL": ["controller.sitting", "hub.normalise", "bounded.ended", "controller.status_reads", "hub.connect",
              "runtime_ids.untag", "controller.one_controller", "hub.session"],
@@ -106,8 +107,8 @@ ORDER = {
                "chrome_guard.check", "devices.foreground", "human_pacing.pace_call", "tracing.record_call",
                "key_guard.acted", "coordinate.acted"],
     "EVERY": ["site_secrets.screens", "coordinate.ask_layout", "key_guard.ask_record", "hidden_marks.prepare"],
-    "SEND": ["controller.one_controller_again", "devices.renew", "replay.inflight"],
-    "SEND_READ": ["runtime_ids.stale"],
+    "SEND": ["controller.sitting", "controller.one_controller_again", "devices.renew", "replay.inflight"],
+    "SEND_READ": ["controller.sitting", "runtime_ids.stale"],
     "MESSAGE": ["cards.mask", "site_secrets.mask"],
     # human_checks.look, first, only reads (the bot check's look at a read before a step reshapes it): the corpus is the
     # same byte for byte, recorded again or not.

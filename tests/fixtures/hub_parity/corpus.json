@@ -10363,6 +10363,54 @@
      }
     },
     "step": "A: a fresh connection after it"
+   },
+   {
+    "driver": [
+     {
+      "id": "mcomp-hub-181",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {},
+       "name": "list_windows"
+      }
+     }
+    ],
+    "events": [],
+    "log": [],
+    "out": {
+     "id": "A-150",
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "metacomputer hub: the computer's owner is approving it at their own terminal (`metacomputer macos approve`): nothing of an agent's reaches it until they're done, reads included. It ends with their command; wait, then call again. Nothing was sent.",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    },
+    "step": "A: press_key when the owner's sitting begins while the guards run (refused at the send)"
+   },
+   {
+    "driver": [],
+    "events": [],
+    "log": [],
+    "out": {
+     "id": "A-151",
+     "jsonrpc": "2.0",
+     "result": {
+      "content": [
+       {
+        "text": "metacomputer hub: the computer's owner is approving it at their own terminal (`metacomputer macos approve`): nothing of an agent's reaches it until they're done, reads included. It ends with their command; wait, then call again. Nothing was sent.",
+        "type": "text"
+       }
+      ],
+      "isError": true
+     }
+    },
+    "step": "A: get_screen_size when the owner's sitting begins while the guards run (refused at the send)"
    }
   ],
   "off": [

@@ -25,7 +25,8 @@ Notes from the hub (lib/mcp_hub.py) are recorded and never passed on to the driv
 
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
-user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself.
+user has the computer (`metacomputer handoff`) it answers the call with the hub's refusal itself. For the owner's
+sitting (owners.open_sitting) it looks before it forwards any request, and again once a call is recorded.
 
 It closes its log only when its client closes the connection first. Any other end (a signal, the VM's side closing) is
 at once, wherever its other thread is, and the log's follower (actionlog.py follow) finishes the log then. With no
@@ -297,15 +298,17 @@ def main(cmd):
                 log.call(msg["id"], name, p.get("arguments") or {}, client=client)
                 if acting:
                     # Signing the record can take a while: look again right before it goes, holding the dispatch
-                    # lock across the write, so a handoff that opened meanwhile stops it here.
+                    # lock across the write, so a handoff that opened meanwhile, or a sitting that began, stops it here.
                     sent = None
                     try:
                         with owners.acting():
-                            going(msg["id"], (name,))
-                            sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
+                            held = mcp_hub.held_by_owner()
+                            if not held:
+                                going(msg["id"], (name,))
+                                sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
-                        text = STALLED.format(int(WRITE_TIMEOUT_S))
+                        text = held or STALLED.format(int(WRITE_TIMEOUT_S))
                     except owners.HandoffOpen as e:
                         text = owners.handoff_refusal(e.rec)
                     except (OSError, TimeoutError):
@@ -320,6 +323,11 @@ def main(cmd):
                                 "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
                     if sent is False:       # the VM stopped taking messages: end the connection
                         break
+                    continue
+                held = mcp_hub.held_by_owner()
+                if held:
+                    log.result(msg["id"], name, {"error": {"message": held}})
+                    refuse(msg["id"], held)
                     continue
                 going(msg["id"], (name,))
             elif method == "tools/call":

@@ -2697,8 +2697,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # an input reset means for this call is decided there too, in the same critical section (before_send).
         try:
             with owners.acting(), self.send_gate:
-                # Ownership again, then what an input reset means for this call (the SEND point), in the same
-                # critical section as the send.
+                # Ownership again (the owner's sitting first), then what an input reset means for this call (the SEND
+                # point), in the same critical section as the send.
                 if self.run_point(pipeline.SEND, call):
                     return
                 extra = self.pending_of(call)       # after the point: what its steps added goes too

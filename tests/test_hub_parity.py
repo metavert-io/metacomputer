@@ -1004,8 +1004,9 @@ def scenario_main():
     clear_records()
 
     # the owner's sitting
+    sitting = {"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}
     with open(owners.sitting_path(), "w") as f:
-        json.dump({"pid": os.getpid(), "start": owners.proc_lstart(os.getpid()), "what": "macos approve"}, f)
+        json.dump(sitting, f)
     s.call("A", "list_windows", label="A: a read during the owner's sitting (refused)")
     s.call("A", "press_key", {"pid": 50, "window_id": MP, "key": "a"}, label="A: acting during the sitting (refused)")
     with open(owners.sitting_path(), "w") as f:
@@ -1113,6 +1114,21 @@ def scenario_main():
     # the relay's closing notice where there's no relay (the VM's own words: not taken), and the driver's stderr
     s.call("A", "closing", {"key": "closing"}, label="A: the driver ends, with a closing notice in the relay's name")
     s.call("A", "whoami", label="A: a fresh connection after it")
+
+    # the owner's sitting, begun while a call's guards run
+    real_session = s.hub.session_for
+
+    def sitting_meanwhile(*a, **kw):
+        with open(owners.sitting_path(), "w") as f:
+            json.dump(sitting, f)
+        return real_session(*a, **kw)
+    s.hub.session_for = sitting_meanwhile
+    try:
+        for name, args in (("press_key", {"pid": 50, "window_id": MP, "key": "a"}), ("get_screen_size", {})):
+            s.call("A", name, args, label=f"A: {name} when the owner's sitting begins while the guards run (refused at the send)")
+            os.remove(owners.sitting_path())
+    finally:
+        s.hub.session_for = real_session
     return s.stop()
 
 

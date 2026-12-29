@@ -3766,7 +3766,7 @@ CLAIMS = [
     ("SECURITY.md", r"its write to SSH has a deadline \(`MCOMP_RELAY_WRITE_TIMEOUT_S`, (\d+) s\), so a VM that stops "
                     r"reading can't keep the lock: the call fails and the connection ends",
      lambda m: int(m[1]) == 30 and 'WRITE_TIMEOUT_S = float(os.environ.get("MCOMP_RELAY_WRITE_TIMEOUT_S") or 30)'
-     in raw("lib/mcp_relay.py") and "text = STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
+     in raw("lib/mcp_relay.py") and "text = held or STALLED.format(int(WRITE_TIMEOUT_S))" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"A fill or session load that ends without an answer from the vault's unlock process \(`secrets` exit "
                     r"5, when the vault withdrew the request unconfirmed, or a crash or a signal\)",
      lambda m: re.search(r'case "\$rc" in\n\s+0\|1\|2\|3\|4\|6\|7\|64\) rm -f "\$inflight" ;;\n\s+\*\) "\$VAULT_BIN" settle ',
@@ -3778,8 +3778,8 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            going(msg[\"id\"], (name,))\n"
-     "                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
+     lambda m: re.search(r"with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n"
+                         r" +going\(msg\[\"id\"\], \(name,\)\)\n +sent = to_vm\(line, answers=True\)", raw("lib/mcp_relay.py"))
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")
@@ -4294,7 +4294,13 @@ CLAIMS = [
      and "err = held_by_owner() or self.connect() or held_by_owner()" in hub_fn("handle")
      and hub_fn("handle").count("self.connect()") == 2 and hub_fn("handle").count("self.forward(") == 2
      and pipeline("CALL")[0] == "controller.sitting" and "held = held_by_owner()" in step_src("controller.sitting")
-     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 2),
+     and raw("lib/mcp_relay.py").count("held = mcp_hub.held_by_owner()") == 4),
+    ("SECURITY.md", r"The hub and the relay look first of all at a call, and again right before it's sent, so one that\s+waited on a "
+                    r"guard or on its signed record while the sitting began isn't sent",
+     lambda m: all(pipeline(p)[0] == "controller.sitting" for p in ("CALL", "SEND", "SEND_READ"))
+     and re.search(r"log\.call\(msg.*with owners\.acting\(\):\n +held = mcp_hub\.held_by_owner\(\)\n +if not held:\n.*"
+                   r"sent = to_vm\(line, answers=True\).*held = mcp_hub\.held_by_owner\(\)\n +if held:\n +log\.result\(.*"
+                   r"going\(msg\[\"id\"\], \(name,\)\)\n", raw("lib/mcp_relay.py"), re.S)),
     ("SECURITY.md", r"Left early in any way \(`q`, an error, Ctrl-C, its terminal closed, a kill\), it shuts the setup run down first, the "
                     r"typing channel and the shared clipboard with it, and only then lets go\. A setup run that can't be shut down, or whose "
                     r"`macos approve` was killed outright, keeps the computer held for as long as it runs",
@@ -8783,7 +8789,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline("SEND") == ["controller.sitting", STEP["claim_again"], STEP["before_send"],
+                                     "replay.inflight"]                    # (the owner's sitting first, its marker last)
             and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))

@@ -148,10 +148,10 @@ guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
 ```
 tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
              sitting, normalise,   bounded launch, replay       screens,  dispatch lock,
-             bounded, status,      guard, coordinate, keys,     layout,   one controller,
-             connect, ids, claim,  bot check, Chrome guard,     hidden    input reset,
-             session               foreground-only, pacing,     text      in-flight marker)
-                                   trace                                  SEND_READ (reads)
+             bounded, status,      guard, coordinate, keys,     layout,   sitting, one
+             connect, ids, claim,  bot check, Chrome guard,     hidden    controller, input
+             session               foreground-only, pacing,     text      reset, in-flight marker)
+                                   trace                                  SEND_READ (reads: sitting)
 driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
           what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
@@ -167,7 +167,9 @@ windows read; and the replay guard (`replay.py`; SECURITY.md, "Uncertain outcome
 at acting calls first of the guards a read of the window satisfies (before the
 coordinate guard, the key guard and the bot check, so its refusal is the one given
 when one of them would refuse too), last at the send (a covered call's in-flight
-marker), and at a call's result after the bot check's marks.
+marker), and at a call's result after the bot check's marks. The owner's sitting,
+looked at first of all, is looked at again first of what runs right before the send,
+for reads too: one can begin while the guards run.
 
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes

@@ -2209,6 +2209,21 @@ def sitting_checks():
         there = others()
         check("...the same when the hub's connection to the driver was there before the sitting", not before.is_error
               and held(*there), (before.text[:200], there))
+        # One that begins once a call has passed the first look, while its guards run.
+        session_for, got = r.hub.session_for, []
+
+        def begins(*a, **k):
+            os.rename(path + ".kept", path)
+            return session_for(*a, **k)
+        r.hub.session_for = begins
+        for name, args in (("press_key", {"pid": 50, "window_id": W, "key": "a"}), ("get_screen_size", {})):
+            os.rename(path, path + ".kept")
+            n = len(tool_calls(name))
+            res = h.call(name, args)
+            got.append((name, len(tool_calls(name)) - n, res.is_error, "approving it at their own terminal" in res.text, res.text[:200]))
+        r.hub.session_for = session_for
+        check("a sitting that begins while a call's guards run: the call isn't sent, an action or a read",
+              [g[1:4] for g in got] == [(0, True, True)] * 2, got)
         h.close()
         r.stop()
         try:

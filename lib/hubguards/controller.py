@@ -3,7 +3,8 @@ and its guards", "Handing the computer to you"; lib/owners.py keeps the records)
 
 - The owner's sitting (a guest's approval step at its owner's terminal): no call of an agent's reaches the computer,
   reads included, until it ends, nor does any other request of a client's, and none claims it (lib/mcp_hub.py handle);
-  a record that can't be read, or a check that fails, lets none through.
+  a record that can't be read, or a check that fails, lets none through. A call is looked at first of all, and again
+  right before it's sent.
 - One controller: an acting call checks for other controllers and claims the computer as one step under the owners
   lock (check_and_claim), and again right before it's sent, under the dispatch lock (the SEND point), since the guards
   between can wait; a status connection only reads. A claim that can't be written refuses the call.
@@ -219,7 +220,8 @@ def held_by_owner():
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def sitting(hub, call):
-    """CALL, first: the owner's sitting refuses every call, reads included (a check that fails refuses too)."""
+    """CALL, SEND and SEND_READ, first: the owner's sitting refuses every call, reads included (a check that fails refuses
+    too)."""
     held = held_by_owner()
     return Refusal("metacomputer hub: " + held + ". Nothing was sent.", log=False) if held else None
 

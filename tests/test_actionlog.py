@@ -106,18 +106,21 @@ exec /usr/bin/ssh-keygen "$@"
 
 
 # A relay with no follower, some of its log's steps slowed down: SLOW gives the seconds each waits before it starts (call
-# and result: a tool named "slow" only), leaving a mark as it does.
+# and result: a tool named "slow", or "zoom", a read, only), leaving a mark as it does. SITS: the owner's sitting begins
+# then (that file's record, kept beside it until now).
 SLOWED = r'''
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
-import actionlog, mcp_relay
+import actionlog, mcp_relay, owners
 actionlog._start_follower = lambda *_: (None, None)
 def slow_down(step, seconds):
     real = getattr(actionlog.ActionLog, step)
     def slow(self, *a, **k):
-        if step == "has_follower" or a[1] == "slow":
+        if step == "has_follower" or a[1] in ("slow", "zoom"):
             open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), step + ".began"), "w").close()
             time.sleep(seconds)
+            if os.environ.get("SITS") and step == "call":
+                os.replace(os.path.join(os.path.dirname(owners.sitting_path()), "kept"), owners.sitting_path())
         return real(self, *a, **k)
     setattr(actionlog.ActionLog, step, slow)
 for step, seconds in json.loads(os.environ["SLOW"]).items():
@@ -534,6 +537,19 @@ def sittings():
               all("approving it at their own terminal" in t for t in [m.get("error", {}).get("message", "") for m in said] + calls)
               and after.get("result", {}).get("content", [{}])[0].get("text") == "1" and read == "2" and not rest
               and got["signed"] and got["calls"] == 1 and not got["not one result"], (said, calls, after, read, rest, got))
+    with Relay(SLOW='{"call": 0}', SITS="1") as r:
+        said = []
+        for name in ("slow", "zoom"):
+            r.sits(os.path.join(os.path.dirname(r.sitting), "kept"))
+            said.append(r.call(name))
+            os.remove(r.sitting)
+        read = r.call("count")
+        r.p.stdin.close()
+        rest, got = r.p.stdout.read(), r.ended()
+        res = [x.get("rpc_error") or "" for x in r.records() if x["type"] == "result"]
+        check("one that begins while a call is being recorded: the call isn't sent, an action or a read, and its record says "
+              "that it was refused", all("approving it at their own terminal" in t for t in said + res[:2]) and read == "1"
+              and not rest and got["signed"] and got["calls"] == 3 and not got["not one result"], (said, res, read, rest, got))
 
 
 def unread_messages():

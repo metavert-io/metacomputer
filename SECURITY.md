@@ -2642,10 +2642,12 @@ macOS needs:
   the hub doesn't start, and one that runs refuses every call, passes no other request of a client's on to the driver
   (its lists come from what it has) and lets none claim the computer; the relay refuses the same, and bin/metacomputer
   refuses an agent's commands, reads included (and `mcp` without the hub, which would reach the driver itself), until
-  `macos approve` ends. Left early in any way (`q`, an error, Ctrl-C, its terminal closed, a kill), it shuts the setup
-  run down first, the typing channel and the shared clipboard with it, and only then lets go. A setup run that can't be
-  shut down, or whose `macos approve` was killed outright, keeps the computer held for as long as it runs:
-  `metacomputer stop --force` in your own terminal ends it. Nothing checks that the frontmost window is macOS's password
+  `macos approve` ends. The hub and the relay look first of all at a call, and again right before it's sent, so one that
+  waited on a guard or on its signed record while the sitting began isn't sent. Left early in any way (`q`, an error,
+  Ctrl-C, its terminal closed, a kill), it shuts the setup run down first, the typing channel and the shared clipboard
+  with it, and only then lets go. A setup run that can't be shut down, or whose `macos approve` was killed outright,
+  keeps the computer held for as long as it runs: `metacomputer stop --force` in your own terminal ends it. Nothing
+  checks that the frontmost window is macOS's password
   prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
   the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
