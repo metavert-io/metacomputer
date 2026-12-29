@@ -351,15 +351,19 @@ func destHasName(_ d: CaptureDest, name: String, timeout: TimeInterval = destTim
     return r.status == 0 ? true : (r.status == 1 ? false : nil)
 }
 
+/// Why a vault destination's API host takes no key: an earlier version of the vault saved ones that are refused now.
+func apiHostProblem(_ d: CaptureDest) -> String? {
+    guard (d.vault_kind ?? "text") == "api", !validAPIHost(d.api_host ?? "") else { return nil }
+    return "its API host (\(clean(d.api_host ?? "none", max: 60))) isn't one a key can go to; the owner adds it again: `metacomputer secrets "
+        + "dest add NAME --vault --kind api --api-host HOST --replace`"
+}
+
 /// A vault destination's secret for this value (`set`'s rules for the kind): the one there now with a new value when that's the
 /// same account (its kind, sites and API host), as `set --replace` tells.
 func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secret?, String?) {
     guard value.count <= 4096, String(validating: value, as: UTF8.self) != nil else { return (nil, "the value is longer than the vault takes (4096 bytes)") }
     let kind = d.vault_kind ?? "text"
-    if kind == "api" && !validAPIHost(d.api_host ?? "") {          // (an earlier vault took ones that are refused now)
-        return (nil, "its API host (\(clean(d.api_host ?? "none", max: 60))) isn't one a key can go to; the owner adds it again: `metacomputer secrets "
-                + "dest add NAME --vault --kind api --api-host HOST --replace`")
-    }
+    if let why = apiHostProblem(d) { return (nil, why) }
     if kind == "api" && (value.count < 8 || !value.allSatisfy({ (0x21...0x7E).contains($0) })) {
         return (nil, "an API key is at least 8 printable ASCII characters, without spaces")
     }
