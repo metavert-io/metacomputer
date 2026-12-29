@@ -114,6 +114,7 @@ class MacBox(Box):
         write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER.replace("/usr/bin/env python3", PY), 0o755)
         self.fakebin = os.path.join(self.root, "fakebin")
         write(os.path.join(self.fakebin, "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
+        self.keychain()
         self.ssh_log = os.path.join(self.root, "ssh.log")
         self.consents = os.path.join(self.root, "consents.json")
         open(self.ssh_log, "w").close()
@@ -126,6 +127,11 @@ class MacBox(Box):
         e.setdefault("FAKE_CONSENTS", self.consents)
         e.setdefault("MCOMP_HANDBACK_PANEL", "off")          # never a panel on this Mac's screen
         return e
+
+    def keychain(self, password=None):
+        """The setup admins' passwords, as `security` gives them: none, or this one (never this Mac's own Keychain)."""
+        write(os.path.join(self.fakebin, "security"),
+              "#!/bin/sh\n" + (f"echo {password}\n" if password else "exit 44\n"), 0o755)
 
     def set_consents(self, d):
         write(self.consents, json.dumps(d) if isinstance(d, dict) else d)
@@ -960,6 +966,7 @@ def from_checks():
         base = [dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mac1-baseline"), os="macOS"),
                 dict(vm("ubu"), os="linux"), dict(vm("ubu-baseline"), os="linux")]
         mark = os.path.join(b.co, ".run-vms", "mac1", "macos-approved")
+        b.keychain("ADMIN-PW")
 
         def attempt(copy, vms, what, words, cloned=False):
             b.set_vms(vms)
