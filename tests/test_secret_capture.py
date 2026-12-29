@@ -6376,7 +6376,7 @@ class Vault:
 
     def start_unlock(self):
         p = ts.Pty([self.bin, "unlock", "--for", "30m", "--allow-multiplexer"],
-                   dict(self.env, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="20"))
+                   dict(self.env, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60"))
         p.expect("Vault passphrase: ")
         p.send(PASS + "\n")
         p.expect("unlocked until")
@@ -6728,6 +6728,83 @@ def capture_checks(v, store, deploy):
         check("...a capture no rule covers asks the owner once at the unlock terminal; allowed there, it's stored",
               res is not None and res.returncode == 0 and jres(res).get("asked") is True
               and open(os.path.join(store, "proj__ASKED")).read() == EVIL, res and res.stdout)
+
+        print("# the vault as it is once you've answered, and once the checks are done")
+        # A destination that takes its time: `check` or `set` waits while late-hold-OP is there, once late-waits says so.
+        waits, hold = os.path.join(TD, "late-waits"), os.path.join(TD, "late-hold-")
+        late = standin(os.path.join(TD, "dests", "late"), f"""import os, sys, time
+op, name, place = sys.argv[1:4]
+if os.path.exists({hold!r} + op):
+    open({waits!r}, "w").close()
+    while os.path.exists({hold!r} + op):
+        time.sleep(0.02)
+if op == "check":
+    sys.exit(1)
+open(os.path.join({store!r}, place + "-" + name.replace("/", "__")), "w").write(sys.stdin.read())
+""")
+
+        def owner(*argv, then=()):
+            """A command of the owner's at a terminal of their own: whether it worked."""
+            return v.tty([*argv], [("Vault passphrase", PASS + "\n"), *then])[0] == 0
+
+        def late_dest(place, *more, check=True):
+            return owner("dest", "add", "late", "--run", late, "--arg", "set", "--arg", "{name}", "--arg", place, "--stdin", "value",
+                         *(sum((["--check-arg", x] for x in ("check", "{name}", place)), []) if check else []), *more)
+
+        def mine(name):
+            """A secret of the owner's own, stored as the vault destination would name it."""
+            return owner("set", name, "--kind", "text", "--origin", "https://mine.example", then=[(f"Value for {name}", "the-owner-s-own\n")])
+
+        def secret_kind(name):
+            return {x["name"]: x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", [])}.get(name)
+
+        def asked(name, *to, waiting=None, during=None):
+            """A capture outside the rules, allowed at the unlock terminal: WAITING is what the owner does while the question waits,
+            DURING while its destination `late` does (its OP, what). Whether they worked, the exit code and the answer."""
+            read(h, "get_window_state", {"pid": 51, "window_id": W_EVIL, "include_screenshot": False})   # (fresh: its TTL)
+            if during:
+                open(hold + during[0], "w").close()
+            box = {}
+            th = threading.Thread(target=lambda: box.setdefault("r", cli(env, e_hid, "--as", name, *sum((["--to", x] for x in to), []), "--json")))
+            th.start()
+            v.unlock.expect(f"Type {name}", timeout=60)
+            done = waiting() if waiting else True
+            v.unlock.send(name + "\n")
+            if during:
+                end = time.time() + 60
+                while not os.path.exists(waits) and time.time() < end:
+                    time.sleep(0.05)
+                done = os.path.exists(waits) and during[1]()
+                os.remove(hold + during[0])
+            th.join(120)
+            if os.path.exists(waits):
+                os.remove(waits)
+            r_ = box.get("r")
+            return done, r_ and r_.returncode, jres(r_) if r_ else {}
+        got = lambda place, name: os.path.exists(os.path.join(store, f"{place}-proj__{name}"))      # noqa: E731
+        ok0 = late_dest("one")
+        ok, rc, j = asked("proj/ASK_NEW", "late", waiting=lambda: late_dest("two", "--replace"))
+        check("a destination the owner replaces while the question waits: the value goes where it says now, never where it said before",
+              ok0 and ok and rc == 0 and got("two", "ASK_NEW") and not got("one", "ASK_NEW"), (ok0, ok, rc, j))
+        ok, rc, j = asked("proj/ASK_BLIND", "late", waiting=lambda: late_dest("two", "--replace", check=False))
+        check("...replaced by one that can't say whether the name exists: refused, nothing sent", ok and rc == 2
+              and "checked again" in j.get("reason", "") and not got("two", "ASK_BLIND"), (ok, rc, j))
+        ok, rc, j = asked("proj/ASK_MINE", "vaultkeys", waiting=lambda: mine("proj.ASK_MINE"))
+        check("a secret the owner stores under the name while the question waits: refused, and theirs stays", ok and rc == 2
+              and "already exists" in j.get("reason", "") and secret_kind("proj.ASK_MINE") == "text", (ok, rc, j, secret_kind("proj.ASK_MINE")))
+        ok, rc, j = asked("proj/ASK_OFF", "keys", waiting=lambda: owner("capture-policy", "--outside-rules", "refuse"))
+        check("captures outside the rules turned off while the question waits: refused", ok and rc == 2 and "checked again" in j.get("reason", "")
+              and not os.path.exists(os.path.join(store, "proj__ASK_OFF")), (ok, rc, j))
+        ok0 = owner("capture-policy", "--outside-rules", "ask") and late_dest("one", "--replace")
+        ok, rc, j = asked("proj/ASK_LATE", "late", during=("check", lambda: late_dest("two", "--replace")))
+        left = [c["name"] for c in json.loads(v.run("capture-info", "--json").stdout or "{}").get("captured", [])]
+        check("a destination replaced while it's being asked whether it has the name: nothing is sent, and nothing is left under the name",
+              ok0 and ok and rc == 2 and "changed while this was being checked" in j.get("reason", "") and not got("one", "ASK_LATE")
+              and not got("two", "ASK_LATE") and "proj/ASK_LATE" not in left, (ok0, ok, rc, j, left))
+        ok, rc, j = asked("proj/ASK_NEXT", "late", "vaultkeys", during=("set", lambda: mine("proj.ASK_NEXT")))
+        check("a secret the owner stores under the name while the first destination takes the value: the vault keeps theirs", ok and rc == 4
+              and [(x["name"], x["ok"]) for x in j.get("dests", [])] == [("late", True), ("vaultkeys", False)]
+              and secret_kind("proj.ASK_NEXT") == "text", (ok, rc, j, secret_kind("proj.ASK_NEXT")))
 
         print("# expiry, another computer, a page that moved on, a locked vault")
         rb = Running(MCOMP_RUN_DIR=RUN_B, MCOMP_VM_NAME="captestb", MCOMP_CAPTURE_TTL_S="2")

@@ -724,7 +724,7 @@ func mintDeliver(_ ctx: MintCtx, _ p: Payload, _ e: inout MintedEntry, items: [(
                 if d.kind == "vault" {
                     let vname = captureVaultName(n)!          // (mintDestPreProblem checked it)
                     var rules: [String] = []
-                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v) } } catch { (why, rules) = ("the vault couldn't be written", []) }
+                    do { try updateVault(ctx.paths, ctx.key) { q in (why, rules) = q.storeCaptured(d, vname, v, replace: e.rotate == true) } } catch { (why, rules) = ("the vault couldn't be written", []) }
                     ok = why == nil
                     let ruled = recordRulesOfAnother(vname, rules, ctx.record)
                     if !ruled.isEmpty { ctx.say(ruled) }

@@ -1950,6 +1950,27 @@ open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.std
             if name == "gate/GONE":
                 set_up(token=rand(24))
 
+    def _late_secret():
+        # A secret the owner stores, while the vendor makes the key, under the name a vault destination would give it.
+        owner_tty(v, ["dest", "add", "latevault", "--vault", "--kind", "api", "--api-host", "api.example.com"])
+        owner_tty(v, ["rule", "add", "mint", "--kind", "cut-key", "--targets", "spy", "--names", "mine/*", "--to", "latevault", "--lifetime", "7d",
+                      "--passphrase"])
+        if os.path.exists(cut("started")):
+            os.remove(cut("started"))
+        open(cut("hold"), "w").close()
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", v.mint("cut-key", "--for", "spy", "--as", "mine/KEY")))
+        th.start()
+        up = until(lambda: os.path.exists(cut("started")))
+        rc, out = owner_tty(v, ["set", "mine.KEY", "--kind", "text", "--origin", "https://mine.example"], [("Value for mine.KEY", "the-owner-s-own\n")])
+        os.remove(cut("hold"))
+        th.join(60)
+        r, j = box.get("r", (None, {}))
+        kinds = {x["name"]: x.get("kind") for x in json.loads(v.run("list", "--json").stdout or "{}").get("secrets", [])}
+        check("a secret the owner stores under the name while the vendor makes the key: theirs stays, and the new key is deleted at the vendor again",
+              up and rc == 0 and r is not None and r.returncode == 4 and kinds.get("mine.KEY") == "text"
+              and "deleted at the vendor again" in j.get("reason", ""), (out[-200:], j, kinds.get("mine.KEY")))
+
     def _late_retry():
         # The same for a retry, which makes nothing and may delete a rotation's old key once the destinations have the new one: that
         # takes minutes at most, and what gets the admin credential then is the kind as it's set up then.
@@ -2089,6 +2110,7 @@ open(os.path.join({store!r}, sys.argv[2].replace("/", "__")), "w").write(sys.std
 
     for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded"), (_m3, "M3: a create stopped before its request went is not made"),
                      (_c0, "the stand-in for what follows"), (_late_setup, "a kind changed while a mint is checked"),
+                     (_late_secret, "a secret stored while a mint is made"),
                      (_late_retry, "a kind changed while a retry sends a key on"), (_same_setup, "what a mint compares"),
                      (_py, "the Python an adapter runs with"), (_py_end, "the suite's own Python again"),
                      (_set_race, "a key minted while a kind is set up again"), (_cut_first, "a mint cut off, then revoked"),

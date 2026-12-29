@@ -9474,7 +9474,19 @@ def capture_claims():
         ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
          lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
          < cap.index("for (i, t) in targets.enumerated() {")
-         and cap.index("c[name] = entry; q.captured = c } } catch {\n            return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+         and cap.index("if unchanged { c[name] = entry; q.captured = c }\n            }\n        } catch { return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"everything is checked again on the vault as it is once you've answered\. A\s+capture rule",
+         lambda m: 0 < cap.index("            how = outcome.how\n") < cap.index("            do { p = try load() } catch { return refuse(")
+         < cap.index('guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {') < cap.index("compactMap({ destProblem(p, $0, name: name, value: value) }).first")
+         < cap.index("        let old = p.captured?[name]\n") < cap.index("captureExists(p, name: name, targets: targets, deadline: deadline)")
+         < cap.index("        let dests = p.capture_dests ?? [:]\n        var unchanged = false\n") < cap.index("let d = dests[t]!")),
+        ("SECURITY.md", r"nothing is sent when you change the name's record, a\s+destination or the rule while the checks run, and a secret you store under the "
+                        r"name meanwhile stays \(a mint's\s+delivery into the vault leaves it too\)",
+         lambda m: "unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }\n"
+                   "                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })" in cap
+         and cap.index("guard unchanged else {") < cap.index("for (i, t) in targets.enumerated() {")
+         and "if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {" in cap
+         and "q.storeCaptured(d, vname, value, replace: rotate)" in cap and "q.storeCaptured(d, vname, v, replace: e.rotate == true)" in raw("vault/Mint.swift")),
         ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
          lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),

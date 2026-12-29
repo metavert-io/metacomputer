@@ -4504,8 +4504,11 @@ Inside a rule nothing asks. Outside every rule a capture is refused, unless you 
 `metacomputer secrets capture-policy --outside-rules ask` (your terminal, the passphrase): then it asks you once, like
 any approval (at the unlock terminal, Touch ID or `approve ID`), for that one capture, and still never replaces a
 stored value (a destination that can't say whether the name exists refuses). Every destination is named in what's
-asked, whole, or nothing is asked. A capture rule covers any program that asks: what bounds it is the site, the names
-and the destinations (the requester is recorded as for every request).
+asked, whole, or nothing is asked, and everything is checked again on the vault as it is once you've answered. A
+capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
+is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
+destination or the rule while the checks run, and a secret you store under the name meanwhile stays (a mint's
+delivery into the vault leaves it too).
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the

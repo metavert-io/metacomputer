@@ -25,7 +25,7 @@ import Darwin
 import Foundation
 
 /// Where captured values go: defined only by the owner (`dest add`, passphrase, their own terminal).
-struct CaptureDest: Codable {
+struct CaptureDest: Codable, Equatable {
     var kind: String                // "command" | "vault"
     var program: String? = nil      // command: an absolute path (links resolved when it was added)
     var program_sha256: String? = nil   // ...and its contents then: a changed program is refused until it's added again
@@ -44,7 +44,7 @@ struct CaptureDest: Codable {
 
 /// What captures stored, by NS/NAME: the value (the vault keeps every capture), the one a rotation replaced, and where
 /// it went. A rule's new-only check, a retry to the destinations a capture didn't reach, and `capture rollback` read it.
-struct CapturedEntry: Codable {
+struct CapturedEntry: Codable, Equatable {
     var value: String
     var previous: String? = nil
     var fingerprint: String
@@ -317,11 +317,15 @@ func captureVaultSecret(_ d: CaptureDest, value: [UInt8], old: Secret?) -> (Secr
 
 extension Payload {
     /// Stores a captured or minted value in a vault destination, made from the secret of that name as it is now. Why it can't
-    /// be, and the unattended rules that went: those that named the secret when it was another account's (recordRulesOfAnother).
-    mutating func storeCaptured(_ d: CaptureDest, _ name: String, _ value: [UInt8]) -> (why: String?, rules: [String]) {
+    /// be (without `replace`, another one stored there since the caller looked stays), and the unattended rules that went: those
+    /// that named the secret when it was another account's (recordRulesOfAnother).
+    mutating func storeCaptured(_ d: CaptureDest, _ name: String, _ value: [UInt8], replace: Bool) -> (why: String?, rules: [String]) {
         let old = secrets[name]
         let (new, why) = captureVaultSecret(d, value: value, old: old)
         guard let new else { return (why, []) }
+        if !replace, let o = old, !sameAccount(o, new) || o.value != new.value {
+            return ("a secret named \(name) was stored in the vault meanwhile, and it's never replaced", [])
+        }
         secrets[name] = new
         return (nil, old.map { sameAccount($0, new) } ?? true ? [] : dropRules(secret: name))
     }
@@ -400,7 +404,7 @@ extension UnlockServer {
         // that no rule can name, refused like any other (below), never a bad request that skips the record.
         let siteOK = siteRaw.isEmpty || canonicalOrigin(siteRaw) == siteRaw
         let site: String? = siteRaw.isEmpty || !siteOK ? nil : siteRaw
-        let p: Payload
+        var p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
         // Every request has a random capture id; only a stored value has a fingerprint (of its name and value), so what
         // a refused request's record or answer shows can't be compared with a guess of a value.
@@ -440,8 +444,7 @@ extension UnlockServer {
         if !siteOK {
             return refuse("the page's site isn't one a capture rule can name (https://host[:port], or http to this computer's loopback with its port), so no rule covers it")
         }
-        let dests = p.capture_dests ?? [:]
-        if let bad = asked.first(where: { dests[$0] == nil }) {
+        if let bad = asked.first(where: { p.capture_dests?[$0] == nil }) {
             return refuse("no destination named \(bad) (`metacomputer secrets capture --rules` lists them; only the owner defines one, in their own terminal)")
         }
         // The rule, or the owner's one answer when they asked for that outside the rules.
@@ -475,6 +478,11 @@ extension UnlockServer {
                                   use: "capture", summary: summary, singleUse: true)
             guard outcome.yes else { return refuse("not allowed: \(outcome.why)") }
             how = outcome.how
+            // Everything again from here on, on the vault as it is now (the owner may have changed it while the question waited).
+            do { p = try load() } catch { return refuse("the vault couldn't be read again after the answer, so nothing was sent") }
+            guard p.capture_outside == "ask", uncheckedDests(p, targets).isEmpty else {
+                return refuse("checked again after the owner's answer, it no longer fits what was asked, so nothing was sent")
+            }
         } else {
             return refuse(miss + ". Only the owner adds a capture rule, in their own terminal (`metacomputer secrets rule add capture --site ... --names ... --to ...`)")
         }
@@ -525,6 +533,7 @@ extension UnlockServer {
         if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite, "capture_id": cid], who) { return refuse(prob) }
         // The name is reserved in the vault's record before anything is sent (pending: what reaches the destinations
         // isn't recorded yet), so a record that can't be written stops the capture, and new-only holds whatever follows.
+        // Only while the name, the destinations and the rule are still those checked above (a check can take a minute).
         let fp = captureFingerprint(fpKey, name: name, value)
         let now = isoTime()
         let replacing = old != nil && !again
@@ -533,8 +542,18 @@ extension UnlockServer {
                                   fingerprint: fp, kind: kind, site: siteRaw, dests: again ? (old?.dests ?? []) : [],
                                   created: replacing || old == nil ? now : (old?.created ?? now),
                                   rotated: replacing ? now : old?.rotated, rule: rule?.id ?? old?.rule, pending: true)
-        do { try updateVault(paths, key) { q in var c = q.captured ?? [:]; c[name] = entry; q.captured = c } } catch {
-            return refuse("the vault's record of captures couldn't be written, so nothing was sent")
+        let dests = p.capture_dests ?? [:]
+        var unchanged = false
+        do {
+            try updateVault(paths, key) { q in
+                var c = q.captured ?? [:]
+                unchanged = c[name] == old && targets.allSatisfy { q.capture_dests?[$0] == dests[$0] }
+                    && (rule == nil || (q.rules ?? []).contains { $0.id == rule?.id && $0.live })
+                if unchanged { c[name] = entry; q.captured = c }
+            }
+        } catch { return refuse("the vault's record of captures couldn't be written, so nothing was sent") }
+        guard unchanged else {
+            return refuse("\(name), a destination or the rule was changed while this was being checked, so nothing was sent: capture it again")
         }
         rec["fingerprint"] = fp
         // The destinations, the first one first: nothing goes on without it.
@@ -551,7 +570,7 @@ extension UnlockServer {
                 let vname = captureVaultName(name)!
                 var rules: [String] = []
                 do {
-                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value) }
+                    try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: rotate) }
                     ok = why == nil
                 } catch { (ok, why, rules) = (false, "the vault couldn't be written", []) }
                 let ruled = recordRulesOfAnother(vname, rules) { record($0) }
@@ -858,7 +877,7 @@ func cmdCaptureRollback(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if d.kind == "vault" {
             let vname = captureVaultName(name)!
             var why: String?, rules: [String] = []
-            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value) }
+            try updateVault(paths, key) { q in (why, rules) = q.storeCaptured(d, vname, value, replace: true) }
             let ruled = recordRulesOfAnother(vname, rules) { audit(paths, $0, macKey: vaultAuditKey(paths, key)) }
             if !ruled.isEmpty { oprint(ruled) }
             if let why { failed.append("\(t) (\(why))") } else { reached.append(t) }
