@@ -962,9 +962,9 @@ def run(td, procs):
           r.stdout + r.stderr)
 
     # What a load would do is shown whole wherever it can be allowed (here, in `requests`, in macOS's dialog), or it isn't asked.
-    def load_for(sites):
-        """A load of multi's cookies for these sites: the request it files (empty when it ends without one), and the command."""
-        proc = background("session", "load", "multi", "--vm", "ivm", *sum((["--site", x] for x in sites), []))
+    def load_for(sites, name="multi"):
+        """A load of a session's cookies for these sites: the request it files (empty when it ends without one), and the command."""
+        proc = background("session", "load", name, "--vm", "ivm", *sum((["--site", x] for x in sites), []))
         while proc.poll() is None:
             waiting = json.loads(client("requests", "--json").stdout or "{}").get("requests")
             if waiting:
@@ -1104,6 +1104,32 @@ def run(td, procs):
 
     u.send("\x03")
     u.wait(15)
+
+    # Where the unlock terminal takes no typed answers, a question is as whole as anywhere: this one's first line is over 400 characters,
+    # and where the cookies go comes last in it.
+    long = [f"{x * 60}.{y * 36}.github.com" for x, y in ("kl", "mn", "pq")]
+    rc, out = tty([BIN, "import-session", "--browser", "chrome", "--site", "github.com", "--site", long[0], "--name", "near", "--vm", "ivm",
+                   "--to-profile", "work"], [("Vault passphrase", PASS + "\n")])
+    u = ts.Pty([BIN, "unlock", "--for", "1h", "--touch-id"], dict(env, MCOMP_VAULT_TEST_LISTENERS=my_name, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="30",
+                                                                TMUX="/tmp/tmux-test/default,1,0", MCOMP_VAULT_TEST_LOCAL_AUTH="wait"))
+    procs.append(u)
+    u.expect("Vault passphrase: ")
+    u.send(PASS + "\n")
+    u.expect("unlocked until")
+    for _ in range(600):
+        if os.path.exists(sock):
+            break
+        time.sleep(0.05)
+    req, proc = load_for(long[1:], "near")
+    if req:
+        u.expect("typed answers are refused here")
+    client("deny", req.get("id", "0" * 8))
+    rc2, out2, _ = finish(proc)
+    client("lock")
+    u.wait(15)
+    check("inside tmux, a load's question is shown whole too: every site it's for, the profile and the computer", rc == 0 and bool(req) and rc2 == 2
+          and f"only the cookies for {', '.join(long[1:])} (of those imported for" in u.text() and "into profile work on VM ivm?" in u.text(),
+          (rc, req.get("summary"), rc2, out2, u.text()[-1500:]))
 
     # --- the audit log and every output -------------------------------------------------------------------
     text = open(alog).read()

@@ -1901,13 +1901,17 @@ def every_session_save_asks():
 
 def shown_whole_or_not_asked(limit):
     """approve() files nothing before it knows that the use, its sites and its computer fit macOS's dialog with the widest scope (codes:
-    before one waits); what's cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
+    before one waits), and its question's first line the terminal, which shows a line of that length whole, typed answers or not; what's
+    cut after them is the asker's words and who asks; the listing a passphrase signs is never cut."""
     a, s, c = (raw(f"vault/{x}.swift") for x in ("Approvals", "Server", "Codes"))
     f = s[s.index("    func approve("):s.index("    func reachable(")]
     d = c[c.index("    func codeDecide("):c.index("    func codeAct(")]
     return (swift_num("vault/Approvals.swift", r"let maxConfirmText = ([^\n]+)") == limit
             and "(oneUse ? [ApprovalScope.use] : [.use, .session, .unlock]).allSatisfy {\n        confirmRequestText(" in a
             and 0 < f.find("allSatisfy({ shownWhole($0 + at, name: name, oneUse: oneUse) })") < f.find("pendingRequests[id] = p")
+            and "question.prefix(while: { $0 != \"\\n\" }).unicodeScalars.count <= 500 else {" in f and ".map { clean($0, max: 500) }" in f
+            and len(re.findall(r"            say\(q \+ [^\n]*,\n {16}max: 500\)", f)) == len(re.findall(r"say\(q\b", f)) == 1
+            and "oprint(clean(String(line), max: max))" in s
             and 'let tail = at + (note.map { ", for: \\($0)" } ?? "") + ", asked by \\(who.describe)"' in f
             and s.count("startLocalAuth(confirmRequestText(") == c.count("startLocalAuth(confirmRequestText(") == 1
             and 0 < d.find("            park(cr)") < d.find('approve("code", ')

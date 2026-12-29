@@ -298,9 +298,9 @@ final class UnlockServer {
 
     /// Lines for the unlock terminal, each made printable. While a question waits, they go on lines of
     /// their own below it.
-    func say(_ s: String) {
+    func say(_ s: String, max: Int = 400) {
         if promptOpen { eprint(""); promptOpen = false }
-        for line in s.split(separator: "\n", omittingEmptySubsequences: false) { oprint(clean(String(line), max: 400)) }
+        for line in s.split(separator: "\n", omittingEmptySubsequences: false) { oprint(clean(String(line), max: max)) }
     }
 
     func remaining() -> Int { max(0, Int(expires.timeIntervalSinceNow)) }
@@ -436,7 +436,8 @@ final class UnlockServer {
         } else if terminalOK {
             prompt = approvalPrompt(q, name: name, only: only)
         } else {
-            say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.")
+            say(q + "\n  This terminal runs inside \(multiplexer ?? "a multiplexer"), so typed answers are refused here: confirm with Touch ID or your login password in the dialog, or `deny \(id)`.",
+                max: 500)       // as long as a question's line may be: none of it is cut here
         }
         let outcome = waitForDecision(p, prompt: prompt, name: name, timeout: t)
         if outcome.allows, let g = gen, g != generation(kind, name) {
