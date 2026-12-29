@@ -2504,15 +2504,18 @@ def doctor_checks(td):
     def fake_launchd(jobs, broken=(), gui=(112, "", "Bad request.\nCould not find domain for user gui: 501\n"),
                      user=(0, "user = {\n\tservices = {\n\t}\n}\n", ""), gone=None):
         def run(*args):
-            if args == ("print", "system"):
-                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n", ""
+            if args == ("print", "system"):              # (its pid, its last exit status or why it's kept, its label)
+                cols = ("       0      -", "   80866   (pe)", "     188    -15")
+                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t{cols[i % 3]} \t{k}\n" for i, k in enumerate(jobs)) \
+                    + "\t}\n}\n", ""
             if args == ("print", f"gui/{uid}"):
                 return gui
             if args == ("print", f"user/{uid}"):
                 return user
             label = args[1].split("/", 1)[1]
-            if label in (gone or {}):          # (listed, then gone when printed: launchctl's own answer, exit 113)
-                return 113, "", "Bad request.\nCould not find service \"" + gone[label] + "\" in domain for system\n"
+            if label in (gone or {}) or label not in jobs:
+                # launchctl's own answer, exit 113: no such job, or one listed, then gone when printed
+                return 113, "", f'Bad request.\nCould not find service "{(gone or {}).get(label, label)}" in domain for system\n'
             return (1, "", "") if label in broken else (0, jobs[label], "")
         return run
     real_launchctl, real_parent = doctor.launchctl, doctor._parent
@@ -2521,6 +2524,13 @@ def doctor_checks(td):
                                       ({"com.openssh.sshd": std, "com.example.sshd": custom}, (), False,
                                        "Remote Login's and a custom sshd -i -f job (which served this connection?)"),
                                       ({"com.example.sshd": custom}, (), False, "a custom sshd job only"),
+                                      ({"com.openssh.sshd": std, "com.apple.x": other, "Custom sshd": custom}, (), False,
+                                       "a custom sshd job whose label has a space in it"),
+                                      ({"com.openssh.sshd": std, " other": custom}, (), False, "one whose label starts with one"),
+                                      ({"com.openssh.sshd": std, "my\nserver": custom}, (), False,
+                                       "one whose label takes two lines of launchctl's list"),
+                                      ({"com.openssh.sshd": std, "My Helper": other}, (), True,
+                                       "Remote Login's own, beside another program's job with a space in its label"),
                                       ({"com.openssh.sshd": std, "com.apple.y": other}, ("com.apple.y",), False,
                                        "a job launchctl can't print")):
             doctor.launchctl = fake_launchd(jobs, broken)

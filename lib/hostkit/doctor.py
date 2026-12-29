@@ -154,10 +154,14 @@ def sshd_jobs():
         m = re.search(r"^\tservices = \{\n((?:[^\n]*\n)*?)\t\}", text, re.M)
         if not m:
             raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain})")
-        for ln in m.group(1).splitlines():
-            label = ln.split()[-1] if ln.split() else ""
-            if not label:
+        for ln in m.group(1).split("\n"):
+            if not ln.strip():
                 continue
+            # A job's pid, its last exit status or why it's kept, then its label: all the rest, spaces included.
+            listed = re.fullmatch(r"\s*\d+ +\S+(?: *\t| +)(.+)", ln)
+            if listed is None:
+                raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain}: {ln.strip()[:60]!r})")
+            label = listed[1]
             rc, job, err = launchctl("print", f"{domain}/{label}")
             if rc != 0:
                 if rc == 113 and re.search(r'^Could not find service "' + re.escape(label) + '" in domain for ', err, re.M):
