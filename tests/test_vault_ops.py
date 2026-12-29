@@ -1683,8 +1683,8 @@ def run(td, procs):
     hp2 = rx2.server_address[1]
     sl2 = SyslogTLS(srv_cert, srv_key) if certs else None
 
-    def add_sink(name, kind, url, *more):
-        rc_, out_ = tty([BIN, "audit-sink", "add", name, "--kind", kind, "--url", url, *more], [("Vault passphrase", PASS + "\n")], extra=senv)
+    def add_sink(name, kind, url, *more, **as_env):
+        rc_, out_ = tty([BIN, "audit-sink", "add", name, "--kind", kind, "--url", url, *more], [("Vault passphrase", PASS + "\n")], extra={**senv, **as_env})
         return rc_ == 0 or out_
 
     def slines():
@@ -1731,8 +1731,11 @@ def run(td, procs):
     client("fill", "x", "--vm", "opsvm", "--field", "password", extra=senv)
     check("a new vault's log starts at 1 and goes on from there, whatever an earlier vault's sinks had got to",
           [json.loads(l)["seq"] for l in slines()] == [1, 2], slines())
-    added = [add_sink("hook", "webhook", f"http://127.0.0.1:{hp2}/hook"), add_sink("otel", "otlp", f"http://127.0.0.1:{hp2}/otlp"),
-             add_sink("sys", "syslog", f"syslog+tls://127.0.0.1:{sl2.port if sl2 else 9}", "--ca", ca or "/dev/null")]
+    # (as an earlier version added them: what that vault holds is kept, for the checks of such a vault below)
+    earlier = {"MCOMP_VAULT_TEST_EARLIER_SINK": "1"}
+    added = [add_sink("hook", "webhook", f"http://127.0.0.1:{hp2}/hook", **earlier), add_sink("otel", "otlp", f"http://127.0.0.1:{hp2}/otlp", **earlier),
+             add_sink("sys", "syslog", f"syslog+tls://127.0.0.1:{sl2.port if sl2 else 9}", "--ca", ca or "/dev/null", **earlier)]
+    earlier_vault = open(os.path.join(sdir, "vault.json")).read()
     # A refusal written while the vault is locked has no creation MAC. So what a sink's own fields take from one is held to what they hold.
     forged_sd = "2026-12-29T00:00:00.000000Z otherhost otherapp - unlock [metacomputer@32473 seq=\"9\" verified=\"true\" sig=\"x\"]"
     told = [made_record(ts=forged_sd), made_record(vm="a\n<14>1 2026-12-29T00:00:00Z otherhost otherapp - - - a line of its own"),
@@ -1819,8 +1822,8 @@ def run(td, procs):
         return f"the local log no longer has record {n_} as it was: it was cut back, changed or replaced"
 
     def notices():
-        """The reasons of the notices each sink got (the log's own record of one, which goes to them too, has a target_seq)."""
-        return [[e["reason"] for e in evs if e["op"] == "audit_tamper" and "target_seq" not in e] for evs in had().values()]
+        """The reasons of the notices each sink got (the log's own record of one, which goes to them too, has a target_seq or a name)."""
+        return [[e["reason"] for e in evs if e["op"] == "audit_tamper" and "target_seq" not in e and "name" not in e] for evs in had().values()]
 
     def told_of(n_):
         return [reasons.count(gone(n_)) for reasons in notices()]
@@ -1853,12 +1856,18 @@ def run(td, procs):
     slock(su)
 
     def as_before():
-        """The sinks' places as an earlier version saved them: the last record's number, without its hash."""
+        """The sinks' places as an earlier version saved them: the last record's number, without its hash, and a vault that says nothing of one."""
         whole_ = places()
-        for n_, s in whole_.items():
-            with open(os.path.join(sdir, "sinks", n_ + ".state"), "w") as f:
-                json.dump({k: v for k, v in s.items() if k not in ("record", "record_mac")}, f)
+        for n_ in whole_:
+            without_hash(n_)
+        with open(os.path.join(sdir, "vault.json"), "w") as f:
+            f.write(earlier_vault)
         return all(s.get("record") and s.get("record_mac") for s in whole_.values())
+
+    def without_hash(n_):
+        s = places()[n_]
+        with open(os.path.join(sdir, "sinks", n_ + ".state"), "w") as f:
+            json.dump({k: v for k, v in s.items() if k not in ("record", "record_mac")}, f)
     old_, last_ = as_before(), json.loads(slines()[-1])
     so_far = notices()
     su = sunlock()
@@ -1877,9 +1886,76 @@ def run(td, procs):
         json.dump({**hook_, "record": "0" * 64}, f)
     su = sunlock()
     got = all_had("unlock", last_["seq"])
-    check("a saved place whose record was changed isn't trusted", got and "audit sink hook: its saved delivery state doesn't check out" in su.text(),
+    check("a saved place whose record was changed isn't trusted", got and "audit sink hook: its saved delivery state is gone or doesn't check out" in su.text(),
           (hook_, got, su.text()[-400:]))
     slock(su)
+
+    def lost(n_, since=0):
+        """The notices sink n_ got, from its since-th event on, that its saved place was gone or changed."""
+        return [e["reason"] for e in had()[n_][since:] if e["op"] == "audit_tamper" and "name" not in e and "saved place was gone or changed" in e["reason"]]
+    firsts = {n_: min(e["seq"] for e in evs) for n_, evs in had().items()}
+    # The hash is taken out of a saved place, as an earlier version left it, and the record it was of replaced; another place is deleted.
+    n0, last_, kept = {n_: len(evs) for n_, evs in had().items()}, json.loads(slines()[-1]), slines()[:-1]
+    without_hash("hook")
+    os.unlink(os.path.join(sdir, "sinks", "otel.state"))
+    with open(slog, "w") as f:
+        f.write("\n".join(kept) + "\n")
+    made_record()
+    rx2.down.add("/otlp")
+    su = sunlock()
+    got = wait_for(lambda: any(e["op"] == "unlock" and e["seq"] > last_["seq"] for e in had()["hook"][n0["hook"]:]), 20)
+    said = [f"audit sink {n_}: its saved delivery state is gone or doesn't check out" in su.text() for n_ in ("hook", "otel", "sys")]
+    again = had()["hook"][n0["hook"]:]
+    check("a saved place without its record's hash, or none at all, isn't an earlier version's once the vault has noted that sink's: the "
+          "terminal says so, and the sink gets a notice and every event again from its first",
+          got and said == [True, True, False] and again[0]["op"] == "audit_tamper" and len(lost("hook", n0["hook"])) == 1
+          and again[1]["seq"] == firsts["hook"] and not lost("sys"), (said, [(e["seq"], e["op"]) for e in again[:4]], su.text()[-500:]))
+    slock(su)
+    rx2.down.discard("/otlp")
+    su = sunlock()
+    got = wait_for(lambda: any(e["op"] == "unlock" and e["seq"] > last_["seq"] + 3 for e in had()["otel"][n0["otel"]:]), 20)
+    check("...which it gets at a later unlock, once; the log records it", got and had()["otel"][n0["otel"]]["op"] == "audit_tamper"
+          and len(lost("otel", n0["otel"])) == 1 and len(lost("hook", n0["hook"])) == 1
+          and sorted(e["name"] for e in map(json.loads, slines()) if e["op"] == "audit_tamper" and "name" in e) == ["hook", "hook", "otel"],
+          ([(e["seq"], e["op"]) for e in had()["otel"][n0["otel"]:][:4]], su.text()[-400:]))
+    slock(su)
+    # A vault file from a backup made before the vault noted that: the places go on, and it notes it again.
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    with open(os.path.join(sdir, "vault.json"), "w") as f:
+        f.write(earlier_vault)
+    on = []
+    for take_out in (False, True):
+        if take_out:
+            without_hash("hook")
+        last_, su = json.loads(slines()[-1]), sunlock()
+        on.append(all_had("unlock", last_["seq"]) and len(lost("hook", n0["hook"])))
+        slock(su)
+    check("a vault put back from before that goes on without a notice, and notes it again", on == [0, 1], on)
+    # Places with no hash on purpose: a sink just added, and one that had a notice in a record's place.
+    added = [add_sink("new", "webhook", f"http://127.0.0.1:{hp2}/new")]
+    new_ = json.load(open(os.path.join(sdir, "sinks", "new.state")))
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    last_ = json.loads(slines()[-1])
+    bad_ = {**json.loads(canon(last_)), "seq": last_["seq"] + 1, "id": "00000000-0000-4000-8000-0000000000aa"}
+    with open(slog, "a") as f:
+        f.write(canon(bad_) + "\n")             # (its hash is another record's)
+    after_ = made_record()
+    rx2.refuse["/hook"] = after_["id"]
+    rx2.refused.clear()
+    su = sunlock()
+    tried = wait_for(lambda: rx2.refused, 20)
+    slock(su)
+    stood = places()["hook"]
+    rx2.refuse.clear()
+    su = sunlock()
+    got = wait_for(lambda: any(e["id"] == after_["id"] for e in hooked()[1]), 20)
+    news = wait_for(lambda: [json.loads(g["body"])["data"] for g in rx2.got if g["path"] == "/new"], 20) or []
+    check("a sink just added, and one that had a notice in a record's place, go on from there without a notice about their place",
+          added == [True] and new_["delivered"] < last_["seq"] and new_["record"] == "none" and tried and stood["delivered"] == bad_["seq"]
+          and stood["record"] == "none" and got and not lost("hook", n0["hook"]) and "is gone or doesn't check out" not in su.text()
+          and news and news[0]["op"] == "audit_sink_add", (new_, stood, [(e["seq"], e["op"]) for e in news[:3]], su.text()[-400:]))
+    slock(su)
+    rx2.refused.clear()
     odd = made_record(prev="0" * 64)            # a notice goes before it: it isn't linked to the one before
     rx2.refuse["/hook"] = odd["id"]
     su = sunlock()
@@ -1888,6 +1964,15 @@ def run(td, procs):
     rx2.refuse.clear()
     check("a sink that takes a notice, and not the record after it, gets that record once it takes it", tried and [e["op"] for e in noticed] == ["audit_tamper"]
           and wait_for(lambda: any(e["id"] == odd["id"] for e in hooked()[1]), 20), (odd, noticed, su.text()[-400:]))
+    slock(su)
+    # Every place is gone, and the log.
+    n0 = {n_: len(evs) for n_, evs in had().items()}
+    shutil.rmtree(os.path.join(sdir, "sinks"))
+    os.unlink(slog)
+    su = sunlock()
+    got = wait_for(lambda: all(any(e["op"] == "unlock" for e in evs[n0[n_]:]) for n_, evs in had().items()), 20)
+    check("every saved place and the log are gone: each sink gets a notice, and the events from then on", got
+          and all(len(lost(n_, n0[n_])) == 1 for n_ in n0), ({n_: [(e["seq"], e["op"]) for e in evs[n0[n_]:]][:4] for n_, evs in had().items()}))
     slock(su)
 
     # --- 7. requester identities, approval scopes, projects ---------------------------------------------

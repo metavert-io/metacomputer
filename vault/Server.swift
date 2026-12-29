@@ -267,6 +267,7 @@ final class UnlockServer {
     var sinkShown: [String: String] = [:]
     var sinkFailures: [String: Int] = [:]
     var waitingBegins: Set<String> = []          // "id|hash" of begins waiting for their acknowledgements
+    var sinksToNote: [String: String] = [:]      // name: stamp; saved with a hash now, which the vault doesn't say yet (noteSinks)
     var ackedBegins: [String: Set<String>] = [:]   // per sink, the begins it accepted
     var tamperSeen: Set<String> = []
     var auditSize: off_t = -1
@@ -1045,7 +1046,7 @@ final class UnlockServer {
         if let c = cursors[k] { return c }
         let (st, trusted) = loadSinkState(paths, name, sink, key: auditKey)
         if !trusted {
-            say("\(clockTime())  audit sink \(name): its saved delivery state doesn't check out (changed outside the vault?); sending again from its first event")
+            say("\(clockTime())  audit sink \(name): its saved delivery state is gone or doesn't check out (changed outside the vault?); sending again from its first event")
         }
         setCursor(k, st.place)
         return st.place
@@ -1064,18 +1065,33 @@ final class UnlockServer {
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
         setCursor(k, d.place)
+        if d.stateSaved && sink.state_kept != true { sinksToNote[name] = sinkStamp(sink) }
         for g in d.genuine {
             let id = "\(g.id)|\(g.hash)"
             if waitingBegins.contains(id) { ackedBegins[k, default: []].insert(id) }
         }
         for t in d.tampered {
             let reason = (t.e["reason"] as? String) ?? "a record failed its checks"
+            if t.ofPlace {          // the terminal said it when it was found (cursor)
+                record(["op": "audit_tamper", "result": "error", "name": name, "reason": reason])
+                continue
+            }
             if tamperSeen.insert("\(t.seq)|\(reason)").inserted {
                 say("\(clockTime())  AUDIT LOG CHANGED: \(reason); sinks get a notice in its place")
                 record(["op": "audit_tamper", "result": "error", "target_seq": t.seq, "reason": reason])
             }
         }
         return (d.problem, d.incomplete)
+    }
+
+    /// Tell the vault which sinks' states are saved with a hash from now on. Only from the serving thread, which is the one that wipes
+    /// the key: a vault is never written with a key that's going.
+    func noteSinks() {
+        sinkLock.lock()
+        let due = sinksToNote
+        sinksToNote = [:]           // (one that fails is due again when that sink has its next event)
+        sinkLock.unlock()
+        if !due.isEmpty { try? noteSinkStates(paths, key, due) }
     }
 
     /// Try to deliver what's pending. force: ignore the backoff. Returns the sinks still
@@ -1322,6 +1338,7 @@ final class UnlockServer {
                 }
             }
             sinkTick()
+            noteSinks()
             codeTick()                      // one-time code requests: expiries, and answers from a dialog
             checkVault()                    // a secret replaced or deleted meanwhile ends its tokens (and their answers)
         }
@@ -1350,6 +1367,7 @@ final class UnlockServer {
         hub.shutdown()
         record(["op": "lock", "result": "ok", "reason": why])
         flushSinks(force: true)
+        noteSinks()
         key.wipeKey()
         if why == "Ctrl-C" { oprint("") }
         say("\(clockTime())  locked (\(why))")

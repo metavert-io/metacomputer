@@ -5689,9 +5689,9 @@ you've just given the passphrase.
   takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
   or one numbered right after the highest before it: after a line some program made up, the
   vault always has numbers left, while it's locked too. A new record is numbered above every
-  one near the log's end, every one an audit sink has had and every one this unlock used. So
-  after a copy of an old line, or in a log that was cut back, its number is never one that a
-  sink has passed.
+  one near the log's end, every one an audit sink has had by its saved place, and every one
+  this unlock used. So after a copy of an old line, or in a log that was cut back, its number
+  is never one that a sink has passed, as long as the sinks' saved places are there.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
@@ -5699,7 +5699,7 @@ you've just given the passphrase.
   empty or doesn't start at its first record, and a line that isn't a record as failures;
   it says "checks out" only when the check ran and found nothing. Records cut off the end
   while the vault was locked, or a log deleted then, it can see only by the gap the next
-  record's number leaves after what an audit sink had got; without a sink the log goes on
+  record's number leaves after what an audit sink had got; without a sink, or its saved place, the log goes on
   from what's left. A sink's copy shows what's missing, and so does a head you noted (its
   record is missing, or has another hash).
   Refusals written while the vault is locked (any command's: a fill, a token, a one-time
@@ -5791,13 +5791,21 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   or ntfy's 2xx counts all the same.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
-  audit key, and one that fails it is ignored: delivery starts again from the sink's
-  first event (receivers drop what they have by `id`) and the terminal says so.
-  It's the number and the hash of the last event the sink had. When the log doesn't have
+  audit key. One that fails it is ignored, and so is one that's gone or was made to look like
+  an earlier version's: the terminal says so, the sink gets an `audit_tamper` notice, and
+  delivery starts again from the sink's first event (receivers drop what they have by
+  `id`). The vault itself notes, once for each sink, that its saved place is there; a sink
+  an earlier version added is noted at its first delivery.
+  The place is the number and the hash of the last event the sink had. When the log doesn't have
   that event any more (it was cut back, replaced or deleted, while the vault was locked
   too), the sink gets an `audit_tamper` notice before the next one and the terminal says
   `AUDIT LOG CHANGED`; what's left of the log isn't sent again. Until there is a next
   event, `audit-sink list` says when the log ends before the last one a sink had.
+  What can't be noticed here: a program running as you put back an older copy of a sink's
+  saved place, with the log cut back to that event; or an older `vault.json`, from before
+  that note, with a place without a hash. New events may then have numbers the sink has had,
+  as they may after every saved place and the log were deleted. The sink's own copy still has
+  what it got: compare that.
 - **`--required` fails closed.** With a required sink, each use is first recorded as
   `begin` (what, which secret, the VM, the requester), and the unlock process must see
   every required sink accept that very record (its id and hash, as it wrote it) before

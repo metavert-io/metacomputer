@@ -157,6 +157,7 @@ struct AuditSink: Codable {
     var ca_pem: String?             // syslog: trust only this CA
     var created: String
     var start_seq: Int              // events after this one are sent
+    var state_kept: Bool? = nil     // its saved state is there, with a record's hash (loadSinkState); nil: added by an earlier version
 }
 
 struct Payload: Codable {

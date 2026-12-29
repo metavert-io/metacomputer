@@ -2113,11 +2113,23 @@ def sink_places_held():
     notice unless the log still has that one, and only a record, never a notice before one, moves the place. audit-sink list, locked
     or not, takes a log that ends before the place for a problem."""
     s = raw(SINKS)
-    return ("m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s) { return (s, true) }" in s
+    return ("m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s), s.record != nil || sink.state_kept != true { return (s, true) }" in s
             and "place: SinkPlace(seq: seq, record: h)))" in s and "seq == after, from.record == nil || from.record == h {" in s
             and "        if !there && last == after {\n            out.append(tamperEvent(after, " in s
             and "d.place = ev.place ?? d.place" in s and s.count("d.place = ") == 1 and "last < from ? " in s
             and "problem ?? sinkShown[sinkKey(n, s)] ?? st.error" in raw(SERVER) and "problem ?? s.error" in raw("vault/SinkCommands.swift"))
+
+
+def lost_places_noticed():
+    """The vault notes that a sink's state is there with a hash: when the sink is added and its first place was saved, else once a delivery
+    saved one. With that note, a state that's gone or names no hash is a lost one, which starts again at the sink's first event with
+    a notice; a place without a hash says so under the MAC."""
+    s, c, v = raw(SINKS), raw("vault/SinkCommands.swift"), raw(SERVER)
+    return ("return key == nil || sink.state_kept != true ? (fresh, true) : (lostSinkState(sink), false)" in s
+            and "f.place = SinkPlace(seq: sink.start_seq, lost: auditTime())" in s and "    st.record = s.record ?? noHash\n" in s
+            and "if let found = from.lost {" in s and "if saveSinkState(paths, name, start, key: k) { sink.state_kept = true }" in c
+            and "if d.stateSaved && s.state_kept != true { try? noteSinkStates(" in c
+            and "if d.stateSaved && sink.state_kept != true { sinksToNote[name] = sinkStamp(sink) }" in v and v.count("        noteSinks()\n") == 2)
 
 
 def audit_lines_exact():
@@ -7156,7 +7168,7 @@ CLAIMS = [
                     r"numbered right after the highest before it: after a line some program made up, the\s+vault always has numbers left, "
                     r"while it's locked too",
      lambda m: audit_numbers()),
-    ("SECURITY.md", r"A new record is numbered above every\s+one near the log's end, every one an audit sink has had and every one this unlock used\.",
+    ("SECURITY.md", r"A new record is numbered above every\s+one near the log's end, every one an audit sink has had by its saved place, and every one\s+this unlock used\.",
      lambda m: numbered_above_all()),
     ("SECURITY.md", r"a log\s+cut back or added to so that a new record doesn't follow the one it wrote before is\s+noticed: the terminal says "
                     r"`AUDIT LOG CHANGED`, and a use that a required sink was to have\s+that record of is refused",
@@ -7164,7 +7176,12 @@ CLAIMS = [
      and re.search(r"if unlinked \{\n\s+say\(\"\\\(clockTime\(\)\)  AUDIT LOG CHANGED: [^\n]*\n[^\n]*\n\s+return nil", raw(SERVER)) is not None),
     ("SECURITY.md", r"Lines whose number was used before get one such\s+notice, before the next record",
      lambda m: "if there || last > after { again.append((seq, h)) }" in raw(SINKS) and "if let a = again.first {" in raw(SINKS)),
-    ("SECURITY.md", r"It's the number and the hash of the last event the sink had\. When the log doesn't have\s+that event any more \(it was cut "
+    ("SECURITY.md", r"One that fails it is ignored, and so is one that's gone or was made to look like\s+an earlier version's: the terminal says so, "
+                    r"the sink gets an `audit_tamper` notice, and\s+delivery starts again from the sink's first event \(receivers drop what they "
+                    r"have by\s+`id`\)\. The vault itself notes, once for each sink, that its saved place is there; a sink\s+an earlier version "
+                    r"added is noted at its first delivery",
+     lambda m: lost_places_noticed()),
+    ("SECURITY.md", r"The place is the number and the hash of the last event the sink had\. When the log doesn't have\s+that event any more \(it was cut "
                     r"back, replaced or deleted, while the vault was locked\s+too\), the sink gets an `audit_tamper` notice before the next one and "
                     r"the terminal says\s+`AUDIT LOG CHANGED`; what's left of the log isn't sent again\. Until there is a next\s+event, "
                     r"`audit-sink list` says when the log ends before the last one a sink had",

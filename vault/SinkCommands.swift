@@ -72,8 +72,15 @@ func sinkAdd(_ paths: Paths, _ name: String, _ a: Args) throws -> Int32 {
     let hkB64 = Data(hk).base64EncodedString()
     try updateVault(paths, key) { p in
         var sinks = p.audit_sinks ?? [:]
-        sinks[name] = AuditSink(kind: kind, url: url, headers: headers, required: a.has("required"),
-                                hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: try sinkStart(paths, p))
+        var sink = AuditSink(kind: kind, url: url, headers: headers, required: a.has("required"),
+                             hmac_key: Data(hk).base64EncodedString(), ca_pem: ca, created: isoTime(), start_seq: try sinkStart(paths, p))
+        // Its place is there from the start, so that one that's gone is noticed. One that can't be saved now is noted when it is.
+        if !testEarlierSink(), let k = p.auditKeyBytes {
+            var start = SinkState(delivered: sink.start_seq, error: nil, attempt: nil, failures: 0, sink: sinkStamp(sink))
+            start.place = SinkPlace(seq: sink.start_seq)
+            if saveSinkState(paths, name, start, key: k) { sink.state_kept = true }
+        }
+        sinks[name] = sink
         p.audit_sinks = sinks
     }
     // The sink's own first event is this one.
@@ -109,6 +116,15 @@ func sinkStart(_ paths: Paths, _ p: Payload) throws -> Int {
 func testEarlierSinkURL() -> Bool {
     #if MCOMP_VAULT_TESTING
     return ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_EARLIER_SINK_URL"] == "1"
+    #else
+    return false
+    #endif
+}
+
+/// Test builds only: add a sink as an earlier vault did, with no saved place and no note of one (MCOMP_VAULT_TEST_EARLIER_SINK=1).
+func testEarlierSink() -> Bool {
+    #if MCOMP_VAULT_TESTING
+    return ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_EARLIER_SINK"] == "1"
     #else
     return false
     #endif
@@ -189,12 +205,13 @@ func sinkTest(_ paths: Paths, _ name: String) throws -> Int32 {
     let (key, p0) = try unlockKey(paths)
     guard p0.audit_sinks?[name] != nil, let ak = vaultAuditKey(paths, key), let p = try? loadPayload(paths, key),
           let s = p.audit_sinks?[name] else { throw VaultError("no audit sink named \(name)") }
-    audit(paths, ["op": "audit_sink_test", "result": "ok", "name": name], macKey: ak)
+    audit(paths, ["op": "audit_sink_test", "result": "ok", "name": name], macKey: ak, above: s.start_seq)
     let d = deliverSink(paths, name, s, auditKey: ak, from: nil, known: [:], legacyThrough: p.legacyThrough)
+    if d.stateSaved && s.state_kept != true { try? noteSinkStates(paths, key, [name: sinkStamp(s)]) }
     if !d.stateTrusted {
-        oprint("\(name): its saved delivery state didn't check out (changed outside the vault?); sent again from its first event.")
+        oprint("\(name): its saved delivery state was gone or didn't check out (changed outside the vault?); sent again from its first event.")
     }
-    for t in d.tampered { eprint("mcomp-vault: AUDIT LOG CHANGED: \(clean(t.e["reason"] as? String ?? "a record failed its checks", max: 300))") }
+    for t in d.tampered where !t.ofPlace { eprint("mcomp-vault: AUDIT LOG CHANGED: \(clean(t.e["reason"] as? String ?? "a record failed its checks", max: 300))") }
     if let why = d.problem { throw VaultError("\(name): \(why)", code: Exit.error) }
     oprint("Sent: \(name) has every event through #\(d.place.seq).")
     return Exit.ok

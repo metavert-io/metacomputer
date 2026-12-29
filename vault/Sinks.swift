@@ -40,11 +40,12 @@ import Security
 struct SinkPlace: Equatable {
     var seq: Int
     var record: String?
+    var lost: String? = nil        // when its saved place was found gone or changed, until the sink has the notice of that
 }
 
 struct SinkState: Codable {
     var delivered: Int
-    var record: String? = nil      // SinkPlace's
+    var record: String? = nil      // SinkPlace's hash, `noHash` or `lostPlace` and a time; nil only as an earlier version saved it
     var error: String?
     var attempt: String?
     var failures: Int
@@ -53,10 +54,17 @@ struct SinkState: Codable {
     var record_mac: String? = nil  // over those and record: apart, as an earlier version checks only the first
 
     var place: SinkPlace {
-        get { SinkPlace(seq: delivered, record: record) }
-        set { (delivered, record) = (newValue.seq, newValue.record) }
+        get {
+            guard let r = record, r != noHash else { return SinkPlace(seq: delivered, record: nil) }
+            return r.hasPrefix(lostPlace) ? SinkPlace(seq: delivered, record: nil, lost: String(r.dropFirst(lostPlace.count))) : SinkPlace(seq: delivered, record: r)
+        }
+        set { (delivered, record) = (newValue.seq, newValue.lost.map { lostPlace + $0 } ?? newValue.record ?? noHash) }
     }
 }
+
+/// What a saved state's `record` says, under its MAC, where a place has no hash: so one whose hash was taken out isn't one of those.
+let noHash = "none"
+let lostPlace = "lost "
 
 func sinkDir(_ paths: Paths) -> String { paths.dir + "/sinks" }
 
@@ -72,24 +80,47 @@ func sinkRecordMAC(_ key: [UInt8], _ name: String, _ s: SinkState) -> String? {
 
 /// A sink's saved state, and whether its place can be trusted. Without the audit key (display
 /// only) it's returned as found. A state whose MAC fails is replaced by a fresh one: delivery
-/// starts again from the sink's first event (receivers drop what they already have by `id`).
+/// starts again from the sink's first event (receivers drop what they already have by `id`), after a
+/// notice (SinkPlace.lost). So is one that's gone, or that says nothing of a record's hash, once the
+/// vault notes that this sink's state is there and does (AuditSink.state_kept): before that, it's a
+/// sink that had nothing yet, or an earlier version's.
 func loadSinkState(_ paths: Paths, _ name: String, _ sink: AuditSink, key: [UInt8]? = nil) -> (SinkState, Bool) {
     let fresh = SinkState(delivered: sink.start_seq, error: nil, attempt: nil, failures: 0, sink: sinkStamp(sink))
     guard let b = try? readFileBytes(sinkDir(paths) + "/\(name).state", max: 1 << 16),
-          let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)), s.sink == sinkStamp(sink) else { return (fresh, true) }
+          let s = try? JSONDecoder().decode(SinkState.self, from: Data(b)), s.sink == sinkStamp(sink) else {
+        return key == nil || sink.state_kept != true ? (fresh, true) : (lostSinkState(sink), false)
+    }
     guard let k = key else { return (s, true) }
-    if let m = s.mac, m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s) { return (s, true) }
-    var f = fresh
-    f.error = "its saved delivery state didn't check out; sending again from its first event"
-    return (f, false)
+    if let m = s.mac, m == sinkStateMAC(k, name, s), s.record_mac == sinkRecordMAC(k, name, s), s.record != nil || sink.state_kept != true { return (s, true) }
+    return (lostSinkState(sink), false)
 }
 
-func saveSinkState(_ paths: Paths, _ name: String, _ s: SinkState, key: [UInt8]) {
+/// The state that takes the place of one that's gone or doesn't check out.
+func lostSinkState(_ sink: AuditSink) -> SinkState {
+    var f = SinkState(delivered: sink.start_seq, error: nil, attempt: nil, failures: 0, sink: sinkStamp(sink))
+    f.place = SinkPlace(seq: sink.start_seq, lost: auditTime())
+    f.error = "its saved delivery state was gone or didn't check out; sending again from its first event"
+    return f
+}
+
+/// Whether it was saved.
+@discardableResult
+func saveSinkState(_ paths: Paths, _ name: String, _ s: SinkState, key: [UInt8]) -> Bool {
     var st = s
+    st.record = s.record ?? noHash
     st.mac = sinkStateMAC(key, name, st)
     st.record_mac = sinkRecordMAC(key, name, st)
     try? ensurePrivateDir(sinkDir(paths))
-    if let d = try? JSONEncoder().encode(st) { try? writeFileAtomic(sinkDir(paths) + "/\(name).state", Array(d)) }
+    guard let d = try? JSONEncoder().encode(st) else { return false }
+    return (try? writeFileAtomic(sinkDir(paths) + "/\(name).state", Array(d))) != nil
+}
+
+/// Note in the vault, once in a sink's life, that its state is saved with a record's hash (AuditSink.state_kept): `sinks` by name,
+/// with their stamps. Only once it is saved so: a note without a state is a lost one.
+func noteSinkStates(_ paths: Paths, _ key: VaultKey, _ sinks: [String: String]) throws {
+    try updateVault(paths, key) { p in
+        for (n, stamp) in sinks { if let s = p.audit_sinks?[n], sinkStamp(s) == stamp { p.audit_sinks?[n]?.state_kept = true } }
+    }
 }
 
 /// The saved states beside the log, by sink: as found, without the audit key.
@@ -545,6 +576,7 @@ struct OutEvent {
     let e: [String: Any]
     let verified: Bool
     let tamper: Bool
+    var ofPlace = false         // a notice about the sink's own saved place, not about the log
     /// How far the sink got once it has this one. nil for a notice about what comes before the next record: it goes again
     /// with that record when the record didn't arrive.
     var place: SinkPlace?
@@ -575,8 +607,8 @@ func tamperEvent(_ seq: Int, _ reason: String, seen: String?) -> OutEvent {
 
 /// The events after the place `from`, in order, each checked: its line (exactly as the vault writes it), its hash, its place in
 /// the chain, the hash the unlock process saw when it wrote it (`known`), and its creation MAC. A notice goes first when the
-/// log no longer has the record at that place: it was cut back, or deleted. nil when the log can't be
-/// read (over 1 GiB, say): never taken for a log with nothing left to send.
+/// sink's saved place was lost, and when the log no longer has the record at that place: it was cut back, or deleted. nil when the
+/// log can't be read (over 1 GiB, say): never taken for a log with nothing left to send.
 func pendingEvents(_ paths: Paths, from: SinkPlace, limit: Int, auditKey: [UInt8], known: [Int: String], legacyThrough: Int = 0) -> [OutEvent]? {
     let after = from.seq
     guard let bytes = try? readFileBytes(paths.audit, max: auditReadMax) else { return nil }
@@ -587,6 +619,13 @@ func pendingEvents(_ paths: Paths, from: SinkPlace, limit: Int, auditKey: [UInt8
     var there = after == 0  // the record at that place was passed: a line after it is a new one, whatever its number
     var again: [(seq: Int, hash: String?)] = []     // new lines with a number up to the last one's
     var out: [OutEvent] = []
+    if let found = from.lost {
+        var notice = tamperEvent(after, "this sink's saved place was gone or changed outside the vault (found \(clean(found, max: 40))): every event goes "
+                                 + "again from its first, and what was changed in the local log before that may not show", seen: nil)
+        notice.ofPlace = true
+        notice.place = SinkPlace(seq: after)
+        out.append(notice)
+    }
     for l in bytes.split(separator: 0x0A, omittingEmptySubsequences: true) {
         guard let e = parseJSONObject(Array(l)), let seq = auditSeq(e, macKey: auditKey, following: before) else { continue }
         before = max(before, seq)
@@ -651,7 +690,8 @@ struct Delivery {
     var place: SinkPlace        // how far the sink got: every event up to here was sent and acknowledged
     var genuine: [(seq: Int, id: String, hash: String)] = []   // records sent as themselves (not tamper notices)
     var tampered: [OutEvent] = []
-    var stateTrusted = true     // false: the saved place failed its MAC (delivery started again from the first event)
+    var stateTrusted = true     // false: the saved place was lost (delivery started again from the first event)
+    var stateSaved = false
     var incomplete = false      // stopped at the deadline with more to send
 }
 
@@ -736,7 +776,7 @@ func deliverSink(_ paths: Paths, _ name: String, _ sink: AuditSink, auditKey: [U
         state.error = d.problem
         state.attempt = isoTime()
         if d.problem != nil { state.failures += 1 }
-        saveSinkState(paths, name, state, key: auditKey)
+        d.stateSaved = saveSinkState(paths, name, state, key: auditKey)
         return d
     }
     return res ?? Delivery(problem: "can't lock the sink's state", place: from ?? SinkPlace(seq: sink.start_seq))
