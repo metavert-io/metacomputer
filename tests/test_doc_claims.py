@@ -5732,6 +5732,18 @@ CLAIMS = [
      lambda m: all("\nunset ${!GIT_@}\n" in raw(rel) for rel in ("get.sh", "install.sh", "scripts/build-tools.sh"))
      and "\ngit_local() { git -C / -c " in raw("get.sh") and "\nG() { git -C / -c " in raw("scripts/build-tools.sh")
      and len(re.findall(r"(?<!-)\bgit -C / ", sh_function("install.sh", "git_net"))) == 2),
+    # What isn't pinned (the makers' own installers and repositories)
+    ("PRIVACY.md", r"The programs metacomputer installs are pinned to a version or commit and checked against a checksum or signature\. These aren't "
+                   r"pinned: they're the ones current when they're installed\. - Homebrew's own installer, which get\.sh downloads whole from Homebrew's "
+                   r"repository on GitHub and runs only if you agree, and the packages Homebrew installs",
+     lambda m: 'HOMEBREW_INSTALL_URL="https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"' in raw("get.sh")
+     and (lambda f: 0 < f.find('elif ask "Run Homebrew\'s installer now?" Y; then') < f.find('-o "$brew_inst" "$HOMEBREW_INSTALL_URL" || [ ! -s "$brew_inst" ]; then')
+          < f.find('/bin/bash "$brew_inst" </dev/tty'))(sh_function("get.sh", "prereqs"))),
+    ("PRIVACY.md", r"Claude Code in the VM, from Anthropic's own installer, when you start it there \(`metacomputer claude`\)",
+     lambda m: raw("lib/vm_claude_guest.sh").count("https://claude.ai/install.sh") == 1),
+    ("plugin/README.md", r"Homebrew's own installer \(run only if you agree\) and its packages, and Ubuntu's, Firefox's and Chrome's signed packages, are the "
+                         r"current ones",
+     lambda m: 'elif ask "Run Homebrew\'s installer now?" Y; then' in sh_function("get.sh", "prereqs")),
     ("README.md", r"it never rebuilds on its own",
      lambda m: not re.search(r'mc\(vm, "build"|"build", "--replace"\]', raw("lib/update.py"))),
     # Claude Code's setup: the plugin declares nothing that runs; install.sh registers the MCP server itself
