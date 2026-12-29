@@ -683,6 +683,7 @@ FILL_HOME=/var/lib/metacomputer/fill-home
 getent passwd mcfill >/dev/null || useradd --system --user-group --no-create-home \
   --home-dir "$FILL_HOME" --shell /bin/sh --comment "metacomputer secrets fill" mcfill
 passwd -l mcfill >/dev/null
+usermod -e '' mcfill          # (remote-uninstall ended it, on a server that an earlier setup was taken off)
 install -d -o root -g root -m 0755 "$FILL_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-fill
 [ -s "$PAYLOAD/fill.pub" ] || { echo "the payload has no fill.pub (scripts/build-vm.sh makes it)"; false; }
@@ -706,6 +707,7 @@ PROXY_HOME=/var/lib/metacomputer/proxy-home
 getent passwd mcproxy >/dev/null || useradd --system --user-group --no-create-home \
   --home-dir "$PROXY_HOME" --shell /bin/sh --comment "metacomputer secrets proxy" mcproxy
 passwd -l mcproxy >/dev/null
+usermod -e '' mcproxy
 install -d -o root -g root -m 0755 "$PROXY_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-proxy
 [ -s "$PAYLOAD/proxy.pub" ] || { echo "the payload has no proxy.pub (scripts/build-vm.sh makes it)"; false; }

@@ -2438,7 +2438,7 @@ def home_checks(td):
         check("own: a rollback puts the server's own SSH settings back, and keeps the maintenance account's keys (the Mac reads "
               "the setup's log as it)", [first_step, *got] == [0, 0, ["09-metacomputer-bootstrap.conf"], lists, homes, homes], got)
         rc, said = g.run(uninstall + "all\n")
-        got = [rc, ours(), s.keys_from("cuaadmin")]
+        got, ended = [rc, ours(), s.keys_from("cuaadmin")], [c for c in g.calls() if c.startswith("root: usermod -L -e 1 ")]
         check("own: taken off whole, none of the setup's SSH settings stays", got == [0, [], homes], got)
         # Set up once more, after its owner changed a settings file.
         def kept_in():
@@ -2455,6 +2455,10 @@ def home_checks(td):
               and g.read("/var/lib/metacomputer/replaced/etc/default/locale") == mine != g.read("/etc/default/locale")
               and {f: g.read(f"/var/lib/metacomputer/{aside[0]}{f}") for f in OWNERS} == OWNERS,
               (got, kept_in(), g.read("/var/lib/metacomputer/replaced/etc/default/locale"), g.read("/etc/default/locale")))
+        ends = {u: [c for c in s.did if re.fullmatch(rf"root: usermod (?:-L )?-e \S* {u}", c)][-1:]
+                for u in ("cua", "cuaadmin", "mcfill", "mcproxy")}
+        check("own: ...and its four accounts, which the removal had ended (sshd lets in none that has expired), have no end any more",
+              len(ended) == 4 and ends == {u: [f"root: usermod -e  {u}"] for u in ends}, (ended, ends))
 
     g_uid = {"cua": 1001, "cuaadmin": 1002}
     from concurrent.futures import ThreadPoolExecutor

@@ -186,6 +186,7 @@ for u in "$GUSER" "$AUSER"; do
     useradd --create-home --shell /bin/bash --comment "metacomputer" "$u"
   fi
   passwd -l "$u" >/dev/null
+  usermod -e '' "$u"          # (remote-uninstall ended it, on a server that an earlier setup was taken off)
 done
 # Nothing but metacomputer's own sudo rule: the desktop user is in no admin group.
 for g in sudo admin adm wheel lxd docker; do gpasswd -d "$GUSER" "$g" >/dev/null 2>&1 || true; done
