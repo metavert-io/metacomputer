@@ -2892,8 +2892,9 @@ provider's rules outside it where the provider enforces them, and no more than t
   when the computer can't be reached; the build's log says how it went. At Hetzner Cloud, DigitalOcean and Vultr, and
   at Oracle Cloud, the instance's id is journaled the moment its create returns, and the clean-up reads each journaled id directly,
   never taking an empty listing for proof, nor an instance that doesn't carry its operation's mark; a create whose
-  answer was lost and that shows nowhere leaves its journal unresolved: the clean-up says a server may exist and fails,
-  and no new one is made under that name until it's found. `vm delete` refuses such a computer until you say you've
+  answer was lost and that shows nowhere, or whose answer named a server that the provider hasn't shown yet, leaves its
+  journal unresolved: the clean-up says a server may exist and fails, and no new one is made under that name until it's
+  found. `vm delete` refuses such a computer until you say you've
   looked, and then the operation stays listed by `cloud status`, with the provider's console and API lookup, until a
   teardown finds what it made: a possibly billing server is never forgotten silently. That list is changed under one
   lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and

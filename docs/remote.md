@@ -301,9 +301,10 @@ never finished here gets its firewall then: DigitalOcean applies one only after 
 was lost (the connection dropped, or the provider failed) leaves only its operation in the journal: the clean-up
 looks for its mark again for about a minute, and if nothing shows, it says a server may exist that it can't name,
 keeps the journal (and the firewall and key), and fails, naming the provider's console and API call that would find it; no new computer is made
-under that name until a later look finds it (and deletes it). An instance read by a journaled id is this operation's
-only if it still carries the operation's mark: one marked for another is refused, touched by nothing. `vm delete`
-of such a computer refuses too, keeping everything, until you've looked and say so (`vm delete NAME
+under that name until a later look finds it (and deletes it). It's the same for a server that the answer did name but the
+provider doesn't show yet: it's looked for by its id too, and what's said names it. An instance read by a journaled id is
+this operation's only if it still carries the operation's mark: one marked for another is refused, touched by nothing.
+`vm delete` of such a computer refuses too, keeping everything, until you've looked and say so (`vm delete NAME
 --checked-provider`): then this Mac's settings and records go, but the operation stays listed by `metacomputer cloud
 status PROVIDER` with where to look, its firewall and key kept for it, until `cloud teardown PROVIDER` finds what it
 made and deletes it (or you drop it: `cloud teardown PROVIDER --forget OPERATION`, refused while anything shows under
@@ -342,6 +343,9 @@ another account, project or region. So metacomputer never takes that answer alon
   the moment its provider has deleted it. So a `vm delete`, a `vm create` or a failed build's clean-up that's cut off
   after that is finished by the next one. A `cloud teardown` that's cut off while a listed launch's server ends is too,
   as long as the launch's firewall or key is still found with the same credentials.
+- **What the provider hasn't shown since its launch isn't gone**: a server can take a while to show after it's made. A
+  failed build's clean-up looks for one again for about a minute, then keeps it on record, with its firewall, like a
+  launch whose answer was lost (above).
 - **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
   never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
   credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted

@@ -768,8 +768,7 @@ class OCI(RemoteVM):
                 if isinstance(getattr(e, "status", None), int) and 400 <= e.status < 500:
                     made("launch_state", "refused")
                 raise
-            made("made_instance", iid)       # journaled the moment the launch returns
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled the moment the launch returns: "sent" until a read shows it
             return {"instance": iid, "ad": ad, "shape": shape, "size": sz, "image": img["name"], "arch": arch,
                     "ocpus": ocpus, "memory_gb": mem, "nsg": nsg}
         raise Capacity("; ".join(tried) + ". Every availability domain was tried once; try again later, or another size")

@@ -505,7 +505,9 @@ def cant_tell(s, a, iid=None):
 
 def told(s, st, a, out):
     """A status as it may be said: "absent" only for a server that's gone (gone_here); for one that merely isn't found,
-    "unknown", and why."""
+    and for a launch that a clean-up couldn't settle (reconcile), "unknown", and why."""
+    if out.get("state") == "absent" and st.get("launching") and st.get("unresolved"):
+        return dict(out, state="unknown", note=unresolved_words(s, a, st["launching"], st.get("made_instance")))
     if (out.get("state") != "absent" or out.get("provider_state") or not st.get("instance")
             or getattr(a, "ANSWERS_ITSELF", False) or gone_here(s, st, a, st["instance"])):
         return out
@@ -611,7 +613,8 @@ def cmd_create(s, args):
             end_instance(rd, a, iid, cur)
         if unresolved:
             write_state(rd, dict(st, unresolved=now()))
-            raise Refused(unresolved_words(s, a, prev) + " No new one is made under this name until then.")
+            raise Refused(unresolved_words(s, a, prev, st.get("made_instance"))
+                          + " No new one is made under this name until then.")
         delete_op_parts(s, st, a, prev, still_there(a, a.api.instances(s["VM_NAME"])))
         st = read_state(rd)
         a = adapter_for(s, {}, asks="account")      # the new launch goes where the settings say, not where that one was
@@ -630,9 +633,9 @@ def cmd_create(s, args):
 
     def made_here(what, rid):
         # Called the moment this operation makes the network, the computer's group (its firewall), its first-boot
-        # key or its instance (made_instance), with its id, and when its launch is sent and answered (launch_state):
-        # only those exact resources are ever this operation's to delete (cmd_abort), and a launch with no answer is
-        # known to be one.
+        # key or its instance (made_instance), with its id, and when its launch is sent, refused, or shown by a read
+        # (launch_state: sent, refused, made): only those exact resources are ever this operation's to delete
+        # (cmd_abort), and a launch that nothing has shown yet is known to be one.
         cur = read_state(rd)
         if cur.get("launching") == op:
             write_state(rd, dict(cur, **{what: rid}))
@@ -648,15 +651,16 @@ def cmd_create(s, args):
     made = a.create(s["VM_NAME"], size=s.get("SIZE") or None, persist=s.get("PERSIST") or "auto", user_data=ud,
                     egress="internet", op=op,    # public addresses while it's set up: remote-build.sh sets EGRESS after
                     made=made_here, **kw)
+    wait_shown(a, made["instance"], s["VM_NAME"], op)
     mine = read_state(rd)
     st = {"provider": a.name, "created": now(), "launch_started": t0, "op": op, "made_by_build": True,
           "made_network": mine.get("made_network"), "made_nsg": mine.get("made_nsg"),
-          "made_key": mine.get("made_key"), "launch_state": mine.get("launch_state"), "ops": mine.get("ops") or [op],
+          "made_key": mine.get("made_key"), "launch_state": "made", "ops": mine.get("ops") or [op],
           **where_made(a), **made}
     try:
         write_state(rd, st)                  # the instance is recorded before anything else can fail
     except OSError as e:
-        left = a.end_launched(made["instance"], s["VM_NAME"], op)
+        left = a.end_launched(made["instance"], s["VM_NAME"], op, made_here)
         if left:
             raise Refused(f"couldn't record the {getattr(a, 'thing', 'instance')} it made ({e.strerror}), and it wasn't "
                           f"deleted: {left}. It may be running, and billing. Look for it: "
@@ -681,11 +685,31 @@ def cmd_create(s, args):
     return 0
 
 
+FIRST_LOOKS_S = (0, 1, 2, 4, 8, 15, 30)     # a server that was just made: how long before each look for it
+
+
+def wait_shown(a, iid, name, op):
+    """Waits, a minute at most, until the provider shows the server that computer `name`'s launch was just answered with,
+    read by its id and checked (owned): its reads can lag behind what it just made. Until one shows it, the journal says
+    "sent", and "not found" isn't taken for gone (reconcile)."""
+    for gap in FIRST_LOOKS_S:
+        time.sleep(gap)
+        if owned(a, iid, name, op) is not None or shown_ended(a, iid):
+            return
+    raise Refused(f"{a.manifest['label']} answered the launch with {getattr(a, 'thing', 'instance')} {iid}, but doesn't "
+                  "show it")
+
+
+def shown_ended(a, iid):
+    """Whether the provider shows that server `iid` ended, where its API shows one for a while after that (`ended`)."""
+    return hasattr(a.api, "ended") and a.api.ended(iid)
+
+
 # What a launch leaves in the journal (lib/cloud: the `made` callback), cleared when a new operation starts.
 JOURNAL_KEYS = ("made_network", "made_nsg", "made_key", "made_instance", "launch_state", "kept", "unresolved",
                 "made_in", "ended", "let_go")
 MAX_OPS = 64               # operations a computer's record keeps naming (ops)
-LOST_LAUNCH_LOOKS = 6       # a launch with no answer: the provider's listing is looked at this many times more,
+LOST_LAUNCH_LOOKS = 6       # a launch that nothing has shown yet: what it made is looked for this many times more,
 LOST_LAUNCH_GAP_S = 10      # this far apart (a listing can lag behind what was just made: one provider's did)
 
 
@@ -745,30 +769,34 @@ def reconcile(s, st, a, op):
     """What operation `op` launched: the instances it journaled, each asked for by its own id (never inferred from a
     listing, which can lag behind or miss what was just made), and any its mark shows in the provider's listing, each
     of those read again by its own id too (a listing's row is only a candidate: owned). Returns ({id: instance},
-    unresolved). unresolved: its launch was sent, no answer named what it made, and nothing shows even after looking
-    again: a server may exist, and bill, that nothing here can name. A read that fails, an instance that doesn't carry
-    this computer's name and this operation now, or a journaled one that isn't found where nothing shows it was made
-    (gone_here: CantTell), raises: nothing is assumed, and nothing is acted on."""
+    unresolved). unresolved: its launch was sent, and nothing shows what it made even after looking again, whether no
+    answer named it or no read has shown the one an answer named: a server may exist, and bill. A read that fails, an
+    instance that doesn't carry this computer's name and this operation now, or a journaled one that a read did show and
+    that isn't found where nothing shows it was made (gone_here: CantTell), raises: nothing is assumed, and nothing is
+    acted on."""
     name = s["VM_NAME"]
     mine = st.get("op") == op or st.get("launching") == op
     recorded = [x for x in dict.fromkeys((st.get("instance"), st.get("made_instance"))) if x] if mine else []
-    found = owned_all(a, recorded, name, op, "journaled")
+    found = {}
 
     def look():
+        found.update(owned_all(a, recorded, name, op, "journaled"))
         rows = [i["id"] for i in a.api.instances(name, op=op) if i["id"] not in found]
         found.update(owned_all(a, rows, name, op, "listed for"))
     look()
-    lost = mine and st.get("launch_state") == "sent" and not recorded
-    if lost and not found:
-        for _ in range(LOST_LAUNCH_LOOKS):
-            time.sleep(LOST_LAUNCH_GAP_S)
-            look()
-            if found:
-                break
+    # (one this Mac saw end was made by a launch without an answer: note_ended)
+    lost = (st.get("launching") == op and st.get("launch_state") == "sent"
+            and not any(i in (st.get("ended") or []) for i in recorded))
+    for _ in range(LOST_LAUNCH_LOOKS if lost else 0):
+        if found:
+            break
+        time.sleep(LOST_LAUNCH_GAP_S)
+        look()
     missing = [i for i in recorded if i not in found]
-    if missing and not found and not gone_here(s, st, a, missing[0]):
+    lost = lost and not found and not any(shown_ended(a, i) for i in missing)
+    if missing and not found and not lost and not gone_here(s, st, a, missing[0]):
         raise cant_tell(s, a, missing[0])
-    return found, bool(lost and not found)
+    return found, lost
 
 
 def look_for(a, name, op):
@@ -776,11 +804,16 @@ def look_for(a, name, op):
     return a.look_for(name, op) if hasattr(a, "look_for") else f"metacomputer cloud status {a.name}"
 
 
-def unresolved_words(s, a, op):
-    return (f"{s['VM_NAME']}'s launch (operation {op}) got no answer from {a.manifest['label']}, and no server from it "
-            f"shows there yet: one may exist, and bill, that nothing here can name. Look for it: "
-            f"{look_for(a, s['VM_NAME'], op)} (or metacomputer cloud status {a.name}); once it shows, metacomputer vm "
-            f"delete {s['VM_NAME']} (or another build) deletes it.")
+def unresolved_words(s, a, op, iid=None):
+    """What's said of a launch that couldn't be settled (reconcile): it got no answer, or it was answered with server
+    `iid`, which no read has shown."""
+    name, label = s["VM_NAME"], a.manifest["label"]
+    what = (f"was answered by {label} with {getattr(a, 'thing', 'instance')} {iid}, which doesn't show there yet (with "
+            f"these credentials): it may still come up, and bill" if iid else
+            f"got no answer from {label}, and no server from it shows there yet: one may exist, and bill, that nothing "
+            f"here can name")
+    return (f"{name}'s launch (operation {op}) {what}. Look for it: {look_for(a, name, op)} (or metacomputer cloud "
+            f"status {a.name}); once it shows, metacomputer vm delete {name} (or another build) deletes it.")
 
 
 UNRESOLVED_FILE = "unresolved-launches.json"   # beside every computer's runtime folder: vm delete never removes it
@@ -844,6 +877,17 @@ def parts_show(a, e):
     mark (its firewall, its key): then a server of it that isn't found is gone, not in another account."""
     looks = (getattr(a.api, n, None) for n in ("nsgs_of_op", "keys_of_op"))
     return any(look(e["computer"], e["op"]) for look in looks if look)
+
+
+def by_its_id(a, e):
+    """The id of the server that unresolved launch `e` was answered with, in a list, while that server is there and carries
+    the launch's marks: it can be in no listing yet. One marked for something else since isn't this launch's to delete,
+    nor one that the provider's adapter leaves alone: the launch stays listed."""
+    with contextlib.suppress(AdapterError):
+        cur = a.api.instance(e["instance"]) if e.get("instance") else None
+        if cur is not None and (cur.get("name"), cur.get("op")) == (e["computer"], e["op"]):
+            return [e["instance"]]
+    return []
 
 
 def remember_unresolved(s, a, op, iid=None):
@@ -932,8 +976,8 @@ def cmd_abort(s, args):
     """A failed build's clean-up: deletes only what its own operation made (`--op`, the tag its launch carried and
     the journal kept): its instances, found by the ids it journaled (each read by id) and by its mark, then the
     computer's security group, key and network only if that operation made them and nothing else uses them. An
-    instance it didn't make, of this name or any other, is never touched. A launch that got no answer and shows
-    nowhere leaves the journal as it is, says so and fails (exit 3): never "nothing is left"; so does one whose instance
+    instance it didn't make, of this name or any other, is never touched. A launch that nothing shows yet, answered or
+    not, leaves the journal as it is, says so and fails (exit 3): never "nothing is left"; so does one whose instance
     isn't found where nothing shows it was made (reconcile: CantTell). --keep stops this operation's instance instead
     (its disk stays)."""
     op = args.op
@@ -954,7 +998,8 @@ def cmd_abort(s, args):
     found, unresolved = reconcile(s, st, a, op)
     if unresolved:
         write_state(rd, dict(st, unresolved=now()))      # the journal stays, so the next try looks again
-        print(f"metacomputer: {unresolved_words(s, a, op)} Its firewall and key are kept for it.", file=sys.stderr)
+        print(f"metacomputer: {unresolved_words(s, a, op, st.get('made_instance'))} Its firewall and key are kept for it.",
+              file=sys.stderr)
         return 3
     if args.keep:
         if found:
@@ -1162,7 +1207,8 @@ def cmd_delete(s, args):
             # operation stays listed by `cloud status`, with where to look.
             if not getattr(args, "checked_provider", False):
                 write_state(rd, dict(st, unresolved=now()))
-                raise Refused(f"{unresolved_words(s, a, st['launching'])} Nothing was deleted and its record stays. "
+                raise Refused(f"{unresolved_words(s, a, st['launching'], st.get('made_instance'))} Nothing was deleted "
+                              f"and its record stays. "
                               f"Once you've looked: metacomputer vm delete {name} --checked-provider, in your own "
                               f"terminal (its operation stays listed by metacomputer cloud status {a.name})")
             unresolved_op = st["launching"]
@@ -1186,8 +1232,9 @@ def cmd_delete(s, args):
                        f"delete it at {label} ({look_for(a, name, foreign[0].get('op') or '')}), then metacomputer vm "
                        f"delete {name} again")
     if unresolved_op is not None:
-        remember_unresolved(s, a, unresolved_op)
-        print(f"metacomputer: warning: {unresolved_words(s, a, unresolved_op)} You said you've checked: this "
+        iid = st.get("made_instance")
+        remember_unresolved(s, a, unresolved_op, iid)
+        print(f"metacomputer: warning: {unresolved_words(s, a, unresolved_op, iid)} You said you've checked: this "
               f"Mac's settings and records go, and operation {unresolved_op} stays listed by metacomputer cloud "
               f"status {a.name}, with its firewall and key kept for it, until a teardown finds and deletes what it "
               f"made (or cloud teardown {a.name} --forget {unresolved_op}, in your own terminal).", file=sys.stderr)
@@ -1588,7 +1635,7 @@ def cmd_cloud(args):
             for e in mine:
                 try:
                     ea = where_launched(a, e, forget == e["op"])
-                    rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
+                    rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])] + by_its_id(ea, e)
                     shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
                     ended = not shown and e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))
                 except AdapterError as err:

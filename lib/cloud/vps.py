@@ -480,16 +480,15 @@ class VPS(RemoteVM):
                 made("launch_state", "refused")
             raise
         try:
-            made("made_instance", iid)       # journaled before anything else is asked of it
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled before anything else is asked of it: "sent" until a read shows it
         except Exception:
-            self.end_launched(iid, name, op)     # one that can't be recorded is deleted at once
+            self.end_launched(iid, name, op, made)       # one that can't be recorded is deleted at once
             raise
         try:
             api.attach_firewall(fw, iid, name, op)
         except Exception:
             # Never left running without its outside layer: deleted at once (and its id is in the journal).
-            self.end_launched(iid, name, op)
+            self.end_launched(iid, name, op, made)
             raise
         return {"instance": iid, "ad": rg, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": fw, "key": kid, "region": rg}

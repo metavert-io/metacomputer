@@ -448,6 +448,10 @@ class AWSAPI(API):
         """Whether EC2 knows this id here at all: an instance that ended is shown for about an hour more."""
         return bool(self._shown(iid))
 
+    def ended(self, iid):
+        """Whether EC2 shows that this instance ended (one can, right after its launch): instance() says None of it too."""
+        return any(self._instance(i)["state"] == "TERMINATED" for i in self._shown(iid))
+
     def public_ip(self, iid):
         i = self.instance(iid)
         return i and i["host"]
@@ -1397,10 +1401,9 @@ class AWS(VPS):
             sub = api.make_subnet(name, op, net, zones[0])
         iid, zone, sub = self.launch_in_zones(name, sz, zones, sub, sg, net, img, user_data, op, made)
         try:
-            made("made_instance", iid)       # journaled before anything else is asked of it
-            made("launch_state", "made")
+            made("made_instance", iid)       # journaled before anything else is asked of it: "sent" until a read shows it
         except Exception:
-            self.end_launched(iid, name, op)     # one that can't be recorded is terminated at once
+            self.end_launched(iid, name, op, made)       # one that can't be recorded is terminated at once
             raise
         return {"instance": iid, "ad": zone, "shape": sz, "size": sz, "image": img["name"], "arch": self.arch(sz),
                 "nsg": sg, "subnet": sub["subnet"], "nacl": sub["nacl"], "vpc": net["vpc"], "region": rg,

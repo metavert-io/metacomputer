@@ -1076,10 +1076,10 @@ def network_and_launch():
                                      "ReplaceNetworkAclAssociation", "AssociateRouteTable", "RunInstances")]
     check("...in that order: the group, the network ACL, the subnet, its ACL and route table, then the launch",
           order == sorted(order), [acts[i] for i in sorted(order)])
-    check("the journal: the network and the group by id as they're made, then the launch sent, its instance, made",
-          [w for w, _r in journal] == ["made_network", "made_nsg", "launch_state", "made_instance", "launch_state"]
+    check("the journal: the network and the group by id as they're made, then the launch sent, and its instance (that it's "
+          "made is for a read to show)", [w for w, _r in journal] == ["made_network", "made_nsg", "launch_state", "made_instance"]
           and journal[1][1] == made["nsg"] and journal[3][1] == made["instance"]
-          and [r for w, r in journal if w == "launch_state"] == ["sent", "made"], journal)
+          and [r for w, r in journal if w == "launch_state"] == ["sent"], journal)
     p = h.params("RunInstances")[0]
     check("RunInstances: the operation and the zone as its ClientToken", p["ClientToken"] == f"{OP1}-us-east-2b")
     check("...IMDSv2 tokens required, a hop limit of 1, on for the first boot, no tags or IPv6 endpoint in it",
@@ -1223,7 +1223,8 @@ def zones_with_no_room():
         a = adapter_on(h)
         args = dict(user_data="#cloud-config\n", op=OP1, made=lambda w, r: journal.append((w, r)))
         out = raises(a.create, "box", REGION, size, kind=kind, **args) if kind else a.create("box", REGION, size, **args)
-        return a, out, [r for w, r in journal if w == "launch_state"], journal
+        return a, out, ["its instance" if w == "made_instance" else r for w, r in journal
+                        if w in ("launch_state", "made_instance")], journal
 
     def zones_asked(h, subnets):
         return [subnets[p["NetworkInterface.1.SubnetId"]] for p in h.params("RunInstances")]
@@ -1246,7 +1247,8 @@ def zones_with_no_room():
     check("...the full zone's subnet and network ACL are gone: what's left is the instance's own, associated with each other",
           list(h.subnets) == [made["subnet"]] and own == [made["nacl"]] and list(h.acls[made["nacl"]]["assoc"].values()) == [made["subnet"]]
           and len([g for g in h.sgs.values() if g["tags"].get("metacomputer") == "box"]) == 1, (list(h.subnets), own, made))
-    check("...journaled each time: sent, refused, sent, made", states == ["sent", "refused", "sent", "made"], journal)
+    check("...journaled each time: sent, refused, sent, and its instance", states == ["sent", "refused", "sent", "its instance"],
+          journal)
     h = StandIn()
     h.no_room = set(ZONES)
     a, why, states, journal = make(h, "t3.medium", Capacity)
@@ -1261,20 +1263,20 @@ def zones_with_no_room():
     a, made, states, journal = make(h)
     check("a capacity refusal of a launch that did make its instance: the same request again gives that instance, whatever the "
           "listings say; no other zone asked, one instance", len(h.ins) == 1 and made["instance"] in h.ins
-          and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1] and states == ["sent", "made"],
+          and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1] and states == ["sent", "its instance"],
           (made, states, h.actions()[-6:]))
     h = StandIn()
     h.launched_then_no_room, h.lag = 2, True
     a, made, states, journal = make(h)
     check("...refused twice, and the operation's tag shows an instance all the same (listed late): that one is used", len(h.ins) == 1
           and made["instance"] in h.ins and h.actions().count("RunInstances") == 2 and made["ad"] == ZONES[1]
-          and states == ["sent", "made"], (made, states, h.actions()[-6:]))
+          and states == ["sent", "its instance"], (made, states, h.actions()[-6:]))
     h = StandIn()
     h.no_room = {ZONES[1]}
     h.on_no_room = h.no_room.clear
     a, made, states, journal = make(h)
     check("room made in that zone between the two: the instance goes there", len(h.ins) == 1 and made["ad"] == ZONES[1]
-          and h.ins[made["instance"]]["zone"] == ZONES[1] and states == ["sent", "made"], (made, states))
+          and h.ins[made["instance"]]["zone"] == ZONES[1] and states == ["sent", "its instance"], (made, states))
     h = StandIn()
     h.no_room = {ZONES[1]}
     h.on_no_room = lambda: (h.no_room.clear(), h.lose.__setitem__("RunInstances", 1000))
@@ -2059,6 +2061,82 @@ def teardown(td):
     finally:
         R.API_FACTORY = None
         R.user_data, R.LOST_LAUNCH_GAP_S, R.unresolved_dir, R.LAB = old_ud, gap, old_dir, lab
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+
+
+def not_shown_yet(td):
+    print("\nan instance that EC2's reads don't show yet, and one that ended right after its launch")
+    import io
+    import remote as R
+    saved = {k: getattr(R, k, None) for k in ("user_data", "LOST_LAUNCH_GAP_S", "FIRST_LOOKS_S", "unresolved_dir", "LAB")}
+    udir = os.path.join(td, "not-shown")
+    os.makedirs(udir)
+    R.user_data, R.LOST_LAUNCH_GAP_S, R.FIRST_LOOKS_S = (lambda s: "#cloud-config\n"), 0, (0, 0)
+    R.unresolved_dir, R.LAB = (lambda: udir), udir
+    os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks-not-shown")
+
+    def abort(s, op):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = R.cmd_abort(s, A(op=op, keep=False))
+        return rc, err.getvalue()
+    try:
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        s = settings("box", os.path.join(td, "not-shown-box"))
+        os.makedirs(s["RUN_DIR"])
+        real, hidden = h.a_DescribeInstances, [True]
+
+        def describe(p):
+            if not hidden[0]:
+                return real(p)
+            if h.ids(p, "InstanceId"):
+                raise Err("InvalidInstanceID.NotFound")
+            return {"reservationSet": []}
+        h.a_DescribeInstances = describe
+        why = raises(R.cmd_create, s, A(op=OP1))
+        iid = next(iter(h.ins))
+        rc, err = abort(s, OP1)
+        st = R.read_state(s["RUN_DIR"])
+        check("a launch whose instance EC2 doesn't show yet: the build fails, and its clean-up says that it may still come up, "
+              "naming it and its region (exit 3); its security group, subnet and journal stay", why and rc == 3 and iid in err
+              and REGION in err and "got no answer" not in err and (st.get("launching"), st.get("made_instance")) == (OP1, iid)
+              and st.get("made_nsg") in h.sgs and h.subnets and h.ins[iid]["state"] == "pending", (why, rc, err, st))
+        hidden[0] = False
+        rc, err = abort(s, OP1)
+        check("...once EC2 shows it: terminated, with everything made for it", rc == 0
+              and h.ins[iid]["state"] == "terminated" and st["made_nsg"] not in h.sgs and not h.subnets, (rc, err, h.ins[iid]))
+        # EC2 can end an instance right after its launch (a quota of the account's, say), and shows it as terminated for
+        # about an hour: that's an answer.
+        for cut in (False, True):
+            h = StandIn()
+            api, _c = api_on(h)
+            s = settings("box", os.path.join(td, f"ended-box-{cut}"))
+            os.makedirs(s["RUN_DIR"])
+            run = h.a_RunInstances
+
+            def ended_at_once(p, h=h, run=run):
+                d = run(p)
+                h.ins[d["instancesSet"][0]["instanceId"]]["state"] = "terminated"
+                return d
+            h.a_RunInstances = ended_at_once
+            looks = R.wait_shown
+            if cut:         # the build is cut off before it has looked
+                R.wait_shown = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())
+            try:
+                why = raises(R.cmd_create, s, A(op=OP2), kind=BaseException)
+            finally:
+                R.wait_shown = looks
+            rc, err = abort(s, OP2)
+            check("an instance that EC2 ended right after its launch" + (", the build cut off before it looked" if cut else
+                  ": the build says so") + ": its clean-up finishes, never saying that one may still come up",
+                  why and (cut or "terminated at Amazon EC2" in why) and rc == 0 and not h.subnets
+                  and "launching" not in R.read_state(s["RUN_DIR"]), (why, rc, err))
+    finally:
+        R.API_FACTORY = None
+        for k, v in saved.items():
+            setattr(R, k, v)
         os.environ.pop("MCOMP_LOCK_DIR", None)
 
 
@@ -4243,6 +4321,7 @@ def main():
         remote_fixes(td)
         where_it_was_made(td)
         teardown(td)
+        not_shown_yet(td)
         refusals()
         build_step()
         dedicated_hosts()

@@ -366,7 +366,8 @@ runs: use a VM on your Mac for work you wouldn't put on AWS's machines.
 The launch carries the build's operation and its zone as its ClientToken: a launch whose answer was lost is sent again, and EC2
 answers with the instance the first sending made, never a second one. The journal names the operation before the
 launch is sent, so a launch that got no answer at all is found by its tag by the next step (the failed build's clean-up,
-`vm delete`, `cloud teardown`). A failed build deletes exactly what its own operation made (its instance, subnet,
+`vm delete`, `cloud teardown`). An instance that EC2 answered the launch with but doesn't show yet is looked for in the same
+way, never taken for gone. A failed build deletes exactly what its own operation made (its instance, subnet,
 network ACL and security group, and the network if it made it and nothing else uses it), each read by its id and tags
 first (a subnet and network ACL of its operation's too when its security group is gone already);
 `--keep-on-failure` stops its instance instead. A launch with no answer that showed nowhere when its computer was deleted

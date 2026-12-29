@@ -1263,11 +1263,10 @@ def vps_drivers():
         names = [w for w, _i, _l in made]
         check(f"{label}: its own firewall and its first-boot key are made before the server, under the lock, and each is "
               "told to the journal with its id as it's made; then the launch is journaled as sent, and the server's id "
-              "the moment the create returns",
+              "the moment the create returns (that it's made is for a read to show)",
               first_fw < first_server and first_key < first_server and names[:2] == ["made_nsg", "made_key"]
               and all(lk for w, _i, lk in made if w in ("made_nsg", "made_key"))
-              and names[2:] == ["launch_state", "made_instance", "launch_state"]
-              and [x[1] for x in made[2:]] == ["sent", r["instance"], "made"]
+              and names[2:] == ["launch_state", "made_instance"] and [x[1] for x in made[2:]] == ["sent", r["instance"]]
               and ("firewall", True) in h.lock_seen and ("key", True) in h.lock_seen
               and ("server", False) in h.lock_seen, (order, made, h.lock_seen))
         check(f"{label}: the server is made exactly once (one create call)",
@@ -2850,8 +2849,8 @@ remote_py() { printf '%s\\n' "$@" > given; }
                           and not [c for c in acted(h) if str(other) in c[1] or str(other) in json.dumps(c[2])]
                           and (j.get("launching"), j.get("instance")) == (op, None), (why, acted(h), j))
                     if field == "instance" and prov != "digitalocean":
-                        check(f"{label}: ...and it says so: it wasn't deleted, one may be running and bill, and where to look",
-                              "wasn't deleted" in why and "deleted again" not in why and "may be running" in why
+                        check(f"{label}: ...and it says so: whose server that is, that nothing was deleted, and where to look",
+                              str(other) in why and "'else'" in why and "nothing was deleted" in why
                               and remote_mod.look_for(remote_mod.adapter_for(st0, j), "box", op) in why, why)
                     # The build's clean-up, a moment later: what this launch really made is found by its marks, or it says why not.
                     rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
@@ -2882,12 +2881,15 @@ remote_py() { printf '%s\\n' "$@" > given; }
             rc, _out, err = as_main(remote_mod.cmd_create, st0, args(op=op))
             check("DigitalOcean: a new Droplet that doesn't show by its id at first: its firewall is on it all the same",
                   rc == 0 and api.instance_nsgs(str(next(iter(h.servers)))) == [next(iter(h.fws))], (rc, err))
-            # The provider doesn't say whose it is: left alone, and said.
+            # The provider shows it, and then doesn't answer when it's asked whose it is: left alone, and said.
             h, api, st0 = box("hetzner")
-            real_write, real_get = disk_full("instance"), api.instance
+            real_write, real_get, reads = disk_full("instance"), api.instance, []
 
             def silent(iid):
-                raise AdapterError("Hetzner Cloud didn't answer")
+                reads.append(iid)
+                if len(reads) > 1:
+                    raise AdapterError("Hetzner Cloud didn't answer")
+                return real_get(iid)
             api.instance = silent
             try:
                 why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
@@ -2897,6 +2899,144 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   "that it may be running", why and len(h.servers) == 1 and "wasn't deleted" in why and "may be running" in why
                   and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, list(h.servers)))
         parts.append(part_launch_answer)
+
+        def part_unseen_server():
+            # A launch is answered with a server's id, and the provider's reads don't show that server yet (they can lag
+            # behind what was just made). Until one does, "not found" says nothing: the server is looked for as long as one
+            # whose launch got no answer, by its id and by its marks, and then said to be unresolved, never gone. One that a
+            # read did show, or whose deletion the provider took, is gone as soon as it isn't found.
+            udir, real_dir = os.path.join(rd, "unseen"), remote_mod.unresolved_dir
+            os.makedirs(udir)
+            remote_mod.unresolved_dir = lambda: udir
+            first_looks = getattr(remote_mod, "FIRST_LOOKS_S", None)
+            remote_mod.FIRST_LOOKS_S = (0, 0)
+
+            def hide(api):
+                """The provider shows no server for the next see["not"] reads by id, nor any in a listing until see["listed"];
+                see["reads"]: how many reads by id there were."""
+                see = {"not": 10 ** 6, "listed": False, "reads": 0}
+                real_one, real_all = api.instance, api.instances
+
+                def one(iid):
+                    see["reads"] += 1
+                    see["not"] -= 1
+                    return None if see["not"] >= 0 else real_one(iid)
+                api.instance = one
+                api.instances = lambda tag_value=None, op=None: real_all(tag_value, op=op) if see["listed"] else []
+                return see
+
+            def shown(see):
+                see.update({"not": 0, "listed": True, "reads": 0})
+
+            def left(h):
+                return len(h.servers), len(h.fws), len(h.keys)
+            op = "ab" * 16
+            try:
+                for prov in ("hetzner", "digitalocean", "vultr"):
+                    label = cloud.ADAPTERS[prov].manifest["label"]
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    sid = str(next(iter(h.servers)))
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    j = remote_mod.read_state(st0["RUN_DIR"])
+                    where = remote_mod.look_for(remote_mod.adapter_for(st0, j), "box", op)
+                    check(f"{label}: a launch's server that doesn't show yet: the build fails, and its clean-up says that it may "
+                          "still come up, with its id and where to look, never that nothing is left (exit 3)",
+                          why and rc == 3 and sid in err and where in err and "got no answer" not in err, (why, rc, err))
+                    check(f"{label}: ...the server's journal, its firewall and its key stay for it",
+                          (j.get("launching"), j.get("made_instance")) == (op, sid) and left(h) == (1, 1, 1), (j, left(h)))
+                    rc, out, err = as_main(remote_mod.cmd_status, st0, args(offline=False, json=True))
+                    said = json.loads(out or "{}")
+                    check(f"{label}: ...status doesn't say that it's absent, and says why", said.get("state") == "unknown"
+                          and sid in (said.get("note") or ""), (rc, out, err))
+                    why = raises(remote_mod.cmd_create, st0, args(op="ba" * 16), kind=remote_mod.Refused)
+                    check(f"{label}: ...no new one is made under its name until then", why and sid in why and left(h) == (1, 1, 1),
+                          (why, left(h)))
+                    why = raises(remote_mod.cmd_delete, st0, args(), kind=remote_mod.Refused)
+                    check(f"{label}: ...vm delete refuses too, with nothing deleted", why and sid in why
+                          and "--checked-provider" in why and left(h) == (1, 1, 1)
+                          and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, left(h)))
+                    rc, _out, err = as_main(remote_mod.cmd_delete, st0, args(checked_provider=True))
+                    listed = remote_mod.unresolved_launches()
+                    check(f"{label}: ...you've looked, and say so: its launch stays listed, with the server's id, and its firewall "
+                          "and key stay", rc == 0 and [(e["op"], e.get("instance")) for e in listed] == [(op, sid)]
+                          and left(h) == (1, 1, 1), (rc, err, listed, left(h)))
+                    why = raises(teardown, prov, kind=remote_mod.Refused)       # (its firewall is there: kept for it)
+                    check(f"{label}: ...a teardown that doesn't find it either leaves it on the list, with its firewall and key",
+                          why and [e["op"] for e in remote_mod.unresolved_launches()] == [op] and left(h) == (1, 1, 1),
+                          (why, left(h)))
+                    see["not"] = 0
+                    res = raises(teardown, prov) or "done"
+                    check(f"{label}: ...and one that finds it by its id, in no listing yet, deletes it with its firewall and key",
+                          res == "done" and left(h) == (0, 0, 0) and not remote_mod.unresolved_launches(), (res, left(h)))
+
+                    # It shows while the clean-up looks for it, by its id only: the listing lags longer.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    see["not"] = 3
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a launch's server that shows a while later: the clean-up deletes it, its firewall and its key",
+                          rc == 0 and left(h) == (0, 0, 0) and "launching" not in remote_mod.read_state(st0["RUN_DIR"]),
+                          (rc, err, left(h)))
+
+                    # The build can't go on with it, and the provider takes its deletion: gone, at the first look after it.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    real = remote_mod.write_state
+
+                    def disk_full(d, st, real=real):
+                        if st.get("instance"):
+                            raise OSError(28, "No space left on device")
+                        real(d, st)
+                    remote_mod.write_state = disk_full
+                    try:
+                        why = raises(remote_mod.cmd_create, st0, args(op=op), kind=Exception)
+                    finally:
+                        remote_mod.write_state = real
+                    between = left(h)
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a launch's server whose deletion was accepted: gone when it isn't found, and at once",
+                          why and "deleted again" in why and between[0] == 0 and rc == 0 and left(h) == (0, 0, 0)
+                          and see["reads"] == 1, (why, between, rc, err, left(h), see))
+
+                    # One that a read showed (the build went on), deleted in the provider's console before the build failed.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    h.servers.clear()
+                    for f in h.fws.values():
+                        f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: a server that a read did show is gone when it isn't found, and at once", rc == 0
+                          and left(h) == (0, 0, 0) and see["reads"] == 1, (rc, err, left(h), see))
+
+                    # The journal of a build that an earlier version was cut off in: it said "made" from the answer on.
+                    h, api, st0 = box(prov)
+                    see = hide(api)
+                    shown(see)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    st = remote_mod.read_state(st0["RUN_DIR"])
+                    old = {"provider": prov, "launching": op, "ops": [op], "launch_state": "made", "made_instance": st["instance"],
+                           "made_nsg": st["nsg"], "made_key": st["key"]}
+                    remote_mod.write_state(st0["RUN_DIR"], old)
+                    h.servers.clear()
+                    for f in h.fws.values():
+                        f.update({k: [] for k in ("applied_to", "droplet_ids") if k in f})
+                    see["reads"] = 0
+                    rc, _out, err = as_main(remote_mod.cmd_abort, st0, args(op=op))
+                    check(f"{label}: an earlier version's journal of a server that isn't there any more: cleaned up as before",
+                          rc == 0 and left(h) == (0, 0, 0) and see["reads"] == 1, (rc, err, left(h), see))
+            finally:
+                remote_mod.unresolved_dir = real_dir
+                if first_looks is not None:
+                    remote_mod.FIRST_LOOKS_S = first_looks
+        parts.append(part_unseen_server)
 
         def part_teardown_cut_off():
             # cloud teardown cut off (Ctrl-C) once it has told the provider to delete an unresolved launch's server: nothing
@@ -3997,6 +4137,31 @@ def oci_groups():
               "nothing else (the same-named group of another operation stays, rules unchanged)",
               made3 and made3 != theirs3 and o3.deleted == [made3] and theirs3 in o3.groups and not o3.touched(theirs3),
               (made3, o3.deleted, o3.rule_changes))
+        # 6b. An instance that Oracle doesn't show yet after its launch isn't gone: its group and the journal stay, and it's
+        #     terminated once it shows.
+        looks = {k: getattr(remote_mod, k, None) for k in ("FIRST_LOOKS_S", "LOST_LAUNCH_GAP_S")}
+        remote_mod.FIRST_LOOKS_S, remote_mod.LOST_LAUNCH_GAP_S = (0, 0), 0
+        o3b = OracleStandIn()
+        remote_mod.API_FACTORY = o3b.sdk
+        s3b, reads = box("not-shown"), (o3b.compute.get_instance, o3b.compute.list_instances)
+
+        def not_found(iid):
+            raise OracleStandIn.ServiceError(404, "NotAuthorizedOrNotFound")
+        o3b.compute.get_instance, o3b.compute.list_instances = not_found, lambda compartment: []
+        why = raised(remote_mod.cmd_create, s3b, args(op=OP))
+        rc = quiet(remote_mod.cmd_abort, s3b, args(op=OP))
+        st, iid = remote_mod.read_state(s3b["RUN_DIR"]), next(iter(o3b.instances))
+        check("(OCI groups) an instance that Oracle doesn't show yet after its launch: the build says so and fails, and its "
+              "clean-up keeps its group and the journal (exit 3)", why and iid in why and rc == 3
+              and (st.get("launching"), st.get("made_instance")) == (OP, iid) and st.get("made_nsg") in o3b.groups
+              and not o3b.deleted, (why, rc, st, o3b.deleted))
+        o3b.compute.get_instance, o3b.compute.list_instances = reads
+        rc = quiet(remote_mod.cmd_abort, s3b, args(op=OP))
+        check("(OCI groups) ...once Oracle shows it: terminated, and its group deleted", rc == 0
+              and o3b.instances[iid]["lifecycle_state"] == "TERMINATED" and o3b.deleted == [st.get("made_nsg")],
+              (rc, o3b.instances, o3b.deleted))
+        for k, v in looks.items():
+            setattr(remote_mod, k, v)
         # 7. (round 2) The group is re-read by its id right before its first rule is written: one re-tagged for another
         #    operation while the create waited for it gets no rule, the build stops, and the journal keeps its id.
         o4 = OracleStandIn()

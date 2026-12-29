@@ -12,6 +12,7 @@ and every guard run here.
 
 Providers that make the VM (providers/<name>/adapter.py) add a thin driver for create, start, stop and delete on top
 of RemoteVM; your own server has none: you make it, keep it on, and delete it."""
+import contextlib
 import ipaddress
 import time
 
@@ -125,12 +126,13 @@ class RemoteVM(Adapter):
         keys = {k for k in (st.get("key"), st.get("made_key")) if isinstance(k, str) and k}
         return bool(keys and hasattr(api, "keys") and any(str(k.get("id")) in keys for k in api.keys()))
 
-    def end_launched(self, iid, name, op):
+    def end_launched(self, iid, name, op, made):
         """Deletes the server a launch was just answered with, when the build can't go on with it: its id or its record
         can't be written here, or its firewall can't be put on it. The answer is only an id, no proof of whose server that
         is: it's read by it now (again, while it doesn't show yet), and must carry computer `name`'s and operation `op`'s
-        marks. Returns "" once its deletion is accepted, else why it was left as it is: the launch's journal is still
-        there then, and the build's clean-up goes by that."""
+        marks; that it showed is told to `made` (the journal) before the deletion is sent. Returns "" once its deletion is
+        accepted, else why it was left as it is: the launch's journal is still there then, and the build's clean-up goes
+        by that."""
         label, cur = self.manifest["label"], None
         try:
             for look in range(NEW_SERVER_LOOKS):
@@ -143,6 +145,8 @@ class RemoteVM(Adapter):
                 return f"{label} doesn't show it"
             if (cur.get("name"), cur.get("op")) != (name, op):
                 return f"{label} shows one that isn't this launch's under the id it gave"
+            with contextlib.suppress(Exception):    # (the journal may be what can't be written)
+                made("launch_state", "made")
             self.api.terminate(iid)
         except AdapterError as e:
             return str(e)
