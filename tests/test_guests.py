@@ -2757,9 +2757,13 @@ def early_reader_checks(td):
     # A server whose sshd has more to say about its settings than fits in a pipe, after the list of who signs in.
     s = WholeSetup(td, "own")
     s.g.write("/etc/ssh/sshd_config.d/60-mine.conf", "".join(f"AcceptEnv MINE_{i:04d}\n" for i in range(6000)))
-    b, p = s.bootstrap(), s.provision()
+    b = s.bootstrap()
+    s.g.answers["nft list table inet metacomputer"] = "table inet metacomputer {\n" + "\t\ttcp dport 22 accept\n" * 6000 + "}\n"
+    p = s.provision()
     check("own: a server with a long list of settings of its own is set up; its owner's access isn't taken for lost",
           [b[0], p[0]] == [0, 0] and "lock jon out" not in p[1], (b[0], p[0], p[1][-500:]))
+    check("...and the firewall's rules in the setup's log, their first 40 lines, don't end the setup",
+          p[1].count("\t\ttcp dport 22 accept\n") == 39, p[1][-500:])
     more = "".join(f"    (root) /usr/local/bin/tool-{i:04d}\n" for i in range(6000))
     s.g.answers["sudo -l -U cua"] = "User cua may run the following commands on guest:\n    (ALL : ALL) ALL\n" + more
     f = s.finalize()

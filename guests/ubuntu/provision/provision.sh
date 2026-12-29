@@ -760,7 +760,7 @@ elif [ "$TARGET" = cloudflare ]; then
 elif [ "$TARGET" = remote ]; then
   step "the guest firewall, as the setup leaves it (it was put in place before anything was upgraded)"
   /opt/metacomputer/bin/guest-firewall apply
-  /opt/metacomputer/bin/guest-firewall status | head -40
+  /opt/metacomputer/bin/guest-firewall status | sed -n 1,40p   # (no head, which stops reading: pipefail)
   step "idle stop (IDLE_STOP=${MCOMP_IDLE_STOP:-off})"
   printf '%s\n' "${MCOMP_IDLE_STOP:-off}" > /etc/metacomputer/idle-stop
   chmod 0644 /etc/metacomputer/idle-stop
