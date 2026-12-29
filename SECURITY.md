@@ -3821,6 +3821,7 @@ none after a new unlock). A page in the VM can't make one: requests come only th
   is sent, the request is used**, whatever the VM answers: a VM that says "refused" after it got the value can't have
   it sent again. Anything written to ssh counts as sent; a step that ends before that (the computer's provider refuses,
   or can't be asked) leaves the request as a refused check does. A link has no such check: it's used once it's sent.
+  Stopping the command (Ctrl-C) at any of these steps ends the request, and its value is wiped.
   Without `--into`, a given request waits for `fill --request`.
 - **Time and approval are checked at every step.** Right before anything goes to the VM (the check, the value), the
   request must not have expired, and an approval that came from a rule must still be covered by a live rule: a rule

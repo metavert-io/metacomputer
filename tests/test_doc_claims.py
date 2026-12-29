@@ -5168,6 +5168,11 @@ CLAIMS = [
      and 'if r["ok"] as? Bool != true, !runner.sent {\n            return unsent(' in raw(CODES)
      and 'return unsent(c["status"] as? String, reason, step: "check")' in raw(CODES)
      and "        if r.written > 0 { sent = true }\n        if let why = r.refused { throw" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"Stopping the command \(Ctrl-C\) at any of these steps ends the request, and its value is wiped",
+     lambda m: raw(CODES).count('            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }\n') == 2
+     and "func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {\n            if let out = over() { return out }\n" in raw(CODES)
+     and "return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason))" in raw(CODES)
+     and "        cr.dropValue()\n" in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
      lambda m: "if !approvalStillHolds(cr) {" in raw(CODES) and "guard cr.approval.hasPrefix(\"rule:\") else { return cr.approved }" in raw(CODES)),
     ("SECURITY.md", r"No step in the VM\s+may take longer than the request has left \(its ssh, or the question to the provider before it, is ended then, and "

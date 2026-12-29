@@ -794,9 +794,12 @@ extension UnlockServer {
             }
             return left
         }
-        /// What stopped it before anything was sent, if the vault is locking or the request ended (or waits for the person) by now.
+        /// What stopped it before anything was sent, if the vault is locking, whoever asked has gone, or the request ended (or waits
+        /// for the person) by now.
         func over() -> [String: Any]? {
             if stopping { return lockedResult("the vault locked before the value was sent") }
+            // Withdrawn: it ends, and its value goes, whatever it was waiting for.
+            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }
             return dispatchTime() == nil ? codeResult(cr) : nil
         }
         guard dispatchTime() != nil else { return codeResult(cr) }
@@ -804,7 +807,7 @@ extension UnlockServer {
         do { p = try load() } catch { return failed("cannot read the vault") }
         guard let t = self.target(p, cr.vm) else { return failed("VM \(cr.vm) isn't bound to the vault (metacomputer secrets bind)") }
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
-            return denied(why)
+            return over() ?? denied(why)
         }
         if let problem = runner.listenerProblem(t, deadline: cr.expires) { return over() ?? (problem.denied ? denied(problem.reason) : failed(problem.reason)) }
         if cr.kind == "link" && target.human {
@@ -841,10 +844,6 @@ extension UnlockServer {
         /// A step that failed with nothing of the value sent (the check, or the value's own before any of it went). The request
         /// isn't used: unless it's over, or was withdrawn, `fill --request ID` can try again until it expires.
         func unsent(_ status: String?, _ reason: String, step: String) -> [String: Any] {
-            if status == "cancelled" {
-                codeFinish(cr, state: "refused", reason: requesterLeftReason)
-                return codeResult(cr)
-            }
             if let out = over() { return out }
             cr.reason = reason
             record(["op": "code_fill", "result": status == "denied" ? "denied" : "error", "request_id": cr.id, "origin": cr.site,
@@ -942,9 +941,10 @@ extension UnlockServer {
         let p: Payload
         do { p = try load() } catch { codeFinish(cr, state: "refused", reason: "cannot read the vault"); return codeResult(cr) }
         guard let t = target(p, cr.vm) else { codeFinish(cr, state: "refused", reason: "the VM isn't bound"); return codeResult(cr) }
-        /// What ended it before its code was read, if the vault is locking or the request's time is up by now.
+        /// What ended it before its code was read, if the vault is locking, whoever asked has gone or the request's time is up by now.
         func over() -> [String: Any]? {
             if stopping { return lockedResult("the vault locked before the code was read") }
+            if !cr.final, requesterGone() { codeFinish(cr, state: "refused", reason: requesterLeftReason) }
             if !cr.final, Moment() >= cr.expires { codeFinish(cr, state: "expired", reason: "it expired before it was filled") }
             return cr.final ? codeResult(cr) : nil
         }

@@ -1228,6 +1228,38 @@ def run(td, procs):
         tried[why] = (p.returncode, j.get("state"), why in j.get("reason", ""), went), (r.returncode, js(r.stdout).get("state"), len(value_calls(n, CODE)))
     check("a code whose provider names another computer, or can't be asked, right before the value would go: nothing is sent, and `fill "
           "--request` can still fill it", all(x == ((2, "given", True, 0), (0, "filled", 1)) for x in tried.values()), tried)
+    # Stopped (Ctrl-C) while the provider is asked, whichever of its questions that is: the request ends there, and its value goes.
+    def held_at(ask, *argv, given=""):
+        """A command to farvm, started, and whether it waits for the provider's answer number ASK (held back until hold is removed)."""
+        if os.path.exists(asked):
+            os.remove(asked)
+        open(hold, "w").write(str(ask))
+        p = subprocess.Popen([BIN, *argv, "--vm", "farvm", "--json"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        p.stdin.write(given)
+        p.stdin.close()
+        p.stdin = None
+        return p, wait_for(lambda: p.poll() is not None or os.path.exists(asked) and len(open(asked).readlines()) == ask, 60) and p.poll() is None
+
+    def stopped_at(ask, *argv, given=""):
+        """That command, stopped there: its answer, what the log has on its request, and what `fill --request` does with it afterwards."""
+        n = len(calls())
+        p, there = held_at(ask, *argv, given=given)
+        p.send_signal(signal.SIGINT)
+        o, e = p.communicate(timeout=90)
+        os.remove(hold)
+        outputs.append(o + e)
+        rid = [x["request_id"] for x in audit_recs() if x.get("op") == "code_request"][-1]
+        ops = [x["op"] for x in audit_recs() if x.get("request_id") == rid]
+        r = client("fill", "--request", rid, "--vm", "farvm", *([] if argv[0] == "code" else ["--selector", "#otp"]))
+        return (there, p.returncode, js(o).get("state"), "went away" in js(o).get("reason", ""), ops), (r.returncode, js(r.stdout).get("state"),
+                                                                                                        len(value_calls(n, CODE)))
+    stops = [stopped_at(k, "code", "--site", SITE, "--into", SITE + "/#otp", given=CODE + "\n") for k in (1, 2, 3)]
+    stops += [stopped_at(k, "relay", "--from", MAIL + "/#body", "--to", SITE3 + "/#otp", "--site", SITE3) for k in (1, 2)]
+    check("a request whose command is stopped (Ctrl-C) while the provider is asked, at any of its questions: it ends there and says so, and "
+          "`fill --request` can't fill it afterwards",
+          stops == [((True, 2, "refused", True, ops), (2, "refused", 0))
+                    for ops in [["code_request", "code_give", "code_refuse"]] * 3 + [["code_request", "code_refuse"]] * 2], stops)
     if os.path.exists(asked):
         os.remove(asked)
     open(hold, "w").write("3")
