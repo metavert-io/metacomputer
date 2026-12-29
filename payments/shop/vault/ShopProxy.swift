@@ -21,20 +21,18 @@ func publicV4(_ b: [UInt8]) -> Bool {
     }
 }
 
-/// Whether IPv6 bytes are a public unicast address: never unspecified, loopback, link-local, unique-local, multicast,
-/// documentation, discard, or an IPv4 address in IPv6 form (mapped, NAT64) that isn't public itself.
+/// Whether IPv6 bytes are a public unicast address: global unicast (2000::/3), where every public site is, less its special
+/// ranges. So never loopback, link-local, unique- or site-local, multicast, nor a form that translates to IPv4 (one that
+/// stands for an IPv4 address by itself, mapped or NAT64's, is checked as that: canonicalAddress).
 func publicV6(_ b: [UInt8]) -> Bool {
-    guard b.count == 16 else { return false }
-    if b.allSatisfy({ $0 == 0 }) || (b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1) { return false }
-    if b[0] == 0xFE && b[1] & 0xC0 == 0x80 { return false }           // fe80::/10
-    if b[0] & 0xFE == 0xFC { return false }                            // fc00::/7
-    if b[0] == 0xFF { return false }                                   // ff00::/8
-    if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8 { return false }     // 2001:db8::/32
-    if b[0] == 0x01 && b[1..<8].allSatisfy({ $0 == 0 }) { return false }                  // 100::/64
-    if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF { return publicV4(Array(b[12..<16])) }   // ::ffff:a.b.c.d
-    if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B { return publicV4(Array(b[12..<16])) }        // 64:ff9b::/96
-    if b[0..<12].allSatisfy({ $0 == 0 }) { return false }              // ::a.b.c.d (deprecated compatible form)
-    return true
+    guard b.count == 16, b[0] & 0xE0 == 0x20 else { return false }
+    switch (b[0], b[1]) {
+    case (0x20, 0x01) where b[2] < 2: return false                       // 2001::/23, IETF protocols (Teredo, benchmarking ...)
+    case (0x20, 0x01) where b[2] == 0x0D && b[3] == 0xB8: return false   // 2001:db8::/32, documentation
+    case (0x20, 0x02): return false                                      // 2002::/16, 6to4: an IPv4 address's, any one's
+    case (0x3F, 0xFF) where b[2] & 0xF0 == 0: return false               // 3fff::/20, documentation
+    default: return true
+    }
 }
 
 /// An address in one form for every check: an IPv4 address written as IPv6 (mapped ::ffff:a.b.c.d, NAT64 64:ff9b::a.b.c.d,

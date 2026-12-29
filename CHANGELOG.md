@@ -272,6 +272,12 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`metacomputer test --run-id` takes an id with spaces or quotes**, and refuses one that leads out of `results/`.
 - **`metacomputer claude` refuses a value for an option that takes none** (`--wait=no`, say). It used to count as the option
   being on.
+- **`metacomputer secrets shop-card` refuses an answer of Shop's tool that names another file than the one it was told to
+  write.** The card itself was always read from the right one.
+- **The hub no longer slows down with every purchase it has seen**, and most large answers are checked faster.
+- **JSON text in an answer stays readable as JSON when a number in it is hidden as a card number**, also with no purchase
+  open, and the rest of it stays as it was written. Long decimals have such digits by chance.
+- **A vault build started from another repository's git hook checks the payment rails' files against this checkout.**
 
 ### Security
 
@@ -506,6 +512,28 @@ All notable changes to metacomputer are recorded here. The format follows
   refusals and in what `bench.py` prints and reports.
 - **Credentials are taken out of the whole of a provider's message, and only then is it cut to length**, at Vercel,
   Cloudflare and Fly's Sprites too.
+- **While a purchase is open, card details are hidden in more of the forms a page shows them in**: an expiry as `2030-11`,
+  `11 / 2030` or `1130` in a field or a row named for it, what stands below a field that names a part ("Month" and "Year"
+  under "Expiry date"), a month of one digit where its row is called "Month", and a value in a row with no name of its own when
+  one of the four rows before it is its label; a label that names several parts counts for each row after it. Such
+  a row can now be hidden by mistake too, a bare "09" soon after "Card expires" say;
+  the hub keeps a purchase's masks for as long as it runs.
+- **A card number spread over several fields is hidden when it's divided as cards are** (in fours, or 4-6-5 and 4-6-4
+  digits), whatever stands between the fields, and also when a page shows each part twice. Parts right beside each other are
+  hidden however the number is divided. Digits divided some other way with other text or fields between them aren't hidden any
+  more: they matched row numbers, prices and dates by chance, on nearly every longer page.
+- **JSON text is masked by its fields' names however long it is.** JSON text with more than 2 million values isn't passed
+  on once a purchase has been open; ask for less of it at a time.
+- **If the file that says which purchases are open can't be read as the vault writes it, the hub hides whatever looks like
+  a card detail**, instead of taking it that none is open.
+- **An AP2 purchase isn't signed when its key was replaced while the approval was waiting.** Ask again: the new key signs.
+- **Shop: the proxy for its command-line tool connects only to public ranges of IPv6.** On a network that reaches IPv4
+  sites through a local-use translation prefix (`64:ff9b:1::/48`), it can't connect that way.
+- **A store on the virtual computer's own `localhost` has its rules shown as "not checked" whatever its scheme and port**,
+  at a short address such as `127.1` too: this Mac's own `localhost` is never asked in its place.
+- **`metacomputer secrets set --kind api` and `secrets dest add --vault --kind api` refuse an `--api-host` that can't be a
+  host**, as they do for sites. A key saved earlier with one gets no token until you set it again with the right host, and a
+  destination saved earlier with one takes no key until you add it again; the refusal says so.
 
 ## [0.11.0] - 2026-12-28
 

@@ -39,10 +39,11 @@ LEFTOVER = re.compile(r".+~|#.+#|.+\.sw[opx]")
 
 def _git(args, stdin=None):
     """git's answer about the repository's files (the paths it prints, NUL-separated), or None when there's no git
-    repository here (a copy that isn't a checkout: then nothing is tracked or ignored)."""
+    repository here (a copy that isn't a checkout: then nothing is tracked or ignored). It gets none of the caller's GIT_*
+    variables: a git hook's GIT_DIR, say, would make it another repository's answer."""
     try:
         r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", LAB] + args, input=stdin, capture_output=True,
-                           timeout=60)
+                           timeout=60, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode not in (0, 1):          # check-ignore: 1 when nothing is ignored; 128 outside a repository

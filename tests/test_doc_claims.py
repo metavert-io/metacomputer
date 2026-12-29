@@ -622,8 +622,11 @@ def card_digits_by_chance():
 def card_json_text():
     """JSON sent as text: a part that its field names and one in the value after its name are both masked; a number that no
     name marks and a driver's id stay, and so does all of a text with nothing to hide; a number that holds a card number goes
-    whole, and one over a list's numbers is hidden too."""
+    whole, and one over a list's numbers is hidden too; however long the text is."""
     import cardmask
+    kept = '{"cvc": "none", "x":1.10, "x": 1e999, "c": "%s"}'
+    if any(cardmask.mask_value(kept % "4242 4242 4242 4242", a) != (kept % cardmask.CARD_MASK, 1) for a in ((), CARD_HINTS)):
+        return False
     quiet = json.dumps({"a": {"name": "CVC", "element_index": 123, "value": ""}, "b": {"name": "CVC", "ref": "s0000001a:123"}})
     twice = '{"note": "4242 4242 4242 4242", "note": ""}'
     if cardmask.mask_value(quiet, CARD_HINTS) != (quiet, 0) or "4242" in cardmask.mask_value(twice, CARD_HINTS)[0]:
@@ -632,10 +635,15 @@ def card_json_text():
     numbers = cardmask.mask_value('{"n": [42424242.42424242, 17.4242424242424242, 4.2424242424242425e15], "expiry": "11/30"}', CARD_HINTS)
     if (json.loads(numbers[0]), numbers[1]) != ({"n": [M, M, M], "expiry": cardmask.EXP_MASK}, 4):
         return False
-    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": [%s]}' % M, 1) for a in ((), CARD_HINTS)):
+    if any(cardmask.mask_value('{"n": [42424242, 42424242]}', a) != ('{"n": ["%s", "%s"]}' % (M, M), 2) for a in ((), CARD_HINTS)):
+        return False
+    if json.loads(cardmask.mask_value('{"n": [17.4242424242424242, 4242424242424242]}', ())[0]) != {"n": [M, M]}:
         return False
     said = {"expiry": {"month": "11"}, "rows": ["Security code", "123"], "a": {"name": "CVC", "element_index": 123},
             "b": {"name": "CVC", "ref": "s0000001a:123"}}
+    long = json.dumps({"pad": "a" * (4 << 20), "security_code": "123"})
+    if cardmask.mask_value(long, CARD_HINTS)[1] != 1:
+        return False
     got = json.loads(cardmask.mask_value({"text": json.dumps(said)}, CARD_HINTS)[0]["text"])
     return got == dict(said, expiry={"month": cardmask.EXP_MASK}, rows=["Security code", cardmask.CVC_MASK])
 
@@ -644,9 +652,9 @@ def card_after_code():
     """A card detail right after a line break in JSON text or a terminal's colour is masked, and no mask cuts the line break."""
     import cardmask
     uk = [dict(CARD_HINTS[0], zip_shape="A9 9AA")]
-    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "rows": ["Security code", "\n123"]}
+    said = {"a": "Home\n1 2nd Street", "expiry": "11/30", "said": "Security code", "then": "\n123"}
     got = json.loads(cardmask.mask_value(json.dumps(said), uk)[0])
-    return (got == dict(said, expiry=cardmask.EXP_MASK, rows=["Security code", "\n" + cardmask.CVC_MASK])
+    return (got == dict(said, expiry=cardmask.EXP_MASK, then="\n" + cardmask.CVC_MASK)
             and cardmask.mask("\x1b[32m4242424242424242\x1b[0m") == (f"\x1b[32m{cardmask.CARD_MASK}\x1b[0m", 1))
 
 
@@ -658,14 +666,60 @@ def card_both_ways():
 
 def card_part_names():
     """A security code is masked however its field's name is written, beside another part's name, and at any depth below it;
-    an object's own words count for its value alone."""
+    an object's own words count for its value, and for the values and the texts of the nodes below it that have no other name."""
     import cardmask
     node = {"name": "Security code", "element_index": 123, "value": {"now": {"text": "123"}}}
     got = cardmask.mask_value(json.loads(json.dumps(node)), CARD_HINTS)[0]
+    nodes = {"name": "Security code", "children": [{"x": 123, "value": "123"}, {"name": "123"}, {"name": "Quantity", "value": "123"}]}
+    code = cardmask.CVC_MASK
+    if cardmask.mask_value(nodes, CARD_HINTS)[0]["children"] != [{"x": 123, "value": code}, {"name": code}, {"name": "Quantity", "value": "123"}]:
+        return False
     return got["element_index"] == 123 and "123" not in json.dumps(got["value"]) and all(
         "123" not in json.dumps(cardmask.mask_value(d, CARD_HINTS)[0]) for d in (
             {"securityCode": "123"}, {"security_code": "123"}, {"name": "Security code", "value": "123"},
             {"name": "Security code, expiry", "value": "123"}, {"securityCode": {"raw": [{"now": "123"}]}}))
+
+
+def card_expiry_forms():
+    """An expiry's other forms are masked where a field or a row's name says that it's one, and there only."""
+    import cardmask
+    forms = ("2030-11", "112030", "11", "2030")
+    named = [v for x in forms for v in ({"expiry": x}, {"name": "Expiry", "value": x}, {"text": f'[7] entry "Expiry" value="{x}"'})]
+    stay = [{"expiry": "2030-11-30"}, {"order": "112030"}, {"text": 'entry "Order" value="112030"'}, {"text": "2030-11"}]
+    hidden = lambda v: cardmask.mask_value(dict(v), CARD_HINTS)[1]     # noqa: E731
+    return all(hidden(v) == 1 for v in named + [{"text": "11/30"}]) and not any(hidden(v) for v in stay)
+
+
+def card_parts_apart():
+    """A card number divided over a form's fields is masked in each way a form does it, in a text's rows and in a list's; the rows'
+    references stay, and so do numbers divided another way, unless they're right beside each other."""
+    import cardmask
+
+    def seen(parts, first=97):
+        text = "\n".join(f'- [{i}] entry "" value="{p}"' for i, p in enumerate(parts, first))
+        listed = [{"element_index": i, "role": "entry", "value": p} for i, p in enumerate(parts, first)]
+        got = [json.dumps(cardmask.mask_value(v, CARD_HINTS)[0]) for v in (text, listed)]
+        return [sum(p in g for p in parts) for g in got], all(f"[{i}]" in got[0] and f'"element_index": {i},' in got[1] for i in range(first, first + len(parts)))
+    return (all(seen(p) == ([0, 0], True) for p in (("4000", "0566", "5566", "5556"), ("3782", "822463", "10005"), ("3056", "930902", "5904")))
+            and seen(("4000", "05665", "566", "5556")) == ([4, 4], True)
+            and all(cardmask.mask_value(v, CARD_HINTS)[1] for v in (["4000", "05665", 566, "5556"], "4000 and 05665 and 566 and 5556"))
+            and not cardmask.mask_value({"x": 4000, "y": 566, "w": 5566, "h": 5556}, CARD_HINTS)[1])
+
+
+def card_rows_after_label(rows):
+    """A number in a row without a name takes that of a label before it, up to so many rows back, in text and in a list; a
+    row with a name of its own, or one further down, keeps its number, unless its description names the part."""
+    import cardmask
+    label, bare = "Security code", ("", "123")
+    if "123" in cardmask.mask(f'[7] entry "Digits" value="123" (description "{label}")', CARD_HINTS)[0]:
+        return False
+
+    def left(names):
+        text = "\n".join(f'- [{i}] entry "{n}" value="{v}"' for i, (n, v) in enumerate(names))
+        listed = [{"label": n, "value": v} for n, v in names]
+        return ["123" in json.dumps(cardmask.mask_value(x, CARD_HINTS)[0]) for x in (text, listed)]
+    return (left([(label, "")] + [("", "")] * (rows - 1) + [bare]) == [False] * 2 and left([(label, "")] + [("", "")] * rows + [bare]) == [True] * 2
+            and left([(label, ""), ("Quantity", "123")]) == [True] * 2 and cardmask.ROWS_AFTER == rows)
 
 
 def python_311():
@@ -6841,7 +6895,8 @@ CLAIMS = [
     ("SECURITY.md", r"Always: a run of 12-19 digits that starts like a card number \(2-6\) and passes the card\s+check, whole or in groups with up to three separators of any kind between them, standing on its own",
      lambda m: 'return 12 <= len(digits) <= 19 and digits.isdigit() and digits[0] in CARD_START and luhn(digits)' in raw("lib/cardmask.py")
      and 'CARD_START = "23456"' in raw("lib/cardmask.py") and "return 1 <= len(gap) <= 3 and not any(c.isalnum() for c in gap)" in raw("lib/cardmask.py")
-     and "if is_card(digits) and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
+     and "for j in range(i + 12, min(i + 19, len(digits)) + 1) if digits[i] in CARD_START else ():" in raw("lib/cardmask.py")
+     and "(sums[j % 2][j] - sums[j % 2][i]) % 10 == 0 and (not alone or _bounded(text, run[a][0], run[b][1])):" in raw("lib/cardmask.py")
      and "if isinstance(v, float) and abs(v) < 1e20 and is_card(str(int(abs(v)))):" in raw("lib/cardmask.py")
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
@@ -6938,8 +6993,9 @@ CLAIMS = [
                     r"text too \(a code can stand in the value after its name\)\. The\s+second leaves the numbers in them that no "
                     r"name marks, and the driver's own ids: text with nothing to hide comes back as\s+it was\. A card number in "
                     r"those numbers is masked all the same: over a list's numbers, across a point\s+\(`42424242\.42424242`\), after "
-                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole\.\s+"
-                    r"\(Where a field is written twice\s+and the first finds nothing, all of it is masked as plain text\.\)",
+                    r"it, or before it however that's written \(`4\.2424242424242425e15`\); a number that\s+holds all of one goes whole, with no purchase open too\.\s+"
+                    r"Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something\s+"
+                    r"hidden in it may be written with other codes for the same characters\.",
      lambda m: card_json_text()),
     ("SECURITY.md", r"A line\s+break or another character that JSON text writes as a code \(`\\n`\), or a terminal's colour, isn't "
                     r"part of what follows it:\s+a detail right after one is masked, and the text stays JSON\. In other text the "
@@ -6959,10 +7015,22 @@ CLAIMS = [
      and "and not g[3] and _bounded(text, g[0], g[1])]" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"Now and then the digits in\s+a file's base64 pass the card check, and that file arrives changed",
      lambda m: card_digits_by_chance()),
-    ("SECURITY.md", r"A name counts however it's written \(`securityCode`,\s+`security_code`, `Security code`\), and a field or an "
-                    r"object that names two parts is tried as each\. What's inside a field\s+named like one counts at any "
-                    r"depth, whatever the fields on the way are called, and so does what's inside the value of an\s+object that "
-                    r"names one \(its other numbers, a position or an index, stay\)",
+    ("SECURITY.md", r"a card number whose parts are apart, divided as a\s+form's fields have it \(in fours, or 4-6-5 and 4-6-4 "
+                    r"digits\), near each other in a text or each all of a value in nearby\s+fields and rows, "
+                    r"or divided in any way into parts of 3 to 6 digits right beside each other \(in a text with separators and\s+at most one short word "
+                    r"between them, or as neighbours in one object or list, but not its position and size\)",
+     lambda m: card_parts_apart()),
+    ("SECURITY.md", r"anything shaped like an expiry \(`11/30`\), and its other forms \(`2030-11`, `112030`, a month or a year\s+"
+                    r"alone; not a whole date\) as the value of a field or a row named like one",
+     lambda m: card_expiry_forms()),
+    ("SECURITY.md", r"each of these as all that a row shows when its\s+description names it, or when it has no name of its own and "
+                    r"one of the (four) rows before it is a label that names it",
+     lambda m: card_rows_after_label(4)),
+    ("SECURITY.md", r"A name counts\s+however it's written \(`securityCode`, `security_code`, `Security code`\), and a field or an "
+                    r"object that names two parts is\s+tried as each\. What's inside a field named like one counts at any depth, "
+                    r"whatever the fields on the way are called, and so\s+does what's inside the value of an object that names one, "
+                    r"and the value and the text of each node below it, down to one\s+with another name \(other numbers, a position "
+                    r"or an index, stay\)",
      lambda m: card_part_names()),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
      lambda m: raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {") < raw("vault/PaymentServer.swift").index('rq["mode"] = "fill"')
@@ -7014,6 +7082,12 @@ CLAIMS = [
      and "let c = canonicalAddress(bytes)" in raw("payments/shop/vault/ShopProxy.swift")
      and "case (172, let x, _) where x & 0xF0 == 16: return false" in raw("payments/shop/vault/ShopProxy.swift")
      and 'env += ["HTTPS_PROXY=\\(proxy.url)", "HTTP_PROXY=\\(proxy.url)"]' in raw("payments/shop/vault/ShopServer.swift")),
+    ("SECURITY.md", r"an IPv4 address in IPv6's mapped or NAT64 form\s+is checked as IPv4, and of IPv6 itself only its public range "
+                    r"goes, without the other forms that carry an IPv4 address,\s+6to4 and Teredo",
+     lambda m: "guard c.count == 4 ? publicV4(c) : publicV6(c) else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "guard b.count == 16, b[0] & 0xE0 == 0x20 else { return false }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x01) where b[2] < 2: return false" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (0x20, 0x02): return false" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"without it the proxy\s+answers 407",
      lambda m: 'guard constantTimeEqual(given, want) else { refuse("407 Proxy Authentication Required"' in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"It serves at most (\d+) connections at once, (\d+) MiB each way per\s+connection",
@@ -7237,6 +7311,12 @@ CLAIMS = [
      and "[A-Za-z]+)*[.:!?]?" in raw("vault/Payments.swift")
      and "return amountNextLines.contains(words.joined(separator: \" \"))" in raw("vault/Payments.swift")
      and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
+    ("docs/payments.md", r"A page served on the VM's own loopback\s+\(`http://localhost:8000`, or over https on `localhost` or an "
+                         r"address that starts with 127\) isn't checked, since this Mac\s+can't reach it",
+     lambda m: 'if host == "localhost" || host.hasSuffix(".localhost") { return true }' in raw("vault/Payments.swift")
+     and "return inet_aton(host, &a) == 1 && [0, 127].contains(UInt32(bigEndian: a.s_addr) >> 24)" in raw("vault/Payments.swift")
+     and raw("payments/merchant-rules/vault/MerchantRules.swift").index("if isLoopbackOrigin(origin) {")
+     < raw("payments/merchant-rules/vault/MerchantRules.swift").index('fetchFromSite(origin, path: "/agents.md"')),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
                          r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too, "
@@ -7273,7 +7353,7 @@ CLAIMS = [
     ("docs/guide.md", r"Type again what the secret is: its `--kind`, and all its\s+sites \(`--origin`\) or an API key's `--api-host`; a card needs only its "
                       r"`--kind`\. Everything else stays",
      lambda m: 'let kind = a.last("kind") ?? ""\n    guard ["password", "totp", "text", "api", "card", "shop"].contains(kind) else { throw' in raw("vault/Commands.swift")
-     and 'guard let h = a.last("api-host")?.lowercased(), matches(h, ' in raw("vault/Commands.swift")
+     and 'guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || ' in raw("vault/Commands.swift")
      and "guard isPay || !origins.isEmpty else { throw usageError(" in raw("vault/Commands.swift") and replace_keeps_settings()),
     ("SECURITY.md", r"A replacement for another account \(another kind, another\s+username, other sites, or another host for an API secret\) is a new secret "
                     r"with a new id:.{0,160}\s+A card always keeps its id, so what it spent goes on counting\.",
@@ -7398,10 +7478,14 @@ CLAIMS = [
      and '"sha256": hashlib.sha256(canonical(res))' not in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub then masks aggressively in that VM's results: any run of 12 or more digits",
      lambda m: "if sum(len(g[2]) for g in run) >= 12:" in raw("lib/cardmask.py")
-     and "    if active:\n        hide(found(_in_groups, _active_card_spans), CARD_MASK)" in raw("lib/cardmask.py")),
+     and "    if active and digits >= 12:\n        hide([s for look in looks for s in cards(_active_card_spans, look)], CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
      and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
+    ("SECURITY.md", r"A key\s+replaced while the approval waited \(`ap2 init --replace`\) signs nothing",
+     lambda m: raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("guard p2.ap2_key == p.ap2_key else {")
+     < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
      lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("payments/web-bot-auth/vault/WebBotAuth.swift")
      and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")

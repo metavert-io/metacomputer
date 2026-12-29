@@ -454,6 +454,16 @@ func age(_ iso: String?) -> String? {
 
 // MARK: - set / delete
 
+/// Test builds only: take --api-host without checking it, as an earlier vault took ones it refuses now (a port past 65535,
+/// an empty label), to test what a key saved with one does then (MCOMP_VAULT_TEST_EARLIER_API_HOST=1).
+func testEarlierAPIHost() -> Bool {
+    #if MCOMP_VAULT_TESTING
+    return ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_EARLIER_API_HOST"] == "1"
+    #else
+    return false
+    #endif
+}
+
 func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let a = try parseArgs(argv, command: "set")
     guard a.positional.count == 1 else {
@@ -486,8 +496,8 @@ func cmdSet(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if kind == "api" {
         if let t = a.last("answer-timeout") { answerTimeout = try parseAnswerTimeout(t) }
         guard origins.isEmpty else { throw usageError("--origin is for secrets typed into pages; api secrets name --api-host") }
-        guard let h = a.last("api-host")?.lowercased(), matches(h, "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$") else {
-            throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; :port allowed)")
+        guard let h = a.last("api-host")?.lowercased(), validAPIHost(h) || testEarlierAPIHost() else {
+            throw usageError("--api-host: the API's host name, like api.example.com (no scheme or path; a port from 1 to 65535 allowed, as :8443)")
         }
         apiHost = h
         if let template = a.last("header") {
@@ -1653,6 +1663,11 @@ func selftest() -> Int32 {
         ("https://user@example.com", nil), ("https://-bad.example", nil), ("https://example.com:0", nil),
         ("https://example.com:99999", nil), ("example.com", nil), ("https://", nil), ("https://a..b", nil)]
     for (i, want) in origins { check("origin '\(i)'", canonicalOrigin(i) == want) }
+    let near = ["http://127.0.0.1:8000", "http://localhost:8000", "http://localhost", "http://127.0.0.1", "https://localhost", "https://localhost:8443",
+                "https://shop.localhost", "https://127.0.0.2:8443", "https://127.1", "https://2130706433:8443", "https://0x7f.1", "https://0.0.0.0:8443"]
+    let far = ["https://shop.example", "https://localhost.example", "https://notlocalhost:8443", "https://127.example", "https://128.0.0.1",
+               "https://10.0.0.1:127", "https://1.127.0.0"]
+    check("the VM's own loopback, by a site's host", near.allSatisfy(isLoopbackOrigin) && !far.contains(where: isLoopbackOrigin))
     // Host keys and names.
     let blob = [0, 0, 0, 11] + Array("ssh-ed25519".utf8) + [0, 0, 0, 32] + [UInt8](repeating: 7, count: 32)
     let b64 = Data(blob).base64EncodedString()

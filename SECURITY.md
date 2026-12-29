@@ -5476,20 +5476,26 @@ that tried a part ends (above), the vault leaves the hub its shapes in `purchase
 removed when none is left, and ignored once its time has passed): the security code's length, the postal code's shape and a salted fingerprint of the name,
 never a part. The hub then masks aggressively in that VM's results: any run of 12 or more digits, whole or in groups with
 up to three separators between them, whatever is around it and whether or not it passes the card check (a long id or a
-timestamp is masked too while the purchase is open; that's the trade), a card number split across nearby text or
-neighbouring values of one object or list, anything shaped like an expiry (and the value of a field named like one), the security code and the postal code in
-a field named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
-after such a name in text (`CVC:123` and `Security code=123` too), a postal code with letters anywhere, and the name's
-words (initials and punctuation between them don't matter). A name counts however it's written (`securityCode`,
-`security_code`, `Security code`), and a field or an object that names two parts is tried as each. What's inside a field
-named like one counts at any depth, whatever the fields on the way are called, and so does what's inside the value of an
-object that names one (its other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
+timestamp is masked too while the purchase is open; that's the trade), a card number whose parts are apart, divided as a
+form's fields have it (in fours, or 4-6-5 and 4-6-4 digits), near each other in a text or each all of a value in nearby
+fields and rows, or divided in any way into parts of 3 to 6 digits right beside each other (in a text with separators and
+at most one short word between them, or as neighbours in one object or list, but not its position and size), anything shaped like an expiry (`11/30`), and its other forms (`2030-11`, `112030`, a month or a year
+alone; not a whole date) as the value of a field or a row named like one, the security code and the postal code in a field
+named like one, as the value of an object that names one (an accessibility node "Security code" and its value) or
+after such a name in text (`CVC:123` and `Security code=123` too), each of these as all that a row shows when its
+description names it, or when it has no name of its own and one of the four rows before it is a label that names it, a
+postal code with letters anywhere, and the name's words (initials and punctuation between them don't matter). A name counts
+however it's written (`securityCode`, `security_code`, `Security code`), and a field or an object that names two parts is
+tried as each. What's inside a field named like one counts at any depth, whatever the fields on the way are called, and so
+does what's inside the value of an object that names one, and the value and the text of each node below it, down to one
+with another name (other numbers, a position or an index, stay). Text that is JSON, and a resource's JSON blob,
 are masked as JSON, so their fields' names count, and as text too (a code can stand in the value after its name). The
 second leaves the numbers in them that no name marks, and the driver's own ids: text with nothing to hide comes back as
 it was. A card number in those numbers is masked all the same: over a list's numbers, across a point
 (`42424242.42424242`), after it, or before it however that's written (`4.2424242424242425e15`); a number that
-holds all of one goes whole.
-(Where a field is written twice and the first finds nothing, all of it is masked as plain text.) A line
+holds all of one goes whole, with no purchase open too.
+Nothing else in such a text changes: its layout, a field written twice and its other numbers stay; a string with something
+hidden in it may be written with other codes for the same characters. A line
 break or another character that JSON text writes as a code (`\n`), or a terminal's colour, isn't part of what follows it:
 a detail right after one is masked, and the text stays JSON. In other text the digits after a backslash can be its own,
 so a detail is looked for with them and without them. The hub
@@ -5565,8 +5571,9 @@ and one TCP connection target: a proxy of that run's own on 127.0.0.1, which the
 `HTTPS_PROXY` with a secret of that run's in its userinfo (Node sends it as Proxy-Authorization; without it the proxy
 answers 407, so nothing else on this Mac can use it). The proxy tunnels only to port 443 of public addresses: it resolves
 names itself, refuses loopback, private, link-local, shared and other special ranges and this Mac's own addresses
-(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in an IPv6 form is checked as
-IPv4), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
+(whatever a name resolves to, and in whatever form an address is written: an IPv4 address in IPv6's mapped or NAT64 form
+is checked as IPv4, and of IPv6 itself only its public range goes, without the other forms that carry an IPv4 address,
+6to4 and Teredo), and connects to the address it checked. It serves at most 8 connections at once, 256 MiB each way per
 connection, with deadlines on every read and write, and when the run ends it shuts every connection it still has: each
 socket is held as an object and closed once, so the shutdown never reaches a descriptor number that has since gone to
 something else. Seatbelt itself can't name address
@@ -5636,7 +5643,8 @@ the raw JSON, before it's read), the merchant's id, name and website (which must
 one payable total in whole minor units and one supported currency (the payable total's own currency, when it names one,
 must be the checkout's), every form of the total agreeing; a checkout that
 says when it expires (`exp`) or starts (`nbf`) must be valid, when it's read and again right before it's signed (after
-however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
+however long the approval took), and one that names an audience (`aud`) must name this vault's AP2 key id. A key
+replaced while the approval waited (`ap2 init --replace`) signs nothing. The merchant's signature on it can't be verified here (its key isn't known), so the payment mandate
 says so (`risk_data.checkout_signature_verified: false`), the question and its summary say so, and an agent card refuses
 to sign. Each checkout (its merchant and its id, however the JWT is written or signed) is signed once, and counts against
 the caps before it's signed. No Metavert server takes part, and almost no merchants accept AP2 yet.

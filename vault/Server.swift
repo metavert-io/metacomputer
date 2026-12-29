@@ -1997,6 +1997,10 @@ final class UnlockServer {
         guard s.kind == "api", let host = s.api_host, let template = s.api_header, let (hName, hPrefix, hSuffix) = splitTemplate(template) else {
             return finish("token", fields, denied("\(name) is a \(s.kind) secret; tokens are for api secrets (metacomputer secrets fill is for the others)"), who, approval: "-")
         }
+        guard validAPIHost(host) else {                  // (an earlier vault took ones that are refused now)
+            return finish("token", fields, denied("the API host saved for \(name) (\(clean(host, max: 80))) isn't one a key can go to: set it "
+                                                  + "again in your own terminal, with `metacomputer secrets set \(name) --kind api --api-host HOST --replace`"), who, approval: "-")
+        }
         if let why = projectProblem(name, s, who) { return finish("token", fields, denied(why), who, approval: "-") }
         guard let t = target(p, vm) else { return finish("token", fields, failed(notBound(vm)), who, approval: "-") }
         if let why = requiredSinkProblem("token", fields, who) { return finish("token", fields, denied(why), who, approval: "-") }
