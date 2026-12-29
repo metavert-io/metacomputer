@@ -3944,14 +3944,16 @@ pseudo-terminal for the rest of the vault:
   old keys, each made durable before the next (a test-build trace);
   an unreadable sealed session stops it with nothing changed;
 - **sessions kept whole:** `session save --replace` with no room for the new vault leaves the saved session as it was;
-  `session delete` names a file it couldn't delete; a save or load that's stopped, or runs out of time, once its ssh has
+  `session delete` names each file it couldn't delete; a save whose requester left before all of the profile had come
+  replaces nothing; a load that gets too long an answer is an error; a save or load that's stopped, or runs out of time, once its ssh has
   ended is an error, never a refusal (a Chrome on the profile still is one); the event for a load that waits says so in
   plain words;
 - **who listens on the VM's port** (a stand-in for lsof, `MCOMP_VAULT_TEST_LSOF`): a look that was cut short, with or
   without the gateway in what it had said, or that couldn't start, stops the use and says that it couldn't tell; one that
   takes 17 seconds is waited for;
 - **a later version's fields**, put into the vault file as such a version would, stay in the record they're in through a
-  use, a session's load, a policy change, a rule and new keys, and go with that record;
+  use, a session's load, a policy change, a rule and new keys, and go with that record; one in a secret from before ids
+  existed stays for the same account and never goes to another's;
 - **audit:** the hash chain, creation MACs (`audit --verify`; a locked refusal has none
   and is marked unverified), the unified log; `scripts/verify-audit.py` in both modes
   (a changed, removed, repeated or reordered local line fails; raw events in place of a
@@ -4219,7 +4221,8 @@ release build contains neither switch. It covers:
   vault's own words, not the VM's error output (a stand-in writes a marker there);
 - **imports that keep what's there:** `import-session --replace` with no room for the new vault, with cookies none of which
   opens, and stopped just before or just after the vault is written (`MCOMP_VAULT_TEST_STOP_SAVING_AFTER`), an earlier
-  version saving the vault next: a load sends the cookies of the session that the vault describes; a session saved while an
+  version saving the vault next: a load sends the cookies of the session that the vault describes; while an archive can't
+  take its place, loads send it and its record doesn't change; an older archive put back is never sent; a session saved while an
   import waits is kept; an export imported twice brings a 2FA code once, also where two of its logins share a site, a
   username and a password;
 - **a database someone else prepared:** a virtual table in place of one of Chrome's is refused, however its schema spells it;
