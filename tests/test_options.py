@@ -195,6 +195,11 @@ def test_b():
         r = raw_ssh(s, key, cert, "id")
         check("the VM forces the driver command for mcp whatever the certificate says",
               "uid=" not in r.stdout and "unknown driver request" in r.stderr, (r.stdout + r.stderr)[:200])
+        for who in ("mcfill", "mcproxy"):
+            key, cert = mint(s, who, name="secrets")
+            r = raw_ssh(dict(s, user=who), key, cert)
+            check(f"a certificate that names the secrets account {who} is refused", r.returncode == 255
+                  and "Permission denied" in r.stderr, (r.returncode, r.stderr[-200:]))
         c = client(cert_cfg)
         n = len(c.tools())
         c.close()

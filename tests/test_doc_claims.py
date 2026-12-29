@@ -2883,6 +2883,10 @@ CLAIMS = [
     ("SECURITY.md", r"It still reaches a VM whose home folder was wiped\.", lambda m: keys_outside_home()),
     ("SECURITY.md", r"With `SSH_AUTH=cert` the desktop user has no static keys at all",
      lambda m: "Match User cua\n\tAuthorizedKeysFile none" in raw("guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin")),
+    ("SECURITY.md", r"The secrets accounts take no certificate at all \(their blocks set `TrustedUserCAKeys none`\)",
+     lambda m: all(re.search(rf"^Match User {who}\n(?:\t.*\n)*?\tTrustedUserCAKeys none\n",
+                             raw(f"guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/{conf}"), re.M)
+                   for who, conf in (("mcfill", "15-metacomputer-fill.conf"), ("mcproxy", "16-metacomputer-proxy.conf")))),
     ("docs/guide.md", r"The VM reads every account's keys from root-owned files in `/etc/ssh/metacomputer-keys/`",
      lambda m: keys_outside_home()),
     ("README.md", r"the VM reads the keys from root-owned files the desktop user can't change",

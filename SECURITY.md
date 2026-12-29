@@ -322,13 +322,14 @@ Mac (a computer elsewhere keeps static keys, whatever this Mac's setting says):
   action log names the client behind each call.
 - The VM decides what each role may do, whatever a certificate says.
   `/etc/ssh/metacomputer-principals/cua` forces the driver command for
-  `mcp` and allows only a plain shell for `ops`.
+  `mcp` and allows only a plain shell for `ops`. The secrets accounts take no
+  certificate at all (their blocks set `TrustedUserCAKeys none`).
 - The static `ops` and `mcp` keys stop working. The maintenance account keeps
   its key, so `metacomputer security apply` can always switch back.
 
 The tests check that each of these is refused: the static key, an expired
-certificate, one for another role, one from another CA, and one used from
-another address.
+certificate, one for another role, one from another CA, one used from
+another address, and one that names a secrets account.
 
 **Where it ends:**
 - A certificate can be used more than once while it is valid. Certificates

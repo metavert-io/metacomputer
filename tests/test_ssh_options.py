@@ -194,6 +194,15 @@ def guest_key_checks(td):
     got, err = sshd_effective(td, "cuaadmin", cert=True)
     check("guest sshd, SSH_AUTH=cert: the maintenance account keeps its root-owned list",
           got.get("authorizedkeysfile") == f"{KEYS_DIR}/%u", (got.get("authorizedkeysfile"), err[-200:]))
+    # (sshd's manual: with no principals file, a certificate that names the account is enough)
+    for user, lst in (("mcfill", "/etc/ssh/metacomputer-fill/authorized_keys"),
+                      ("mcproxy", "/etc/ssh/metacomputer-proxy/authorized_keys")):
+        got, err = sshd_effective(td, user, cert=True)
+        check(f"guest sshd, SSH_AUTH=cert: {user} takes no certificate, whatever it says (no CA is trusted for it, and the "
+              "principals file it would need isn't there): only the key on its own list",
+              (got.get("authorizedkeysfile"), got.get("trustedusercakeys"), got.get("authorizedprincipalsfile"))
+              == (lst, "none", "/etc/ssh/metacomputer-principals/%u"),
+              (got.get("authorizedkeysfile"), got.get("trustedusercakeys"), got.get("authorizedprincipalsfile"), err[-200:]))
     got, _ = sshd_effective(td, "cua")
     check("guest sshd: StrictModes stays on (it checks the lists' owners and modes)", got.get("strictmodes") == "yes",
           got.get("strictmodes"))

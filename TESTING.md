@@ -1833,8 +1833,8 @@ maintenance account, then puts them back to the defaults.
 - **A** (6 checks): a real session is logged in order, typed text is redacted,
   the file is private, and `actions verify` passes.
 - **B** (12 checks): certificates work. These are refused: the static key, an
-  expired certificate, one for another role, one from another CA, and one from
-  another address. The VM forces the driver command for `mcp` even when the
+  expired certificate, one for another role, one from another CA, one from
+  another address, and one that names a secrets account. The VM forces the driver command for `mcp` even when the
   certificate doesn't, key IDs reach the VM's auth log, and the static keys
   work again afterwards.
 - **C** (21 checks):
