@@ -769,8 +769,7 @@ def leaving_checks():
 
         b.off()
         t = b.approve()
-        os.kill(json.load(open(b.sitting))["pid"], signal.SIGKILL)
-        t.finish()
+        b.kill_approval(t)
         rc, words = b.agent()
         check("a command killed outright leaves its setup run open: the computer stays held, saying how to close it",
               b.runs() and rc == 4 and "still open" in words and "stop --force" in words, (b.runs(), rc, words))
