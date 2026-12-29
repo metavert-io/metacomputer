@@ -250,17 +250,26 @@ def _merged(spans):
     return merged
 
 
-def _replace(text, spans, mask):
-    if not spans:
-        return text, 0
-    merged = _merged(spans)
+def _edited(text, edits):
+    """text with something else at each of these places: [(start, end, what)], in order, none over another."""
     out, last = [], 0
-    for s, e in merged:
-        out.append(text[last:s])
-        out.append(mask)
+    for s, e, what in edits:
+        out += (text[last:s], what)
         last = e
-    out.append(text[last:])
-    return "".join(out), len(merged)
+    return "".join([*out, text[last:]]) if out else text
+
+
+def _moved(places, edits):
+    """Where places [(start, end, what)] of a text are once these edits are made to it, in order: what's left of each."""
+    starts, ends = [s for s, _e, _w in edits], [e for _s, e, _w in edits]
+    grown, out = list(itertools.accumulate((len(w) - (e - s) for s, e, w in edits), initial=0)), []
+    for s, e, what in places:
+        i, j = bisect.bisect_right(ends, s), bisect.bisect_left(starts, e)      # (the edits that end before it; that start before its end)
+        s = ends[i] if i < j and starts[i] <= s else s
+        i, j = bisect.bisect_right(ends, s), bisect.bisect_left(starts, e)
+        if i == j and s < e:
+            out.append((s + grown[i], e + grown[i], what))
+    return out
 
 
 # An expiry: MM/YY or MM-YYYY, not part of a path (/12/25/), a fraction (1.12/25) or a longer number.
@@ -326,6 +335,8 @@ def _shape_spans(text, rx, cue):
     return [m.span() for m in rx.finditer(text) if not _in_data(text, *m.span()) or _cued(text, m.start(), cue)]
 
 
+# The masks' own words, which name nothing (a text can come here again).
+_OWN_MASK = re.compile("|".join(map(re.escape, (CARD_MASK, EXP_MASK, CVC_MASK, ZIP_MASK, NAME_MASK))))
 # A row whose name says nothing (empty, digits, or "Month" and "Year", an expiry's own) and that shows a number, as a window's
 # read has it ([13] entry "" value="123"), or a line that is that number alone.
 _LETTER = re.compile(r"[^\W\d_]")
@@ -352,6 +363,7 @@ def _line_words(line):
 def _named_by(rows):
     """The card parts that a label in the rows before one (what each says, the nearest last) names for it."""
     for words in reversed(rows[-ROWS_AFTER:]):
+        words = _OWN_MASK.sub("", words) if "[" in words else words
         if _LETTER.search(words) and not _DATE_PART.fullmatch(words):
             words = _spaced(words) if len(words) <= LABEL_MAX else ""
             return tuple(kind for kind, _rx, cue in _KINDS if cue.search(words))
@@ -359,15 +371,15 @@ def _named_by(rows):
 
 
 def _row_spans(text, active):
-    """[(mask, span)] of the card parts in rows whose description names them, and in rows without a name of their own by the
-    label in a row before each."""
-    spans = [(_field_mask(_named_by([m[2]]), m[1], active), m.span(1)) for m in _DESCRIBED.finditer(text)]
+    """[(start, end, mask)] of the card parts in rows whose description names them, and in rows without a name of their own by
+    the label in a row before each."""
+    spans = [(*m.span(1), _field_mask(_named_by([m[2]]), m[1], active)) for m in _DESCRIBED.finditer(text)]
     for m in _BARE_ROW.finditer(text):
         start = max(0, m.start() - 200 * ROWS_AFTER)
         rows = text[start:m.start()].split("\n")[1 if start else 0:-1]
         near = _named_by([_line_words(row) for row in rows[-ROWS_AFTER:]])
-        spans += [(_field_mask(near, m[g], active, beside=True), m.span(g)) for g in range(1, 5) if near and m[g]]
-    return spans
+        spans += [(*m.span(g), _field_mask(near, m[g], active, beside=True)) for g in range(1, 5) if near and m[g]]
+    return [place for place in spans if place[2]]
 
 
 def _name_spans(text, names):
@@ -433,12 +445,17 @@ def mask(text, active=(), as_json=False):
             groups[look] = list(_groups(look))
         return _in_groups(look, find, groups.get(look, ()))
 
+    def put(edits):
+        nonlocal text, looks, total, rows
+        if edits:
+            rows = _moved(rows, edits)
+            text, looks = _edited(text, edits), [_edited(look, edits) for look in looks]
+            total += len(edits)
+
     def hide(spans, as_what):
-        nonlocal text, looks, total
-        if spans:
-            looks = [_replace(look, spans, as_what)[0] for look in looks]
-            text, n = _replace(text, spans, as_what)
-            total += n
+        put([(s, e, as_what) for s, e in _merged(spans)])
+    # (the rows are read before anything is hidden: one label can name the parts in several of them)
+    rows = found(_row_spans, active) if active and digits and not as_json and ("\n" in text or ' (description "' in text) else []
     if active and len(looks) > 1 and digits >= 12:      # (digits that may be a code's go with the long number they start: \u4242 4242 ...)
         coded, own = looks
         hide([(s, e) for s, e in cards(_active_card_spans, own) if own[s:e] != coded[s:e]], CARD_MASK)
@@ -446,11 +463,12 @@ def mask(text, active=(), as_json=False):
         hide([s for look in looks for s in cards(_card_spans, look)], CARD_MASK)
     if active and digits >= 12:
         hide([s for look in looks for s in cards(_active_card_spans, look)], CARD_MASK)
-    if active and digits and not as_json and ("\n" in text or ' (description "' in text):      # (JSON's strings are masked each as a text)
-        for as_what in {how: 0 for how, _span in found(_row_spans, active) if how}:
-            hide([span for how, span in found(_row_spans, active) if how == as_what], as_what)
     if active and digits >= 12:
         hide([s for look in looks for s in cards(_split_card_spans, look)], CARD_MASK)
+    at = {}
+    for s, e, what in rows:                     # (each once, whichever look or name found it)
+        at.setdefault((s, e), what)
+    put([(s, e, what) for (s, e), what in sorted(at.items())])
     if active and active.exp and digits:
         hide(found(_shape_spans, _EXP, _EXP_CUE), EXP_MASK)
         hide(found(_cue_spans, _EXP_NAMED, _EXP_NAME), EXP_MASK)

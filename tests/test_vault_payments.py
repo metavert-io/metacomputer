@@ -540,6 +540,25 @@ def offline_rows(td, cardmask, M):
     finally:
         cardmask.GROUPS_AT_ONCE, cardmask.GROUPS_AGAIN = old
     check("...and finds the same in it, a part of the text at a time", parted == whole and all(n for _t, n in whole))
+    # One label can name several parts, in the rows after it: a mask in one of them is no label for the next.
+    E, C = cardmask.EXP_MASK, cardmask.CVC_MASK
+
+    def rows(*said):
+        return "\n".join(f'- [{i}] {row}' for i, row in enumerate(said, 1))
+
+    def listed(*said):
+        return [{"element_index": i, "role": role, "label": name, "value": value} for i, (role, name, value) in enumerate(said, 1)]
+    left = []
+    for label in ("Expiry and security code", "Card number, expiry and CVC"):
+        for given, hidden in ((("11", "123"), (E, C)), (("123", "11"), (C, E)), (("11", "30", "123"), (E, E, C)), (("4242424242424242", "11", "123"), (M, E, C)),
+                              (("4242424242424242", "11/30", "123"), (M, E, C))):
+            for seen, want in ((rows(f'label "{label}"', *(f'entry "" value="{v}"' for v in given)), rows(f'label "{label}"', *(f'entry "" value="{v}"' for v in hidden))),
+                               ("\n".join((label, *given)), "\n".join((label, *hidden))), ([label, *given], [label, *hidden]),
+                               (listed(("label", label, ""), *(("entry", "", v) for v in given)), listed(("label", label, ""), *(("entry", "", v) for v in hidden)))):
+                got = mask(seen, act)[0]
+                left += [got] if got != want else []
+                left += [got] if mask(got, act) != (got, 0) else []
+    check("while a purchase is open, a label that names several parts counts for each of the rows after it", not left, left[:4])
 
 
 def offline_masks(td, cardmask, M):
