@@ -2170,7 +2170,7 @@ def presence_history_chained():
             and "if seq <= top || broken { continue }" in f and f.count("continue") == 4
             and "(last, top, latest) = (mode, max(top, seq), max(latest, at))" in f
             and "var before = 0, link = zeroHash" in g
-            and "guard seq == before + 1, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
+            and "guard seq > before, e[\"prev\"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }" in g)
 
 
 def answers_for_the_secret_as_it_was():

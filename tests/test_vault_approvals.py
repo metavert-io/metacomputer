@@ -1291,13 +1291,31 @@ def run(td, procs):
           and len(recs) == 2 and recs[1]["prev"] == long["hash"] and on_j is True and "older copy" in text_j,
           (on_i, text_i[-300:], len(recs), on_j, text_j[-300:]))
     # With the Mac's date set back between two settings, the later one has the earlier time.
-    os.remove(log2)
-    v2_set("off")
-    v2_set("on")
-    clocks.set(date=-86400)
-    tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
-    clocks.set()
-    log_back = open(log2).read()
+    def v2_set_back(*between):
+        """The log of `presence off`, `presence on`, what `between` makes of the last record, and `presence off` with the date set back."""
+        os.remove(log2)
+        v2_set("off")
+        v2_set("on")
+        for made in between:
+            with open(log2, "a") as f:
+                f.write(canon(made(json.loads(open(log2).read().splitlines()[-1]))) + "\n")
+        clocks.set(date=-86400)
+        tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
+        clocks.set()
+        return open(log2).read()
+
+    def after_a_gap(last_):
+        """The next record of a log that was cut back: above what an audit sink had, and linked to the last line there is."""
+        e = {"op": "fill", "result": "locked", "name": "x", "seq": last_["seq"] + 40, "prev": last_["hash"], "ts": last_["ts"],
+             "id": "00000000-0000-4000-8000-00000000f0f2"}
+        return {**e, "hash": hashlib.sha256(canon(e).encode()).hexdigest()}
+    log_gap = v2_set_back(after_a_gap)
+    numbers = [json.loads(l_)["seq"] for l_ in log_gap.splitlines()]
+    (on_p, text_p), (on_q, text_q) = v2_with(log_gap), v2_with(log_gap.replace('"result":"ok"', '"result":"no"', 1))
+    check("a real `presence off` made after the Mac's date was set back counts in a log that was cut back too, where the numbers have a gap; "
+          "with a line changed it doesn't", numbers == [1, 2, 42, 43] and on_p is False and "older copy" not in text_p
+          and on_q is True and "older copy" in text_q, (numbers, on_p, text_p[-300:], on_q, text_q[-300:]))
+    log_back = v2_set_back()
     times = [json.loads(l_)["ts"] for l_ in log_back.splitlines()]
     on_l, text_l = v2_with(log_back)
     on_m, text_m = v2_with(log_back.replace('"result":"ok"', '"result":"no"', 1))

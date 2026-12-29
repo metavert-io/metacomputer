@@ -665,7 +665,8 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
 }
 
 /// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
-/// the hash it says, numbered one more than the record before it and linked to it (or to the bytes of a line that isn't one).
+/// the hash it says, numbered above the record before it (after a log was cut back, the numbers go on above what its audit sinks
+/// had) and linked to it (or to the bytes of a line that isn't one).
 func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) -> Bool {
     var before = 0, link = zeroHash
     for raw in lines {
@@ -674,7 +675,7 @@ func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) ->
             link = sha256Hex(line)
             continue
         }
-        guard seq == before + 1, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
+        guard seq > before, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
         (before, link) = (seq, hash)
     }
     return true
