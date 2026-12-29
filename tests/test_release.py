@@ -29,7 +29,7 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
   file it's made from changed after the PR), and with --draft-release attaches it to the draft.
 - scripts/check-public.sh itself, on small repositories: whatever a tracked file's name and however it's written, what it says
   is looked at, and one that can't be read is a finding; a deny-list is found from the folder it's named in, and one that
-  can't be read fails the check.
+  can't be read fails the check; -a takes in the commits of a HEAD that's on no branch.
 """
 import json
 import os
@@ -533,6 +533,20 @@ def publish_check(w):
         check(f"a deny-list {what}: the check fails, naming it, and doesn't say how much it found", rc == 1 and "Traceback" not in out
               and "can't read" in out and (args or ["denylist.txt"])[0] in out and "finding(s)" not in out, (rc, out))
     os.remove(shut)
+
+    d = repository("detached", {"plain.txt": b"nothing in here\n"})
+    w.git("-C", d, "checkout", "-q", "--detach")
+    write(os.path.join(d, "more.txt"), "nothing in here either\n")
+    commit(d, f"thanks to {mail}")
+    for args in ((), ("-a",)):
+        rc, out = asked(d, *args)
+        check(f"check-public.sh {' '.join(args)}: the commits of a HEAD that's on no branch are looked at", rc == 1 and re.search(
+            r"commit \w{7} message: \[email: " + re.escape(mail), out), (rc, out))
+    w.git("-C", d, "branch", "thanks")
+    w.git("-C", d, "checkout", "-q", "--orphan", "new")
+    (none, _), (rc, out) = asked(d), asked(d, "-a")
+    check("... and with a HEAD that has no commit yet, those of the other branches (-a), or none", none == 0 and rc == 1 and mail in out,
+          (none, rc, out))
 
 
 def main():

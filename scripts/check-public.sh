@@ -7,7 +7,7 @@
 #   - every TRACKED file's contents and path, for real-looking email addresses (anything not on a placeholder
 #     domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term; one that can't be
 #     read is a finding, and one that isn't text is read for the plain words in it (the last line says how many);
-#   - every commit message reachable from HEAD (with -a: from every local branch and tag), for the same;
+#   - every commit message reachable from HEAD (with -a: and from every local branch and tag), for the same;
 #   - every author and committer email in those commits, which must be a placeholder or on an allow list;
 #   - the history for secrets, with gitleaks when it's installed.
 #
@@ -160,8 +160,9 @@ for entry, f in files:
     for n, line in enumerate(text.split("\n"), 1):
         report(f"{f}:{n}", hits_in(line, f), line)
 
-refs = ["--branches", "--tags"] if os.environ.get("ALL_REFS") else ["HEAD"]
-for rec in git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e").split("\x1e"):
+# HEAD by its commit: it may be on no branch, and before the first commit there's none to look at.
+refs = git("rev-parse", "--quiet", "--verify", "HEAD").split() + (["--branches", "--tags"] if os.environ.get("ALL_REFS") else [])
+for rec in (git("log", *refs, "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e") if refs else "").split("\x1e"):
     if not rec.strip():
         continue
     sha, ae, ce, body = (rec.strip("\n").split("\x1f") + ["", "", "", ""])[:4]
