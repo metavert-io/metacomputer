@@ -212,10 +212,16 @@ full disk, an error), naming it. (A VM built before this takes any failure for a
   there then. The watcher finishes only once the VM's process has certainly ended; while
   the Mac can't say, it goes on. Told to end before that (`kill`, `pkill`), it goes on too.
   `stop` waits for its last pass, which takes minutes for a very large folder. When it
-  ended without one (it was killed, ran out of time, the Mac restarted), `stop` makes that
-  pass, or the next `start`: whatever changed in the folder since the VM booted counts as
-  the VM's then. What still can't be checked is said, and `start` refuses to attach that
-  folder read-write until it can be.
+  ended without one (it was killed, ran out of time, the Mac restarted), `stop` checks that
+  folder late, or the next `start` that attaches it read-write. By then nothing tells what
+  the VM made there from what you did, so what's new or changed since the VM booted gets
+  the quarantine attribute, yours too, and nothing is deleted, moved or rewritten: links
+  that lead out, sockets, FIFOs and what's locked are named, for you to look at. If what
+  was there before isn't known any more, all of it counts as new. `stop` leaves a folder
+  alone that the watcher got stuck in or that another VM has by now; that's said, and
+  the check waits, through starts without the folder too, for one that attaches it
+  read-write. `start` refuses that while the check can't be made. If another folder is in
+  its place by then, that's named.
   After a crash, `start` waits for its last pass before it looks at what's in the folder,
   and the new run gets a watcher of its own.
 - **A supervisor watches the watcher.** A separate process, started with it, stops the VM

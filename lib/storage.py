@@ -2002,37 +2002,34 @@ def snap_path(name):
 
 def cmd_prepare(a):
     # The watcher of a run that crashed may still wait between two passes: its last one comes before what's in the folders
-    # counts as what was there, and it's never taken for the new run's.
-    unchecked = end_watch(load_state())[1]
-    if not unchecked:
-        clear_state()
+    # counts as what was there, and it's never taken for the new run's. A folder it didn't get to is noted, and checked
+    # once a start attaches it read-write (below).
+    st = load_state()
+    try:
+        note_unchecked(late_folders(st, watcher_stop()))
+    except OSError as e:
+        raise StorageError(f"not starting: which folders are still to be checked couldn't be written down ({e.strerror})")
+    clear_state()
     items, problems, notes = build_plan(a.no_volumes)
     for n in notes:
         print(f"  ! {esc(n)}", file=sys.stderr)
     if problems:
         raise StorageError("not starting: " + "\n  ".join(problems)
                            + "\n  (to start without any storage: metacomputer start --no-volumes)")
-    for it, why in unchecked:
-        # Its record is kept, to check it by, until it was or the computer starts without it.
-        if os.path.exists(snap_path(it["name"])) and any(writable_folder(x) and host_overlapping(x["path"], it["path"])
-                                                         for x in items):
-            raise StorageError(f"not starting: {unchecked_words(it, why)}. Take what's in the way out of the folder, then start "
-                               f"again; or attach it read-only (VOLUMES={it['name']}, without :rw)")
-        print(f"  ! {esc(unchecked_words(it, why))}. Treat what's new there like a download", file=sys.stderr)
-    if unchecked:
-        clear_state()
     if not items:
         return 0
     vm, lab = vm_name(), lab_root()
     snaps = {}
-    for it in items:
-        if it["kind"] in FOLDER_KINDS and it["rw"]:
-            try:
-                snaps[it["name"]] = snapshot(it["path"], it.get("ident"))
-            except ProtectionFailure as e:
-                raise StorageError(f"not starting: volume '{it['name']}': {e}; attach it read-only, or share a "
-                                   "smaller folder")
     acquire(items, vm, lab, a.pid)
+    for it in items:                    # (under its lock: no other VM writes there meanwhile)
+        if writable_folder(it):
+            try:
+                check_late(it)
+                snaps[it["name"]] = snapshot(it["path"], it.get("ident"))
+            except (OSError, ProtectionFailure) as e:
+                release_locks(vm, lab)
+                raise StorageError(f"not starting: volume '{it['name']}': {getattr(e, 'strerror', None) or e}; attach it "
+                                   "read-only, or share a smaller folder")
     for it in items:                    # held from here on: what an earlier version recorded, or under another mount
         kind = "refdisk" if it["kind"] == "refdisk" else "volume"
         rec = reg_load(kind, it["name"]) if it["kind"] in ("disk", "refdisk") else None
@@ -2317,7 +2314,12 @@ def mark_attached(st, got, want):
 
 def cmd_release(a):
     st = load_state()
-    stats, unchecked = end_watch(st, stuck_too=False)
+    stats = watcher_stop()
+    late, why = late_folders(st, stats), ""
+    try:
+        note_unchecked(late)
+    except OSError as e:               # (a full disk: the run's own records stay, and the next start notes it)
+        why = f"it couldn't be written down ({e.strerror})"
     if stats and not a.quiet:
         for name, s_ in stats.get("folders", {}).items():
             print(f"  ✓ folder '{name}': {s_.get('quarantined', 0)} item(s) quarantined, {s_.get('links_removed', 0)} "
@@ -2331,11 +2333,19 @@ def cmd_release(a):
                 if not a.quiet or not r["ok"]:
                     print(f"  {'✓' if r['ok'] else '!'} volume '{it['name']}': {esc(r['summary'])}")
     n = release_locks(vm_name(), lab_root())
-    if not unchecked:
+    if not why:
         clear_state()
-    for it, why in unchecked:          # (the record of what was there is kept: the next start checks the folder by it)
-        print(f"  ! {esc(unchecked_words(it, why))}. The next start with it read-write checks it first; until then, treat what's "
-              "new there like a download", file=sys.stderr)
+    for it in late:                    # (its lock is another's by now, perhaps: then that's said, and it waits)
+        said = why or ("the folder watcher got stuck there" if (stats or {}).get("stuck") else "")
+        if not said:
+            try:
+                with reserved([], "check", [it]):
+                    check_late(it)
+            except (OSError, StorageError, ProtectionFailure) as e:
+                said = getattr(e, "strerror", None) or str(e)
+        if said:
+            print(f"  ! what the VM wrote last in volume '{it['name']}' ({esc(it['path'])}) wasn't checked: {esc(said)}. The next "
+                  "start with it read-write checks it first; until then, treat what's new there like a download", file=sys.stderr)
     if st and st.get("items") and not a.quiet:
         print(f"  ✓ storage released ({n} lock{'s' if n != 1 else ''})")
     return 0
@@ -5654,7 +5664,7 @@ def supervise(rfd, vm_pid, vm_start, root_fds):
     progress for STALL_MAX seconds (stuck in a pass), or when a read-write folder's disk drops below the
     reserve (checked every SUPERVISE_EVERY seconds, whatever the scans are doing). Returns the reason it
     stopped the VM (or is to), or None. Once the VM is gone, only a watcher that's stuck is a reason: one that ended
-    early left its last pass to whoever lets the storage go (end_watch)."""
+    early left its last pass to be made late (check_late)."""
     import select
     last, done, reserve, stall = time.monotonic(), None, reserve_bytes(), stall_limit()
     while True:
@@ -5773,7 +5783,7 @@ def cmd_watch(a):
     with open(watcher_pid_path(), "w") as f:
         f.write(str(os.getpid()))
     known, ours, roots = {}, {}, {}
-    # finished: the last pass, after the VM's end, went over every folder (end_watch makes it otherwise).
+    # finished (each folder's, and all of them): the last pass, after the VM's end, went over it (late_folders).
     stats = {"pid": os.getpid(), "started": now(), "vm": vm_name(), "folders": {}, "finished": False}
     names = [it["name"] for it in folders]
     rc = 1
@@ -5794,7 +5804,7 @@ def cmd_watch(a):
         if vm_gone(vm_pid, vm_start):
             if folders:
                 print("metacomputer: the VM has ended, and the last pass over what it wrote didn't get through "
-                      f"({esc(reason)}): stop, or the next start, makes it", file=sys.stderr, flush=True)
+                      f"({esc(reason)}): stop checks it late", file=sys.stderr, flush=True)
         elif folders:
             fail_closed(reason, vm_pid, vm_start, stats, names)
         else:
@@ -5883,6 +5893,9 @@ def watch_loop(folders, roots, known, ours, stats, stop, vm_pid, vm_start, syncs
             known[it["name"]], links, special = protect_fd(rootfd, rootcanon, known[it["name"]], ours[it["name"]], fs,
                                                            deadline, last=final)
             fs["last_scan"] = now()
+            if final:
+                fs["finished"] = True
+                atomic_json(watch_stats_path(), stats, mode=0o644)      # (this one is done, whatever the next one does)
             report_pass(it, links, special, fs["restored"] - before["restored"])
         elapsed = time.monotonic() - t0
         if final:
@@ -5971,58 +5984,134 @@ def watcher_stop():
             except OSError:
                 pass
             st = read_json(watch_stats_path())
-            return dict(st, stuck=True) if isinstance(st, dict) else st
+            return dict(st if isinstance(st, dict) else {}, stuck=True)     # (also one that got stuck before its first word)
     st = read_json(watch_stats_path())
     return st if isinstance(st, dict) else None
 
 
-def pass_missing(st, stats):
-    """Whether the run st records may have written in a read-write folder after the last pass over it."""
-    if not any(map(writable_folder, (st or {}).get("items", []))):
-        return False
+def late_folders(st, stats):
+    """The read-write folders of the run st records in which the VM may have written after the watcher's last pass over them
+    (it was killed, got stuck, ran out of time, the Mac restarted). An earlier version's watcher doesn't say."""
+    folders = [it for it in (st or {}).get("items", []) if writable_folder(it)]
     if stats:
-        return stats.get("finished") is False      # (an earlier version's watcher doesn't say)
+        if "finished" not in stats and not stats.get("stuck"):
+            return []
+        done = stats.get("folders") or {}
+        return [it for it in folders if not (done.get(it["name"]) or {}).get("finished")]
     try:                                           # no watcher at all: whether there was a VM (vm_start notes its pid then)
-        return os.stat(os.path.join(run_dir(), "lume.pid")).st_mtime >= os.stat(state_files()["plan"]).st_mtime
+        ran = os.stat(os.path.join(run_dir(), "lume.pid")).st_mtime >= os.stat(state_files()["plan"]).st_mtime
     except OSError:
-        return False
+        ran = False
+    return folders if ran else []
 
 
-def end_watch(st, stuck_too=True):
-    """The end of a run's folder watcher, the VM being off: its last pass is waited for, and made here when it ended without
-    one (killed, out of time, the Mac restarted), against what was in the folders before the VM booted. Returns (its
-    counts, [(item, why)] for each folder that couldn't be checked). stuck_too: a folder that the watcher got stuck in as
-    well (its drive doesn't answer, say); this would get stuck like it."""
-    stats, unchecked = watcher_stop(), []
-    if not pass_missing(st, stats):
-        return stats, []
-    stats = stats or {}
-    folders = [it for it in st["items"] if writable_folder(it)]
-    if stats.get("stuck") and not stuck_too:
-        return stats, [(it, "the folder watcher got stuck") for it in folders]
-    print("  checking what the VM wrote last in " + ", ".join(f"'{it['name']}'" for it in folders), file=sys.stderr, flush=True)
+UNCHECKED = re.compile(r"storage-unchecked-([a-z0-9][a-z0-9-]*)-[0-9a-f]{8}\.json")
+
+
+def note_unchecked(folders):
+    """Keep, for each folder, what was in it before the run began, until check_late has gone by it: a note of its own that
+    outlives the run's records. One that's there already is older, and stays."""
+    import hashlib
     for it in folders:
-        fs = stats.setdefault("folders", {}).setdefault(it["name"], no_counts(it))
-        restored, fd = fs.get("restored", 0), None
+        which = hashlib.sha256(json.dumps([it["path"], it.get("ident")]).encode()).hexdigest()[:8]
+        p = os.path.join(run_dir(), f"storage-unchecked-{it['name']}-{which}.json")
+        if not os.path.lexists(p):
+            atomic_json(p, {"path": it["path"], "ident": it.get("ident"), "snap": read_json(snap_path(it["name"]))})
+
+
+def check_late(it):
+    """The check that the watcher owed the folder of it (attached now, or just let go of; its lock held), by each note there
+    is of it (note_unchecked). By now the user may have worked in it too, and nothing tells whose is whose. So what's new
+    or changed gets the quarantine attribute, and nothing is deleted, moved or rewritten: a link that leads out, a socket
+    or a FIFO is named. Without what was there before, all of it is new. Raises when the folder can't be gone over."""
+    try:
+        there = sorted(os.listdir(run_dir()))
+    except FileNotFoundError:
+        return
+    for f in there:
+        name = UNCHECKED.fullmatch(f)
+        note = os.path.join(run_dir(), f)
+        rec = read_json(note) if name else None
+        known = isinstance(rec, dict) and isinstance(rec.get("path"), str)
+        if not name or not (fold(rec["path"]) == fold(it["path"]) or rec.get("ident") and rec["ident"] == it.get("ident")
+                            if known else name[1] == it["name"]):
+            continue
+        fd = walk_dir(it["path"])
         try:
-            snap = read_json(snap_path(it["name"]))
-            if not isinstance(snap, dict):
-                raise ProtectionFailure("the record of what was in it before is gone")
-            fd = walk_dir(it["path"])
-            if it.get("ident") and by_numbers(it, os.fstat(fd), drive_of(fd)) is False:
-                continue                           # another folder is there now: the VM never had that one
-            _, links, special = protect_fd(fd, it["path"], {k: tuple(v) for k, v in snap.items()}, set(), fs, last=True)
-            report_pass(it, links, special, fs["restored"] - restored)
-        except (OSError, ProtectionFailure) as e:
-            unchecked.append((it, getattr(e, "strerror", None) or str(e)))
+            if known and rec.get("ident") and by_numbers(rec, os.fstat(fd), drive_of(fd)) is False:
+                print(f"  ! volume '{it['name']}': another folder is at {esc(it['path'])} now. What the VM wrote last in the one that "
+                      f"was there wasn't checked: treat what's new in it like a download. To forget it: rm {shlex.quote(note)}",
+                      file=sys.stderr)
+                continue
+            snap = rec.get("snap") if known else None
+            marked, left = mark_new(fd, {k: tuple(v) for k, v in snap.items()} if isinstance(snap, dict) else {})
         finally:
-            if fd is not None:
-                os.close(fd)
-    return stats, unchecked
+            os.close(fd)
+        os.unlink(note)
+        print(f"  ✓ volume '{it['name']}': the last check of what the VM wrote was made late. {marked} file(s) and folder(s) "
+              + ("new or changed since the VM started" if isinstance(snap, dict) else "in it (what was there before isn't known)")
+              + " are quarantined, your own changes there too", file=sys.stderr)
+        if left:
+            more = f" and {len(left) - 20} more" if len(left) > 20 else ""
+            print(f"  ! volume '{it['name']}': left as they are, since the VM or you may have made them; look at them before you use "
+                  f"them: {', '.join(esc(x) for x in left[:20])}{more}", file=sys.stderr)
 
 
-def unchecked_words(it, why):
-    return f"what the VM wrote last in volume '{it['name']}' ({it['path']}) couldn't be checked: {why}"
+def mark_new(rootfd, prev):
+    """The quarantine attribute on each file and folder that isn't as prev has it. Returns (how many, what's left as it is, in
+    words: links that lead out, what's neither file nor folder, and what's locked). Modes stay as they are, but for a folder that
+    can't be looked into: it gets its owner's permission back, as in every look at a shared folder (walk_fd)."""
+    marked, left = [0], []
+
+    def mark(fd, mode):
+        v = fget_xattr(fd, QUARANTINE)
+        if v is None or not QUAR_OK.match(v):
+            try:
+                fsetxattr_fd(fd, QUARANTINE, quarantine_value())
+            except PermissionError:                 # (a file that's only to be read has its mode back afterwards)
+                os.fchmod(fd, mode | 0o600)
+                try:
+                    fsetxattr_fd(fd, QUARANTINE, quarantine_value())
+                finally:
+                    os.fchmod(fd, mode)
+        marked[0] += 1
+
+    def visit(dfd, n, r, st):
+        t, mode, new = stat.S_IFMT(st.st_mode), stat.S_IMODE(st.st_mode), prev.get(r) != _sig(st)
+        if not new and t != stat.S_IFDIR:
+            return None
+        if t == stat.S_IFLNK:
+            target = _readlink_at(dfd, n, st)
+            if target is not None and link_escapes(r, target):
+                left.append(f"{r} (a link to {target[:200]})")
+            return None
+        if t not in (stat.S_IFREG, stat.S_IFDIR):
+            left.append(f"{r} (a socket, a FIFO or a device)")
+            return None
+        cant = f"{r} (it couldn't be quarantined: it's locked, or not yours)"
+        try:
+            fd = _open_at(dfd, n, st, DIR_NOFOLLOW if t == stat.S_IFDIR else FILE_NOFOLLOW)
+        except PermissionError:
+            left.append(cant)
+            return None
+        if fd is None:
+            return None
+        try:
+            if new:
+                mark(fd, mode)
+        except PermissionError:
+            left.append(cant)
+        except BaseException:
+            os.close(fd)
+            raise
+        if t == stat.S_IFDIR:
+            return fd
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            os.fchmod(fd, mode)                      # (one that couldn't be read was opened with its owner's bits)
+        os.close(fd)
+        return None
+    walk_fd(rootfd, visit)
+    return marked[0], left
 
 
 def watcher_status():

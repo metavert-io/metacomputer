@@ -3579,6 +3579,8 @@ DELETE_WALK_EXCEPTIONS = {
     ("lib/storage.py", "clear_state"): ("storage's own fixed names only (its state files, storage-snap-*, "
                                         "storage-watch.json), never a folder",
                                         ['f.startswith("storage-snap-") or f == "storage-watch.json"']),
+    ("lib/storage.py", "check_late"): ("this VM's own notes in its run folder (UNCHECKED), each deleted by its name once it's "
+                                       "been gone by", ["UNCHECKED.fullmatch(f)", "os.unlink(note)"]),
     ("lib/storage.py", "clean_stage"): ("only names of this program's own sessions, by descriptor, in a staging folder "
                                         "it made (its identity checked); folders only when empty",
                                         ["n.startswith(prefixes)", "os.rmdir(n, dir_fd=fd)", "S_ISREG"]),

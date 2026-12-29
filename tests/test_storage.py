@@ -3081,8 +3081,9 @@ def test_start_after_crash():
 
 
 def test_last_pass_missing():
-    """The watcher of a read-write folder ended without its last pass (killed, cut short, out of time): whoever lets the
-    storage go makes that pass, or the next start does. Nothing that the VM wrote becomes the Mac's own by that."""
+    """The watcher of a read-write folder ended without its last pass (killed, cut short, out of time): stop makes it late, or
+    the next start with the folder does. Nothing that the VM wrote becomes the Mac's own by that, and nothing that the user
+    made there meanwhile is deleted."""
     told = os.environ["MCOMP_LOG_DIR"]                  # (events.jsonl)
 
     def failures():
@@ -3118,60 +3119,117 @@ def test_last_pass_missing():
         w.kill()
         w.wait()
 
-    for by in ("release", "prepare"):
-        root, vm = watcher_fixture(f"wmiss{by}")
+    def release(quiet_=True):
+        return run(storage.cmd_release, Args(quiet=quiet_))
+
+    def prepare(volumes=None):
+        """A start that attaches these VOLUMES (None: --no-volumes)."""
+        os.environ["MCOMP_VOLUMES"] = volumes or ""
+        got = run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=volumes is None))
+        storage.release_locks(storage.vm_name(), storage.lab_root())
+        return got
+
+    def notes():
+        return [f for f in os.listdir(os.path.join(TMP, "run")) if f.startswith("storage-unchecked-")]
+
+    def cut_off(name, *more):
+        """A run whose watcher was gone before its last pass: what the Mac had there, what the VM wrote last."""
+        root, vm = watcher_fixture(name)
         with open(os.path.join(root, "mine"), "w") as f:
             f.write("the Mac's own, there before\n")
+        os.environ["MCOMP_VOLUMES"] = " ".join([f"{name}:rw", *(f"{m}:rw" for m in more)])
         quiet(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
-        w = None
+        w = watching()
+        w.send_signal(signal.SIGSTOP)
+        new = write(root, "later")
+        end(vm, w)
+        return root, vm, w, new
+
+    for by in ("stop", "start"):
+        root, vm, w, new = cut_off(f"wmiss{by}")
         try:
-            w = watching()
-            new = write(root, "late")
-            w.send_signal(signal.SIGSTOP)
-            new = write(root, "later")
+            # What's there by now may be the user's, who has the folder to work in since the VM is gone.
             os.symlink("/etc/hosts", os.path.join(root, "out"))
-            end(vm, w)
-            rc, said = (run(storage.cmd_release, Args(quiet=False)) if by == "release" else
-                        run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False)))
-            check(f"the watcher was gone before its last pass: {by} makes it (what the VM wrote is quarantined, a link out goes, the "
-                  "Mac's own file is left alone)", rc == 0 and quarantined(new) and not os.path.lexists(os.path.join(root, "out"))
-                  and not quarantined(os.path.join(root, "mine")), (rc, said))
+            os.symlink("later", os.path.join(root, "within"))
+            os.mkfifo(os.path.join(root, "pipe"))
+            for name, mode in (("only-read", 0o444), ("no-access", 0)):
+                os.chmod(write(root, name), mode)
+            os.chflags(write(root, "held"), stat.UF_IMMUTABLE)
+            rc, said = release() if by == "stop" else prepare(f"wmiss{by}:rw")
+            os.chflags(os.path.join(root, "held"), 0)
+            kept = (os.path.islink(os.path.join(root, "out")) and stat.S_ISFIFO(os.lstat(os.path.join(root, "pipe")).st_mode)
+                    and [stat.S_IMODE(os.lstat(os.path.join(root, n)).st_mode) for n in ("only-read", "no-access")] == [0o444, 0]
+                    and not [n for n in os.listdir(root) if n.endswith(".link-removed.txt")])
+            os.chmod(os.path.join(root, "no-access"), 0o600)
+            check(f"the watcher was gone before its last pass: {by} makes it late, and quarantines what's new or changed", rc == 0
+                  and all(quarantined(p) for p in (new, *(os.path.join(root, n) for n in ("only-read", "no-access"))))
+                  and not quarantined(os.path.join(root, "mine")) and notes() == [], (rc, said, notes()))
+            check("...it deletes and changes nothing else, and names what leads out, isn't a file or couldn't be marked", kept
+                  and all(x in said for x in ("out (a link to /etc/hosts)", "pipe (a socket, a FIFO", "held (it couldn't be")
+                          ) and "within" not in said, (kept, said, os.listdir(root)))
         finally:
             watcher_cleanup(vm, w)
 
-    # The pass that release makes can't cover the folder: that's said, and the next start doesn't take it for checked.
-    root, vm = watcher_fixture("wmisstwice")
-    w, real = None, storage.MAX_WATCH
+    # What can't be checked is said, waits for the start that attaches it read-write, and is checked by that one.
+    os.makedirs(os.path.join(TMP, "wother.noindex"))
+    quiet(storage.cmd_volume_create, Args(name="wother", folder=os.path.join(TMP, "wother.noindex"), size=None, dir=None))
+    root, vm, w, new = cut_off("wwaits", "wother")
+    other = write(os.path.join(TMP, "wother.noindex"), "from-the-vm")
+    real = storage.MAX_WATCH
     try:
-        w = watching()
-        w.send_signal(signal.SIGSTOP)
         for i in range(8):
-            new = write(root, f"f{i}")
-        end(vm, w)
+            write(root, f"f{i}")
         storage.MAX_WATCH = 4
-        rc, said = run(storage.cmd_release, Args(quiet=True))
-        check("what the VM wrote last can't be checked: letting its storage go says so, naming the volume and the folder",
-              rc == 0 and "'wmisstwice'" in said and root in said and not quarantined(new)
-              and not any(storage.same_holder(r, storage.vm_name(), storage.lab_root()) for r in storage.all_locks()), (rc, said))
-        rc, said = run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
-        check("...the next start with it read-write refuses, saying what to do", rc == "refused" and "'wmisstwice'" in said
-              and "read-only" in said, (rc, said))
-        os.environ["MCOMP_VOLUMES"] = ""
-        state = os.path.join(TMP, "run", "storage-state.json")
-        kept = {p: open(p).read() for p in (state, storage.snap_path("wmisstwice"), storage.watch_stats_path())
-                if os.path.exists(p)}
-        rc, said = run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
-        check("...one without it goes ahead, saying that it isn't checked", rc == 0 and "'wmisstwice'" in said
-              and len(kept) == 3, (rc, said, list(kept)))
-        for p, text in kept.items():
-            with open(p, "w") as f:
-                f.write(text)
-        os.environ["MCOMP_VOLUMES"] = "wmisstwice:rw"
+        rc, said = release()
+        check("two folders, one of which can't be checked: that's said, naming it, and the other one is done", rc == 0
+              and "'wwaits'" in said and root in said and not quarantined(new) and quarantined(other) and len(notes()) == 1
+              and not any(storage.same_holder(r, storage.vm_name(), storage.lab_root()) for r in storage.all_locks()), (rc, said, notes()))
+        mine = write(os.path.dirname(other), "of-the-mac")
+        rc, said = prepare("wwaits:rw")
+        check("...a start with it read-write refuses while it can't be", rc == "refused" and "'wwaits'" in said and "read-only" in said,
+              (rc, said))
         storage.MAX_WATCH = real
-        rc, said = run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
-        check("...and once it can be, the start checks it and goes ahead", rc == 0 and quarantined(new), (rc, said))
+        looked, walk = [], storage.walk_dir
+        storage.walk_dir = lambda p, *a, **k: looked.append(p) or walk(p, *a, **k)
+        try:
+            got = [prepare(None), prepare(None)]
+        finally:
+            storage.walk_dir = walk
+        check("...a start without it goes ahead, doesn't look at the folder, and it isn't forgotten", [g[0] for g in got] == [0, 0]
+              and not looked and len(notes()) == 1 and not quarantined(new), (got, looked, notes()))
+        rc, said = prepare("wwaits:rw wother:rw")
+        check("...the next one with it read-write checks it, and leaves the one that was done alone", rc == 0 and quarantined(new)
+              and not quarantined(mine) and notes() == [], (rc, said, notes()))
     finally:
         storage.MAX_WATCH = real
+        watcher_cleanup(vm, w)
+
+    root, vm, w, new = cut_off("wnosnap")
+    try:
+        os.unlink(storage.snap_path("wnosnap"))
+        rc, said = prepare("wnosnap:rw")
+        check("what was there before isn't known any more: all of it counts as new, and the start goes ahead", rc == 0 and quarantined(new)
+              and quarantined(os.path.join(root, "mine")) and "isn't known" in said and notes() == [], (rc, said))
+    finally:
+        watcher_cleanup(vm, w)
+
+    root, vm, w, new = cut_off("wtaken")
+    try:
+        it = storage.load_state()["items"][0]
+        storage.release_locks(storage.vm_name(), storage.lab_root())
+        storage.acquire([it], "another-vm", storage.lab_root(), os.getpid())
+        rc, said = release()
+        check("another VM has the folder by now: stop leaves it alone and says so", rc == 0 and "another-vm" in said and not quarantined(new)
+              and len(notes()) == 1, (rc, said, notes()))
+        storage.release_locks("another-vm", storage.lab_root())
+        os.rename(root, root + ".away")
+        os.mkdir(root)
+        rc, said = prepare("wtaken:rw")
+        check("another folder is at its place: that's named, not passed over", rc == 0 and "another folder is at" in said
+              and root in said and len(notes()) == 1 and os.path.join(TMP, "run", notes()[0]) in said, (rc, said, notes()))
+        os.unlink(os.path.join(TMP, "run", notes()[0]))
+    finally:
+        storage.release_locks("another-vm", storage.lab_root())
         watcher_cleanup(vm, w)
 
     # A last pass that takes longer than a pass may, over a folder whose drive is nearly full.
@@ -3241,6 +3299,24 @@ def test_last_pass_missing():
         rc, said = run(storage.cmd_prepare, Args(pid=os.getpid(), no_volumes=False))
         check("...and the next start makes it", rc == 0 and quarantined(new), (rc, said))
     finally:
+        watcher_cleanup(vm, w)
+    root, vm = watcher_fixture("wstuckfirst")
+    w = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo up; exec sleep 300"], stdout=subprocess.PIPE)
+    w.stdout.readline()
+    real, limit = storage.watcher_alive, storage.pass_limit
+    try:
+        new = write(root, "last")
+        vm.kill()
+        vm.wait()
+        storage.watcher_alive, storage.pass_limit = (lambda: w.pid if w.poll() is None else 0), lambda: -14.5
+        rc, said = release()
+        check("...also when it got stuck before it had written anything down", rc == 0 and "stuck" in said and not quarantined(new)
+              and len(notes()) == 1, (rc, said, notes()))
+        storage.watcher_alive = real
+        rc, said = prepare("wstuckfirst:rw")
+        check("...and the next start makes that one too", rc == 0 and quarantined(new) and notes() == [], (rc, said))
+    finally:
+        storage.watcher_alive, storage.pass_limit = real, limit
         watcher_cleanup(vm, w)
 
     # A watcher that's in a long last pass is waited for, not killed.

@@ -7804,16 +7804,26 @@ CLAIMS = [
      lambda m: (lambda f: 0 < f.find("if e.errno == errno.EROFS:\n            return True") < f.find("(errno.EACCES, errno.EPERM):\n"
                 "            raise Refused(") < f.find("os.fchmod(sfd, ") < f.rfind("return False"))(
          py_top_fn("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/storage-helper", "host_holds_read_only"))),
-    ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` makes that pass, or "
-                        r"the next `start`: whatever changed in the folder since the VM booted counts as the VM's then\. What still "
-                        r"can't be checked is said, and `start` refuses to attach that folder read-write until it can be",
-     lambda m: (lambda e, p_, r_: 0 < e.find("watcher_stop()") < e.find("protect_fd(") and "last=True)" in e
-                and "end_watch(st" in r_ and "    if not unchecked:\n        clear_state()" in r_
-                and 0 < p_.find("end_watch(load_state())") < p_.find("raise StorageError(f\"not starting: {unchecked_words(") < p_.find("snapshot("))(
-         *(py_top_fn("lib/storage.py", f) for f in ("end_watch", "cmd_prepare", "cmd_release")))),
+    ("docs/storage.md", r"When it ended without one \(it was killed, ran out of time, the Mac restarted\), `stop` checks that folder late, "
+                        r"or the next `start` that attaches it read-write\. By then nothing tells what the VM made there from what you "
+                        r"did, so what's new or changed since the VM booted gets the quarantine attribute, yours too, and nothing is "
+                        r"deleted, moved or rewritten: links that lead out, sockets, FIFOs and what's locked are named, for you to look "
+                        r"at\. If what was there before isn't known any more, all of it counts as new",
+     lambda m: (lambda f: all(x not in f for x in ("_remove_at", "_note_at", "unlink", "rename", "os.write", "rmdir", "protect_fd"))
+                and "prev.get(r) != _sig(st)" in f and f.count("left.append(") == 4)(py_top_fn("lib/storage.py", "mark_new"))
+     and (lambda f: "if isinstance(snap, dict) else {})" in f and f.count("os.unlink(") == 1 and "os.unlink(note)" in f)(
+         py_top_fn("lib/storage.py", "check_late"))),
+    ("docs/storage.md", r"`stop` leaves a folder alone that the watcher got stuck in or that another VM has by now; that's said, and the "
+                        r"check waits, through starts without the folder too, for one that attaches it read-write\. `start` refuses that "
+                        r"while the check can't be made\. If another folder is in its place by then, that's named",
+     lambda m: (lambda p_, r_: 0 < p_.find("note_unchecked(late_folders(st, watcher_stop()))") < p_.find("clear_state()")
+                < p_.find("acquire(items, vm, lab, a.pid)") < p_.find("check_late(it)") < p_.find("snapshot(") < p_.find("not starting: volume")
+                and 0 < r_.find("release_locks(") < r_.find('get("stuck")') < r_.find('with reserved([], "check", [it]):') < r_.find("check_late(it)"))(
+         *(py_top_fn("lib/storage.py", f) for f in ("cmd_prepare", "cmd_release")))
+     and "another folder is at" in py_top_fn("lib/storage.py", "check_late")),
     ("docs/storage.md", r"After a crash, `start` waits for its last pass before it looks at what's in the folder, and the new run gets "
                         r"a watcher of its own",
-     lambda m: (lambda p_: 0 < p_.find("end_watch(load_state())") < p_.find("clear_state()") < p_.find("snapshot("))(
+     lambda m: (lambda p_: 0 < p_.find("watcher_stop()") < p_.find("clear_state()") < p_.find("snapshot("))(
          py_top_fn("lib/storage.py", "cmd_prepare"))
      and "if pid and began(pid) >= began(lume_pid()):" in py_top_fn("lib/storage.py", "watcher_start")),
     ("docs/storage.md", r"Told to end before that \(`kill`, `pkill`\), it goes on too",
