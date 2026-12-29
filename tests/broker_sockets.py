@@ -81,10 +81,11 @@ def who_answers(check, bk, tunnel, word):
                     out.append((run(argv), err.getvalue()))
         return out, bk.ask(sock, {"op": "ping"}), at.got
 
-    def refused(got, words):
+    def refused(got, words, step):
+        """Nothing sent, and why, naming the place, with what to do about that and nothing wider."""
         out, ans, sent = got
-        return ans is None and sent == b"" and all(rc == 1 and words in err and "no connection was made" in err
-                                                   for rc, err in out)
+        return ans is None and sent == b"" and all(rc == 1 and words in err and f": no connection was made. {step}, then "
+                                                   "`metacomputer --vm NAME start`" in err for rc, err in out)
     try:
         out, ans, sent = said(d)
         check("a program of this account's in a folder only this account can enter: asked (tunnel.py check and relay, the "
@@ -92,12 +93,13 @@ def who_answers(check, bk, tunnel, word):
               (out, ans, sent))
         os.chmod(d, 0o755)
         got = said(d)
-        check("...a folder that others can enter: nothing is sent, no connection is made, and the folder is named",
-              refused(got, d), got)
+        check("...a folder that others can enter: nothing is sent, no connection is made, and it's to be closed to them, never "
+              "removed: every other computer's broker listens in it too", refused(got, d, f"Run `chmod 700 {d}`"), got)
         os.chmod(d, 0o700)
         os.symlink(d, os.path.join(base, "link"))
         got = said(os.path.join(base, "link"))
-        check("...a link in the folder's place: the same", refused(got, os.path.join(base, "link")), got)
+        check("...a link in the folder's place: the same, and it's to be removed", refused(got, os.path.join(base, "link"),
+                                                                                       "Remove it"), got)
         # Another account's program can't be started here: the kernel's word about it is a stand-in's.
         kept = asks.peer_uid
         for uid, who in ((os.getuid() + 1, "another account's program"), (None, "a program whose account can't be told")):
@@ -106,7 +108,8 @@ def who_answers(check, bk, tunnel, word):
                 got = said(d, program.main)
             finally:
                 asks.peer_uid = kept
-            check(f"...{who} answers there: nothing is sent to it, no connection is made", refused(got, "account"), got)
+            check(f"...{who} answers there: nothing is sent to it, no connection is made, and only that socket is to be removed",
+                  refused(got, f"the program that answers at {d}/b.sock isn't shown to be your account's", "Remove that socket"), got)
     finally:
         at.srv.close()
         shutil.rmtree(base, ignore_errors=True)

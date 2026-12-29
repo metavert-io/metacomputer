@@ -36,17 +36,18 @@ def peer_uid(c):
 
 
 def connect(sock_path):
-    """(a connection to the broker, "") or (None, why there's none, "" when nothing answers). Checked before anything is
-    sent, as lib/brokersock.py does: the socket's folder is one that only this account can enter, and the program that
-    answers is this account's. Another account's could answer in the broker's place otherwise."""
+    """(a connection to the broker, "", "") or (None, why there's none, "" when nothing answers, and what to do about it).
+    Checked before anything is sent, as lib/brokersock.py does: the socket's folder is one that only this account can enter,
+    and the program that answers is this account's. Another account's could answer in the broker's place otherwise."""
     d = os.path.dirname(sock_path)
     try:
         st = os.lstat(d)
     except OSError:
-        return None, ""
+        return None, "", ""
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        return None, (f"{d}, the folder of the Cloudflare connection broker's socket, isn't one that only your account "
-                      "can enter")
+        own = stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()     # (other computers' brokers listen in it too)
+        return None, (f"{d}, the folder of the Cloudflare connection broker's socket, isn't one that only your account can "
+                      "enter"), f"Run `chmod 700 {d}`" if own else "Remove it"
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         c.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
@@ -58,11 +59,11 @@ def connect(sock_path):
         c.connect(sock_path)
     except OSError:
         c.close()
-        return None, ""
+        return None, "", ""
     if peer_uid(c) != os.getuid():
         c.close()
-        return None, f"the program that answers in {d} isn't shown to be your account's"
-    return c, ""
+        return None, f"the program that answers at {sock_path} isn't shown to be your account's", "Remove that socket"
+    return c, "", ""
 
 
 def request(c, req):
@@ -129,10 +130,9 @@ def main(argv):
         print("parse-only: tunnel.py: taken " + json.dumps({"flags": [], "values": ["--sock", "--worker"], "words": 1,
                                                             "max_words": 1}))
         sys.exit(99)        # parse only: nothing was done (never 0: a check run this way refuses)
-    c, why = connect(sock_path)
+    c, why, step = connect(sock_path)
     if why:
-        print(f"metacomputer: {why}: no connection was made. Remove that folder, then `metacomputer --vm NAME start`",
-              file=sys.stderr)
+        print(f"metacomputer: {why}: no connection was made. {step}, then `metacomputer --vm NAME start`", file=sys.stderr)
         return 1
     if c is None:
         print(f"metacomputer: the Cloudflare connection broker for the Worker {worker} isn't running (it holds the "
