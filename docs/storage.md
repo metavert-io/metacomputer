@@ -601,7 +601,13 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
   and Public themselves (a folder inside Documents is allowed), or any parent of them;
 - anything in `~/Library` (iCloud Drive is `~/Library/Mobile Documents`, other cloud
   drives `~/Library/CloudStorage`), in a dot-folder of your home (`.ssh`, `.aws`,
-  `.config`, ...) or in `SSH_DIR`;
+  `.config`, ...);
+- the folders each computer of this checkout keeps its SSH keys, its vault, its event
+  spool, its logs and its running state in (`SSH_DIR`, `VAULT_DIR`, `EVENTS_SPOOL`,
+  `LOG_DIR`, `RUN_DIR`), wherever its settings put them. When a settings file in `config/`
+  can't be read, no folder is shared until it's fixed. A computer whose settings file is
+  somewhere else counts only while `MCOMP_CONFIG` names it, so keep its folders out of what
+  you share yourself;
 - this metacomputer checkout, Lume's VMs (`~/.lume` and every storage location the runner
   lists, the one any VM's `VM_STORAGE` names among them: a VM's disks, baseline and
   checkpoints are there; when they can't be read, or one isn't absolute, has `..` in it

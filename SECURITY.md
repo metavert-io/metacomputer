@@ -2400,7 +2400,11 @@ Common to every kind:
   volume or a reference disk; keep credentials in the vault.
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
-  other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
+  other cloud drives, home dot-folders such as `.ssh`, this checkout, the folders each of
+  its computers keeps its SSH keys, vault, event spool, logs and running state in,
+  wherever its settings put them (when one's settings can't be read, no folder goes in; a
+  computer whose settings file lies outside `config/` counts only while `MCOMP_CONFIG`
+  names it), Lume's
   VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
   too: at one, inside one or holding one; when the runner's list can't be read, or a
   location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).

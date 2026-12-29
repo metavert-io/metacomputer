@@ -802,21 +802,44 @@ def runner_storage():
     return paths
 
 
+def computers_folders():
+    """[(what, path)]: every folder a computer of this checkout keeps something private in (lib/vms.py FOLDER_KEYS: its
+    SSH keys, vault, event spool, logs and running state), wherever its settings put them, from the same records every
+    delete is checked against (safedelete.records), and this process's own. Fails closed: StorageError when they can't
+    all be known, so no folder goes into a VM that might hold one."""
+    try:
+        owners = safedelete.records(lab_root())
+    except safedelete.Refused:
+        raise StorageError("the folders of this checkout's computers can't be read, so no folder of this Mac's goes into "
+                           "a VM: it could hold their keys or a vault. Check config/local.env and config/vms/") from None
+    out = [(f"this computer's {k}", env(k)) for k in vms.FOLDER_KEYS if env(k)]
+    for owner, ids in owners.items():
+        if ids.get("UNREADABLE"):
+            raise StorageError(f"{owner} can't be read, so where that computer keeps its keys and its vault isn't known and "
+                               "no folder of this Mac's goes into a VM. Fix it first (or delete that settings file if "
+                               "you don't need it)")
+        out += [(f"{owner}'s {vms.shown(k)}", v) for k in vms.FOLDER_KEYS for v in ids.get(k, [])]
+    return out
+
+
 def runner_dir(path):
-    """(spelling, identity or None) of one of the runner's storage folders, read strictly, by the identity rule's own
-    reading (lib/vms.py absolute() and physical(), called, not copied): absolute (~ is the account's home), no ..,
-    every link at every level followed, anything that can't be read refused. Then the nearest folder of it that exists,
+    """(spelling, identity or None) of one of the runner's storage folders (strict_dir)."""
+    return strict_dir(path, "a storage location of the VM runner's", "where the VM runner keeps VMs can't be told")
+
+
+def strict_dir(path, what, unknown):
+    """(spelling, identity or None) of a folder nothing may be shared from (what it is, and what isn't known when it
+    can't be read), read strictly, by the identity rule's own reading (lib/vms.py absolute() and physical(), called, not
+    copied): absolute (~ is the account's home), no .., every link at every level followed, anything that can't be read refused. Then the nearest folder of it that exists,
     as the kernel spells it (canon), plus the part that doesn't exist yet: a location not made yet, under a linked
-    parent, is judged where it really is. StorageError otherwise: the runner's records are there so this fails closed,
+    parent, is judged where it really is. StorageError otherwise: these folders are listed so this fails closed,
     never a guessed spelling."""
     acct = safedelete.account_home()
-    what = "a storage location of the VM runner's"
     try:
         p = vms.absolute(path, acct, what)
         vms.physical(p, acct, what)
     except vms.Refused as e:
-        raise StorageError(f"{e}: where the VM runner keeps VMs can't be told for certain, so no folder of this "
-                           "Mac's goes into a VM") from None
+        raise StorageError(f"{e}: {unknown} for certain, so no folder of this Mac's goes into a VM") from None
     parts = [x for x in os.path.realpath(p).split("/") if x]
     for k in range(len(parts), -1, -1):
         try:
@@ -824,8 +847,8 @@ def runner_dir(path):
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError as e:
-            raise StorageError(f"{what} ({path}) can't be read ({e.strerror}): where the VM runner keeps VMs can't be "
-                               "told for certain, so no folder of this Mac's goes into a VM") from None
+            raise StorageError(f"{what} ({path}) can't be read ({e.strerror}): {unknown} for certain, so no folder of "
+                               "this Mac's goes into a VM") from None
         rest = parts[k:]
         return (os.path.join(spelled, *rest), None) if rest else (spelled, ident)
     raise StorageError(f"{what} ({path}) can't be read: no folder of this Mac's goes into a VM")
@@ -838,7 +861,8 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
     an image (or a snapshot) for a link to any file, whatever the locks say at that moment. So is every folder the
     VM runner keeps VMs in (runner_storage, or `runner`, a list of them: every storage location, the ones VM_STORAGE
     names among them), where a VM's disks, its baseline and other VMs' are, each read strictly (runner_dir); failing
-    closed when they can't be known, or one isn't absolute, has .. in it or can't be read."""
+    closed when they can't be known, or one isn't absolute, has .. in it or can't be read. The same goes for every
+    folder this checkout's computers keep their keys, vault, spool, logs and running state in (computers_folders)."""
     def c(p):
         try:
             return canon(p, directory=True)
@@ -858,6 +882,8 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
                             "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/var",
                             "/private/var", "/dev", "/cores", "/opt/homebrew")]
     trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]
+    trees += [strict_dir(p, what, "where this checkout's computers keep their keys and vaults can't be told")
+              for what, p in computers_folders()]
     # S3 staging folders (stage_folder), where files bound for a shared copy are made before they're quarantined
     trees += [c(stage_folder(r)) for r in reg_all("volume") if r.get("kind") == "s3" and r.get("path")]
     return home, data, exact, trees
@@ -906,7 +932,8 @@ def check_shareable_id(path, **where):
         shown = path if real == path else f"{path} (that is {real})"
         raise StorageError(f"{shown} can't go into the VM: it is or holds {why}, which stays private "
                            "(personal folders, Library, keys, this checkout, system folders, the folders holding "
-                           "volume images, the VM runner's storage locations). Use a folder of its own.")
+                           "volume images, the VM runner's storage locations, the folders this checkout's computers "
+                           "keep their keys, vault, events, logs and running state in). Use a folder of its own.")
     return real, ident
 
 

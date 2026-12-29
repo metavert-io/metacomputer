@@ -7533,6 +7533,14 @@ CLAIMS = [
                         r"volume\s+too,\s+and\s+one\s+not\s+made\s+yet\s+is\s+judged\s+where\s+it\s+would\s+be,\s+its\s+parents'\s+links\s+"
                         r"followed",
      lambda m: runner_storage_protected()),
+    ("SECURITY.md", r"the\s+folders\s+each\s+of\s+its\s+computers\s+keeps\s+its\s+SSH\s+keys,\s+vault,\s+event\s+spool,\s+logs\s+and\s+"
+                    r"running\s+state\s+in,\s+wherever\s+its\s+settings\s+put\s+them\s+\(when\s+one's\s+settings\s+can't\s+be\s+read,\s+no\s+"
+                    r"folder\s+goes\s+in;\s+a\s+computer\s+whose\s+settings\s+file\s+lies\s+outside\s+`config/`\s+counts\s+only\s+while\s+"
+                    r"`MCOMP_CONFIG`\s+names\s+it\)",
+     lambda m: computers_folders_protected()),
+    ("docs/storage.md", r"the\s+folders\s+each\s+computer\s+of\s+this\s+checkout\s+keeps\s+its\s+SSH\s+keys,\s+its\s+vault,\s+its\s+event\s+"
+                        r"spool,\s+its\s+logs\s+and\s+its\s+running\s+state\s+in",
+     lambda m: computers_folders_protected()),
     ("SECURITY.md", r"VMs\s+\(`~/\.lume`\s+and\s+every\s+storage\s+location\s+the\s+runner\s+lists,\s+so\s+a\s+VM's\s+own\s+"
                     r"`VM_STORAGE`\s+too:\s+at\s+one,\s+inside\s+one\s+or\s+holding\s+one;\s+when\s+the\s+runner's\s+list\s+can't\s+be\s+"
                     r"read,\s+or\s+a\s+location\s+in\s+it\s+isn't\s+absolute,\s+has\s+`\.\.`\s+in\s+it\s+or\s+can't\s+be\s+read,\s+no\s+"
@@ -9709,7 +9717,7 @@ def runner_storage_protected():
     read strictly (runner_dir: lib/vms.py's absolute() and physical(), then the nearest existing folder's kernel
     spelling plus the rest), and the runner the settings name (runner_bin)."""
     rs, pp, rd = (py_top_fn("lib/storage.py", "runner_storage"), py_top_fn("lib/storage.py", "protected_paths"),
-                  py_top_fn("lib/storage.py", "runner_dir"))
+                  py_top_fn("lib/storage.py", "strict_dir"))
     return ("mc_place_records" in rs and "if p.returncode != 0 or errors or not paths:" in rs and "raise StorageError(" in rs
             and "lume = runner_bin()" in rs and 'env_.pop("LUME", None)' in rs
             and 'v = labconfig.strict_setting("LUME")' in py_top_fn("lib/storage.py", "runner_bin")
@@ -9720,11 +9728,26 @@ def runner_storage_protected():
             and "_selection(" not in py_top_fn("lib/labconfig.py", "strict_choice")
             and "def settings_choice_checks(" in raw("tests/test_vm_storage.py")
             and "trees += [runner_dir(p) for p in (runner_storage() if runner is None else runner)]" in pp
+            and "return strict_dir(path, " in py_top_fn("lib/storage.py", "runner_dir")
             and "p = vms.absolute(path, acct, what)" in rd and "vms.physical(p, acct, what)" in rd
             and "except vms.Refused as e:\n        raise StorageError(" in rd and "os.path.abspath" not in rd
             and "if not path.startswith(\"/\"):" in py_top_fn("lib/vms.py", "absolute")
             and "can't have .. in it" in py_top_fn("lib/vms.py", "absolute")
             and "mc_lume_locations" in fn_src("scripts/lib.sh", "mc_place_records"))
+
+
+def computers_folders_protected():
+    """lib/storage.py: the folders every computer of this checkout keeps something private in (every key of lib/vms.py
+    FOLDER_KEYS, from the records every delete is checked against) are among those nothing is shared from, each read
+    strictly, and none is shared when they can't be known. A settings file elsewhere is in the records while MCOMP_CONFIG
+    names it."""
+    cf, pp = py_top_fn("lib/storage.py", "computers_folders"), py_top_fn("lib/storage.py", "protected_paths")
+    return ("owners = safedelete.records(lab_root())" in cf and "except safedelete.Refused:\n        raise StorageError(" in cf
+            and 'if ids.get("UNREADABLE"):\n            raise StorageError(' in cf
+            and "for k in vms.FOLDER_KEYS for v in ids.get(k, [])]" in cf and "for what, p in computers_folders()]" in pp
+            and all(f'"{k}"' in raw("lib/vms.py") for k in ("SSH_DIR", "VAULT_DIR", "EVENTS_SPOOL", "LOG_DIR", "RUN_DIR"))
+            and 'if [ -n "${MCOMP_CONFIG:-}" ] && [ -f "$MCOMP_CONFIG" ]; then' in fn_src("scripts/lib.sh", "mc_all_identity_records")
+            and "if mc_vm_files_hidden; then printf '%s\\0' \"config/vms/\" UNREADABLE 1; fi" in raw("scripts/lib.sh"))
 
 
 def vm_move_delete_resolves():

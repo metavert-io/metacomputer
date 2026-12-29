@@ -423,6 +423,65 @@ def test_refusals():
     check("refused: a folder that doesn't exist", raises(storage.check_shareable, os.path.join(home, "nope"), **where))
 
 
+def test_computers_folders_refused():
+    """The folders every computer of this checkout keeps its keys, its vault, its event spool, its logs and its running
+    state in are private wherever the settings put them, and nothing is shared when they can't all be known."""
+    print("\nevery computer's own folders stay on this Mac")
+    base = os.path.join(TMP, "owned")
+    lab, own = os.path.join(base, "lab"), os.path.join(base, "own")
+    for d in ("lab/scripts", "lab/config/vms", "own", "keys/sub", "vault", "spool", "logs", "run", "given", "real"):
+        os.makedirs(os.path.join(base, d))
+    os.symlink(os.path.join(base, "real"), os.path.join(base, "linked"))
+    for d in ("scripts", "lib", "providers", "guests"):
+        shutil.copytree(os.path.join(LAB, d), os.path.join(lab, d), dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+    shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(lab, "config"))
+    j = os.path.join
+    main, given = j(lab, "config", "local.env"), j(base, "given.env")
+    with open(main, "w") as f:
+        f.write("".join(f'{k}="{j(base, v)}"\n' for k, v in (
+            ("SSH_DIR", "keys"), ("VAULT_DIR", "vault"), ("EVENTS_SPOOL", "spool"), ("LOG_DIR", "logs"), ("RUN_DIR", "run"))))
+    with open(given, "w") as f:
+        f.write(f'VM_NAME=given\nSSH_DIR="{j(base, "given")}"\nVAULT_DIR="{j(base, "linked", "later")}"\n')
+    kept = {k: os.environ.get(k) for k in ("MCOMP_CONFIG",)}
+    whole = storage.lab_root
+    storage.lab_root = lambda: lab
+
+    def told(p):
+        return raises(storage.check_shareable, p, runner=[]) or ""
+    try:
+        os.environ.pop("MCOMP_CONFIG", None)
+        for what, d in (("the folder of another computer's keys", "keys"), ("a folder in it", "keys/sub"),
+                        ("a vault kept in a place of its own", "vault"), ("an event spool", "spool"), ("the logs", "logs"),
+                        ("the running state", "run")):
+            e = told(j(base, d))
+            check(f"refused: {what}", "can't go into the VM" in e, e)
+        check("...and a folder holding them", "can't go into the VM" in told(base))
+        check("a folder of its own beside them still goes in", told(own) == "", told(own))
+        os.environ["MCOMP_CONFIG"] = given
+        check("refused: the keys of a computer whose settings file MCOMP_CONFIG names", "can't go into the VM" in told(j(base, "given")),
+              told(j(base, "given")))
+        check("...and the real parent of its vault, which isn't made yet and is reached through a link",
+              "can't go into the VM" in told(j(base, "real")), told(j(base, "real")))
+        os.environ.pop("MCOMP_CONFIG")
+        for what, change, back in (
+                ("a computer's settings file that can't be read", lambda: open(j(lab, "config/vms/work.env"), "w").write("if\n"),
+                 lambda: os.unlink(j(lab, "config/vms/work.env"))),
+                ("config/vms/ that can't be read", lambda: os.chmod(j(lab, "config/vms"), 0), lambda: os.chmod(j(lab, "config/vms"), 0o755)),
+                ("a vault folder that isn't an absolute path", lambda: open(main, "a").write("VAULT_DIR=vault-here\n"), lambda: None)):
+            change()
+            try:
+                e = told(own)
+            finally:
+                back()
+            check(f"{what}: no folder goes in, and it's named", "no folder of this Mac's goes into a VM" in e
+                  and ("config/" in e), e)
+    finally:
+        storage.lab_root = whole
+        for k, v in kept.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
 def test_runner_storage():
     """The runner's storage folders are read strictly (lib/storage.py runner_dir): one that isn't absolute, has .. in
     it or can't be read refuses every folder; one not made yet, under a linked parent, is judged where it really is;
@@ -6519,6 +6578,7 @@ def main():
         test_parsing()
         test_refusals()
         test_runner_storage()
+        test_computers_folders_refused()
         test_locks()
         test_told_apart()
         test_held_strictly()
