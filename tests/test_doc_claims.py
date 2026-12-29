@@ -1154,6 +1154,17 @@ def hidden_event_has_no_text():
             and not any(w in blob for w in ("secretword", "assistants reading", "ignore previous", "do not tell")), data)
 
 
+def unlogged_run_said():
+    """A run whose log can't be written or signed is refused before anything is sent, and said to be unlogged once the script
+    ran, with its output (tests/test_vm_shell.py full_disk_checks and signer_checks)."""
+    return (said_in_turn(function_src("lib/vm_shell.py", "run_guarded"), "        log.call(args)\n", "if not log.sign_now():",
+                         "msg = msg or f\"the action log couldn't be written (", "res, code = execute(o, transport", "log.result(int(",
+                         'why = "signed (ACTION_LOG_KEY)"', 'why = f"written (', "treat this run as unlogged")
+            and all(x in raw("tests/test_vm_shell.py") for x in (
+                "no room for the log's start, for the run's call or for its signature: refused (125)",
+                "no room for the run's result or for the log's end: exit 255")))
+
+
 def vm_events_apart():
     """What a VM sets off by itself counts in a window of that VM's own, and the rest of its family in the family's. Only
     metacomputer's own code may emit the former, so nothing else gets the use of a second window."""
@@ -3466,6 +3477,13 @@ CLAIMS = [
      lambda m: claude_env_allowlist()),
     ("docs/shell.md", r"The VM's half reads the header with a 1 MB cap before it parses it", lambda m: claude_env_allowlist()),
     ("SECURITY.md", r"the request header isn't logged, even with `ACTION_LOG_TEXT=keep`", lambda m: claude_header_unlogged()),
+    ("SECURITY.md", r"a run whose log can't be opened, written or signed is refused; if its result can't be logged or the final "
+                    r"signature fails, the command exits (\d+) and says the run is unlogged\.",
+     lambda m: int(m[1]) == vm_shell.EXIT_FAILED and unlogged_run_said()),
+    ("docs/shell.md", r"otherwise the run is refused \((\d+)\) rather than run unlogged\. If its result can't be logged \(the disk is "
+                      r"full, say\) or the final signature fails, the command exits (\d+) and says the run is unlogged, though the "
+                      r"script did run and its output is shown\.",
+     lambda m: (int(m[1]), int(m[2])) == (vm_shell.EXIT_REFUSED, vm_shell.EXIT_FAILED) and unlogged_run_said()),
     ("SECURITY.md", r"never in the session record on the Mac \(`RUN_DIR/claude/NAME\.json`: the id, the secret's name, the "
                     r"expiry, the folder asked for\)\. What the VM's half reports back is checked field by field against "
                     r"fixed shapes", lambda m: claude_record_without_token()),

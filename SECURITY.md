@@ -1855,8 +1855,8 @@ Settings:
   `SHELL_LOG=off` keeps shell runs out of the log; with `ACTION_LOG=off`
   nothing is logged either way. Refused runs and malformed answers are logged
   too. The call is signed before anything runs, and a run whose log can't be
-  opened or signed is refused; if the final signature fails, the command
-  exits 255 and says the run is unlogged.
+  opened, written or signed is refused; if its result can't be logged or the
+  final signature fails, the command exits 255 and says the run is unlogged.
 
 `metacomputer security` shows both settings and what they come to.
 

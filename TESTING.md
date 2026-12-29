@@ -1928,6 +1928,9 @@ the rest. It checks:
   killed before the VM half exits;
 - interrupts arriving all through the Mac's cleanup (a transport that ignores
   SIGTERM and SIGINT): ssh is still killed and reaped, exit 130;
+- a disk with no room for a record of the run's log: before the script is sent the run is refused and nothing
+  runs; after it, exit 255, said to be unlogged, with the output; a refusal is still that refusal; and what's left
+  of the log reads as cut short, not as changed;
 - a signer that hangs (a fake `ssh-keygen`): refused at the start, exit 255
   at the end, within the bound, the signer killed, the failure sticky;
 - a claim refresh doesn't read the process table, and the deadline is checked
