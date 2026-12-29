@@ -161,28 +161,35 @@ let importMaxBytes = 256 << 20
 let importMaxSeconds: TimeInterval = 60
 nonisolated(unsafe) var importDeadline = Moment.distantPast
 
+/// A statement on a copied database, which may be anyone's: SQLite prepares none that would use a virtual table.
+func prepareRead(_ db: OpaquePointer, _ sql: String) -> OpaquePointer? {
+    var stmt: OpaquePointer?
+    return sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil) == SQLITE_OK ? stmt : nil
+}
+
 /// Refuse unless each name is an ordinary table: a view or a virtual table runs code of the file's choosing
 /// (a recursive query, a join without end) each time it's read, and Chrome's databases have neither there.
 func requireTables(_ db: OpaquePointer, _ names: [String]) throws {
     for n in names {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT type, sql FROM sqlite_master WHERE name = ?1 COLLATE NOCASE", -1, &stmt, nil) == SQLITE_OK,
-              let s = stmt else { throw VaultError("the database's schema can't be read") }
+        guard let s = prepareRead(db, "SELECT type FROM sqlite_master WHERE name = ?1 COLLATE NOCASE") else {
+            throw VaultError("the database's schema can't be read")
+        }
         defer { sqlite3_finalize(s) }
         sqlite3_bind_text(s, 1, n, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
         var kinds: [String] = []
-        var virtual = false
         var rc = sqlite3_step(s)
         while rc == SQLITE_ROW {
             kinds.append(sqlite3_column_text(s, 0).map { String(cString: $0) } ?? "")
-            let sql = sqlite3_column_text(s, 1).map { String(cString: $0) } ?? ""
-            if sql.uppercased().replacingOccurrences(of: " ", with: "").hasPrefix("CREATEVIRTUAL") { virtual = true }
             rc = sqlite3_step(s)
         }
         guard rc == SQLITE_DONE else { throw VaultError("the database's schema can't be read") }
-        guard kinds == ["table"], !virtual else {
+        // The schema calls a virtual table a table too, and only its text tells them apart, which has more than one spelling: whether
+        // SQLite would read this one (prepareRead) doesn't depend on that.
+        let read = kinds == ["table"] ? prepareRead(db, "SELECT 1 FROM \(n)") : nil
+        defer { sqlite3_finalize(read) }
+        guard read != nil else {
             throw VaultError(kinds.isEmpty ? "the database has no \(n) table: not one Chrome wrote"
-                             : "the database's \(n) isn't an ordinary table (\(virtual ? "a virtual table" : kinds.joined(separator: ", "))): not one Chrome wrote, so it isn't read")
+                             : "the database's \(n) isn't an ordinary table (\(kinds == ["table"] ? "a virtual table" : kinds.joined(separator: ", "))): not one Chrome wrote, so it isn't read")
         }
     }
 }
@@ -190,8 +197,7 @@ func requireTables(_ db: OpaquePointer, _ names: [String]) throws {
 /// The rows of a query, each column by name (text, integer or blob), at most importMaxRows rows and importMaxBytes
 /// of values; anything that stops the query early (an error, the time limit) is an error, never a shorter list.
 func sqliteRows(_ db: OpaquePointer, _ sql: String) throws -> [[String: Any]] {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+    guard let s = prepareRead(db, sql) else {
         throw VaultError("the database doesn't have what was expected (\(String(cString: sqlite3_errmsg(db))))")
     }
     defer { sqlite3_finalize(s) }

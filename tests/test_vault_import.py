@@ -173,12 +173,43 @@ def replaced_whole(td):
                   (rc, rc2, out2[-300:], got, files()))
 
 
+def virtual_tables(td):
+    """A database someone else prepared, whose table is a virtual one: refused before any row is read, however the file spells it."""
+    chrome = os.path.join(td, "virtual-chrome")
+    os.makedirs(os.path.join(chrome, "Default", "Network"))
+    with ts.OwnVault(td, "virtual", MCOMP_VAULT_TEST_CHROME_DIR=chrome, MCOMP_VAULT_TEST_CHROME_KEY=CHROME_KEY) as v:
+        for path, table, columns, row, argv in (
+                ("Login Data", "logins", "origin_url, username_value, password_value, blacklisted_by_user", ("https://made.example/", "made-user", b"v10x", 0),
+                 ["import-passwords"]),
+                ("Network/Cookies", "cookies", "host_key, name, value, encrypted_value", ("made.example", "made-cookie", "", b"v10x"),
+                 ["import-session", "--site", "made.example", "--name", "made", "--vm", "vm", "--to-profile", "work"])):
+            read = []
+            for spelled in ("CREATE VIRTUAL TABLE", "CREATE\tVIRTUAL TABLE", "create\nvirtual table", "CREATE/**/VIRTUAL TABLE", "CREATE -- a\nVIRTUAL TABLE"):
+                file = os.path.join(chrome, "Default", path)
+                if os.path.exists(file):
+                    os.remove(file)
+                db = sqlite3.connect(file)
+                db.execute("CREATE TABLE meta(key, value)")
+                db.execute("INSERT INTO meta VALUES ('version', '24')")
+                db.execute(f"CREATE VIRTUAL TABLE {table} USING fts5({columns})")
+                db.execute(f"INSERT INTO {table} VALUES (?, ?, ?, ?)", row)
+                db.execute("PRAGMA writable_schema = ON")
+                db.execute("UPDATE sqlite_master SET sql = replace(sql, 'CREATE VIRTUAL TABLE', ?) WHERE name = ?", (spelled, table))
+                db.commit()
+                db.close()
+                rc, out = v.own(*argv, "--browser", "chrome", "--dry-run", says=())
+                if rc != 1 or f"the database's {table} isn't an ordinary table" not in out or "made.example" in out:
+                    read.append((spelled, rc, out[-300:]))
+            check(f"{argv[0]}: a database whose {table} is a virtual table is refused, however its schema spells that", not read, read)
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcvi-", dir="/tmp")
     procs = []
     try:
         run(td, procs)
-        replaced_whole(td)
+        for checks in (replaced_whole, virtual_tables):
+            checks(td)
     finally:
         for p in procs:
             try:

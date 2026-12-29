@@ -2921,6 +2921,9 @@ CLAIMS = [
      lambda m: raw(IMPORT).count('"--username"') == 1 and 'e.username.isEmpty ? "" : "  " + maskUsername(e.username)' in raw(IMPORT)),
     ("SECURITY.md", r"What the vault holds is read again when the import writes\*\*",
      lambda m: re.search(r"try updateVault\(paths, key\) \{ p in\s+entries = planImport\(&summary, p\.secrets, compare: true\)", raw(IMPORT))),
+    ("SECURITY.md", r"`logins` must be an ordinary table \(a view or a virtual table, which would run a query of the file's choosing, is refused\)",
+     lambda m: raw(IMPORT).count("sqlite3_prepare") == 1 and "sqlite3_prepare_v3(db, sql, -1, UInt32(SQLITE_PREPARE_NO_VTAB), &stmt, nil)" in raw(IMPORT)
+     and [raw(IMPORT).count(f"try requireTables(db, [{t}])") for t in ('"logins"', '"meta", "cookies"')] == [1, 1]),
     ("SECURITY.md", r"`--dry-run` says what an import of passwords would do without asking for the passphrase \(or opening Chrome's passwords\)",
      lambda m: "if !dry { key = try unlockKey(paths).0 }" in raw(IMPORT) and "decrypt: !dry)" in raw(IMPORT)
      and "let entries = planImport(&summary, held ?? [:], compare: false)" in raw(IMPORT)),
