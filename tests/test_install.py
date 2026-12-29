@@ -1786,6 +1786,14 @@ def test_get_confirm_local_state():
                   p.returncode == 1 and "a Lume storage location inside it" in p.stderr and tree(d) == before
                   and open(os.path.join(vms, "work", "disk.img")).read() == "my VM's disk\n", (p.returncode, p.stderr[-400:]))
         os.chmod(shut, 0o700)
+        # The function that says so, asked about paths that don't start at / (0: in the checkout; the limit is on its CPU time).
+        fn = re.search(r"^inside\(\) \( # PATH DIR\n.*?^\)$", open(os.path.join(LAB, "get.sh")).read(), re.M | re.S).group(0)
+        os.symlink(os.path.join("vmstore", "later"), os.path.join(b.t, "vm-near"))
+        asked = {"vmstore/.cache/vms": 0, "vmstore/new/vms": 0, "vm-near": 0, "new": 1, "new/": 1, "new/vms": 1, "~/.lume": 1}
+        p = subprocess.run(["/bin/bash", "-c", fn + '\nulimit -t 3; cd "$1" && d="$2" && shift 2; for x; do inside "$x" "$d"; echo $?; done',
+                            "_", b.t, d, *asked], text=True, capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        check("a path that doesn't start at / is looked at from the folder it's asked in, whatever of it is there",
+              p.stdout.split() == [str(n) for n in asked.values()], (p.stdout.split(), p.stderr[-300:]))
         # What's accepted: tracked files, logs, verified downloads, settings that only set values. Where Lume keeps its VMs: a
         # link to a drive that isn't connected, another folder's.
         os.symlink("/Volumes/mcomp-not-there/vms", away)

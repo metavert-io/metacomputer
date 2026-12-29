@@ -492,6 +492,7 @@ data_problems() { # DIR
 # line breaks off the end of what it reads, and a name can end in one: another folder's then.)
 inside() ( # PATH DIR
   links=0
+  case "$1" in /*) ;; *) set -- "./$1" "$2" ;; esac     # (a step up takes off the last slash and what's after it)
   while ! cd -P "$1" 2>/dev/null; do
     set -- "${1%"${1##*[!/]}"}" "$2"            # (with a slash after its name, a link or a closed folder isn't seen)
     if [ -L "$1" ] && [ ! -e "$1" ] && [ "$((links += 1))" -le 40 ]; then
