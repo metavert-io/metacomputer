@@ -1224,7 +1224,7 @@ def test_names_to_the_end():
 
     def plan(d=disk, r=ref):
         try:
-            return bool(h.check_plan({"version": h.VERSION, "disks": [d], "refdisks": [r]}, "/home/cua"))
+            return bool(h.check_plan({"version": h.VERSION, "disks": [d], "refdisks": [r]}, "/home/me"))
         except h.Refused:
             return False
     check("the VM's helper checks its plan the same way", plan() and not any(
