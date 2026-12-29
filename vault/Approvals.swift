@@ -301,6 +301,8 @@ let maxRuleSeconds = 30 * 86400
 
 /// The longest text a confirmation (macOS's dialog) is given: a rule whose text is longer can't be confirmed there.
 let maxConfirmText = 400
+/// Room for a whole rule on one line: the most targets, names and destinations one can have, and its folder's path.
+let maxRuleLine = 10_000
 
 /// What macOS's dialog says for a request: its id, how far allowing it reaches, and what it would do.
 func confirmRequestText(_ id: String, _ scope: ApprovalScope, name: String, _ summary: String) -> String {
@@ -663,7 +665,8 @@ func auditPresenceHistory(_ paths: Paths, macKey: [UInt8]?) -> (seen: Bool, last
 }
 
 /// Whether the audit log's chain holds through these lines, its first ones: every record exactly as the vault wrote it, with
-/// the hash it says, numbered one more than the record before it and linked to it (or to the bytes of a line that isn't one).
+/// the hash it says, numbered above the record before it (after a log was cut back, the numbers go on above what its audit sinks
+/// had) and linked to it (or to the bytes of a line that isn't one).
 func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) -> Bool {
     var before = 0, link = zeroHash
     for raw in lines {
@@ -672,7 +675,7 @@ func auditChainHolds(_ lines: ArraySlice<ArraySlice<UInt8>>, macKey: [UInt8]) ->
             link = sha256Hex(line)
             continue
         }
-        guard seq == before + 1, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
+        guard seq > before, e["prev"] as? String == link, auditLineAsWritten(line, e), hash == eventHash(e) else { return false }
         (before, link) = (seq, hash)
     }
     return true
@@ -844,7 +847,11 @@ func ruleFolderProblem(_ project: String) -> String? {
 /// The unlock process's answer for a rule that Touch ID or the login password confirms. Stopping the command withdraws it, and a
 /// vault that locks meanwhile makes none.
 func requestRule(_ paths: Paths, _ req: [String: Any]) throws -> [String: Any] {
-    do { return try request(paths, req, timeout: 200, cancellable: true) } catch ClientError.locked {
+    do {
+        var res = try request(paths, req, timeout: 200, cancellable: true)
+        if let whole = res["rule_text"] { res["what"] = whole }
+        return res
+    } catch ClientError.locked {
         return ["ok": false, "status": "locked", "reason": "the vault locked before the rule was made"]
     }
 }
@@ -930,7 +937,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             // (fixed now, so a slow passphrase doesn't stretch it), and the rule stored must say exactly that.
             let exp = Date().addingTimeInterval(TimeInterval(seconds))
             let shown = ruleConfirmText(secret: a.last("secret"), site: site, session: a.last("session"), project: project, expires: isoTime(exp))
-            oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+            oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
             let (key, existing) = try unlockKey(paths)
             defer { key.wipeKey() }
             let (rule, why) = buildRule(existing, use: "", secret: a.last("secret"), site: site, session: a.last("session"), project: project,
@@ -944,7 +951,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             rec["op"] = "rule_add"
             rec["result"] = "ok"
             audit(paths, rec, macKey: vaultAuditKey(paths, key))
-            oprint(clean("Rule \(rule.id): \(rule.what) without asking, for Claude Code sessions in \(tildePath(project)), until \(rule.expires).", max: 500))
+            oprint(clean("Rule \(rule.id): \(rule.what) without asking, for Claude Code sessions in \(tildePath(project)), until \(rule.expires).", max: maxRuleLine))
             return Exit.ok
         }
         var req: [String: Any] = ["op": "rule_add", "project": project, "for_s": seconds]
@@ -953,7 +960,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let s = a.last("session") { req["session"] = s }
         let res = try requestRule(paths, req)
         if res["ok"] as? Bool == true {
-            oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: 500))
+            oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, for Claude Code sessions in \(tildePath(project)), until \(res["expires"] ?? "?").", max: maxRuleLine))
             return Exit.ok
         }
         eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 400))
@@ -970,7 +977,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         for r in list {
             let whom = (r["project"] as? String ?? "").isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(r["project"] as? String ?? "?"))"
             oprint(clean("  \(r["id"] ?? "")  \(r["what"] ?? "") \(whom), "
-                         + "until \(r["expires"] ?? "?") (\((r["expires_in_s"] as? Int ?? 0) / 60) min left), confirmed with \(r["confirmed"] ?? "?")", max: 500))
+                         + "until \(r["expires"] ?? "?") (\((r["expires_in_s"] as? Int ?? 0) / 60) min left), confirmed with \(r["confirmed"] ?? "?")", max: maxRuleLine))
         }
         return Exit.ok
     case "remove":
@@ -1055,7 +1062,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
         installPromptSignalHandlers()
         let exp = Date().addingTimeInterval(TimeInterval(seconds))
         let shown = codeRuleConfirmText(use: kind, site: site, fromHost: fromHost, linkHosts: linkHosts, project: project, expires: isoTime(exp))
-        oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: 4500))
+        oprint(clean("Make an unattended rule: " + shown.dropFirst("make an unattended rule: ".count) + ". Your vault passphrase confirms it.", max: maxRuleLine))
         let (key, _) = try unlockKey(paths)
         defer { key.wipeKey() }
         let (rule, why) = buildCodeRule(use: kind, site: site, fromHost: fromHost, linkHosts: linkHosts, project: project, expires: exp,
@@ -1068,7 +1075,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
         rec["result"] = "ok"
         audit(paths, rec, macKey: vaultAuditKey(paths, key))
         oprint(clean("Rule \(rule.id): \(rule.what) without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
-                     + ", until \(rule.expires).", max: 500))
+                     + ", until \(rule.expires).", max: maxRuleLine))
         return Exit.ok
     }
     var req: [String: Any] = ["op": "rule_add", "use": kind, "site": site, "for_s": seconds, "project": project]
@@ -1077,7 +1084,7 @@ func cmdCodeRuleAdd(_ paths: Paths, _ kind: String, _ a: Args) throws -> Int32 {
     let res = try requestRule(paths, req)
     if res["ok"] as? Bool == true {
         oprint(clean("Rule \(res["id"] ?? "?"): \(res["what"] ?? "") without asking, " + (project.isEmpty ? "for any program" : "for Claude Code sessions in \(tildePath(project))")
-                     + ", until \(res["expires"] ?? "?").", max: 500))
+                     + ", until \(res["expires"] ?? "?").", max: maxRuleLine))
         return Exit.ok
     }
     eprint(clean("mcomp-vault: no rule made: \(res["reason"] as? String ?? "no answer")", max: 400))

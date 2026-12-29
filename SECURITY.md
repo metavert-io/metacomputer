@@ -2402,7 +2402,7 @@ each kind lets a hostile VM (root in the VM included) do, and what protects the 
 | Kind | A hostile VM can | It can't | What protects the Mac |
 | --- | --- | --- | --- |
 | **Disk volume** (read-write, one VM) | Read, change, encrypt or delete everything on the volume; write a filesystem crafted to be hostile to whoever mounts it next | Reach anything on the Mac but the image file: it sees a block device, not a Mac folder; attach the volume while another VM holds it | The Mac never mounts the image (macOS has no ext4 driver, and nothing here asks it to); the next VM's kernel checks it with `e2fsck` before mounting it `nodev,nosuid`; a disk that isn't blank and isn't this volume's ext4 (by UUID) is refused, never formatted; the lock |
-| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it); private folders are refused |
+| **Folder, read-only** (the default) | Read every file in the folder, and see changes you make to it live | Create, change or delete anything in it: the Mac holds the share read-only, whatever the VM remounts | The share is read-only at the hypervisor, and the VM's helper proves it at every start (as root, through the raw virtiofs mount, it tries to create a file and refuses to mount the folder if the Mac allows it, or if the file fails for a reason that doesn't tell, such as a full disk; a VM has the second part once it's rebuilt); private folders are refused |
 | **Folder, read-write** (`:rw`, one VM) | Create, change and delete files in the folder, which land on your Mac as your own files; make links pointing anywhere, FIFOs and hard links (inside the folder); remove or rewrite extended attributes, `com.apple.quarantine` included | Reach files outside the folder: virtiofs resolves its links inside the VM, so a link can only mislead a program on the Mac that follows it; set the set-user-ID bit (the Mac drops it); have the folder read-write in two VMs at once | The watcher, started with the VM and working only through descriptors that never follow a link: the quarantine attribute (exact value, verified on every pass) on everything new or changed, so Gatekeeper checks it; links kept only when their text can't lead out (relative, leading `..` within the link's depth, then names; never absolute), others replaced by a note; FIFOs, sockets and devices removed; set-id bits removed; events for each. If it can't cover the folder (too big, too slow, unreadable, the Mac's disk below its reserve, any failure) it stops the VM from the Mac first, then reports. A supervisor process stops the VM if the watcher dies or stalls, and checks free space twice a second. Spotlight kept out (a `.noindex` path is required). One VM at a time (lock); symmetric rules, so no folder, image or reference disk of another VM's (or of a running operation) inside a read-write one, whichever came first. Private folders, and folders holding images, refused |
 | **S3 volume** (a folder volume over a local copy of a bucket) | What a folder volume allows (read-only or read-write, as attached); what it writes reaches the bucket at the next sync, and so every computer that syncs it | See the bucket, the endpoint or the keys: it sees only the local folder; reach the network through the sync (rclone runs on the Mac, not in the VM) | The folder protections above; rclone works only on a private sync copy no VM can reach, and metacomputer exchanges it with the shared copy through descriptors (the copy checked to be the folder that was created and reserved for the sync; no link followed; only plain files; each new file made and quarantined in a staging folder no VM sees (made exclusively and bound to its identity; no folder shared with any VM, even read-only, may hold it; cleanup removes only names this program recorded), then renamed into the shared copy in one step, so nothing from the bucket is visible there without the attribute, read-only or read-write, finished sync or not; files changed on both sides compared by content, both kept when they differ); rclone also confined by `sandbox-exec` (writes only in its state folder, no reads of home folders, drives or temporary folders); free space claimed per sync across concurrent ones, per allocation pool (an APFS container), rclone capped to its claim and stopped below the reserve, copies re-checked as they go; keys in the macOS Keychain, typed at macOS's own prompt, given to rclone only in its environment (never arguments, `rclone.conf`, logs, events or the VM); conflicts keep both copies; resyncs only when you ask; overwritten local files kept in a backup folder; bucket versioning recommended (`volume test`); rclone pinned by version and SHA-256 behind a pinned signing key, and the program itself pinned too (checked against that pin before every use, unpacked again from the verified zip if it differs) |
 | **Reference disk** (read-only, any VMs) | Read everything on it | Change it: it's read-only at the hypervisor (`--mount` / USB storage attached read-only), whatever the VM does | Read-only attachment; the image file is read-only on the Mac; `refdisk create` refuses private folders and leaves links out, so nothing outside the folder is packed |
@@ -2413,7 +2413,11 @@ Common to every kind:
   volume or a reference disk; keep credentials in the vault.
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
-  other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
+  other cloud drives, home dot-folders such as `.ssh`, this checkout, the folders each of
+  its computers keeps its SSH keys, vault, event spool, logs and running state in,
+  wherever its settings put them (when one's settings can't be read, no folder goes in; a
+  computer whose settings file lies outside `config/` counts only while `MCOMP_CONFIG`
+  names it), Lume's
   VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
   too: at one, inside one or holding one; when the runner's list can't be read, or a
   location in it isn't absolute, has `..` in it or can't be read, no folder goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
@@ -3484,7 +3488,8 @@ metacomputer secrets unlock --for 1h        # keep this terminal open while Clau
    - the VM is bound;
    - the program listening on the VM's SSH port is named `mcomp-netgw` (or `cua-netgw`, built by an earlier version), is the gateway
      program pinned at bind (the kernel's path for that process), and that file still
-     has the contents pinned at bind.
+     has the contents pinned at bind. A look that doesn't finish within 45 seconds, or is
+     cut short, counts for nothing: the request fails, and you can try again.
 4. If the secret or the unlock says `each`, it first asks the VM to check the page
    without the value. It then asks in your terminal, naming the real site, the Chrome
    profile, any selector and who asked, for example:
@@ -3572,6 +3577,12 @@ It fills nothing unless it can tell which user runs the desktop, from the root-o
   named Chrome profiles in the VM (cookies and site storage, not caches). It
   encrypts the profile with a key kept inside the vault and stores it on the Mac.
   Saving always asks you, and so does replacing a saved session (`--replace`).
+- A replacement, `import-session --replace`'s too, takes the old session's place once the
+  vault is saved with its record. One that fails or is stopped on the way leaves the old
+  session whole or the new one whole, never one's cookies under the other's sites and approval.
+  When its file can't take the old one's place, loads use it where it waits, and a
+  change of its record that would lose it is refused (`session policy --approval each`). A load sends only what the record's hash is of (a
+  session saved by v0.11.0 or earlier has none).
 - `session load NAME` puts it back. It goes into a profile of the same name only:
   the driver records a profile's name inside it (`.cua-driver-owned-profile.json`),
   so it won't use a renamed copy.
@@ -4613,7 +4624,9 @@ asked, whole, or nothing is asked, and everything is checked again on the vault 
 capture rule covers any program that asks: what bounds it is the site, the names and the destinations (the requester
 is recorded as for every request). Asked or under a rule, nothing is sent when you change the name's record, a
 destination or the rule while the checks run, or store a secret under a name that was new to the vault. One you store
-after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too).
+after that, while the destinations get the value, stays (a mint's delivery into the vault leaves it too). The name of a
+key the vault made (`secrets mint`), or of its id, is never a capture's while the vendor may still have such a key, with
+`--rotate` or without: it's refused before anything is asked. A capture and a mint of one name never overlap.
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
@@ -4623,7 +4636,8 @@ those sites: capture, then fill into another console) or `--vault --kind api --a
 for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
 `.` (so two names are never one). When the secret of that name is of another kind, or for other sites or another API host
 than the destination says, the value is stored as a new secret with a new id, as `set --replace` does: the unattended
-rules that name it are removed, which is said and recorded.
+rules that name it are removed, which is said and recorded, and a 2FA code that belonged to it belongs to no login (a
+capture and its rollback say and record that too).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
   group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
   program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
@@ -4864,7 +4878,9 @@ handle) and the detectors, every byte of it (output that isn't UTF-8 is checked 
 characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side; a
 command line that `inspect` cuts in the VM ends before the word it's cut in), and
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld.
-`metacomputer claude` does the same with the inner Claude's screens, and `task verify` with what a check prints. They ask
+`metacomputer claude` does the same with the inner Claude's screens, `task verify` with what a check prints, and the
+commands that copy files (`get`, `put`, `recordings --sync`, `task finish`) with what their messages quote from the VM:
+its errors, and the names of files left out or put under another name (`recordings`' list too). They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
@@ -5630,8 +5646,8 @@ signs the vault's requests to merchants, and `wba sign` gives a request's header
 the VM's browsers don't sign. Its signatures cover the site and the agent's identity, not a purchase.
 
 **The audit log** records each step with the card's label, the site, the total, the purchase's short id and the outcome
-(events `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end`, `payment.mandate`), and
-its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
+(its `event`: `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in
+[docs/payments.md](docs/payments.md#the-audit-trail)), and its sinks get them all. A card's parts and a purchase's key are never in a record, an event, output, or a command line:
 the parts go to the VM only on ssh's standard input, like every value.
 
 ### Keys, the Secure Enclave and rotation
@@ -5658,6 +5674,11 @@ the parts go to the VM only on ssh's standard input, like every value.
   passphrase: keep it offline.
 - `init --no-enclave`: passphrase only, no recovery key; the file then opens on any Mac
   with the passphrase.
+- **After an update**, an unlock that's still running goes on as the version it was
+  started with until it locks: lock the vault and unlock it again to have what's new. When
+  it saves the vault meanwhile, what a later version stored there and it doesn't know stays
+  in the vault, with the record it belongs to. (v0.11.0 and earlier drop it: lock the
+  vault when you update from one of those.)
 
 **Rotation:**
 - `set NAME ... --replace` changes a value and records a rotation; `list` shows each
@@ -5701,10 +5722,10 @@ no spaces, ASCII), and each event is chained to the one before:
 | `name`, `vm`, `field`, `origin`, `profile` | which secret, where |
 | `approval` | `session` (no question), `each:yes` / `each:no` (asked, and allowed or refused), `each:none` (nobody decided: no answer in time, the terminal closed, the vault locked, the program that asked gone, or a question that couldn't be asked; `reason` says which; `each:no` in a log from 0.10.0 or earlier can be one of these), `each:session` / `each:unlock` (a scope granted), `each:local-auth` (Touch ID or the login password) / `each:passphrase` (`approve --passphrase`), `grant:session` / `grant:unlock` (covered by one), `rule:ID` (an unattended rule), `-` |
 | `request_id`, `use` | the request a use waited on (`request` when it was filed, `authorize` when you allowed it), and what it was for |
-| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and `payment.mandate` |
+| `event` | the name other password vaults give site-login events, beside `op`: `login.request` and `login.authorize` (a fill's or sign-in's request), `login.fill` (filled), `login.denied` (refused, or locked); for purchases `payment.request`, `payment.authorize`, `payment.fill`, `payment.denied`, `payment.end` and the others in [docs/payments.md](docs/payments.md#the-audit-trail) |
 | `username_hint` | a password secret's username, masked (`a***@example.com`) |
 | `totp_for`, `totp_for_id` | the login an imported 2FA code belongs to (its name, and its id) |
-| `totp_unlinked` | on `delete` or a `set --replace` of another kind: the 2FA codes no longer tied to that login |
+| `totp_unlinked` | on `delete`, and when another account takes the name (`set --replace`, a capture or its rollback): the 2FA codes no longer tied to that login |
 | `sites`, `cookies` | the sites a cookie session's load was narrowed to (`--site`), and how many cookies went |
 | `identity_provider` | `true` on a request for an identity provider's site |
 | `requester` | `client`, `client_pid`, `claude_pid`, `project`; `on_behalf` (`claude_pid`, `project`, `client_pid`, `verified: false`) when a client named a process with `--on-behalf-pid`, which is never trusted |
@@ -5729,16 +5750,20 @@ you've just given the passphrase.
   JSON. With a key given twice, a space or a number in another form it fails every check
   here, even where it reads the same: another program could read it differently. The vault
   takes numbers (`seq`) from 1 to 2^53, and past 2^52 only in a record with its creation MAC
-  or one numbered right after the record before it: after a line some program made up, the
-  vault always has numbers left, while it's locked too.
+  or one numbered right after the highest before it: after a line some program made up, the
+  vault always has numbers left, while it's locked too. A new record is numbered above every
+  one near the log's end, every one an audit sink has had by its saved place, and every one
+  this unlock used. So after a copy of an old line, or in a log that was cut back, its number
+  is never one that a sink has passed, as long as the sinks' saved places are there.
 - The **creation MAC** says a process holding the vault key wrote the record. Only the
   vault can check it: `metacomputer secrets audit --verify` (while unlocked) checks every
   record's MAC and chain, reconciles them with the records this unlock remembers
   writing (one missing or changed is named), and treats a log that isn't there, one that's
   empty or doesn't start at its first record, and a line that isn't a record as failures;
-  it says "checks out" only when the check ran and found nothing. It can't see records cut
-  off the end while the vault was locked, or a log deleted then: the next unlock goes on
-  from what's left. An audit sink's copy shows those, and so does a head you noted (its
+  it says "checks out" only when the check ran and found nothing. Records cut off the end
+  while the vault was locked, or a log deleted then, it can see only by the gap the next
+  record's number leaves after what an audit sink had got; without a sink, or its saved place, the log goes on
+  from what's left. A sink's copy shows what's missing, and so does a head you noted (its
   record is missing, or has another hash).
   Refusals written while the vault is locked (any command's: a fill, a token, a one-time
   code, a payment) come from a client without the key; they carry no MAC and are counted as
@@ -5751,16 +5776,17 @@ you've just given the passphrase.
   reported as forgeries. Lines from before the chain, at the log's start, with no `seq`
   or `hash`, are legacy too: the first record links to the last of them. Sink places saved
   before then are taken as they are, once, and signed.
-- The unlock process also remembers the hash of every record it writes, and the highest
-  seq it wrote, so a record it wrote and that was rewritten since is caught even before
-  the MAC is checked, and a log cut back so that a new record reuses a seq (or doesn't
-  follow the record it wrote before) is noticed: the terminal says `AUDIT LOG CHANGED`
-  and uses that need a required sink are refused until the log moves on.
+- The unlock process also remembers the hash of every record it writes, so a record it
+  wrote and that was rewritten since is caught even before the MAC is checked, and a log
+  cut back or added to so that a new record doesn't follow the one it wrote before is
+  noticed: the terminal says `AUDIT LOG CHANGED`, and a use that a required sink was to have
+  that record of is refused. The next goes on from there.
 - A **sink's signature** (its own HMAC key, held by you and the receiver) says the
   record reached the receiver exactly as the vault sent it. The vault signs only records
   that pass the checks above: one that fails reaches every sink as an `audit_tamper`
   notice in its place (with the seq and why), the unlock terminal says `AUDIT LOG
-  CHANGED`, and the local log records it. Each sink also says whether the vault verified
+  CHANGED`, and the local log records it. Lines whose number was used before get one such
+  notice, before the next record. Each sink also says whether the vault verified
   the record's creation MAC (`mcompverified` in a CloudEvent, `metacomputer.verified` in
   OTLP, `verified=` in syslog, `[unverified]` in ntfy): `false` means a locked client
   (or, before an upgrade, the earlier version) wrote it, and anything running as you
@@ -5787,6 +5813,11 @@ both:
 | `otlp` | OTLP/HTTP JSON logs to `<url>/v1/logs` (added to the URL's path, every trailing `/` dropped first, before any query, unless the path ends with it), up to 50 records a request, 64-bit integers as strings. Each record's body is the event's line; attributes `metacomputer.family` (`vault`), `.type` (the op), `.vm`, `.id`, `.seq`, `.project`, `.secret`, `.field`, `.origin`, `.outcome`, `.hash`, `.prev`, `.requester.pid`, `.event`, `.request_id`, `.username_hint` and its own `metacomputer.signature`; severity 9 INFO, 13 WARN, 17 ERROR; resource `service.name=metacomputer-vault`, `service.version`, `host.name`; scope `metacomputer.vault`. The request is signed like a webhook's | `https://collector:4318` |
 | `syslog` | RFC 5424 over TLS, octet-counted (RFC 5425), up to 100 messages a connection: facility user, severity 6 info, 4 warn, 3 error; APP-NAME `metacomputer-vault`, PROCID `-`, MSGID the op; structured data `[metacomputer@32473 seq family vm id hash prev sig]` (32473 is the enterprise number for documentation, RFC 5612); MSG the event's line, no byte-order mark | `syslog+tls://host:6514` |
 | `ntfy` | ntfy's JSON publishing to the server's root, with the URL's query if it has one (ntfy's `?auth=` access token; `list` masks it like the topic): `topic` (the URL's last part), `title` `<vm> - vault: <op>`, `message` one line such as `#42 fill name=x-login field=password vm=metacomputer -> ok https://x.com [Claude in ~/Projects/foo]`, `priority` 4 for refusals and errors, 3 otherwise, `tags`. No signature | `https://ntfy.sh/<topic>` |
+
+The time each gives is the event's `ts`. A refusal written while the vault is locked can
+hold anything there, so one that isn't an RFC 3339 time isn't passed on as one: a
+CloudEvent has no `time` then, an OTLP record's is 0 (unknown), and a syslog header has
+`-`. The event's own line has it as it was written.
 
 ```
 metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.example:6514 [--ca ca.pem]
@@ -5819,10 +5850,25 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   An `audit.jsonl` that can't be read, or is over 1 GiB, is each sink's error (`audit-sink list`,
   `test`, the unlock terminal), never taken for one with nothing left to send, and no sink is added
   meanwhile (it would start at the first event ever recorded).
+  Of a receiver's answer it keeps at most 64 KB and ends the request past that: a webhook's
+  or ntfy's 2xx counts all the same.
   A sink starts with the event that added it. Where each sink got to is kept in the
   unlock process's memory; the saved copy (`sinks/NAME.state`) carries a MAC under the
-  audit key, and one that fails it is ignored: delivery starts again from the sink's
-  first event (receivers drop what they have by `id`) and the terminal says so.
+  audit key. One that fails it is ignored, and so is one that's gone or was made to look like
+  an earlier version's: the terminal says so, the sink gets an `audit_tamper` notice, and
+  delivery starts again from the sink's first event (receivers drop what they have by
+  `id`). The vault itself notes, once for each sink, that its saved place is there; a sink
+  an earlier version added is noted at its first delivery.
+  The place is the number and the hash of the last event the sink had. When the log doesn't have
+  that event any more (it was cut back, replaced or deleted, while the vault was locked
+  too), the sink gets an `audit_tamper` notice before the next one and the terminal says
+  `AUDIT LOG CHANGED`; what's left of the log isn't sent again. Until there is a next
+  event, `audit-sink list` says when the log ends before the last one a sink had.
+  What can't be noticed here: a program running as you put back an older copy of a sink's
+  saved place, with the log cut back to that event; or an older `vault.json`, from before
+  that note, with a place without a hash. New events may then have numbers the sink has had,
+  as they may after every saved place and the log were deleted. The sink's own copy still has
+  what it got: compare that.
 - **`--required` fails closed.** With a required sink, each use is first recorded as
   `begin` (what, which secret, the VM, the requester), and the unlock process must see
   every required sink accept that very record (its id and hash, as it wrote it) before
@@ -5831,15 +5877,18 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   acknowledgements of a use are dropped for every sink once it's decided. Only sinks
   that acknowledge each record can be required: a webhook (a 2xx answer) or OTLP (a 2xx
   answer whose partial success rejects nothing; one that can't be read, such as a body
-  that isn't JSON or a count of rejected records that isn't a whole number, is a failure,
-  while an empty body is OTLP's empty response, a full success). Syslog over TLS confirms only that
-  bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
+  that isn't JSON, one over 64 KB or a count of rejected records that isn't a whole
+  number, is a failure, while an empty body is OTLP's empty response, a full success).
+  Syslog over TLS confirms only that bytes left this Mac, and ntfy keeps no record, so
+  `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
-  signature, a Shop checkout before it's approved and again before it's counted and
-  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
-  and loads are refused (exit 2) and each proxied request gets 503. If the audit log
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's before it's
+  approved and again before each part is typed, an AP2 signature, a Shop checkout before
+  it's approved and again before it's counted and completed, a Shop spend request's card
+  before Shop's CLI runs), tokens and session saves and loads are refused (exit 2) and
+  each proxied request gets 503. A purchase that stops half way so says which parts were
+  filled, and stays open until it expires. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never
   stop anything; removing one leaves the others as they were.

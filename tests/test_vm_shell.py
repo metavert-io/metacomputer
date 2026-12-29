@@ -554,6 +554,9 @@ def run_checks(td):
     check("usage error: exit 2", r.returncode == 2 and "usage:" in r.stderr)
     r = sh(td, "--json", "--frob")
     check("usage error in JSON", js(r).get("status") == "usage" and js(r).get("exit") == 2)
+    r = sh(td, "--frob", "-c", "true", "--", "--json")
+    check("...in words when --json is only the script's own (after --)", r.returncode == 2 and "usage:" in r.stderr
+          and not r.stdout, (r.returncode, r.stdout[:200], r.stderr[:200]))
 
 
 def hostile_checks(td):

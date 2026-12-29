@@ -9,11 +9,14 @@ import importlib.util
 import io
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import types
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -90,17 +93,87 @@ def main():
           and "expected shape" in r.stderr and "Traceback" not in r.stderr, r.stderr)
 
     # A key a site made is masked in inspect's answer on the Mac, so the VM's program leaves no piece of one at its cut.
-    spec = importlib.util.spec_from_file_location("guest_inspect", INSPECT)
-    guest = importlib.util.module_from_spec(spec)
-    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    try:
-        spec.loader.exec_module(guest)
-    finally:
-        sys.dont_write_bytecode = keep
+    guests = []
+    for path in (INSPECT, os.path.join(LAB, "guests", "macos", "guest_inspect.py")):
+        spec = importlib.util.spec_from_file_location("guest_inspect", path)
+        guests.append(importlib.util.module_from_spec(spec))
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(guests[-1])
+        finally:
+            sys.dont_write_bytecode = keep
+    guest, mac = guests
     word, fill = "Zq9Xw2Lp7Mn4Bv8Cr3Ty", "run " * 47       # (a word its own masking leaves: the 200 end inside it)
     check("inspect: a command line cut at 200 characters ends before the word it's cut in; a shorter one is whole",
           guest.command_line(fill + word + " more") == fill + "…" and guest.command_line(fill + word[:12]) == fill + word[:12],
           (guest.command_line(fill + word + " more"), guest.command_line(fill + word[:12])))
+
+    # A secret in a command line, however its program takes it (\0 between the arguments, as /proc has them; or one text,
+    # as a program that writes its own title has, or a shell's -c). All made up.
+    shown = {}
+    for line in ("mysql\0--password\0hunter2", "mysql\0--password\0hunter2 two\0db", "x\0--db-password\0-hunter2", "x\0--password=hunter2 two",
+                 "x\0--password\0--api-key\0hunter2", "x\0-passphrase\0hunter2", "x\0--secret-key\0hunter2", "curl\0-u\0bob:hunter2",
+                 "curl\0-u\0bob:hunter2 two\0u", "curl\0-ubob:hunter2", "curl\0--proxy-user\0bob:hunter2", "curl\0--user=bob:hunter2",
+                 "curl\0-H\0Authorization: Bearer hunter2", "curl\0-H\0authorization: hunter2", "curl\0-H\0Authorization: Odd hunter2",
+                 "curl\0-H\0Proxy-Authorization: Basic hunter2", "curl\0-H\0Cookie: a=b; s=hunter2", "curl\0-H\0X-Api-Key: hunter2",
+                 "git\0clone\0https://bob:hunter2@example.com/x", "git\0clone\0https://hunter2@example.com/x",
+                 "curl\0-d\0{\"password\": \"hunter2 two\"}", "TOKEN=hunter2", "TOKEN=\"\"hunter2"):
+        shown[line] = guest.command_line(line)
+        text = line.replace("\0", " ")
+        if "hunter2 two" not in line:
+            shown[text] = guest.command_line(text)
+            shown["sh -c"] = shown.get("sh -c", "") + guest.command_line("sh\0-c\0" + text)
+    check("inspect: a password, a token or a key in a command line is masked, also after a space, in `-u NAME:...`, a header "
+          "or an address", not any("hunter2" in v or "two" in v for v in shown.values()),
+          {k: v for k, v in shown.items() if "hunter2" in v or "two" in v})
+    check("...and the rest of the line stays: the program, its options, the account's name",
+          shown["curl\0-u\0bob:hunter2 two\0u"] == "curl -u bob:<masked> u" and shown["mysql\0--password\0hunter2 two\0db"]
+          == "mysql --password <masked> db" and shown["curl\0-H\0Authorization: Bearer hunter2"]
+          == "curl -H Authorization: Bearer <masked>", shown)
+    # A value goes on after a quote or a space in it: as an argument, and in one text with its quotes or without them.
+    longer = {}
+    for args in (("curl", "-H", 'Authorization: Digest username="bob", realm="x", response="hunter2"'), ("curl", "-H", 'Cookie: a="x"; s=hunter2'),
+                 ("curl", "-H", "X-Api-Key: hunter2 two"), ("curl", "-H", 'Authorization: "a b" hunter2'), ("curl", "--user=bob:hunter2 two"),
+                 ("curl", "-ubob:hunter2 two"), ("curl", "-u", "bob:hunter2 two"), ("curl", "-u", 'bob:a" hunter2'), ("x", "--password=a 'b' hunter2"),
+                 ("x", "TOKEN=a 'b' hunter2 two"), ("curl", "-d", '{"password": "a\\"b hunter2", "n": 1}')):
+        text = " ".join(args)
+        for line in ("\0".join(args), text, shlex.join(args), "sh\0-c\0" + shlex.join(args), "sh -c " + shlex.quote(shlex.join(args))):
+            longer[line] = guest.command_line(line)
+    for text in ('curl -u "bob:hunter2 two"', "sh -c 'curl -u \"bob:a hunter2\"'", 'sh -c "curl -u \\"bob:a hunter2\\" x"', "curl -u 'bob':'a hunter2'",
+                 "curl -u bob:'a hunter2'", 'curl -u "bob:a hunter2', 'x --password "a hunter2', "x --password='a'\"b hunter2\"", 'x TOKEN="a\\" hunter2" y',
+                 "curl -H 'X-Api-Key: a'\\'' hunter2' u", "curl '-H'Cookie:'a hunter2'", "x 'token='a' hunter2'",
+                 'x "--password" "a hunter2" y', 'curl "-u" "bob:a hunter2" y', "x --password ''\"'\"'a hunter2'"):
+        longer[text], longer["sh -c", text] = guest.command_line(text), guest.command_line("sh\0-c\0" + text)
+    check("inspect: ...all of it, where a quote or a space is in it", not any("hunter2" in v or "two" in v for v in longer.values()),
+          {k: v for k, v in longer.items() if "hunter2" in v or "two" in v})
+    check("...and what's after the quote that closes it stays", guest.command_line("sh -c 'curl -u \"bob:a b\" u' v") == "sh -c 'curl -u \"bob:<masked> u' v"
+          and guest.command_line("curl -H 'Cookie: a=b; c' u") == "curl -H 'Cookie: <masked> u"
+          and guest.command_line('x --password "a b" db') == "x --password <masked> db",
+          [guest.command_line(t) for t in ("sh -c 'curl -u \"bob:a b\" u' v", "curl -H 'Cookie: a=b; c' u", 'x --password "a b" db')])
+    # The macOS guest's program has a command line as one text (ps), and masks the same there.
+    texts = [k for k in [*shown, *longer] if isinstance(k, str) and "\0" not in k and k != "sh -c"]
+    apps = {t: mac.mask(t) for t in texts}
+    check("inspect: a macOS computer's masks the same", len(texts) > 60 and all(apps[t][:150] == guest.command_line(t)[:150] for t in texts)
+          and not any("hunter2" in v or "two" in v for v in apps.values()), {t: v for t, v in apps.items() if v != guest.command_line(t)})
+    plain = ("ssh -p 22 -u https://example.com/a", "firefox --profile /home/u/x --author me", "python3 -m http.server 8000",
+             "chrome --password-store=basic --type=renderer", "vim notes: a b")
+    check("...a command line without one is as it was", all(guest.command_line(p.replace(" ", "\0")) == p == guest.command_line(p) == mac.mask(p)
+                                                          for p in plain), [guest.command_line(p) for p in plain])
+
+    # A process can write anything over its command line: only white space, say, where its program's file can't be read.
+    files = {"/proc/uptime": "100.0 50.0", "/proc/7/stat": "7 (x) S 1 " + "0 " * 30, "/proc/7/cmdline": "\t\n\0"}
+    real_os, real_read = guest.os, guest.read
+    guest.os = types.SimpleNamespace(getuid=os.getuid, sysconf=os.sysconf, listdir=lambda _p: ["7", "self"], stat=lambda _p: os.stat(LAB),
+                                     readlink=lambda p: os.readlink(os.path.join(LAB, "not-there")))
+    guest.read = lambda path, default="": files.get(path, default)
+    try:
+        rows = guest._proc_rows()[0]
+    except IndexError as e:
+        rows = repr(e)
+    finally:
+        guest.os, guest.read = real_os, real_read
+    check("inspect: a process whose command line is white space only is a row like the others", isinstance(rows, dict)
+          and rows[7]["name"] == "x" and rows[7]["exe"] == "", rows)
 
     # web: the report, progress messages and errors
     import browser_tools
@@ -147,6 +220,7 @@ def main():
           and "\\x1b]52" in r.stdout, (r.stdout, r.stderr))
     shutil.rmtree(td, ignore_errors=True)
     stream_checks()
+    message_checks()
     cli_checks()
 
     print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
@@ -162,6 +236,19 @@ def stream_checks():
     check("termsafe.py filter: escapes as it goes, and past --max says the rest was left out (and reads it all)",
           r.returncode == 0 and raw_controls(out) == [] and "\\x1b]52" in out and "the rest was left out" in out
           and len(out) < 4000, (r.returncode, len(out)))
+
+
+def message_checks():
+    """term_safe escapes only what goes to a terminal, and inside $(...) nothing does: what a message quotes from the VM
+    goes through esc_lines or esc_text there."""
+    held = {}
+    files = subprocess.run(["git", "ls-files", "*.sh", "bin/metacomputer"], cwd=LAB, capture_output=True, text=True).stdout.split()
+    for rel in files:
+        with open(os.path.join(LAB, rel), encoding="utf-8") as f:
+            held.update({f"{rel}:{n}": line.strip() for n, line in enumerate(f, 1)
+                         if re.search(r"\$\((?:[^()]|\([^()]*\))*\|\s*term_safe\s*\)", line)})
+    check("no message quotes the VM's words through term_safe in $(...), where it passes them on as they are",
+          len(files) > 20 and not held, held or files)
 
 
 def on_pty(argv, env, timeout=60, marker=None):
@@ -203,6 +290,7 @@ case "$*" in
     printf 'recording stream:x \033]52;c;SGk=\007\033[2J\n' ;;
   *python3*) cat >/dev/null; printf '{"note": "n\\u001b]52;c;SGk=\\u0007 \342\200\256"}\n' ;;
   *input-reset*) printf '0\033[2J\n' ;;
+  *restart-desktop*) printf 'helper:z \033]52;c;SGk=\007\033[2J %s\n' "${FAKE_KEY:-}"; exit 1 ;;
   *) exit 0 ;;
 esac
 '''
@@ -243,6 +331,27 @@ def cli_checks():
               "the terminal", rc == 1 and "\x1b" not in out and "wasn't a count" in out, (rc, out[-200:]))
         r = subprocess.run([cli, "input-reset", "--check"], env=env, capture_output=True, text=True, timeout=60)
         check("…nor a pipe (--check too)", r.returncode == 1 and "\x1b" not in r.stdout + r.stderr, repr(r.stdout + r.stderr))
+        rc, out = on_pty([cli, "desktop-restart"], env)
+        piped = subprocess.run([cli, "desktop-restart"], env=env, capture_output=True, text=True, timeout=60)
+        check("desktop-restart that fails: the VM's reason is said escaped, on a terminal and in a pipe", all(
+            rc == 1 and "didn't restart its desktop session: ssh says \\x1b]52" in out and "helper:z \\x1b]52" in out
+            and "\x1b]" not in out and "\x1b[2J" not in out for rc, out in ((rc, out), (piped.returncode, piped.stderr))),
+              (rc, out[-300:], piped.returncode, piped.stderr[-300:]))
+        key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6Q7r8"           # (made up)
+        r = subprocess.run([cli, "desktop-restart"], env=dict(env, FAKE_KEY=key), capture_output=True, text=True, timeout=60)
+        check("...a secret in it is masked", r.returncode == 1 and "helper:z" in r.stderr and key not in r.stdout + r.stderr,
+              (r.stdout + r.stderr).replace(key, "<THE KEY>")[-300:])
+        # The list of recordings: names and descriptions synced from the VM are the VM's words.
+        os.makedirs(os.path.join(td, "rec"), exist_ok=True)
+        for name, task in (("demo", f"the task {key}"), (key, "another")):
+            with open(os.path.join(td, "rec", name + ".mp4"), "w") as f:
+                f.write("x")
+            with open(os.path.join(td, "rec", name + ".json"), "w") as f:
+                json.dump({"task": task, "result": "passed"}, f)
+        r = subprocess.run([cli, "recordings", "2"], env=env, capture_output=True, text=True, timeout=60)
+        check("`recordings`: a secret in a recording's name or its description is masked, the rest is as it was", r.returncode == 0
+              and os.path.join(td, "rec", "demo.mp4") + "  the task " in r.stdout and "another [passed]" in r.stdout
+              and key not in r.stdout + r.stderr, (r.returncode, (r.stdout + r.stderr).replace(key, "<THE KEY>")[-600:]))
         rc, out = on_pty([cli, "record", "start", "clip1"], env)
         check("record start on a terminal: the recorder's answer is escaped", "\x1b]52" not in out and "\x1b[2J" not in out
               and "\\x1b]52" in out and "recording the guest desktop" in out, (rc, out[-300:]))

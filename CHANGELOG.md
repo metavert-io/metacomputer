@@ -17,6 +17,9 @@ All notable changes to metacomputer are recorded here. The format follows
 - **`build --replace` refuses while another session is using the computer**, with `--yes` too, as `reset` does, and
   also while you have the computer yourself (a handoff). Ask before you take over; `--override` goes ahead.
   `./install.sh --replace-vm` stops there as well, and names the command to go on with.
+- **`get --task` and `shot --task` take only the name of a folder in `results/`**: no `..` and no leading `/`.
+- **`get` stops once nothing has arrived from the virtual computer for two minutes**, as the other copies do.
+- While the vault is locked, `metacomputer secrets audit-sink list` also shows a sink that hasn't received anything yet.
 
 ### Fixed
 
@@ -211,6 +214,64 @@ All notable changes to metacomputer are recorded here. The format follows
 - **An EC2 Mac host that keeps no VM of yours is named, with what it bills and the command that ends it**: by the
   `vm create` that failed there, and by each later command that asks Amazon EC2. So is one whose end was cut off.
 - An EC2 Mac host gets this checkout's commit also when `GIT_DIR` is set in your shell.
+- **Lock the vault and unlock it again after an update** (`metacomputer secrets lock`, then `metacomputer secrets
+  unlock`). An unlock that's still running goes on as the version it was started with. From this version on, what a later
+  version stored in the vault stays there when such an unlock saves it. The unlocks of v0.11.0 and earlier drop it.
+- **`import-session` fails when none of the cookies can be opened.** It used to say that it had saved the session, and
+  with `--replace` an empty one took the place of one that worked.
+- **`import-session` doesn't write over a session that was saved, changed or deleted while it waited for you.** It says
+  so and saves nothing: look at the session, then run it again.
+- **`session delete` says when a file of the session couldn't be deleted**, and where it is (exit 1).
+- **`session save` saves nothing when the program that asked goes away before the whole profile has come.** With
+  `--replace`, part of a profile could take the saved one's place.
+- **The same password export imported again brings no second copy of a 2FA code.** Copies that an earlier version stored
+  stay: `metacomputer secrets list` shows them, and `metacomputer secrets delete NAME` removes one.
+- **A busy Mac isn't taken for a computer that's off.** The look at which program listens on a computer's port has 45
+  seconds now, not 15. When it can't tell, the message says so and to try again, instead of "nothing listens on
+  127.0.0.1:PORT: is the VM running?".
+- **A `session save` or `session load` that was stopped or ran out of time is always an error** (exit 4). It could end as
+  a refusal (exit 2, `denied` in the audit log).
+- The `needs_you.approval_waiting` event for a session's load says "session load of NAME", with `session_load` in its
+  data, also when it's for some of the session's sites or for another computer. It had internal words there.
+- **A locked file no longer stops an S3 volume's whole sync.** A new one is synced like any other. One that the bucket
+  changed or deleted is left as it is and named by `volume sync`; unlock it and the next sync takes it along.
+- **`volume test` during a sync no longer mixes up what the two read from rclone,** such as the list of files that changed
+  on both sides.
+- **`put --overwrite` deletes what was there only once the new one is in place.** When that fails, the old file or
+  folder is still there, and the message says what is where.
+- **`vm move` interrupted right as it writes the new place** no longer deletes copies that the settings already name.
+- **A disk that fills up can't cut the settings file short.** `browser default`, `mode` and `pacing`, `net egress`,
+  the live view's question and `vm create` write it whole or leave it as it was, and say so.
+- **With `RECORD_TO=guest`, `record start NAME` refuses a name whose earlier video only the virtual computer has whole**:
+  copy it first with `recordings --sync`, or pick another name.
+- **`record stop` gives a message, not a Python error,** when the drive goes away as the video is converted.
+- **The command that a refused `net allow --exact` tells you to run** keeps `--exact` and names the computer.
+- **`put` says so when it can't read the virtual computer's answer** about where the files are, instead of a Python error.
+- **`metacomputer sh` answers a usage error in words** when `--json` stands only after `--`, where it's the script's own.
+- **A Shop checkout ends with a `payment.end` record**, whatever came of it, as the docs said: a rule in your log tool that
+  waits for that event sees these checkouts now. Saving a spend request's card has an event too, `payment.card`.
+- **Every kind of rule is shown whole**: in `metacomputer secrets rule list` and its `--json`, in `capture-info` and
+  `mint-info`, and in the answer when you make one. A rule that names many sites or names was cut short. Look through your
+  rules once if you have long ones.
+- **The vault's messages that ask you to bind, start or build a computer name it** (`metacomputer --vm NAME secrets bind`), so
+  the command is right when it isn't your default one. They also give the form for a computer whose settings file is
+  elsewhere (`MCOMP_CONFIG=FILE metacomputer secrets bind`).
+- **`metacomputer secrets presence off` or `auto` counts after the Mac's clock was set back, in a log that was cut back too.**
+- **An update says which computers' vaults to bind again when metacomputer's program that connects to them changed** (one at a
+  sandbox service, or on a Mac host), and offers to do it. It no longer asks that for a computer elsewhere because the gateway
+  on your Mac changed. A provider's own command, like Fly's `sprite`, updates on its own: there a fill says when to bind again.
+- **An audit sink that took a notice, and not the record after it, gets that record** at the next try.
+- **`metacomputer learn report` keeps the proposals you edited and the ones a model drafted**, until you approve or reject
+  them, and says which it kept. A new draft with the name of a kept one gets a number after it (`-2`).
+- **A lessons folder that's a link to nowhere is said.** `metacomputer status`, `security` and `learn list` used to show it
+  as a store with no lessons. A link to a private folder of yours goes on working.
+- **`bench.py run` deletes only its own run's folders.** A run id is one folder's name: one with a `/`, `.` or `..` is
+  refused before anything is touched. Reports on earlier runs work as before.
+- **`bench.py remetric` replaces a run's results whole or not at all**, so one that's stopped halfway loses nothing.
+- **A benchmark run records this checkout's commit** when it's started from a git hook, too.
+- **`metacomputer test --run-id` takes an id with spaces or quotes**, and refuses one that leads out of `results/`.
+- **`metacomputer claude` refuses a value for an option that takes none** (`--wait=no`, say). It used to count as the option
+  being on.
 
 ### Security
 
@@ -352,6 +413,99 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A server that a launch was just answered with is deleted only once the provider shows it as that launch's.** This is
   for one that can't be recorded on your Mac, or that its firewall can't be put on. When it can't be checked it's left
   alone, and the build says that it may be running, and billing.
+- **A sealed browser session and the vault's record of it change together.** When `session save --replace` or
+  `import-session --replace` fails or is stopped on the way (a full disk, say), the session you had stays whole and can
+  be loaded, or the new one is there whole: never one's cookies under the other's sites and approval. A load sends only
+  what was sealed with that record. While the new file can't take the old one's place, `session policy --approval each`
+  is refused and names the file.
+- **SQLite itself says whether the tables of a browser's database are ordinary ones**, before `import-passwords` and
+  `import-session` read them. A database with others is refused.
+- **A capture never replaces a key that the vault made** (`secrets mint`), or its id, with `--rotate` or without. It's
+  refused before anything is asked, and the message names the key. To capture under that name, end that key first
+  (`metacomputer secrets mint revoke NS/NAME`). A capture and a mint of the same name no longer overlap.
+- **2FA codes stay with their login's account.** When a captured key, or the rollback of one, takes the name of another
+  account's login, that login's codes belong to no login from then on, as after `set --replace`. It's said and recorded.
+- **When the vault can't finish looking at which program listens on a computer's port, it sends nothing there.** What an
+  unfinished look had found by then used to count.
+- **Every computer's keys, vault, event spool, logs and running state stay on the Mac,** wherever its settings put them.
+  A folder that is, holds or is in one of them can't be shared or packed into a reference disk; before, only this
+  computer's keys and the usual places were refused. A share like that you have already is refused at the next start:
+  share a folder of its own. When a settings file in `config/` can't be read, no folder is shared until it's fixed. A
+  computer whose settings file is elsewhere counts only while `MCOMP_CONFIG` names it.
+- **A volume's record that can't be read stops what depends on it.** It used to count as no volume. Now no folder is
+  shared and no disk volume or reference disk is made until it's fixed or moved away, and the message names the file.
+- **The folder watcher goes on when it's told to end while the virtual computer runs,** and a start right after a crash
+  gets a watcher of its own instead of counting on the old one.
+- **The last check of what the virtual computer wrote is made, however long it takes.** `stop` waits for it (minutes, for
+  a very large folder) and says so. If the watcher ended without it (a crash, a restart of the Mac), `stop` or the next
+  start that attaches the folder read-write checks it late: what's new or changed since the virtual computer started is
+  quarantined, your own changes too, and links that lead out, sockets, FIFOs and locked files are named for you to look
+  at. Nothing is deleted. Until that check can be made, this computer
+  doesn't attach the folder read-write.
+- **A folder attached read-only is refused unless the Mac's side refuses the change.** Any other error no longer counts
+  as a refusal. A virtual computer has this once it's rebuilt: `metacomputer build --replace`.
+- **Nothing is deleted while `config/vms/` can't be read,** and a link on the way to a folder in use is known by either
+  Unicode form of its name.
+- **What rclone prints isn't kept on the disk.** The file an earlier version left (`rclone-run.out`) goes with the
+  volume's next sync or test.
+- **Names and S3 settings are checked to their last character:** a line break at the end is refused.
+- **`metacomputer inspect` masks more ways of giving a password** in command lines, on Ubuntu and macOS computers: the
+  value after an option (`--password X`), `-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address,
+  also with quotes or spaces in it. Where it can't tell where the value ends, it masks the rest of the line. A password
+  stuck to a one-letter option (`mysql -pX`) can't be told from any other word and still shows.
+- **The messages of `get`, `put`, `recordings --sync` and `task finish` mask secrets**, as `sh` does with its output,
+  in what they quote from the virtual computer: its errors, and the names of files. So do the list of `recordings` and
+  `desktop-restart`'s error. Where that can't be told, the words aren't shown.
+- **`net remove NAME` says so when the name stays open** because an entry such as `*.example.com` covers it, on this Mac
+  as at the cloud services, and names the entry to remove. It ends with exit 3; before, it said that nothing changed and
+  ended with 0.
+- **What `desktop-restart` and the macOS setup quote from the virtual computer is always escaped**, also when the output
+  goes to a file or an agent.
+- **`metacomputer ssh` opens only the two accounts it documents.** Any other name is a usage error (exit 2).
+- **A record that another program wrote in the vault's log can't pass for a verified one at a syslog collector.** Its time
+  goes into the message's header, a CloudEvent's `time` and OTLP's time only when it is a time. Otherwise the header has `-`,
+  the CloudEvent has no `time`, and OTLP's is 0 (unknown).
+- **An audit sink notices when the vault's log was cut back, deleted or replaced while the vault was locked.** It gets an
+  `audit_tamper` notice before the next record, the unlock terminal says `AUDIT LOG CHANGED`, and until there is a next record
+  `metacomputer secrets audit-sink list` says that the log ends too early. Of a place that an earlier version saved, only a
+  log that ends before it is noticed, until the sink's next record. Without a sink, records cut off the end while the vault was locked
+  still can't be noticed.
+- **An audit sink's saved place that was deleted or changed on this Mac is noticed too.** The unlock terminal says so, the sink
+  gets an `audit_tamper` notice, and all its events are sent again (a receiver drops repeats by their `id`). For a sink you
+  already have, this holds from its next delivery on. If you go back to an earlier version and then update again, you may get this
+  notice once although nothing is wrong. An older copy of a sink's place, put back together with a log cut to match, still can't
+  be noticed on this Mac: compare with what the sink received.
+- **New records in the vault's log are numbered above every one used before**, so every audit sink gets them, also after an old
+  line was copied to the log's end or the log was cut back. A cut-back log keeps a gap in its numbers, which
+  `scripts/verify-audit.py` reports. If the log changes while the vault is unlocked, one use that needs a required sink is
+  refused; the next goes on.
+- **The parts of a card wait for the required audit sinks too**, not only the purchase. If a sink can't be reached once a
+  purchase has started, the part isn't typed, and the answer says which parts were filled before it. The purchase stays open:
+  ask for the same part again when the sink is back. Each part sends a required sink a `begin` record of its own.
+- **A receiver's answer is read up to 64 KB**, however much an audit sink's receiver sends. An OTLP collector whose answer is
+  longer counts as having accepted nothing.
+- **A record with a day that doesn't exist as its time no longer stops a sink**: it's sent without a time.
+- **What the ssh behind a VM's API tokens says no longer goes to a file that grows while the tunnel is open.**
+- **Lessons and terminals no longer hide characters you can't see.** Tags, soft hyphens and other characters that a reader
+  doesn't see are left out of lessons, also of the ones approved before, and `metacomputer call` and `sh` write them out on
+  a terminal. A lesson you approved stays approved.
+- **`metacomputer task start --expect` looks through a contract for every key format metacomputer knows** before it saves
+  one, and for connection strings with a password for another machine. A test's own database on this machine, a password
+  that's an everyday word (`postgres`) and one that a script fills in (`${PW}`) are fine. Contracts that were saved before
+  go on working.
+- **`metacomputer sh --json` gives a stream's SHA-256 only when the stream is shown whole with no secret hidden in it.** For
+  output over `--max-output` it's left out: hash the file in the VM instead. `stdout_bytes` and `stderr_bytes` are still
+  there.
+- **`metacomputer claude send` pastes text only.** Control characters but line breaks and tabs are left out, and a text of
+  nothing else is refused.
+- **`metacomputer trace export --out` makes a file for your account alone, and never writes over one that's there.** Give
+  another name, or delete the old file first.
+- **A draft by `metacomputer learn report --draft-with-claude` that names a guard is dropped**, and more wordings against
+  one are known. It goes by a list of words, so read a draft before you approve it.
+- **What a contract or a computer says is printed with its control characters written out**, in `metacomputer task`'s
+  refusals and in what `bench.py` prints and reports.
+- **Credentials are taken out of the whole of a provider's message, and only then is it cut to length**, at Vercel,
+  Cloudflare and Fly's Sprites too.
 
 ## [0.11.0] - 2026-12-28
 

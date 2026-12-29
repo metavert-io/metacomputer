@@ -2283,6 +2283,12 @@ def main():
                             [("Rule ", None)])
             check("rule add mint while unlocked: confirmed in macOS's dialog (the test build's stand-in)", rc == 0
                   and "mint rule" in v.unlock.text(), out[-300:])
+            names = [f"long{i}/" + "N" * 60 + "_*" for i in range(16)]
+            rc, out = v.tty(["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-long", *sum((["--names", n] for n in names), []),
+                             "--to", "keys", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+            info = v.run("mint-info").stdout
+            check("a mint rule is shown whole, however many names it allows: when it's made and in mint-info", rc == 0
+                  and all(", ".join(names) in " ".join(t.split()) for t in (out.split("Vault passphrase")[-1], info)), (out[-300:], info))
             safe("minting under the rules", lambda: mint_checks(v, store, deploy, flaky_flag, paths))
             fix_checks(v, store, deploy, flaky_flag, paths)
             locked_checks(v)

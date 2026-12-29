@@ -171,6 +171,31 @@ sync_guest_options all'''], capture_output=True, text=True, env=dict(os.environ,
               for m, (rc, sent, err) in got.items() if m not in ("bounded", "standard")), got)
 
 
+def role_checks(td):
+    """`metacomputer ssh` opens a shell as one of the two accounts it documents. The driver's key and the live view's are
+    for the commands that go through their guards (mcp: the hub; view)."""
+    bindir, ran = os.path.join(td, "stand-ins"), os.path.join(td, "connected")
+    os.makedirs(bindir)
+    with open(os.path.join(bindir, "ssh"), "w") as f:
+        f.write(f'#!/bin/bash\nprintf "%s\\n" "$*" >> "{ran}"\n')
+    os.chmod(os.path.join(bindir, "ssh"), 0o755)
+    env = dict(os.environ, MCOMP_CONFIG=config(td, "key"), PATH=bindir + os.pathsep + os.environ.get("PATH", ""))
+
+    def ssh(*args):
+        with open(ran, "w"):
+            pass
+        r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "ssh", *args], capture_output=True, text=True, env=env,
+                           stdin=subprocess.DEVNULL, timeout=60)
+        with open(ran) as f:
+            return r.returncode, f.read(), r.stderr
+    got = {a: ssh(*a) for a in ((), ("ops", "true"), ("admin", "true"))}
+    check("metacomputer ssh: ops (without a role too) and admin connect, each with its own key",
+          all(rc == 0 and f"IdentityFile={td}/ssh/{(a or ('ops',))[0]} " in said for a, (rc, said, _) in got.items()), got)
+    got = {role: ssh(role) for role in ("mcp", "view", "root", "OPS", "", "ls -la")}
+    check("...any other role (the driver's own key, the live view's) is a usage error: nothing connects",
+          all(rc == 2 and not said and "usage: metacomputer ssh [ops|admin] [CMD...]" in err for rc, said, err in got.values()), got)
+
+
 def guest_key_checks(td):
     """The VM's key lists: root-owned files outside every home, so a VM that wipes or edits ~/.ssh can neither
     add a key nor cut the Mac off; SSH_AUTH=cert still turns the desktop user's static keys off."""
@@ -271,6 +296,7 @@ def main():
             check("metacomputer sh: its transport is ssh -T with the same safe arguments", False, argv[:5])
         cert_life_checks(td)
         driver_mode_checks(td)
+        role_checks(td)
         guest_key_checks(os.path.join(td, "sshd"))
     finally:
         shutil.rmtree(td, ignore_errors=True)

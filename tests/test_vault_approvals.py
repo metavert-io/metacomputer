@@ -697,6 +697,16 @@ def run(td, procs):
           "not confirmed with a shortened text", r.returncode == 2 and "can't be shown whole" in r.stdout + r.stderr
           and not [x for x in lst3 if x.get("project") == deep], (r.stdout, r.stderr, shown_dialogs[-1:]))
     lst = lst + [x for x in lst3 if x not in lst]
+    # What a rule allows is judged by its listing too.
+    hosts = [f"links{i}." + "h" * 60 + ".example" for i in range(8)]
+    rc, out = tty([BIN, "rule", "add", "code", "--site", SITE, "--from", "stdin", *sum((["--link-host", h] for h in hosts), []), "--passphrase"],
+                  [("Vault passphrase", PASS + "\n")])
+    as_text, as_json = client("rule", "list").stdout, json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])
+    long_rule = [x for x in as_json if x["use"] == "code"]
+    check("rule list, its JSON and the answer when a rule is made show what it allows whole, however many hosts it names", rc == 0 and long_rule
+          and all(", ".join(hosts) in t for t in (long_rule[0]["what"], as_text, out.split("Vault passphrase")[-1])), (out[-300:], as_text, long_rule))
+    for x in long_rule:
+        client("rule", "remove", x["id"])
     # The folder a rule is for is checked by the unlock process too: any program of the user's can ask it directly.
     here, linked = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir), os.path.join(os.path.realpath(td), "linked")
     os.symlink(proj1, linked)
@@ -1281,13 +1291,31 @@ def run(td, procs):
           and len(recs) == 2 and recs[1]["prev"] == long["hash"] and on_j is True and "older copy" in text_j,
           (on_i, text_i[-300:], len(recs), on_j, text_j[-300:]))
     # With the Mac's date set back between two settings, the later one has the earlier time.
-    os.remove(log2)
-    v2_set("off")
-    v2_set("on")
-    clocks.set(date=-86400)
-    tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
-    clocks.set()
-    log_back = open(log2).read()
+    def v2_set_back(*between):
+        """The log of `presence off`, `presence on`, what `between` makes of the last record, and `presence off` with the date set back."""
+        os.remove(log2)
+        v2_set("off")
+        v2_set("on")
+        for made in between:
+            with open(log2, "a") as f:
+                f.write(canon(made(json.loads(open(log2).read().splitlines()[-1]))) + "\n")
+        clocks.set(date=-86400)
+        tty([clocks.program, "presence", "off"], [("Vault passphrase", PASS + "\n")], extra=dict(X, **clocks.env))
+        clocks.set()
+        return open(log2).read()
+
+    def after_a_gap(last_):
+        """The next record of a log that was cut back: above what an audit sink had, and linked to the last line there is."""
+        e = {"op": "fill", "result": "locked", "name": "x", "seq": last_["seq"] + 40, "prev": last_["hash"], "ts": last_["ts"],
+             "id": "00000000-0000-4000-8000-00000000f0f2"}
+        return {**e, "hash": hashlib.sha256(canon(e).encode()).hexdigest()}
+    log_gap = v2_set_back(after_a_gap)
+    numbers = [json.loads(l_)["seq"] for l_ in log_gap.splitlines()]
+    (on_p, text_p), (on_q, text_q) = v2_with(log_gap), v2_with(log_gap.replace('"result":"ok"', '"result":"no"', 1))
+    check("a real `presence off` made after the Mac's date was set back counts in a log that was cut back too, where the numbers have a gap; "
+          "with a line changed it doesn't", numbers == [1, 2, 42, 43] and on_p is False and "older copy" not in text_p
+          and on_q is True and "older copy" in text_q, (numbers, on_p, text_p[-300:], on_q, text_q[-300:]))
+    log_back = v2_set_back()
     times = [json.loads(l_)["ts"] for l_ in log_back.splitlines()]
     on_l, text_l = v2_with(log_back)
     on_m, text_m = v2_with(log_back.replace('"result":"ok"', '"result":"no"', 1))
@@ -1425,10 +1453,10 @@ def run(td, procs):
           and r2.returncode == 64 and "never piped" in r.stderr + r2.stderr, (r.stderr, r2.stderr))
     u = start_unlock(["--for", "10m", "--passphrase", *allow], T)
     r = client("lock")
-    gone = wait_for(lambda: not os.path.exists(sock), 10)
+    gone, ended = wait_for(lambda: not os.path.exists(sock), 10), u.wait(15)        # (its record is written after its socket goes)
     lock_rec = [x for x in audit_recs() if x.get("op") == "lock"][-1]
     check("unlock --passphrase works (it always asks for it); `lock` from any program ends the unlock (it only restricts)",
-          r.returncode == 0 and "Locked" in r.stdout and gone and u.wait(15) == 0 and "`lock`" in lock_rec.get("reason", ""), (r.stdout, lock_rec))
+          r.returncode == 0 and "Locked" in r.stdout and gone and ended == 0 and "`lock`" in lock_rec.get("reason", ""), (r.stdout, lock_rec))
     r = client("lock")
     check("lock when already locked: says so, exit 0", r.returncode == 0 and "already locked" in r.stdout, r.stdout)
     u = start_unlock(["--for", "10m", *allow], T)

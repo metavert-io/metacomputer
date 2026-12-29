@@ -79,7 +79,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from termsafe import CONTROLS, escape_for_terminal  # noqa: E402
+from termsafe import CONTROLS  # noqa: E402
 import safedelete  # noqa: E402  (every recursive delete: never a folder a VM uses)
 
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -827,6 +827,7 @@ def main(argv):
         return 2
     max_bytes, min_free = limits_from_env()
     cmd_rc = 0
+    from capture_gate import quoted      # the VM's words and names, as a message may show them
     try:
         if cmd is None:
             report = import_tar(sys.stdin.buffer, args[0], max_bytes, min_free, keep, only, media=media)
@@ -834,10 +835,10 @@ def main(argv):
             report, cmd_rc, said = import_from_command(cmd, args[0], max_bytes, min_free, timeout, keep=keep, only=only,
                                                        idle=idle, media=media)
             said = said.strip()
-            if said and not quiet:       # the VM's own words (a note such as "nothing to copy"), escaped
-                print(f"metacomputer: the VM said: {escape_for_terminal(said[-2000:])}", file=sys.stderr)
+            if said and not quiet:       # the VM's own words (a note such as "nothing to copy")
+                print(f"metacomputer: the VM said: {quoted([said], 2000)[0]}", file=sys.stderr)
     except OSError as e:
-        print(f"metacomputer: copying from the VM failed: {escape_for_terminal(str(e))}", file=sys.stderr)
+        print(f"metacomputer: copying from the VM failed: {quoted([e])[0]}", file=sys.stderr)
         return 1
     rc = 1 if cmd_rc else 0          # a command that failed, or was stopped at its deadline, isn't a whole copy
     if report.failure is not None:
@@ -845,7 +846,7 @@ def main(argv):
         if isinstance(report.failure, MediaWithheld):
             print("metacomputer: nothing from the VM was kept: whether its pictures and videos were made while a window "
                   "showed a secret a site made can't be told now (they stay in the computer; copy them once it can, or "
-                  f"at your own terminal): {escape_for_terminal(str(report.failure))}", file=sys.stderr)
+                  f"at your own terminal): {quoted([report.failure])[0]}", file=sys.stderr)
         elif isinstance(report.failure, ImportLimit):
             print(f"metacomputer: stopped copying from the VM: {report.failure}; "
                   f"{report.files} file(s) arrived whole and were kept", file=sys.stderr)
@@ -853,7 +854,7 @@ def main(argv):
             if not quiet:
                 print("metacomputer: nothing came from the VM (no files, or not a tar stream)", file=sys.stderr)
         else:
-            print(f"metacomputer: the copy from the VM stopped part-way ({escape_for_terminal(str(report.failure))}); "
+            print(f"metacomputer: the copy from the VM stopped part-way ({quoted([report.failure])[0]}); "
                   f"{report.files} file(s) arrived whole and were kept", file=sys.stderr)
     if report.media_left_out:
         import capture_gate
@@ -863,8 +864,8 @@ def main(argv):
     if report.dropped_count:
         print(f"metacomputer: left out {report.dropped_count} item(s) from the VM that aren't plain files or folders:",
               file=sys.stderr)
-        for n, why in report.dropped[:20]:
-            print(f"  {escape_for_terminal(n)} ({why})", file=sys.stderr)
+        for n, (_n, why) in zip(quoted(n for n, _why in report.dropped[:20]), report.dropped):
+            print(f"  {n} ({why})", file=sys.stderr)
         if report.dropped_count > 20:
             print(f"  ... and {report.dropped_count - 20} more", file=sys.stderr)
     if report.clashed_count:
@@ -872,8 +873,9 @@ def main(argv):
         print(f"metacomputer: left out {report.clashed_count} file(s), since another file already has their name on this Mac "
               "(its disk doesn't usually tell upper and lower case apart, nor two ways to write an accent). To have one too, "
               "copy it on its own into another folder:", file=sys.stderr)
-        for n, there in report.clashed[:20]:
-            print(f"  {escape_for_terminal(n)} ({escape_for_terminal(there)} has the name)", file=sys.stderr)
+        both = quoted(n for pair in report.clashed[:20] for n in pair)
+        for n, there in zip(both[::2], both[1::2]):
+            print(f"  {n} ({there} has the name)", file=sys.stderr)
         if report.clashed_count > 20:
             print(f"  ... and {report.clashed_count - 20} more", file=sys.stderr)
     if report.kept_changed_count:
@@ -881,8 +883,8 @@ def main(argv):
         print(f"metacomputer: kept {report.kept} file(s) the Mac already had; {report.kept_changed_count} of them "
               f"differ in the VM now (changed after they were copied; the Mac keeps the earlier copies):",
               file=sys.stderr)
-        for n in report.kept_changed[:20]:
-            print(f"  {escape_for_terminal(n)}", file=sys.stderr)
+        for n in quoted(report.kept_changed[:20]):
+            print(f"  {n}", file=sys.stderr)
         if report.kept_changed_count > 20:
             print(f"  ... and {report.kept_changed_count - 20} more", file=sys.stderr)
     out = os.environ.get("MCOMP_IMPORT_KEEP_REPORT")

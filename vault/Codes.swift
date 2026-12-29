@@ -547,7 +547,7 @@ extension UnlockServer {
         do { p = try load() } catch let e as VaultError { return (nil, e.code == Exit.locked ? lockedResult(e.message) : failed(e.message)) } catch {
             return (nil, failed("cannot read the vault"))
         }
-        guard p.vms[vm] != nil else { return (nil, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)")) }
+        guard p.vms[vm] != nil else { return (nil, failed(notBound(vm))) }
         guard let id = newRequestID(req["request_id"] as? String) else {
             return (nil, failed("the request id isn't 8 hex digits, or was used already in this unlock"))
         }
@@ -800,7 +800,7 @@ extension UnlockServer {
         if let out = over() { return out }
         let p: Payload
         do { p = try load() } catch { return failed("cannot read the vault") }
-        guard let t = self.target(p, cr.vm) else { return failed("VM \(cr.vm) isn't bound to the vault (metacomputer secrets bind)") }
+        guard let t = self.target(p, cr.vm) else { return failed(notBound(cr.vm)) }
         if let why = requiredSinkProblem("code_fill", ["request_id": cr.id, "origin": cr.site, "vm": cr.vm], cr.who) {
             return over() ?? denied(why)
         }

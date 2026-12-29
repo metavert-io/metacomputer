@@ -1046,7 +1046,8 @@ def main(argv):
         _parsed_end(argv)
         script = read_script(o)
     except Usage as e:
-        if o.get("json", "--json" in argv):      # (the word anywhere in a command line that isn't understood)
+        # (Where it wasn't understood: the word anywhere before --, after which everything is the script's own.)
+        if o.get("json", "--json" in (argv[:argv.index("--")] if "--" in argv else argv)):
             print(json.dumps({"status": "usage", "exit": EXIT_USAGE, "message": str(e)}))
         else:
             print(f"metacomputer sh: {clean(str(e))}\n\n{USAGE}", file=sys.stderr)

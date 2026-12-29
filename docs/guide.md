@@ -543,9 +543,10 @@ metacomputer secrets rekey                 # new passphrase, data key, Enclave k
 metacomputer secrets rotate-session-key    # re-encrypt every sealed browser login under a new key
 ```
 
-`set --replace` changes the value and what you type with it. Everything else stays: whether the secret asks, its
-projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names whatever allows
-more than before. To drop a setting, delete the secret and set it again.
+`set --replace` changes the value and what you type with it. Type again what the secret is: its `--kind`, and all its
+sites (`--origin`) or an API key's `--api-host`; a card needs only its `--kind`. Everything else stays: whether the
+secret asks, its projects, an API key's path prefix, a card's limits. It says what it kept and what changed, and names
+whatever allows more than before. To drop a setting, delete the secret and set it again.
 
 **The Secure Enclave and the recovery key.** By default `init` binds the vault to
 this Mac's Secure Enclave (when it has one) and prints a recovery key once. The
@@ -573,8 +574,8 @@ log show --predicate 'subsystem == "io.metavert.metacomputer.vault"' --last 1d
 still rewrite the file and its hashes, but not the MACs: `audit --verify` names
 any record the vault didn't write or that was changed since, any gap, and a log that's
 gone or whose beginning is. Records cut off its end while the vault was locked are simply
-missing, so copies sent off the Mac as events happen are the record to rely on. There are
-four kinds of these **audit sinks**, all optional:
+missing (a gap shows only after what a sink had got), so copies sent off the Mac as events
+happen are the record to rely on. There are four kinds of these **audit sinks**, all optional:
 
 | Kind | Sends to |
 | --- | --- |
@@ -589,8 +590,8 @@ metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.e
 metacomputer secrets audit-sink add phone --kind ntfy --url ask     # the topic is typed, not echoed
 ```
 
-- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (a Shop checkout's too, before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
-- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`.
+- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (each part of a card too, and a Shop checkout before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
+- The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`. They're told the same way when the log no longer has the last record they had: it was cut back, replaced or deleted. A sink whose saved place (`sinks/NAME.state` beside the vault) was deleted or changed gets a notice too, and all its events again.
 - `scripts/verify-audit.py --key KEY FILE...` checks what a sink received: signatures, hashes, chain and gaps (`--require-verified` also fails on records a locked client wrote).
 - Adding or removing a sink needs your terminal and the passphrase. `audit-sink list` works from anywhere, though while the vault is locked it shows only each sink's delivery state, not its settings. `audit-sink test NAME` works from anywhere while the vault is unlocked; while it's locked, it asks for the passphrase in your terminal.
 
@@ -789,7 +790,11 @@ metacomputer inspect --json
 VM. It shows windows (with the ids the driver tools use), apps with their
 helper processes, CPU and memory, listening ports, recent files, downloads
 (`.part` means still running), the default browser and whether a recording is
-running. Command lines are masked.
+running. In command lines it masks what it knows as a secret: long key-like words,
+the value of a password, token or key option (`--password X`, `api_key=X`),
+`-u NAME:X`, `Authorization` and `Cookie` headers, and `NAME:X@` in an address. The rest of the
+line is masked too where `inspect` can't tell where such a value ends. A program that takes a password
+any other way (`mysql -pX`) still shows it.
 
 ### Watch or take over
 
@@ -1412,7 +1417,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | `metacomputer secrets` says the vault is locked | Run `metacomputer secrets unlock` in your own terminal, and keep it open. |
 | `secrets set` says a secret with that name exists | Add `--replace` to rotate its value, or delete it first. |
 | Fills and tokens are refused because a required audit sink can't be reached | `metacomputer secrets audit-sink list` shows its last error. Fix the receiver, or remove the sink in your own terminal. |
-| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks. `metacomputer secrets audit --verify` names it; the sinks got an `audit_tamper` notice in its place. |
+| The unlock terminal says `AUDIT LOG CHANGED` | A record in `audit.jsonl` failed the vault's checks, or the log was cut back, replaced or deleted. The sinks got an `audit_tamper` notice. `metacomputer secrets audit --verify` names what it finds; your sinks' copies show what's missing. |
 | `secrets audit` says the audit log isn't there, or `audit --verify` that it starts at a later record | `audit.jsonl` was moved or deleted, or its beginning cut off. Put it back if you moved it. If you didn't, look at your audit sinks' copies: something running as you changed it. |
 | A program in the VM gets 401 from the proxy | The token expired, was revoked, or its secret changed: ask for a new one. |
 | `secrets token` or `fill` says to rebuild the VM | The VM predates the proxy or fill account: `metacomputer build --replace`, then `metacomputer secrets bind` again. |

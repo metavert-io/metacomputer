@@ -260,13 +260,14 @@ final class UnlockServer {
     var auditKey: [UInt8] = []
     let knownLock = NSLock()
     var known: [Int: String] = [:]
-    var maxWritten = 0              // the highest seq this process wrote: a lower or equal one again means the log was cut back
+    var topUsed = 0                 // the highest seq this process wrote or a sink of its got to: the next is above it, whatever became of the log
     let sinkLock = NSLock()
-    var cursors: [String: Int] = [:]
+    var cursors: [String: SinkPlace] = [:]       // setCursor writes it
     var sinkNext: [String: Moment] = [:]
     var sinkShown: [String: String] = [:]
     var sinkFailures: [String: Int] = [:]
     var waitingBegins: Set<String> = []          // "id|hash" of begins waiting for their acknowledgements
+    var sinksToNote: [String: String] = [:]      // name: stamp; saved with a hash now, which the vault doesn't say yet (noteSinks)
     var ackedBegins: [String: Set<String>] = [:]   // per sink, the begins it accepted
     var tamperSeen: Set<String> = []
     var auditSize: off_t = -1
@@ -418,11 +419,13 @@ final class UnlockServer {
         if ["fill", "login"].contains(use) { rec["event"] = "login.request" }
         if use == "pay" { rec["event"] = "payment.request" }
         record(rec)
+        // (A load's kind also carries which computer and sites a grant for it is kept to: no words for a person.)
+        let op = kind.hasPrefix("session_load") ? "session_load" : kind
         dropEvent(type: "approval_waiting", severity: "warn", vm: vm,
-                  message: "Vault approval waiting: \(kind.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
+                  message: "Vault approval waiting: \(op.replacingOccurrences(of: "_", with: " ")) of \(name)" + (site.map { " into \($0)" } ?? "")
                     + " on VM \(vm), asked by \(who.describe)",
                   action: "Type \(name) in the vault's terminal to allow", project: who.project,
-                  data: ["op": kind, "name": name, "site": site ?? "", "request_id": id])
+                  data: ["op": op, "name": name, "site": site ?? "", "request_id": id])
         // A use that's only ever allowed for itself: its question offers nothing wider.
         let only = singleUse || identityProvider ? (use == "pay" ? "purchase" : "use") : nil
         // A purchase's question names every site that gets a card part, the total, what approving means and the rules.
@@ -963,6 +966,7 @@ final class UnlockServer {
         say("          -> rule \(rule.id) made")
         flushSinks(force: true)
         var out = rule.listing
+        out["rule_text"] = rule.what        // (`what` is cut on its way out: reply)
         out["ok"] = true
         out["status"] = "ok"
         return out
@@ -1004,29 +1008,25 @@ final class UnlockServer {
 
     /// Write an audit record with the vault's audit MAC, and remember its hash: delivery
     /// refuses a record at that seq with any other hash. nil when it couldn't be written, or when
-    /// the log was cut back so that this record reuses a seq this process already wrote (or
-    /// doesn't follow the record it wrote just before): then it isn't remembered, and the
-    /// terminal says so.
+    /// it doesn't follow the record this process wrote just before (the log was cut back, or
+    /// something else was added to it): the terminal says so, and the next one goes on from it.
     @discardableResult
     func record(_ rec: [String: Any]) -> [String: Any]? {
         // One writer at a time in this process, so seqs are remembered in the order written.
         knownLock.lock()
-        guard let stored = audit(paths, rec, macKey: auditKey) else {
+        guard let stored = audit(paths, rec, macKey: auditKey, above: topUsed) else {
             knownLock.unlock()
             say("\(clockTime())  WARNING: the audit log couldn't be written (look at audit.jsonl and the unified log)")
             return nil
         }
         guard let s = (stored["seq"] as? NSNumber)?.intValue, let h = stored["hash"] as? String else { knownLock.unlock(); return nil }
-        let reused = s <= maxWritten || known[s] != nil
         let unlinked = known[s - 1].map { ($0) != (stored["prev"] as? String) } ?? false
-        if !reused && !unlinked {
-            known[s] = h
-            maxWritten = s
-        }
+        known[s] = h
+        topUsed = s
         knownLock.unlock()
-        if reused || unlinked {
-            let why = reused ? "the log was cut back: seq \(s) was already used by this unlock" : "seq \(s) doesn't follow the record this unlock wrote before it"
-            say("\(clockTime())  AUDIT LOG CHANGED: \(why); uses that need a required audit sink are refused")
+        if unlinked {
+            say("\(clockTime())  AUDIT LOG CHANGED: the log was cut back or added to: seq \(s) doesn't follow the record this unlock wrote before it"
+                + (rec["op"] as? String == "begin" ? "; this use is refused, as a required audit sink must have its record first" : ""))
             return nil
         }
         return stored
@@ -1044,15 +1044,20 @@ final class UnlockServer {
 
     /// This process's own place for a sink (sinkLock held). Starts from the saved state, whose
     /// MAC must check out; otherwise from the sink's first event.
-    func cursor(_ name: String, _ sink: AuditSink) -> Int {
+    func cursor(_ name: String, _ sink: AuditSink) -> SinkPlace {
         let k = sinkKey(name, sink)
         if let c = cursors[k] { return c }
         let (st, trusted) = loadSinkState(paths, name, sink, key: auditKey)
         if !trusted {
-            say("\(clockTime())  audit sink \(name): its saved delivery state doesn't check out (changed outside the vault?); sending again from its first event")
+            say("\(clockTime())  audit sink \(name): its saved delivery state is gone or doesn't check out (changed outside the vault?); sending again from its first event")
         }
-        cursors[k] = st.delivered
-        return st.delivered
+        setCursor(k, st.place)
+        return st.place
+    }
+
+    func setCursor(_ k: String, _ place: SinkPlace) {
+        cursors[k] = place
+        knownLock.withLock { topUsed = max(topUsed, place.seq) }
     }
 
     /// Deliver to one sink (sinkLock held); notes tamper notices and acknowledged begins (by
@@ -1062,19 +1067,35 @@ final class UnlockServer {
         let k = sinkKey(name, sink)
         let d = deliverSink(paths, name, sink, auditKey: auditKey, from: cursor(name, sink), known: knownSnapshot(),
                             legacyThrough: p.legacyThrough, deadline: deadline)
-        cursors[k] = d.delivered
+        setCursor(k, d.place)
+        if d.stateSaved && sink.state_kept != true { sinksToNote[name] = sinkStamp(sink) }
         for g in d.genuine {
             let id = "\(g.id)|\(g.hash)"
             if waitingBegins.contains(id) { ackedBegins[k, default: []].insert(id) }
         }
         for t in d.tampered {
             let reason = (t.e["reason"] as? String) ?? "a record failed its checks"
+            if t.ofPlace {          // the terminal said it when it was found (cursor)
+                record(["op": "audit_tamper", "result": "error", "name": name, "reason": reason])
+                continue
+            }
             if tamperSeen.insert("\(t.seq)|\(reason)").inserted {
                 say("\(clockTime())  AUDIT LOG CHANGED: \(reason); sinks get a notice in its place")
                 record(["op": "audit_tamper", "result": "error", "target_seq": t.seq, "reason": reason])
             }
         }
         return (d.problem, d.incomplete)
+    }
+
+    /// Tell the vault which sinks' states are saved with a hash from now on. Only from the serving thread, which is the one that wipes
+    /// the key: a vault is never written with a key that's going. It doesn't wait for a delivery that's under way (a slow sink's would
+    /// hold up every request, a `revoke` too): the next round notes them.
+    func noteSinks() {
+        guard sinkLock.try() else { return }
+        let due = sinksToNote
+        sinksToNote = [:]           // (one that fails is due again when that sink has its next event)
+        sinkLock.unlock()
+        if !due.isEmpty { try? noteSinkStates(paths, key, due) }
     }
 
     /// Try to deliver what's pending. force: ignore the backoff. Returns the sinks still
@@ -1104,7 +1125,7 @@ final class UnlockServer {
             if onlyRequired && !sink.required { continue }
             // Nothing new, and no attempt to repeat. After one that failed it's tried again even so, which clears its error
             // (a log that couldn't be read, and can be now).
-            if let last, cursor(name, sink) >= last, sinkNext[k] == nil { continue }
+            if let last, cursor(name, sink).seq >= last, sinkNext[k] == nil { continue }
             if !force, let next = sinkNext[k], next > Moment() {
                 behind.append((name, sinkShown[k] ?? "retrying", sink.required))
                 continue
@@ -1267,6 +1288,8 @@ final class UnlockServer {
                                         "multiplexer": multiplexer ?? "none", "pid": Int(getpid()), "enclave": key.usesEnclave,
                                         "presence": requirePresence, "presence_why": presenceWhy]
         if touchID { unlockRec["touch_id"] = true }
+        // Where each sink got to first: this unlock's records are numbered above it.
+        if let p = try? load() { sinkLock.withLock { for (n, s) in p.audit_sinks ?? [:] { _ = cursor(n, s) } } }
         record(unlockRec)
         flushSinks(force: true)
 
@@ -1319,6 +1342,7 @@ final class UnlockServer {
                 }
             }
             sinkTick()
+            noteSinks()
             codeTick()                      // one-time code requests: expiries, and answers from a dialog
             checkVault()                    // a secret replaced or deleted meanwhile ends its tokens (and their answers)
         }
@@ -1347,6 +1371,7 @@ final class UnlockServer {
         hub.shutdown()
         record(["op": "lock", "result": "ok", "reason": why])
         flushSinks(force: true)
+        noteSinks()
         key.wipeKey()
         if why == "Ctrl-C" { oprint("") }
         say("\(clockTime())  locked (\(why))")
@@ -1464,8 +1489,9 @@ final class UnlockServer {
 
     func reply(_ c: Int32, _ obj: [String: Any]) {
         // Signed mandates and a key directory are long by nature: those fields keep their length (still made printable). So do
-        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole.
-        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests"]
+        // the requests that wait: what each would do is read there, and signed by a passphrase proof, as a whole. And the
+        // rules, and the one just made (rule_text): what each allows without asking is judged there.
+        let long: Set<String> = ["checkout_mandate", "payment_mandate", "directory", "headers", "continue_url", "requests", "rules", "rule_text"]
         var safe = (cleanAll(obj.filter { !long.contains($0.key) }) as? [String: Any]) ?? ["ok": false, "status": "error"]
         for (k, v) in obj where long.contains(k) { safe[k] = cleanAll(v, max: 70_000) }
         _ = writeAll(c, Array((jsonLine(safe) + "\n").utf8))
@@ -1719,7 +1745,7 @@ final class UnlockServer {
         }
         if let why = projectProblem(name, s, who) { return finish("fill", fields, denied(why), who, approval: "-") }
         guard let t = target(p, vm) else {
-            return finish("fill", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("fill", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("fill", fields, who) { return finish("fill", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -1870,7 +1896,7 @@ final class UnlockServer {
         }
         if let why = projectProblem(name, s, who) { return finish("login", fields, denied(why), who, approval: "-") }
         guard let t = target(p, vm) else {
-            return finish("login", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("login", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("login", fields, who) { return finish("login", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -1972,7 +1998,7 @@ final class UnlockServer {
             return finish("token", fields, denied("\(name) is a \(s.kind) secret; tokens are for api secrets (metacomputer secrets fill is for the others)"), who, approval: "-")
         }
         if let why = projectProblem(name, s, who) { return finish("token", fields, denied(why), who, approval: "-") }
-        guard let t = target(p, vm) else { return finish("token", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let t = target(p, vm) else { return finish("token", fields, failed(notBound(vm)), who, approval: "-") }
         if let why = requiredSinkProblem("token", fields, who) { return finish("token", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
             return finish("token", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: "-")
@@ -2163,7 +2189,7 @@ final class UnlockServer {
             return finish("renew", fields, denied("\(t.name) changed since this token was made (set --replace, policy or delete); get a new token"), who, approval: "-")
         }
         if let why = projectProblem(t.name, s, who) { return finish("renew", fields, denied(why), who, approval: "-") }
-        guard let target = target(p, t.vm) else { return finish("renew", fields, failed("VM \(t.vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-") }
+        guard let target = target(p, t.vm) else { return finish("renew", fields, failed(notBound(t.vm)), who, approval: "-") }
         // How far it could reach from now: the step asked (else the lifetime it was issued for), never past the unlock or
         // its own limit. Worked out again after any question, from the time then.
         let step = min(asked ?? t.ttl, tokenMaxTTL)
@@ -2249,12 +2275,12 @@ final class UnlockServer {
         let list: [[String: Any]] = (p.audit_sinks ?? [:]).keys.sorted().map { n in
             let s = p.audit_sinks![n]!
             let st = loadSinkState(paths, n, s).0
-            let place = cursor(n, s)
+            let place = cursor(n, s).seq
             var d: [String: Any] = ["name": n, "kind": s.kind, "url": maskedURL(s.url), "required": s.required, "created": s.created,
                                     "headers": s.headers.compactMap { $0.first }, "delivered": place]
-            let waiting = sinkBacklog(paths, from: place, macKey: auditKey)
+            let (waiting, problem) = sinkBacklog(paths, from: place, macKey: auditKey)
             if let w = waiting { d["backlog"] = w }
-            if let e = waiting == nil ? auditUnreadable : (sinkShown[sinkKey(n, s)] ?? st.error) { d["error"] = e }
+            if let e = problem ?? sinkShown[sinkKey(n, s)] ?? st.error { d["error"] = e }
             if let a = st.attempt { d["last_attempt"] = a }
             if s.ca_pem != nil { d["ca"] = true }
             return d
@@ -2282,7 +2308,7 @@ final class UnlockServer {
         sinkNext[k] = incomplete ? Moment() : nil
         sinkFailures[k] = 0
         if incomplete { return ["ok": false, "status": "error", "reason": "more to send than fits one go; it goes on in the background"] }
-        return ["ok": true, "status": "ok", "delivered": cursor(name, s)]
+        return ["ok": true, "status": "ok", "delivered": cursor(name, s).seq]
     }
 
     /// Every record's creation MAC and the chain, checked by the one process holding the audit
@@ -2297,7 +2323,7 @@ final class UnlockServer {
         guard let bytes = there ? try? readFileBytes(paths.audit, max: auditReadMax) : [] else {
             return ["ok": false, "status": "error", "reason": auditUnreadable]
         }
-        var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, line = 0
+        var verified = 0, unverified = 0, legacy = 0, total = 0, lastSeq = 0, top = 0, line = 0     // top: the highest seq so far
         var prev: String?           // what the next record links to: the last one's hash, or that of the bytes of a line that isn't one
         var bad: [String] = []
         var seen: [Int: String] = [:]
@@ -2306,7 +2332,8 @@ final class UnlockServer {
             line += 1
             if l.isEmpty { continue }
             let raw = Array(l)
-            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: lastSeq) }
+            let read = parseJSONObject(raw), number = read.flatMap { auditSeq($0, macKey: auditKey, following: top) }
+            defer { top = max(top, number ?? 0) }
             guard let e = read, let seq = number, let h = e["hash"] as? String else {
                 // A line from before the chain existed is legacy only before the first chained record.
                 if let e = read, total == 0, e["seq"] == nil, e["hash"] == nil { legacy += 1 } else { bad.append("line \(line) isn't a record") }
@@ -2321,7 +2348,7 @@ final class UnlockServer {
             if total == 1 && seq != 1 {
                 bad.append("the log starts at seq \(seq): the records before it are missing")
             } else {
-                if total > 1 && seq != lastSeq + 1 { bad.append("seq \(seq) follows \(lastSeq)") }
+                if total > 1 && seq != top + 1 { bad.append("seq \(seq) follows \(top)") }
                 if (e["prev"] as? String) != (prev ?? zeroHash) { bad.append("seq \(seq): doesn't link to the line before") }
             }
             if let k = known[seq], k != h { bad.append("seq \(seq): not the record this unlock wrote") }
@@ -2355,14 +2382,15 @@ final class UnlockServer {
 
     // MARK: sealed browser sessions (the desktop account)
 
-    func sessionAAD(_ name: String) -> [UInt8] { Array("mcomp-session|1|\(name)".utf8) }
-
     /// The archive of a sealed session, under the current session key or, while a rotation
-    /// was cut short, the previous one.
+    /// was cut short, the previous one. nil also when it isn't the one that the vault's record is about.
     func openSession(_ p: Payload, _ name: String) -> [UInt8]? {
-        guard let sealed = try? readFileBytes(paths.sessions + "/\(name).sealed") else { return nil }
+        guard let sealed = try? readFileBytes(sealedFile(paths, p, name)) else { return nil }
         for k in p.sessionKeyring {
-            if let plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) { return plain }
+            if var plain = try? openGCM(key: k, combined: sealed, aad: sessionAAD(name)) {
+                if let sum = p.sessions[name]?.sha256, sum != sha256Hex(plain) { wipe(&plain); return nil }
+                return plain
+            }
         }
         return nil
     }
@@ -2384,7 +2412,7 @@ final class UnlockServer {
             return finish("session_save", fields, denied("a session named \(name) exists (--replace overwrites it, after you confirm)"), who, approval: "-")
         }
         guard let t = target(p, vm) else {
-            return finish("session_save", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("session_save", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("session_save", fields, who) { return finish("session_save", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -2411,11 +2439,12 @@ final class UnlockServer {
         var archive = r.stdout
         defer { wipe(&archive) }
         if let why = sealedSessionRefusal(r) { return finish("session_save", fields, failed(why), who, approval: approval) }
-        if r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
+        if r.cancelled || r.interrupted || r.timedOut || r.tooLarge || r.status != 0 || archive.count < 2 || archive[0] != 0x1F || archive[1] != 0x8B {
             // The VM's own words never go into a result or the audit log here: only what this process knows.
-            let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large"
-                : sessionFailure(r.status, profile: profile, saving: true)
-            return finish("session_save", fields, r.status == 4 ? denied(why) : failed(why), who, approval: approval)
+            // (The exit status of a run that was cut short says nothing: ssh may have ended before a program it started did.)
+            let cut = r.cancelled ? requesterLeftReason : r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : r.tooLarge ? "the profile is too large" : nil
+            let why = cut ?? sessionFailure(r.status, profile: profile, saving: true)
+            return finish("session_save", fields, cut == nil && r.status == 4 ? denied(why) : failed(why), who, approval: approval)
         }
         do {
             try ensurePrivateDir(paths.sessions)
@@ -2430,11 +2459,9 @@ final class UnlockServer {
                 guard sessionGen(current) == was else {
                     throw VaultError("\(name) was replaced, deleted or changed while the profile was read: nothing was saved, ask again")
                 }
-                guard let d = Data(base64Encoded: p.session_key), d.count == 32 else { throw VaultError("the vault's session key is damaged") }
-                try writeFileAtomic(paths.sessions + "/\(name).sealed", try sealGCM(key: Array(d), plaintext: a, aad: sessionAAD(name)))
                 // A replacement keeps every restrictive mark the session had.
-                p.sessions[name] = SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
-                                               approval: current?.approval, identity_provider: current?.identity_provider, gen: gen)
+                try p.seal(paths, name, SessionMeta(vm: vm, profile: profile, saved_at: isoTime(), bytes: bytes, last_loaded: nil, loads: 0,
+                                                    approval: current?.approval, identity_provider: current?.identity_provider, gen: gen), a)
             }
             return finish("session_save", fields, ["ok": true, "status": "ok", "bytes": bytes], who, approval: approval)
         } catch let e as VaultError {
@@ -2485,7 +2512,7 @@ final class UnlockServer {
             return finish("session_load", fields, denied("\(name) was saved from profile \(meta.profile). The driver records a profile's name inside it (.cua-driver-owned-profile.json), so the session works only under that name: leave out --profile, or use --profile \(meta.profile)"), who, approval: "-")
         }
         guard let t = target(p, vm) else {
-            return finish("session_load", fields, failed("VM \(vm) isn't bound to the vault (metacomputer secrets bind)"), who, approval: "-")
+            return finish("session_load", fields, failed(notBound(vm)), who, approval: "-")
         }
         if let why = requiredSinkProblem("session_load", fields, who) { return finish("session_load", fields, denied(why), who, approval: "-") }
         if let problem = runner.listenerProblem(t) {
@@ -2579,8 +2606,11 @@ final class UnlockServer {
     /// loaded earlier, and its stderr could carry any of them: only this process's own words go on.
     private func loadProblem(_ r: ProcResult, _ profile: String) -> [String: Any]? {
         if let why = sealedSessionRefusal(r) { return failed(why) }
-        guard r.interrupted || r.timedOut || r.status != 0 else { return nil }
-        let why = r.interrupted ? "interrupted" : r.timedOut ? "the VM didn't finish in time" : sessionFailure(r.status, profile: profile, saving: false)
+        // (One that ended well although its requester had left by then did load it, and is recorded so: `finish` marks it.)
+        if r.interrupted || r.timedOut { return failed(r.interrupted ? "interrupted" : "the VM didn't finish in time") }
+        if r.tooLarge { return failed("the VM's answer was too long") }
+        guard r.status != 0 else { return nil }
+        let why = sessionFailure(r.status, profile: profile, saving: false)
         return r.status == 4 || r.status == 5 ? denied(why) : failed(why)
     }
 }

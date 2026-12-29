@@ -489,7 +489,7 @@ nothing that's already right:
 - **The vault binds the computer, not the name**: its binding of a computer elsewhere names the computer's identity
   (`~/.ssh/metacomputer-NAME/computer-id`: a hash of its provider instance, or your server's setup, and its pinned
   host key). A computer deleted and made again under the same name has another one, and the vault refuses it until
-  it's bound again (`metacomputer secrets bind`). API tokens are for the computer they were made for: a request on a
+  it's bound again (`metacomputer --vm NAME secrets bind`). API tokens are for the computer they were made for: a request on a
   token whose computer isn't the bound one any more is refused (nothing sent), the token revoked and the tunnel
   closed, checked when a request arrives, again just before it's forwarded, and every second while an answer streams;
   a new binding gets a new tunnel and prunes the old computer's tokens. `vm delete` revokes the VM's tokens in

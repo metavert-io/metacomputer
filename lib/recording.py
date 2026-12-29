@@ -968,7 +968,11 @@ def finalize(mkv, mp4, min_free, stop):
         why = run_ffmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-n", *capture_gate.only_file(mkv, "matroska"),
                           "-c", "copy", "-movflags", "+faststart", "-fs", str(limit)], mp4, min_free, stop, limit=limit)
         if why is None:
-            size = os.path.getsize(mp4) if os.path.isfile(mp4) and not os.path.islink(mp4) else -1
+            try:
+                made = os.lstat(mp4)
+                size = made.st_size if stat.S_ISREG(made.st_mode) else -1
+            except OSError:              # (gone, or its drive is: unusable says which)
+                size = -1
             # (At its limit, -fs ended it early: not the whole video.)
             why = "limit" if size >= limit - (1 << 20) else unusable(mp4, mkv, stop)
             if why is None:
@@ -1502,10 +1506,10 @@ def cmd_unsynced(a):
     or nothing in it). A file on the Mac counts for one path of the VM's: the one spelled like it, or else the first
     that its disk finds it by (in a folder the Mac has in another case, say). It goes by names and sizes: whether the copy
     itself was whole (a file left out because another has its name) is the caller's other check (bin/metacomputer
-    sync_or_stop asks both). Prints a count and up to 20 names, escaped (the names are the VM's).
+    sync_or_stop asks both). Prints a count and up to 20 names (the VM's: secrets masked, escaped).
     Exit 0: everything is on the Mac; 1: something isn't, or the listing couldn't be had (a.listing missing)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from termsafe import escape_for_terminal as esc
+    from capture_gate import quoted
     try:
         with open(a.listing, "rb") as f:
             data = f.read(8 << 20)
@@ -1542,8 +1546,8 @@ def cmd_unsynced(a):
         return 0
     amount = f"{size / GIB:.1f} GiB" if size >= GIB else f"{size / (1 << 20):.1f} MiB"
     print(f"  not on this Mac ({len(missing)} file(s), {amount}, as the VM lists them):", file=sys.stderr)
-    for rel in missing[:20]:
-        print(f"    {esc(rel[:300])}{' ...' if len(rel) > 300 else ''}", file=sys.stderr)
+    for rel in quoted(missing[:20]):
+        print(f"    {rel[:300]}{' ...' if len(rel) > 300 else ''}", file=sys.stderr)
     if len(missing) > 20:
         print(f"    ... and {len(missing) - 20} more", file=sys.stderr)
     return 1

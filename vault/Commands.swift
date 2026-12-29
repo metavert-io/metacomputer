@@ -839,7 +839,7 @@ func cmdBind(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if host != nil {
         guard let cid = readComputerID(computerIDPath(opsKey: opsKey)) else {
             throw VaultError("no identity beside the computer's keys (\(computerIDPath(opsKey: opsKey))): set it up "
-                             + "first (metacomputer --vm \(vm) build), then bind it")
+                             + "first, with \(vmCommand(vm, "build")), then bind it")
         }
         computerID = cid
     }
@@ -1371,14 +1371,17 @@ func cmdSession(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         installPromptSignalHandlers()
         let (key, existing) = try unlockKey(paths)
         guard existing.sessions[name] != nil else { throw VaultError("no saved session named \(name)") }
-        var rules: [String] = []
-        try updateVault(paths, key) { p in
+        var rules: [String] = [], left: [String] = []
+        try updateVault(paths, key, then: { left = removeSealed(paths, $0, name) }) { p in
             p.sessions[name] = nil
             rules = p.dropRules(session: name)
         }
-        unlink(paths.sessions + "/\(name).sealed")
         audit(paths, ["op": "session_delete", "result": "ok", "name": name], macKey: vaultAuditKey(paths, key))
         oprint("Deleted the sealed session \(name)." + recordDroppedRules(paths, key, rules, why: "the sealed session \(name) was deleted"))
+        if !left.isEmpty {
+            throw VaultError((left.count == 1 ? "its sealed file couldn't be deleted and is" : "its sealed files couldn't be deleted and are")
+                             + " still there: \(left.joined(separator: ", ")). Delete \(left.count == 1 ? "it" : "them") yourself")
+        }
         return Exit.ok
     }
     guard sub == "save" || sub == "load" else { throw usageError(usage) }
@@ -1538,8 +1541,8 @@ func cmdAudit(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     if a.has("head") {
         // The last record as SEQ:HASH, for verify-audit.py --expect-head (note it at a moment you trust).
         guard readTail(paths.audit, 1) != nil else { throw VaultError("cannot read \(paths.audit)", code: Exit.error) }
-        let (seq, h) = lastAuditEvent(paths.audit, macKey: nil)
-        oprint("\(seq):\(h)")
+        let end = lastAuditEvent(paths.audit, macKey: nil)
+        oprint("\(end.last):\(end.hash)")
         return Exit.ok
     }
     if a.has("verify") {

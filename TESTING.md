@@ -1395,7 +1395,7 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
 
 ## The installers: `tests/test_install.py`
 
-`python3 tests/test_install.py` (474 checks) needs no VM, no network and no
+`python3 tests/test_install.py` (476 checks) needs no VM, no network and no
 Homebrew. Every command that looks at the Mac or reaches out (`uname`, `sw_vers`,
 `sysctl`, `df`, `dscl`, `curl`, `xcode-select`, `brew`, `ssh`, `security`, the VM
 runner) is a stub on `PATH` that logs its calls (one JSON line each, written whole in one
@@ -2328,7 +2328,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   private host key is gone; `baseline` refuses while it runs, and once it has stopped finishes the build. A build that
   fails before its VM is finalized claims none of that, whatever an earlier one left, and `baseline` doesn't finish it;
   a VM made again from a baseline (`reset`) is no build in progress.
-- `python3 tests/test_handoff.py` (439 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (441 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -3904,7 +3904,8 @@ person would. It checks that:
 - while locked, `list` and `fill` exit 3 and nothing reaches the VM;
 - a port served by anything but the pinned gateway program is refused. A stand-in
   `cua-netgw`, compiled by the test, passes, and is refused once its file's contents
-  change; both refusals say to bind again;
+  change; both refusals give the command that binds that VM again, with its name (a bare
+  one would reach the default computer);
 - a fill goes to the fill account (`mcfill`) with the fill key, and its value
   reaches the VM side only on ssh's standard input, never on the command line or in
   the environment;
@@ -3964,6 +3965,17 @@ pseudo-terminal for the rest of the vault:
   writing the vault with every key, then each session file, then the vault without the
   old keys, each made durable before the next (a test-build trace);
   an unreadable sealed session stops it with nothing changed;
+- **sessions kept whole:** `session save --replace` with no room for the new vault leaves the saved session as it was;
+  `session delete` names each file it couldn't delete; a save whose requester left before all of the profile had come
+  replaces nothing; a load that gets too long an answer is an error; a save or load that's stopped, or runs out of time, once its ssh has
+  ended is an error, never a refusal (a Chrome on the profile still is one); the event for a load that waits says so in
+  plain words;
+- **who listens on the VM's port** (a stand-in for lsof, `MCOMP_VAULT_TEST_LSOF`): a look that was cut short, with or
+  without the gateway in what it had said, or that couldn't start, stops the use and says that it couldn't tell; one that
+  takes 17 seconds is waited for;
+- **a later version's fields**, put into the vault file as such a version would, stay in the record they're in through a
+  use, a session's load, a policy change, a rule and new keys, and go with that record; one in a secret from before ids
+  existed stays for the same account and never goes to another's;
 - **audit:** the hash chain, creation MACs (`audit --verify`; a locked refusal has none
   and is marked unverified), the unified log; `scripts/verify-audit.py` in both modes
   (a changed, removed, repeated or reordered local line fails; raw events in place of a
@@ -3974,7 +3986,8 @@ pseudo-terminal for the rest of the vault:
 - **forgeries:** a record rewritten (and rehashed) after the vault wrote it, a forged
   record without a MAC, one with a wrong MAC and one with a malformed (non-string) MAC
   each reach the sink as an `audit_tamper` notice, never signed as genuine; a forged
-  `sinks/NAME.state` is ignored; flipping syslog's `verified=` breaks its signature, and
+  `sinks/NAME.state` is ignored, and one that's deleted or has its record's hash taken out
+  brings a notice; flipping syslog's `verified=` breaks its signature, and
   a capture without the status fails `--require-verified`; with two required sinks, an
   acknowledgement of a begin can't authorize a later use after the log is cut back to
   reuse its seq;
@@ -4229,6 +4242,13 @@ release build contains neither switch. It covers:
   the site, both refused; `session load --site` sending only that site's cookies, and refusing
   a site the session doesn't hold; a load that fails after the VM got the cookies reporting the
   vault's own words, not the VM's error output (a stand-in writes a marker there);
+- **imports that keep what's there:** `import-session --replace` with no room for the new vault, with cookies none of which
+  opens, and stopped just before or just after the vault is written (`MCOMP_VAULT_TEST_STOP_SAVING_AFTER`), an earlier
+  version saving the vault next: a load sends the cookies of the session that the vault describes; while an archive can't
+  take its place, loads send it and `session policy --approval each` is refused; an older archive put back is never sent; a session saved while an
+  import waits is kept; an export imported twice brings a 2FA code once, also where two of its logins share a site, a
+  username and a password;
+- **a database someone else prepared:** a virtual table in place of one of Chrome's is refused, however its schema spells it;
 - **the VM-side cookie loader**, run here against a profile store made here: cookies merged
   and replaced, a profile never opened (exit 6), a keyring-encrypted store and a symbolic
   link refused;
@@ -4248,7 +4268,7 @@ fixture pages and a cookie-echo page in the VM, then:
 
 It uses its own vault folder in /tmp and a TEST build, and never the installed vault.
 
-`python3 tests/test_vault_codes.py` (about 170 checks, about 3 minutes; no VM) covers one-time codes and sign-in
+`python3 tests/test_vault_codes.py` (about 190 checks, about 3 minutes; no VM) covers one-time codes and sign-in
 links and human-mode fills, with its own ssh stub (the fill account's check, fill, read and open, and the
 desktop account's human-mode script) and a stand-in for osascript (`MCOMP_VAULT_TEST_OSASCRIPT`, test builds
 only), so no dialog is ever shown:
@@ -4292,7 +4312,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (890 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (889 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -4350,6 +4370,9 @@ in the test, so no file holds one whole.
   handle, one from another computer (a second hub) or window, a page that moved on, a locked vault;
 - **`--rotate`** keeps the previous value and `capture rollback` (the owner's terminal) puts it back; asking once
   outside the rules (`capture-policy --outside-rules ask`), answered at the unlock terminal;
+- **names that are taken:** a captured key, or a rollback, under the name of another account's login unties the login's 2FA
+  codes; the name of a key the vault minted, or of its id, is refused before anything is asked while the vendor may still
+  have it, and so is one that another capture or a mint holds;
 - **the owner's own terminal:** `dest add`, `rule add capture` and `capture-policy` refused without one and under a
   stand-in agent session; a rule confirmed with the passphrase, and with the dialog's stand-in while unlocked;
 - **no value** in any agent-visible output, the hub's log, its events, the vault's audit log, the spool, the shields'

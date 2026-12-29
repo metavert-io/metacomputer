@@ -222,8 +222,19 @@ func processPath(_ pid: Int32) -> String? {
     return n > 0 ? stringFromCBuffer(buf) : nil
 }
 
+/// A command for one computer. It names the computer: without a name, a command goes to the default one. The vault knows a computer
+/// by its name alone, and `--vm` finds only the main one and those in config/vms/: one set up with a settings file elsewhere is named
+/// by that file, so both ways are given.
+/// (A reason is cut at 300 characters on its way out, so what can be long, a program's path, comes after the command.)
+func vmCommand(_ vm: String, _ args: String) -> String {
+    "`metacomputer --vm \(vm) \(args)` (or `MCOMP_CONFIG=FILE metacomputer \(args)`, if it has a settings FILE elsewhere)"
+}
 
-let rebindHint = "if you moved the checkout or rebuilt the gateway, run `metacomputer secrets bind` again"
+/// The command that binds a computer.
+func bindCommand(_ vm: String) -> String { vmCommand(vm, "secrets bind") }
+
+/// Why nothing is done for a VM the vault has no binding for.
+func notBound(_ vm: String) -> String { "VM \(vm) isn't bound to the vault: run \(bindCommand(vm))" }
 
 /// The VM's SSH port on this Mac is a forward served by the gateway, mcomp-netgw (cua-netgw with
 /// metacomputer's patch; scripts/build-tools.sh), or cua-netgw itself for a VM whose gateway was
@@ -231,13 +242,23 @@ let rebindHint = "if you moved the checkout or rebuilt the gateway, run `metacom
 /// the gateway binary pinned at bind (its path, as the kernel reports it), and that file
 /// must still have the contents pinned at bind (sha256).
 /// Returns nil when it is, else why not (and whether it's a refusal); it stops looking at `deadline`.
-func checkListener(port: Int, gatewayPath: String?, gatewaySHA256: String?, allowedNames: [String],
+func checkListener(vm: String, port: Int, gatewayPath: String?, gatewaySHA256: String?, allowedNames: [String],
                    deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
     guard let want = gatewayPath, !want.isEmpty, let wantHash = gatewaySHA256, !wantHash.isEmpty else {
-        return ("this VM was bound by an earlier version without its gateway: run `metacomputer secrets bind` again", false)
+        return ("VM \(vm) was bound by an earlier version without its gateway: run \(bindCommand(vm)) again", false)
     }
-    let r = runProcess("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 15,
+    let rebind = "if you updated, moved or rebuilt metacomputer, run \(bindCommand(vm)) again"
+    var lsof = "/usr/sbin/lsof"
+    #if MCOMP_VAULT_TESTING
+    if let l = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LSOF"] { lsof = l }        // a stand-in for it
+    #endif
+    let r = runProcess(lsof, ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpc"], env: helperEnv(), stdin: [], timeout: 45,
                        deadline: deadline)
+    // What it said counts only when it ran to its end (0, or 1 when it found nothing): cut short, it may have named only some.
+    guard r.status == 0 || r.status == 1, !r.timedOut, !r.interrupted, !r.cancelled, !r.tooLarge, r.refused == nil else {
+        return (r.refused ?? (r.interrupted ? "interrupted (the vault is locking)" : "couldn't tell which program listens on 127.0.0.1:\(port) (lsof "
+                + (r.spawned ? "didn't finish: this Mac may be very busy" : "couldn't be started") + "): try again"), false)
+    }
     var procs: [(pid: Int32, name: String)] = []
     var pid: Int32 = -1
     for line in String(decoding: r.stdout, as: UTF8.self).split(separator: "\n") {
@@ -245,7 +266,7 @@ func checkListener(port: Int, gatewayPath: String?, gatewaySHA256: String?, allo
         if line.hasPrefix("c") && pid > 0 { procs.append((pid, String(line.dropFirst()))) }
     }
     if procs.isEmpty {
-        return ("nothing listens on 127.0.0.1:\(port): is the VM running? (metacomputer start)", false)
+        return ("nothing listens on 127.0.0.1:\(port): is the VM running? If not, run \(vmCommand(vm, "start"))", false)
     }
     let pinned = URL(fileURLWithPath: want).resolvingSymlinksInPath().path
     for p in procs {
@@ -254,11 +275,12 @@ func checkListener(port: Int, gatewayPath: String?, gatewaySHA256: String?, allo
         }
         let have = processPath(p.pid).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
         guard have == pinned else {
-            return ("127.0.0.1:\(port) is served by \(clean(have ?? "an unknown program", max: 200)), not the pinned gateway \(clean(pinned, max: 200)); refusing (\(rebindHint))", true)
+            return ("127.0.0.1:\(port) is served by another program, not the pinned gateway; refusing (\(rebind)): "
+                    + "\(clean(have ?? "an unknown program", max: 200)), not \(clean(pinned, max: 200))", true)
         }
     }
     guard let bytes = try? readFileBytes(pinned, max: 512 << 20), sha256Hex(bytes) == wantHash else {
-        return ("the gateway program \(clean(pinned, max: 200)) isn't the one pinned at bind (its contents changed); refusing (\(rebindHint))", true)
+        return ("the gateway program isn't the one pinned at bind (its contents changed); refusing (\(rebind)): \(clean(pinned, max: 200))", true)
     }
     return nil
 }
@@ -309,23 +331,22 @@ final class GuestRunner {
         // check (and a binding without a valid alias for it is refused before any connection).
         if t.binding.isRemote {
             guard let a = t.binding.host_key_alias, validHostKeyAlias(a), validHost(t.binding.sshDestination) else {
-                return ("the binding of VM \(t.vm) names an address without its host key's name: bind it again", true)
+                return ("the binding of VM \(t.vm) names an address without its host key's name: run \(bindCommand(t.vm)) again", true)
             }
             // Its provider's tunnel: the program pinned at bind, unchanged (as the gateway's is checked), and the
             // provider's own id for the computer still the bound one.
-            if let why = tunnelProblem(t.binding) { return (why, true) }
-            if let problem = providerProblem(t.binding, deadline: deadline) { return problem }
+            if let why = tunnelProblem(t) { return (why, true) }
+            if let problem = providerProblem(t, deadline: deadline) { return problem }
             // The computer it was bound to must still be the one of that name: deleted, or made again, it isn't,
             // and the old server (which may still exist, and accept these keys) must get nothing.
             guard let want = t.binding.computer_id,
                   readComputerID(computerIDPath(opsKey: t.binding.ops_key_path)) == want else {
-                return ("the computer bound as VM \(t.vm) was deleted or made again since it was bound (its identity "
-                        + "changed): nothing was sent. If this is the computer you mean, run `metacomputer secrets bind` "
-                        + "again", true)
+                return ("the bound computer was deleted or made again since (its identity changed): "
+                        + "nothing was sent. If it's the one you mean, run \(bindCommand(t.vm)) again", true)
             }
             return nil
         }
-        return checkListener(port: t.binding.ssh_port, gatewayPath: t.binding.gateway_path, gatewaySHA256: t.binding.gateway_sha256,
+        return checkListener(vm: t.vm, port: t.binding.ssh_port, gatewayPath: t.binding.gateway_path, gatewaySHA256: t.binding.gateway_sha256,
                              allowedNames: listenerNames, deadline: deadline)
     }
 
@@ -337,14 +358,14 @@ final class GuestRunner {
              deadline: Moment? = nil, maxStdout: Int = 1 << 20, release: (() -> String?)? = nil) throws -> ProcResult {
         let b = t.binding
         guard let pin = pinnedHostKeyOptions(binding: b) else {
-            throw VaultError("the pinned host key for VM \(t.vm) is damaged: bind it again", code: Exit.error)
+            throw VaultError("the pinned host key for VM \(t.vm) is damaged: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
-        guard let proxy = proxyCommand(b) else {
-            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: bind it again", code: Exit.error)
+        guard let proxy = proxyCommand(t) else {
+            throw VaultError("the tunnel pinned for VM \(t.vm) can't be run: run \(bindCommand(t.vm)) again", code: Exit.error)
         }
         // A computer behind its provider's tunnel: the provider is asked right before every connection, not only before
         // a step's first (a check and its fill are two connections, and the computer of that name can change between).
-        if let problem = providerProblem(b, deadline: deadline) {
+        if let problem = providerProblem(t, deadline: deadline) {
             throw VaultError(problem.reason, code: problem.denied ? Exit.denied : Exit.error)
         }
         if let release = release {
@@ -380,7 +401,7 @@ final class GuestRunner {
               release: (() -> String?)? = nil) throws -> [String: Any] {
         guard let user = t.binding.fill_user, let key = t.binding.fill_key_path else {
             return ["ok": false, "status": "error",
-                    "reason": "VM \(t.vm) was bound by an earlier version without the fill account: run `metacomputer secrets bind` again"]
+                    "reason": "VM \(t.vm) was bound by an earlier version without the fill account: run \(bindCommand(t.vm)) again"]
         }
         var req = request
         var valueString: String?
@@ -446,7 +467,7 @@ final class GuestRunner {
     func read(_ t: GuestTarget, request: [String: Any], timeout: TimeInterval, deadline: Moment? = nil) throws -> GuestRead {
         guard let user = t.binding.fill_user, let key = t.binding.fill_key_path else {
             return GuestRead(ok: false, origin: nil, text: "", links: [],
-                             reason: "VM \(t.vm) was bound by an earlier version without the fill account: run `metacomputer secrets bind` again")
+                             reason: "VM \(t.vm) was bound by an earlier version without the fill account: run \(bindCommand(t.vm)) again")
         }
         guard let encoded = try? JSONSerialization.data(withJSONObject: request) else { throw VaultError("cannot encode the request", code: Exit.error) }
         let r = try ssh(t, user: user, key: key, remote: secretFillCommand, input: Array(encoded) + [0x0A], timeout: timeout, deadline: deadline,
@@ -610,18 +631,22 @@ func sshBaseOptions(key: String, port: Int, remote: Bool = false, proxy: String 
 
 /// What's wrong with a binding's tunnel now, or nil: its program must be the one pinned at bind (path and contents),
 /// its arguments words the ProxyCommand passes as they are. A binding without one has nothing to check.
-func tunnelProblem(_ b: VMBinding) -> String? {
+func tunnelProblem(_ t: GuestTarget) -> String? {
+    let b = t.binding
     guard let prog = b.tunnel_program else {
-        return b.tunnel_sha256 == nil && b.tunnel_args == nil ? nil : "the binding's tunnel is incomplete: bind it again"
+        return b.tunnel_sha256 == nil && b.tunnel_args == nil ? nil : "the binding's tunnel is incomplete: run \(bindCommand(t.vm)) again"
     }
     guard matches(prog, "^/[A-Za-z0-9._/+@_-]{1,400}$"), let want = b.tunnel_sha256, (b.tunnel_args ?? []).allSatisfy(validTunnelArg) else {
-        return "the binding's tunnel isn't one this vault runs: bind it again"
+        return "the binding's tunnel isn't one this vault runs: run \(bindCommand(t.vm)) again"
     }
-    guard let have = fileSHA256(prog), have == want else {
-        return "the tunnel program \(clean(prog, max: 200)) isn't the one pinned at bind (its contents changed, or it's gone): "
-            + "nothing was sent. If you updated it, run `metacomputer secrets bind` again"
-    }
+    guard let have = fileSHA256(prog), have == want else { return "\(tunnelChanged(t.vm)): \(clean(prog, max: 200))" }
     return nil
+}
+
+/// Why nothing goes through a tunnel whose program isn't the pinned one any more. (Some are metacomputer's own, and an update can change them.)
+func tunnelChanged(_ vm: String) -> String {
+    "the tunnel program isn't the one pinned at bind (its contents changed, or it's gone): nothing was sent. After an update "
+        + "of metacomputer or it, run \(bindCommand(vm)) again"
 }
 
 /// The binding's tunnel program as it's run: its pinned path read once, those bytes checked against the pin and copied
@@ -659,15 +684,13 @@ func stagedTunnel(_ b: VMBinding) -> String? {
 /// Whether the provider still names the bound computer: the tunnel's program (its staged copy), asked with the
 /// binding's check arguments, answers JSON whose "id" is the one pinned at bind. nil when it does, or when the binding
 /// has no provider id; (reason, denied) otherwise (denied: another computer; not denied: it couldn't be asked).
-func providerProblem(_ b: VMBinding, deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
+func providerProblem(_ t: GuestTarget, deadline: Moment? = nil) -> (reason: String, denied: Bool)? {
+    let b = t.binding
     guard let want = b.tunnel_id else { return nil }
     guard let cargs = b.tunnel_check_args, !cargs.isEmpty, cargs.allSatisfy(validTunnelArg) else {
-        return ("the binding's provider check isn't one this vault runs: bind it again", true)
+        return ("the binding's provider check isn't one this vault runs: run \(bindCommand(t.vm)) again", true)
     }
-    guard let prog = stagedTunnel(b) else {
-        return ("the tunnel program isn't the one pinned at bind (its contents changed, or it's gone): nothing was sent. "
-                + "If you updated it, run `metacomputer secrets bind` again", true)
-    }
+    guard let prog = stagedTunnel(b) else { return (tunnelChanged(t.vm), true) }
     let r = runProcess(prog, cargs, env: helperEnv(), stdin: [], timeout: 30, deadline: deadline, maxStdout: 1 << 20)
     guard r.status == 0, !r.tooLarge, !r.timedOut,
           let obj = try? JSONSerialization.jsonObject(with: Data(r.stdout)) as? [String: Any] else {
@@ -676,7 +699,7 @@ func providerProblem(_ b: VMBinding, deadline: Moment? = nil) -> (reason: String
     let id = (obj["id"] as? String) ?? ((obj["data"] as? [String: Any])?["id"] as? String)
     guard let have = id, have == want else {
         return ("the provider's computer of that name isn't the one bound (another id: deleted and made again since?): "
-                + "nothing was sent. If this is the computer you mean, run `metacomputer secrets bind` again", true)
+                + "nothing was sent. If it's the one you mean, run \(bindCommand(t.vm)) again", true)
     }
     return nil
 }
@@ -685,9 +708,10 @@ func providerProblem(_ b: VMBinding, deadline: Moment? = nil) -> (reason: String
 /// (`mcomp-vault _tunnel --sha256 PIN -- STAGED-COPY ARGS...`, which checks the copy's contents again right before it
 /// runs it, and ends the tunnel when ssh goes); nil when it can't be said safely. ssh hands the line to /bin/sh
 /// (helperEnv has no SHELL) after its own %-expansion: every word is single-quoted, and none may hold a quote or a %.
-func proxyCommand(_ b: VMBinding) -> String? {
+func proxyCommand(_ t: GuestTarget) -> String? {
+    let b = t.binding
     guard b.tunnel_program != nil else { return "none" }
-    guard tunnelProblem(b) == nil, let staged = stagedTunnel(b), let pin = b.tunnel_sha256, let me = processPath(getpid()),
+    guard tunnelProblem(t) == nil, let staged = stagedTunnel(b), let pin = b.tunnel_sha256, let me = processPath(getpid()),
           !staged.contains("'"), !staged.contains("%"),
           !me.contains("'"), !me.contains("%"), me.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f }),
           staged.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f }) else { return nil }
