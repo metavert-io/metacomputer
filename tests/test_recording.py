@@ -2202,6 +2202,14 @@ def only_in_vm_checks():
 
         # The same name again, which this time comes whole and is then moved away; a recording that came whole at once.
         c = got["nothing"][1]
+        scripts = os.path.join(c.td, "lab", "scripts")
+        os.symlink(os.path.join(LAB, "scripts"), scripts)           # (vm-commands.sh, which record start reads)
+        for vm in ("up", "down"):
+            r = c.cli("do_record start nothing", "RECORD_TO=guest", FAKE_VM=vm, MC_PROVIDER_COPY_KEYS="")
+            check(f"record start NAME, when the only whole video of an earlier NAME is in the computer ({vm}): refused, saying "
+                  "how to copy it, nothing noted", r.returncode == 9 and "only whole video of an earlier recording called nothing"
+                  in r.stderr and "recordings --sync" in r.stderr and not os.path.exists(c.state), (r.returncode, r.stderr[-400:]))
+        os.remove(scripts)                                          # (without it, record start goes ahead)
         c.cli("do_record start nothing", "RECORD_TO=guest")
         r = c.cli("do_record stop")
         os.rename(os.path.join(c.rec, "nothing.mp4"), os.path.join(td, "moved.mp4"))
@@ -2210,6 +2218,8 @@ def only_in_vm_checks():
         check("vm delete goes on once a recording has come whole, wherever it is now", r.returncode == 0
               and delete(c) == (True, "") and did and not said and os.path.exists(os.path.join(fine.rec, "fine.mp4")),
               (r.stderr[-300:], did, said))
+        r = fine.cli(vm_delete_step() + "do_record start other", "RECORD_TO=guest")
+        check("...and another name starts as before", r.returncode == 0 and os.path.exists(fine.state), r.stderr[-300:])
 
         # Not noted here (the VM's own doing), and its name is taken here; and a note that can't be made.
         c = Computer(os.path.join(td, "own"), os.path.join(td, "own", "rec"), video)

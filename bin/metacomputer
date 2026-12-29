@@ -2453,6 +2453,14 @@ do_record() {
       dir="$(record_dir)" || exit 1
       local taken="$dir has a recording called $name already, finished or not, of this computer or another; pick another name"
       record_taken "$dir" "$name" && die "$taken"
+      # The VM's recorder writes over what has the name there: never the only whole video of an earlier recording.
+      if [ "$mode" = guest ]; then
+        declare -f vm_recordings_left >/dev/null || . "$LAB_ROOT/scripts/vm-commands.sh"
+        local only; only="$(vm_recordings_left)" || true      # (all it may have, when it can't be asked)
+        case $'\n'"$only"$'\n' in *$'\n'"$name"$'\n'*)
+          die "$VM_NAME has the only whole video of an earlier recording called $name, and this one would be written over it. Copy it first ($(mc_cmd) recordings --sync), or pick another name" ;;
+        esac
+      fi
       mc_number MCOMP_RECORD_WAIT "${MCOMP_RECORD_WAIT:-60}"      # (before anything is noted: a value it can't take ends it here)
       # Noted before anything records: a start that's cut short leaves a recording that record stop knows. (unsure: a
       # minute, about all its recorder gets to start, until it's known how long that took.)
