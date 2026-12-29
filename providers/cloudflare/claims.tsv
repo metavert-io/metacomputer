@@ -59,7 +59,8 @@ docs/cloudflare.md	it's never given up on before the snapshot expires	worker/log
 docs/cloudflare.md	a second object of the Worker, the refresher, restores each in a container of its own	worker/index.js	this.env.COMPUTER.get(this.env.COMPUTER.idFromName(L.REFRESHER))
 docs/cloudflare.md	a second object of the Worker, the refresher, restores each in a container of its own	worker/index.js	// The refresh, running or not: one snapshot due per look, in the refresher's container.\n      r = await this.rec();\n      await this.refreshDue(r, Date.now());
 SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	remote.py	guard=create_lock(R, s)
-SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	if got is not None and not self.owns_script(name, got, op, rest):
+SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	got = rest.uploaded(worker)\n        if got is None:\n            raise AdapterError(
+SECURITY.md	under a lock on this Mac held through it, and the Worker read back after it must carry this build's operation	adapter.py	if not self.owns_script(name, got, op, rest):
 SECURITY.md	a container Cloudflare doesn't end after it is recorded and said as it is \(stopping	worker/index.js	r.state = "stopping";
 SECURITY.md	a container Cloudflare doesn't end after it is recorded and said as it is \(stopping	worker/index.js	!try { await this.c.destroy(); } catch {}\n    r.state = "stopped";
 SECURITY.md	and before a byte of its body is read: the signature covers the body's length and hash, sent in a header	worker/index.js	const auth = await L.verify(env.MCOMP_KEY, req.method, url, header, declared, Date.now());\n    if (!auth.ok) return json({ error: "unauthorized" }, 401);

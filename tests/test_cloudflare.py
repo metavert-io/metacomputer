@@ -1565,6 +1565,36 @@ def _create_race():
     check("[P2-create] ...replaced by another operation's right after the upload: caught by the read-back, refused, left alone",
           e and "another computer's or operation's bindings" in e and "made_worker" not in journal2
           and next(b["text"] for b in c2.scripts["metacomputer-box"]["bindings"] if b["name"] == "MCOMP_OP") == other, (e, journal2))
+    # The read-back finding nothing: looked for again (it can take a moment to show), and never taken for this build's own.
+    def uploading(after, answer=None):
+        """A create whose upload Cloudflare takes (or, with `answer`, refuses with a 200), the Worker's settings then not
+        found `after` times: (what it raised, what it journaled, the stand-in)."""
+        c_ = CF()
+        real = c_.route
+
+        def route(method, p, qs, body, headers):
+            put = method == "PUT" and p == "/workers/scripts/metacomputer-box"
+            if put and answer:
+                return 200, answer
+            out = real(method, p, qs, body, headers)
+            c_.hidden = after if put else c_.hidden
+            return out
+        c_.route = route
+        rest_ = rest_on(c_)
+        a_ = cf.Cloudflare({"box": computer("box", SSH_DIR="/nonexistent")}, {}, rest=rest_, images=images.Registries(rest_, send=c_.send))
+        did = []
+        said = raises(a_.create, "box", op=OP, key="c" * 64, modules={"index.js": b"x", "logic.js": b"y"},
+                      made=lambda what, v: did.append(what))
+        return said, did, c_
+    e, did, c5 = uploading(3)
+    check("create: its Worker not shown yet right after the upload: looked for again until it is, then checked and gone on with",
+          e is None and did[-1] == "made_app" and c5.hidden == 0, (e, did, c5.hidden))
+    e, did, c5 = uploading(10 ** 6)
+    check("...never shown: refused, not recorded as made, its address not turned on", e and "shows no Worker" in e
+          and did[-1] == "worker_sent" and "workers_dev" not in c5.scripts["metacomputer-box"], (e, did))
+    e, did, c5 = uploading(0, {"success": False, "errors": [{"code": 10021, "message": "No such module"}], "result": None})
+    check("...an upload Cloudflare refuses in an answer that says 200: refused with its own words, as any other call",
+          e and "10021" in e and "No such module" in e and did[-1] == "worker_sent" and not c5.scripts, (e, did))
     # The lock on this Mac: a second create of the same Worker name waits for the first, and is refused when it can't.
     c3 = CF()
     rest3 = rest_on(c3)

@@ -457,8 +457,11 @@ class Cloudflare(RemoteVM):
                                    "uploaded nothing (choose another name: vm create --worker NAME)")
             made("worker_sent", worker)
             rest.upload(worker, modules, {"MCOMP_COMPUTER": name, "MCOMP_OP": op, "MCOMP_SIZE": size}, key, ref, size)
-            got = rest.script_settings(worker)
-        if got is not None and not self.owns_script(name, got, op, rest):
+            got = rest.uploaded(worker)
+        if got is None:
+            raise AdapterError(f"Cloudflare took the upload of {worker} but shows no Worker of that name, so nothing says "
+                               "it's this build's: this computer wasn't made")
+        if not self.owns_script(name, got, op, rest):
             raise AdapterError(f"the Worker named {worker} carries another computer's or operation's bindings just after "
                                "this upload (another vm create replaced it): metacomputer leaves it alone, and this "
                                "computer wasn't made")
