@@ -1259,7 +1259,7 @@ vm_delete_remote() {
     local own=(ssh -o BatchMode=yes "${MC_OWNER_OPTS[@]}" "${SETUP_USER:-}@${SSH_HOST:-}")
     # This version's remote-uninstall, sent there for the server's sh: the one it has is the version's that set it up.
     "${own[@]}" 'sudo -n sh -s all' < "$LAB_ROOT/$(mc_guest remote)/rootfs/opt/metacomputer/bin/remote-uninstall" \
-      || die "it couldn't be taken off (above: your own SSH, with sudo that doesn't ask, is needed); nothing here was deleted"
+      || die "it couldn't be taken off, or not all of it (above; your own SSH, with sudo that doesn't ask, is needed). Nothing here was deleted: run this again"
     "${own[@]}" true </dev/null || die "after the removal your own account can't sign in to ${SSH_HOST:-?}: use your provider's console. Nothing here was deleted"
     ok "your own account still signs in"
     gone+=("metacomputer's setup on your server")

@@ -86,7 +86,8 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   accounts away, and the firewall before what makes the network wait for it: a setup that's cut off (a full disk, the
   power) leaves you your access, and can be run again. After the setup and again after its reboot, a fresh
   connection of yours is checked; if it can't sign in, the desktop's programs are ended and the setup's firewall and SSH
-  settings taken back off (`/opt/metacomputer/bin/remote-uninstall rollback`), and the build stops, saying so. A fresh
+  settings taken back off (`/opt/metacomputer/bin/remote-uninstall rollback`), and the build stops, saying so. (When the
+  desktop's account can't be locked, only the SSH settings come off: the firewall stays on until you run that again.) A fresh
   connection is a new ssh process that never shares one you have open (`-o ControlMaster=no -o ControlPath=none` over
   your own ssh config), so a check can't pass through a connection made before the setup changed anything. None of these
   connections forwards anything of your Mac's to the server, whatever your ssh config says (`ForwardAgent=no`,
@@ -101,7 +102,9 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   firewall off (the network's dependency on it first, so stopping it doesn't stop the network; its one nftables table and
   its service; other rules are untouched), takes its SSH settings out, leaving yours as you have them by then, turns the
   idle stop off, removes its sudo rules and the accounts' key lists, and ends what still runs as the other three. An
-  account of the server's own under one of those names (a setup stops at it) is left as it is. Then a fresh connection
+  account of the server's own under one of those names (a setup stops at it) is left as it is. When one of the four can't
+  be locked (an upgrade on the server can hold the accounts for a moment), it tries for about half a minute and then stops
+  there, the firewall still on: run it again. Then a fresh connection
   of yours is checked before anything is removed here.
 - **What that doesn't put back:** the four accounts stay, locked, with their home folders, and so do the packages it
   installed and upgraded, with Mozilla's and Google's package sources and the settings of the desktop and the browsers,

@@ -4125,11 +4125,22 @@ def review_remove_from_server(c):
     program = os.path.join(td, "program")
     with open(os.path.join(fakessh, "ssh"), "w") as f:
         f.write(f'#!/bin/sh\nfor a in "$@"; do last="$a"; done\necho "$last" >> {sshlog}\n'
-                f'case "$last" in *"sh -s"*) cat > {program} ;; esac\nexit 0\n')
+                f'case "$last" in *"sh -s"*) cat > {program}; [ ! -e {td}/stops ] || exit 1 ;; esac\nexit 0\n')
     os.chmod(os.path.join(fakessh, "ssh"), 0o755)
-    r = subprocess.run([b.mc, "vm", "delete", "own1", "--confirm", "own1", "--remove-from-server"],
-                       env=b.env(PATH=f"{fakessh}:{real}"), capture_output=True, text=True, timeout=120,
-                       stdin=subprocess.DEVNULL)
+    def delete():
+        return subprocess.run([b.mc, "vm", "delete", "own1", "--confirm", "own1", "--remove-from-server"],
+                              env=b.env(PATH=f"{fakessh}:{real}"), capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+    stops = os.path.join(td, "stops")
+    open(stops, "w").close()
+    r = delete()
+    check("vm delete --remove-from-server, when the server's side stops early (an account that couldn't be locked): nothing "
+          "here is deleted, and it says to run it again", r.returncode != 0 and "or not all of it" in r.stderr
+          and "Nothing here was deleted: run this again" in r.stderr and os.path.exists(idf)
+          and os.path.exists(os.path.join(b.co, "config", "vms", "own1.env")), (r.returncode, r.stderr[-400:]))
+    os.unlink(stops)
+    os.unlink(sshlog)
+    r = delete()
     sent = open(sshlog).read().splitlines() if os.path.exists(sshlog) else []
     check("vm delete --remove-from-server: remote-uninstall all through your own SSH with sudo, then a fresh "
           "connection of yours checked, then the settings and identity removed",
@@ -4760,7 +4771,8 @@ for a in "$@"; do last="$a"; done
 case " $* " in
   *" jon@192.0.2.9 "*) ;;
   *) echo "$last" >> "$D/signs"
-     case "$last" in *"remote-uninstall rollback") [ -e "$D/takes-back" ] && rm "$D/shut-out" && exit 0 ;; esac
+     case "$last" in *"remote-uninstall rollback") [ -e "$D/takes-back" ] && rm "$D/shut-out" && exit 0
+       [ ! -e "$D/half-back" ] || { rm "$D/shut-out"; exit 1; } ;; esac
      exit 255 ;;
 esac
 case "$last" in
@@ -4854,6 +4866,13 @@ def own_server_look(td):
         check("...and one that couldn't be taken back: its last words don't say that it was", g["rc"] != 0
               and "couldn't sign in afterwards (after the bootstrap)" in last and "may still be in force" in last
               and "rolled back" not in g["out"] and "off again" not in g["out"], g["seen"])
+        check("...it names what to run on the server, and closes the setup's downloads in a firewall that may still be on",
+              "remote-uninstall rollback on the server" in last and "rm -f /etc/metacomputer/setup-egress" in g["signs"], (last, g["signs"]))
+        g = build(key, "", 0, there=("shuts-out", "half-back"))
+        last = ends(g)
+        check("...and one that gave you your access back but left the firewall on (an account that couldn't be locked): it says "
+              "that you're in again, never that all of it is off", g["rc"] != 0 and "your account signs in again" in g["out"]
+              and "may still be in force" in last and "off again" not in g["out"], g["seen"])
         there = os.path.join(LAB, "guests", "ubuntu", "remote")
         ours = {n: open(os.path.join(there, *([] if n.endswith(".sh") else ["rootfs", "opt", "metacomputer", "bin"]), n)).read()
                 for n in ("bootstrap.sh", "guest-firewall", "remote-uninstall")}

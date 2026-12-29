@@ -2958,16 +2958,53 @@ def taken_off_checks(td):
     check("...from the server's console, before anyone has connected since its start, it gets to the end too (sshd checks its "
           "settings only where its folder is)", at.get("root: install -d -m 0755 /run/sshd", 9999) < at.get("root: sshd -t", -1), calls[:14])
 
-    # An account that can't be locked: the rest is done, and it says which one it is; the Mac then keeps what it has of it.
+    # An account that can't be locked keeps the firewall on: what runs as it, or starts as it, isn't the owner's.
+    def locks_after(s, fails, account="cua"):
+        """usermod can't lock this account for so many tries (another program changes the accounts). Nothing really sleeps."""
+        with open(s.g.p("/usr/sbin/usermod")) as f:
+            real = f.read().split("\n", 1)[1].replace('"${0##*/}"', "usermod")
+        left = s.g.write("/standin/usermod-busy", f"{fails}\n")
+        for d in ("/usr/bin", "/usr/sbin"):
+            s.g.write(d + "/usermod", f"""#!/bin/sh
+read -r n < {left}
+if [ "$*" = "-L -e 1 {account}" ] && [ "$n" -gt 0 ]; then
+  echo "$((n - 1))" > {left}
+  echo "usermod: cannot lock /etc/passwd; try again later." >&2; exit 1
+fi
+{real}""", 0o755)
+        if os.path.islink(s.g.p("/usr/bin/sleep")):
+            os.unlink(s.g.p("/usr/bin/sleep"))
+        s.g.write("/usr/bin/sleep", "#!/bin/sh\n", 0o755)
+
+    def settings(s):
+        return sorted(f for f in os.listdir(s.g.p("/etc/ssh/sshd_config.d")) if "-metacomputer" in f)
+
     s = set_up()
-    s.g.answers["usermod -L -e 1 cua"] = [1, "usermod: cannot lock /etc/passwd; try again later.\n"]
+    locks_after(s, 2)
     rc, said, calls, at = off(s)
-    check("an account that couldn't be locked is said, never that they all are, and the program fails: it's run again",
-          rc == 1 and "couldn't lock the account cua" in said and "try again later" in said and "accounts are locked" not in said
-          and end + "cua" in at and table in at and firewall_on(s) == (False, False), (rc, said[-500:]))
+    check("an account that can't be locked just then is tried again, and the setup is taken off", rc == 0 and lock + "cua" in at
+          and at[lock + "cua"] < at.get(table, -1) and "accounts are locked" in said and "couldn't lock" not in said, (rc, said[-500:]))
+    # (An earlier version's setup took over an account that was there: only its key list says that it's metacomputer's.)
+    s = set_up()
+    s.g.write("/etc/passwd", s.g.moved(re.sub(r"(?m)^(cua:x:\d+:\d+):[^:]*:", r"\1:Someone:", s.g.read("/etc/passwd"))))
+    was = settings(s)
+    locks_after(s, 9999)
+    rc, said, calls, at = off(s)
+    check("one that still can't be locked: it says which, and stops there, with the firewall and the SSH settings in force",
+          rc == 1 and "couldn't lock the account cua" in said and "try again later" in said and "Run this again" in said
+          and "accounts are locked" not in said and table not in at and firewall_on(s)[0] and was and settings(s) == was
+          and s.g.read("/etc/ssh/metacomputer-keys/cua"), (rc, said[-500:], calls[-6:], firewall_on(s), was, settings(s)))
     rc, said, calls, at = off(s, "rollback")
-    check("...a rollback, which gives its owner their access back, does all of it and only says so",
-          rc == 0 and "couldn't lock the account cua" in said and "SSH settings back" in said, (rc, said[-300:]))
+    check("...a rollback gives the server's owner their access back all the same, leaves the firewall on, says so and fails",
+          rc == 1 and "couldn't lock the account cua" in said and "SSH settings back" in said and "firewall is still on" in said
+          and "run this again" in said and table not in at and firewall_on(s)[0] and not [f for f in settings(s) if f[0] == "1"],
+          (rc, said[-500:], firewall_on(s), settings(s)))
+    locks_after(s, 0)
+    rc, said, calls, at = off(s)
+    check("...and run again once it can be, it's still known as metacomputer's, though its comment is someone else's: it's "
+          "locked, its programs end and the firewall goes", rc == 0 and "isn't metacomputer's" not in said and "accounts are locked" in said
+          and at.get(lock + "cua", 9999) < at.get(end + "cua", -1) < at.get(table, -1) and firewall_on(s) == (False, False),
+          (rc, said[-500:], calls[:8]))
 
     # An account of the server's own under one of those names: a setup stops at it before it changes anything, and the
     # program that's sent there leaves it alone. So does a server's own program with its owner's account.

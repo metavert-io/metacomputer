@@ -4499,6 +4499,11 @@ CLAIMS = [
      lambda m: 'case "$(getent passwd "$u" | cut -d: -f5)" in metacomputer*) mine=yes ;; *) mine="" ;; esac' in fn_src(REMOTE_UNINSTALL, "ours")
      and 'mcfill|mcproxy) case "$w" in metacomputer*) ;; *) taken=' in raw("guests/ubuntu/remote/bootstrap.sh")),
     ("docs/remote.md", r"the desktop's programs are ended and the setup's firewall and SSH\s+settings taken back off", lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"When the\s+desktop's account can't be locked, only the SSH settings come off: the firewall stays on until you run that again",
+     lambda m: accounts_ended_first()),
+    ("docs/remote.md", r"it tries for about half a minute and then stops\s+there, the firewall still on: run it again",
+     lambda m: accounts_ended_first() and '[ "$n" -ge 10 ]' in fn_src(REMOTE_UNINSTALL, "lock")
+     and "n=$((n + 1)); sleep 3\n" in fn_src(REMOTE_UNINSTALL, "lock")),
     ("SECURITY.md", r"which first locks metacomputer's accounts and ends every program that still runs in the desktop,\s+since nothing keeps "
                     r"those from your network once the firewall is off", lambda m: accounts_ended_first()),
     ("SECURITY.md", r"checks your account's access before\s+its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
@@ -9022,12 +9027,13 @@ def accounts_ended_first():
     """What takes the setup off a server locks metacomputer's accounts and ends what runs in the desktop ahead of the
     firewall that keeps it from the owner's network (tests/test_guests.py taken_off_checks runs it)."""
     back, rest = raw(REMOTE_UNINSTALL).rsplit('\ncase "${1:-}" in\n', 1)[1].split("\n  all)\n")
-    steps = ['accounts="$(ours cua mcfill mcproxy cuaadmin)"\n', 'for u in $accounts; do lock "$u"; done\n',
+    steps = ['accounts="$(ours cua mcfill mcproxy cuaadmin)"\n', 'for u in $accounts; do\n      lock "$u" || { echo ', "; exit 1; }\n    done\n",
              'for u in $accounts; do [ "$u" != cua ] || ended "$u"; done\n', "\n    firewall_off; ssh_back\n"]
     at = [rest.find(x) for x in steps]
     return (-1 not in at and at == sorted(at) and 'usermod -L -e 1 "$1"' in fn_src(REMOTE_UNINSTALL, "lock")
             and 'while pkill -KILL -u "$1"' in fn_src(REMOTE_UNINSTALL, "ended")
-            and 0 < back.find('for u in $(ours cua); do lock "$u"; ended "$u"; done\n') < back.find("firewall_off; ssh_back ;;"))
+            and 0 < back.find('for u in $(ours cua); do\n') < back.find('if ! lock "$u"; then\n        ssh_back\n')
+            < back.find('        exit 1\n      fi\n      ended "$u"\n') < back.find("firewall_off; ssh_back ;;"))
 
 
 def owner_looked_first():

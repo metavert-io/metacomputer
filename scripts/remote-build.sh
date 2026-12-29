@@ -359,11 +359,12 @@ else
   owner_check() { # WHEN
     "${OWN[@]}" true </dev/null 2>/dev/null && { ok "your own account still signs in ($1)"; return 0; }
     warn "your account $SETUP_USER can't sign in to $SSH_HOST any more ($1): taking the setup's SSH settings and firewall back off"
-    ROLLED_BACK=1
     local now="its SSH settings and firewall are off again; the rest of it is still there (metacomputer vm delete $VM_NAME --remove-from-server takes that off)"
-    gssh admin 'sudo /opt/metacomputer/bin/remote-uninstall rollback' \
-      || { now="its SSH settings and firewall may still be in force there"
-           warn "the rollback failed: sign in another way (your provider's console) and run sudo /opt/metacomputer/bin/remote-uninstall rollback"; }
+    if gssh admin 'sudo /opt/metacomputer/bin/remote-uninstall rollback'; then ROLLED_BACK=1
+    else
+      now="its SSH settings or its firewall may still be in force there: run sudo /opt/metacomputer/bin/remote-uninstall rollback on the server"
+      warn "taking them back off didn't finish (above, if the server answered)"
+    fi
     "${OWN[@]}" true </dev/null 2>/dev/null && ok "your account signs in again" || warn "your account still can't sign in: use your provider's console"
     BUILD_QUIET_EXIT=0
     die "the setup was stopped because your own account couldn't sign in afterwards ($1): $now"
