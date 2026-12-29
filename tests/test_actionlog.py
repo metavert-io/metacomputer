@@ -168,6 +168,7 @@ class Relay:
         open(driver, "w").write(DRIVER)
         self.base, self.key, self.n = os.path.join(self.td, "actions"), os.path.join(self.td, "keys", "action-log"), 0
         self.sitting = os.path.join(self.td, "run", "owners", "sitting")
+        self.beside = []                # (what each call's answer had beside its words: its structured part)
         relay = [os.path.join(LAB, "lib", "mcp_relay.py")]
         if "SLOW" in env:
             relay = [os.path.join(self.td, "slowed.py"), os.path.join(LAB, "lib")]
@@ -190,7 +191,9 @@ class Relay:
                                         "params": {"name": name, "arguments": args or {}}}) + "\n").encode())
         self.p.stdin.flush()
         if answer:
-            return json.loads(self.p.stdout.readline())["result"]["content"][0]["text"]
+            res = json.loads(self.p.stdout.readline())["result"]
+            self.beside.append(res.get("structuredContent"))
+            return res["content"][0]["text"]
         if answer is None:
             return None
         n = self.n
@@ -530,6 +533,12 @@ def sittings():
         said = [r.ask(m) for m in ("initialize", "tools/list", "resources/read")]
         calls = [r.call("click"), r.call("list_windows")]
         os.remove(r.sitting)
+        handoff, now = os.path.join(os.path.dirname(r.sitting), owners.HANDOFF_FILE), time.time()
+        with open(handoff, "w") as f:
+            json.dump({"v": 1, "id": "h-cccccccccccc", "status": "open", "why": "captcha", "say": "Tick the box", "opened": now,
+                       "deadline": now + 120, "timeout_s": 120, "cwd": "/x", "claude_pid": None}, f)
+        paused = r.call("click")
+        os.remove(handoff)
         after, read = r.ask("resources/read"), r.call("count")
         r.p.stdin.close()
         rest, got = r.p.stdout.read(), r.ended()
@@ -537,6 +546,9 @@ def sittings():
               all("approving it at their own terminal" in t for t in [m.get("error", {}).get("message", "") for m in said] + calls)
               and after.get("result", {}).get("content", [{}])[0].get("text") == "1" and read == "2" and not rest
               and got["signed"] and got["calls"] == 1 and not got["not one result"], (said, calls, after, read, rest, got))
+        check("a sitting's refusal has its words alone; only one during the user's handoff has the hint to wait for that and "
+              "that reads work", paused.startswith("Paused: the user has the computer") and r.beside[:2] == [None, None]
+              and (r.beside[2] or {}).get("code") == "user_has_computer", (paused, r.beside))
     with Relay(SLOW='{"call": 0}', SITS="1") as r:
         said = []
         for name in ("slow", "zoom"):
@@ -549,7 +561,8 @@ def sittings():
         res = [x.get("rpc_error") or "" for x in r.records() if x["type"] == "result"]
         check("one that begins while a call is being recorded: the call isn't sent, an action or a read, and its record says "
               "that it was refused", all("approving it at their own terminal" in t for t in said + res[:2]) and read == "1"
-              and not rest and got["signed"] and got["calls"] == 3 and not got["not one result"], (said, res, read, rest, got))
+              and r.beside == [None] * 3 and not rest and got["signed"] and got["calls"] == 3 and not got["not one result"],
+              (said, r.beside, res, read, rest, got))
 
 
 def unread_messages():

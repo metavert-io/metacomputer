@@ -141,10 +141,12 @@ def main(cmd):
         with plock:
             return pending.pop(json.dumps(mid), None)
 
-    def refuse(mid, text):
+    def refuse(mid, text, structured=None):
+        """The answer to a call that goes nowhere: its words, and the structured part a handoff's has, as the hub's own
+        refusals do (an agent can be shown that part alone, so no other refusal has it)."""
         to_client((json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
             "content": [{"type": "text", "text": text}], "isError": True,
-            "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
+            **({"structuredContent": structured} if structured else {})}}) + "\n").encode())
 
     def unread(line):
         """A client's message that the log can't record: it goes nowhere. The log says so, and whose it was, and its
@@ -293,13 +295,13 @@ def main(cmd):
                 if held or h:               # the user has the computer: not recorded as a call, nothing sent
                     text = held or owners.handoff_refusal(h)
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
-                    refuse(msg["id"], text)
+                    refuse(msg["id"], text, mcp_hub.HANDOFF_REFUSED if h else None)
                     continue
                 log.call(msg["id"], name, p.get("arguments") or {}, client=client)
                 if acting:
                     # Signing the record can take a while: look again right before it goes, holding the dispatch
                     # lock across the write, so a handoff that opened meanwhile, or a sitting that began, stops it here.
-                    sent = None
+                    sent = structured = None
                     try:
                         with owners.acting():
                             held = mcp_hub.held_by_owner()
@@ -310,17 +312,13 @@ def main(cmd):
                             continue
                         text = held or STALLED.format(int(WRITE_TIMEOUT_S))
                     except owners.HandoffOpen as e:
-                        text = owners.handoff_refusal(e.rec)
+                        text, structured = owners.handoff_refusal(e.rec), mcp_hub.HANDOFF_REFUSED
                     except (OSError, TimeoutError):
                         text = ("The action-log relay couldn't check whether the user has the computer (a handoff "
                                 "being opened?), so it didn't pass the call on. Check `metacomputer handoff status`.")
                     if sent is None or answered(msg["id"]):    # (else the VM answered the part it got: its result)
                         log.result(msg["id"], name, {"error": {"message": text}})
-                        if sent is None:
-                            refuse(msg["id"], text)
-                        else:
-                            to_client((json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                                "content": [{"type": "text", "text": text}], "isError": True}}) + "\n").encode())
+                        refuse(msg["id"], text, structured)
                     if sent is False:       # the VM stopped taking messages: end the connection
                         break
                     continue
