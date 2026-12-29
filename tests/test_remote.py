@@ -2864,6 +2864,79 @@ remote_py() { printf '%s\\n' "$@" > given; }
                   and remote_mod.read_state(st0["RUN_DIR"]).get("launching") == op, (why, list(h.servers)))
         parts.append(part_launch_answer)
 
+        def part_teardown_cut_off():
+            # cloud teardown cut off (Ctrl-C) once it has told the provider to delete an unresolved launch's server: nothing
+            # shows that server any more, and the next teardown goes on with what's left of it. One settled before that is
+            # off the list already. A server that's still there, whatever the listing shows, isn't taken for gone.
+            udir, real_dir = os.path.join(rd, "cut-off"), remote_mod.unresolved_dir
+            os.makedirs(udir)
+            remote_mod.unresolved_dir = lambda: udir
+
+            def listed():
+                return [e["op"] for e in remote_mod.unresolved_launches()]
+
+            def tried(prov):
+                try:
+                    return teardown(prov)
+                except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001  (a refusal's words, or that it was cut off)
+                    return {"stopped": str(e) or type(e).__name__}
+            try:
+                for prov in ("hetzner", "digitalocean", "vultr"):
+                    label = cloud.ADAPTERS[prov].manifest["label"]
+                    h, api, st0 = box(prov)
+                    a, first, op = cloud.ADAPTERS[prov](api=api), "a6" * 16, "a7" * 16
+                    d = st0["RUN_DIR"] + "-first"
+                    os.makedirs(d)
+                    with open(os.path.join(d, "admin.pub"), "w") as f:
+                        f.write("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "F" * 43 + " first\n")
+                    one = dict(st0, VM_NAME="first", RUN_DIR=d, SSH_DIR=d)
+                    for s, o in ((one, first), (st0, op)):
+                        remote_mod.cmd_create(s, args(op=o))
+                        remote_mod.remember_unresolved(s, a, o)
+                    waits, real_wait = [], api.wait_state
+
+                    def wait(iid, want, timeout=600, waits=waits, real_wait=real_wait):
+                        waits.append(iid)
+                        if len(waits) == 2:
+                            raise KeyboardInterrupt
+                        return real_wait(iid, want, timeout=timeout)
+                    api.wait_state = wait
+                    cut = tried(prov)
+                    api.wait_state = real_wait
+                    between = (len(h.servers), len(h.fws), len(h.keys), listed())
+                    check(f"{label}: cloud teardown cut off while the second launch's server ends: the first is off the list, and "
+                          "the second stays on it, its firewall and key too", cut == {"stopped": "KeyboardInterrupt"}
+                          and between == (0, 1, 1, [op]), (cut, between))
+                    remote_mod.API_FACTORY = lambda prov=prov: vps_api(prov, StandInREST(prov))
+                    res = tried(prov)
+                    check(f"{label}: ...with another project's credentials, which show nothing of it, it stays there",
+                          res.get("unresolved_settled") == [] and listed() == [op], (res, listed()))
+                    remote_mod.API_FACTORY = lambda api=api: api
+                    res = tried(prov)
+                    check(f"{label}: ...the next teardown finishes it, without --forget", res.get("unresolved_settled") == [op]
+                          and not h.fws and not h.keys and not listed(), (res, listed()))
+
+                    # Told to delete it, cut off, and the provider still has it, though its listing doesn't say so.
+                    h, api, st0 = box(prov)
+                    remote_mod.cmd_create(st0, args(op=op))
+                    remote_mod.remember_unresolved(st0, cloud.ADAPTERS[prov](api=api), op)
+                    real_term, real_list, real_wait = api.terminate, api.instances, api.wait_state
+                    api.terminate = lambda iid: None
+                    api.wait_state = lambda iid, want, timeout=600: (_ for _ in ()).throw(KeyboardInterrupt())
+                    tried(prov)
+                    api.wait_state, api.instances = real_wait, (lambda tag_value=None, op=None: [])
+                    res = tried(prov)
+                    check(f"{label}: ...but not while the provider still has the server: it stays on the list, with its firewall "
+                          "and key", len(h.servers) == 1 and len(h.fws) == 1 and len(h.keys) == 1 and listed() == [op]
+                          and "didn't reach TERMINATED" in res.get("stopped", ""), (res, listed()))
+                    api.terminate, api.instances = real_term, real_list
+                    res = tried(prov)
+                    check(f"{label}: ...and it's deleted once it shows", res.get("unresolved_settled") == [op] and not h.servers
+                          and not h.fws and not listed(), (res, listed()))
+            finally:
+                remote_mod.unresolved_dir = real_dir
+        parts.append(part_teardown_cut_off)
+
         for part in parts:
             if AUDIT_GUARD:
                 AUDIT_GUARD(part.__name__, part)

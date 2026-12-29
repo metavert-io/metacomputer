@@ -340,7 +340,8 @@ another account, project or region. So metacomputer never takes that answer alon
   firewall, or its first-boot key.
 - **What your Mac saw end is gone**, whatever a later command's credentials find: the record keeps the server's id from
   the moment its provider has deleted it. So a `vm delete`, a `vm create` or a failed build's clean-up that's cut off
-  after that is finished by the next one.
+  after that is finished by the next one. A `cloud teardown` that's cut off while a listed launch's server ends is too,
+  as long as the launch's firewall or key is still found with the same credentials.
 - **Otherwise nothing here can tell**, and nothing is changed, on your Mac or at the provider. `status` says `unknown`,
   never `absent`; `start`, `stop`, `vm delete` and a failed build's clean-up refuse and say why. Run it again with the
   credentials the computer was made with. If you've looked at the provider and nothing of it is there (say you deleted

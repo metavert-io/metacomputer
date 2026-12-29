@@ -794,7 +794,8 @@ def unresolved_launches():
     """Launches whose answer was lost and that showed nowhere when their computer was deleted anyway (vm delete
     --checked-provider), and servers let go of there because nothing could tell whether they were gone (let_go):
     [{provider, computer, op, since, look, instance (its id, where one was recorded), made_in (whose account it was
-    made in, where its record says), region (at a provider asked one region at a time)}]. Kept until a teardown finds
+    made in, where its record says), region (at a provider asked one region at a time), ended (the ids of its servers a
+    teardown had deleted, until it's done with the rest)}]. Kept until a teardown finds
     and deletes what they made, or the person forgets one by its operation (cloud teardown PROVIDER --forget OP)."""
     d = read_state(unresolved_dir(), UNRESOLVED_FILE)
     return [e for e in d.get("launches") or [] if isinstance(e, dict) and OP_RE.fullmatch(str(e.get("op") or ""))]
@@ -836,6 +837,13 @@ def delete_op_leftovers(a, name, op):
     (one whose group went by hand, or whose create answer was lost, would be left otherwise)."""
     if hasattr(a.api, "delete_parts"):
         a.api.delete_parts(name, op)
+
+
+def parts_show(a, e):
+    """Whether something unresolved launch `e` made besides its server is found with these credentials, by its operation's
+    mark (its firewall, its key): then a server of it that isn't found is gone, not in another account."""
+    looks = (getattr(a.api, n, None) for n in ("nsgs_of_op", "keys_of_op"))
+    return any(look(e["computer"], e["op"]) for look in looks if look)
 
 
 def remember_unresolved(s, a, op, iid=None):
@@ -1582,6 +1590,7 @@ def cmd_cloud(args):
                     ea = where_launched(a, e, forget == e["op"])
                     rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
                     shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
+                    ended = not shown and e.get("ended") and (same_account(a.name, e) or parts_show(ea, e))
                 except AdapterError as err:
                     if forget == e["op"] or e.get("region") not in regions:
                         raise
@@ -1600,17 +1609,20 @@ def cmd_cloud(args):
                           f"with these credentials, so it's forgotten, as you asked. If they aren't for the account or "
                           f"project {e['computer']} was made in{' (' + e['account'] + ')' if e.get('account') else ''}, "
                           f"its {getattr(a, 'thing', 'instance')} may still be there, and bill", file=sys.stderr)
-                if shown or forget == e["op"]:
+                if shown or ended or forget == e["op"]:
                     plan.append((e, ea, shown))
             settled = []
             for e, ea, shown in plan:
                 for iid in shown:
                     ea.api.terminate(iid)
-                    ea.api.wait_state(iid, "TERMINATED", timeout=900)
+                if shown:       # a teardown cut off after this is finished by the next, though what it ended shows nowhere
+                    update_unresolved(lambda entries: [dict(x, ended=[*shown]) if x.get("op") == e["op"] else x
+                                                       for x in entries])
+                for iid in shown or e.get("ended") or ():
+                    ea.api.wait_state(iid, "TERMINATED", timeout=900)       # read by its id until it's gone
                 forget_parts(ea, e["computer"], e["op"])
+                update_unresolved(lambda entries: [x for x in entries if x.get("op") != e["op"]])
                 settled.append(e["op"])
-            if settled:
-                update_unresolved(lambda entries: [x for x in entries if x.get("op") not in settled])
             kept = [e for e in unresolved_launches() if e.get("provider") == a.name]
             left = a.list()
             if left:
