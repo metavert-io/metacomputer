@@ -1432,7 +1432,8 @@ real `security`, on a throwaway keychain that exists only inside a temporary hom
   keep it; a child inherits its parent's lock. `reset`, `restore`, `checkpoint` (save
   and delete), `baseline`, `build --replace`, `_vnc-install` and `_build-save` (these two run as the user at a
   pseudo-terminal: from a program that isn't a build they're refused anyway) each refuse while the
-  VM's lock is held, touching nothing, and a restore racing a build refuses. `scripts/build-vm.sh --replace`, and a
+  VM's lock is held, touching nothing, and a restore racing a build refuses. Those that ask first do so with
+  `ASSUME_YES` in the environment too: only `--yes` answers for you. `scripts/build-vm.sh --replace`, and a
   fresh `scripts/build-vm.sh`, run on its own while a handoff is open is held (exit 4) with nothing stopped, created,
   deleted or written; at the user's terminal it goes ahead.
 - Host tools: `scripts/build-tools.sh` rebuilds a tool whose binary is missing, isn't

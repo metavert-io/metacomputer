@@ -1191,6 +1191,12 @@ def test_vm_mutation_locks():
                   p.returncode != 0 and "the test holder" in p.stdout + p.stderr and not mutations(), (p.returncode, (p.stdout + p.stderr)[-300:], mutations()))
         gate.go()
         holder.wait()
+        # Their question is answered at the terminal or by --yes, never by a variable the command happens to be started with.
+        for cmd in (["reset"], ["restore", "one"], ["checkpoint", "--delete", "one"], ["baseline"]):
+            p = subprocess.run([mc, *cmd], env=dict(env, ASSUME_YES="1"), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            check(f"metacomputer {' '.join(cmd)} with ASSUME_YES=1 in the environment and no terminal: refused as without it, touching nothing",
+                  p.returncode != 0 and "refusing without a terminal; re-run with --yes" in p.stderr and not mutations(),
+                  (p.returncode, (p.stdout + p.stderr)[-300:], mutations()))
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
