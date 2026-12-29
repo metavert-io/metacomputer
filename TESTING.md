@@ -2617,8 +2617,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_bench_workdir.py` (117 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
-  run's folder is undone (the file put back exactly, its mode kept; where it's a link, the file it leads to) only when
-  it's the only change. `--agent gemini`,
+  run's folder is undone (the file put back byte for byte, CRLF line ends too, its mode kept; where it's a link, the file
+  it leads to) only when it's the only change. `--agent gemini`,
   `hermes` and `openclaw` against stand-ins that record their environment and what their HOME holds: each session in a
   throwaway HOME (none of the test's planted credentials or agent overrides, only the `--pass-env` variable; a value
   given to `--pass-env` refused), that HOME's config holding only the run's server, approval for metacomputer only

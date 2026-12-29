@@ -61,7 +61,8 @@ def fake_claude(path, marker):
 
 def test_codex_trust_undo():
     """Codex saves the bench's per-run trust override into your own config.toml when a session starts: the bench puts
-    the file back exactly as it was when that table is the only change, and leaves any other change alone."""
+    the file back exactly as it was, its line ends too, when that table is the only change, and leaves any other change
+    alone."""
     td = tempfile.mkdtemp(prefix="mcomp-trust-")
     try:
         cfg = os.path.join(td, "config.toml")
@@ -70,32 +71,52 @@ def test_codex_trust_undo():
         before = 'model = "x"\n\n[tui]\nscreen_reader_detection_done = true\n'
         added = f'\n[projects."{os.path.realpath(work)}"]\ntrust_level = "trusted"\n'
         with open(cfg, "w") as f:
+            f.write(before)
+        kept = bench.read_or_none(cfg)             # (as the session's launcher keeps it: hooks("codex").before)
+        with open(cfg, "w") as f:
             f.write(before + added)
         os.chmod(cfg, 0o600)
-        r = bench.hooks("codex").undo_codex_trust(bench, before, work, cfg)
+        r = bench.hooks("codex").undo_codex_trust(bench, kept, work, cfg)
         check("the run's own trust table is the only change: the file is put back exactly, its mode kept",
               r == "restored" and open(cfg).read() == before and stat.S_IMODE(os.stat(cfg).st_mode) == 0o600, r)
         with open(cfg, "w") as f:
             f.write(before + added + 'personality = "friendly"\n')
-        r = bench.hooks("codex").undo_codex_trust(bench, before, work, cfg)
+        r = bench.hooks("codex").undo_codex_trust(bench, kept, work, cfg)
         check("...any other change too: the file is left as it is", r == "left" and "personality" in open(cfg).read(), r)
         other = f'\n[projects."{td}/someone-else"]\ntrust_level = "trusted"\n'
         with open(cfg, "w") as f:
             f.write(before + other)
-        r = bench.hooks("codex").undo_codex_trust(bench, before, work, cfg)
+        r = bench.hooks("codex").undo_codex_trust(bench, kept, work, cfg)
         check("...another folder's trust (not this run's) is left too", r == "left" and "someone-else" in open(cfg).read(), r)
         with open(cfg, "w") as f:
             f.write(before)
-        check("...and an unchanged file isn't touched", bench.hooks("codex").undo_codex_trust(bench, before, work, cfg) == "unchanged")
-        kept = os.path.join(td, "kept.toml")
-        os.rename(cfg, kept)
-        os.symlink(kept, cfg)
+        check("...and an unchanged file isn't touched", bench.hooks("codex").undo_codex_trust(bench, kept, work, cfg) == "unchanged")
+        # A file whose lines end in CRLF: however Codex writes it back (all of it so, only its own lines not, or none).
+        crlf = before.replace("\n", "\r\n")
+        mine = 'personality = "friendly"\r\n'
+        for how, now, want in (("every line so", crlf + added.replace("\n", "\r\n"), "restored"),
+                               ("the new lines with LF alone", crlf + added, "restored"),
+                               ("every line with LF alone", before + added, "restored"),
+                               ("another change in it too", crlf + mine + added, "left")):
+            with open(cfg, "wb") as f:
+                f.write(crlf.encode())
+            as_it_was = bench.read_or_none(cfg)
+            with open(cfg, "wb") as f:
+                f.write(now.encode())
+            r = bench.hooks("codex").undo_codex_trust(bench, as_it_was, work, cfg)
+            got = open(cfg, "rb").read()
+            check(f"a config.toml with CRLF line ends, written back with {how}: "
+                  + ("put back, byte for byte" if want == "restored" else "left as it is"),
+                  r == want and got == (crlf if want == "restored" else now).encode(), (r, got))
+        at = os.path.join(td, "elsewhere.toml")
+        os.rename(cfg, at)
+        os.symlink(at, cfg)
         with open(cfg, "w") as f:                  # (as Codex does: into the file the link leads to)
             f.write(before + added)
-        r = bench.hooks("codex").undo_codex_trust(bench, before, work, cfg)
+        r = bench.hooks("codex").undo_codex_trust(bench, kept, work, cfg)
         check("...where config.toml is a link, the file it leads to is put back, and the link stays",
-              r == "restored" and os.path.islink(cfg) and open(kept).read() == before, (r, os.path.islink(cfg), open(kept).read()))
-        check("no temporary file is left behind", sorted(os.listdir(td)) == ["config.toml", "kept.toml", "work"], os.listdir(td))
+              r == "restored" and os.path.islink(cfg) and open(at).read() == before, (r, os.path.islink(cfg), open(at).read()))
+        check("no temporary file is left behind", sorted(os.listdir(td)) == ["config.toml", "elsewhere.toml", "work"], os.listdir(td))
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

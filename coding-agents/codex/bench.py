@@ -50,8 +50,8 @@ def before(B):
     return B.read_or_none(codex_config_path())
 
 
-def after(B, before_text, cfg):
-    undo_codex_trust(B, before_text, os.path.dirname(cfg))
+def after(B, kept, cfg):
+    undo_codex_trust(B, kept, os.path.dirname(cfg))
 
 
 def events(B, ev, state):
@@ -110,22 +110,25 @@ def codex_config_path(env=None):
 
 def undo_codex_trust(B, before, work, path=None):
     """Codex saves the work folder's trust (a `-c projects.<work>.trust_level` override) into your own config.toml when
-    a session starts (where that is a link, into the file it leads to). Put the file back exactly as it was when that
-    table is the only change; anything else changed in it is left alone, with a note. Returns what was done:
-    "unchanged", "restored" or "left"."""
+    a session starts (where that is a link, into the file it leads to). Put the file back exactly as it was (before: its
+    bytes then) when that table is the only change; anything else changed in it is left alone, with a note. Returns what
+    was done: "unchanged", "restored" or "left"."""
     path = os.path.realpath(path or codex_config_path())
-    after_text = B.read_or_none(path)
-    if after_text == before or after_text is None or before is None:
+    now = B.read_or_none(path)
+    if now == before or now is None or before is None:
         return "unchanged"
-    stripped = after_text
+
+    def text(data):         # only to look at what changed, so CRLF line ends count as any other
+        return data.decode("utf-8", "surrogateescape").replace("\r\n", "\n")
+    stripped = text(now)
     for name in {work, os.path.realpath(work)}:
         stripped = re.sub(r"\n*\[projects\." + re.escape(json.dumps(name)) + r"\]\ntrust_level = \"trusted\"\n",
                           "\n", stripped)
     squeeze = lambda s: re.sub(r"\n\s*\n", "\n", s).strip()      # noqa: E731  (blank lines don't count)
-    if squeeze(stripped) != squeeze(before):
+    if squeeze(stripped) != squeeze(text(before)):
         B.log(f"  note: Codex changed {path} during the run in other ways too; left as it is")
         return "left"
-    if replace_if_unchanged(path, after_text.encode("utf-8"), before.encode("utf-8")) != "ok":     # (changed again, say)
+    if replace_if_unchanged(path, now, before) != "ok":          # (changed again, say)
         B.log(f"  note: couldn't put {path} back as it was; left as it is")
         return "left"
     return "restored"
