@@ -3414,6 +3414,52 @@ def final7_fixes(td):
         b.close()
 
 
+def vms_folder_unread(td):
+    """config/vms/ there, but not to be listed or searched: its computers' folders aren't known, so nothing is deleted that
+    might be one, and no computer passes the identity rule."""
+    b = Box(td, "vms-unread")
+    vms_dir = os.path.join(b.co, "config", "vms")
+    try:
+        b.settings("config/local.env", "VM_NAME=metacomputer\n")
+        b.settings("config/vms/work.env", "SSH_PORT=2402\nVNC_PORT=6102\n")
+        keys, plain = os.path.join(b.home, ".ssh", "metacomputer-work"), os.path.join(b.root, "plain")
+        os.makedirs(keys)
+        os.makedirs(plain)
+
+        def said(path):
+            r = subprocess.run([PY, os.path.join(b.co, "lib", "safedelete.py"), "check", "--", path], env=b.env(),
+                               capture_output=True, text=True, timeout=120)
+            return r.returncode, r.stderr
+        rule = '. "$1/scripts/lib.sh"; if mc_identity_check --no-ports; then echo passed; else echo "refused: $MC_REFUSAL"; fi'
+
+        def identity():
+            r = subprocess.run(["/bin/bash", "-c", rule.replace('. "$1', 'MC_LIB_DEFS_ONLY=1 . "$1', 1) + "\nexit 0", "_", b.co],
+                               env=b.env(VM_NAME="metacomputer", SSH_DIR=os.path.join(b.home, ".ssh", "metacomputer"),
+                                         LUME=os.path.join(b.home, ".local", "bin", "mcomp-vm")), capture_output=True, text=True,
+                               timeout=120)
+            return r.stdout + r.stderr
+        check("(config/vms/ readable: another computer's keys folder is refused, a plain folder isn't)", said(keys)[0] == 1
+              and said(plain)[0] == 0 and identity() == "passed\n", (said(keys), said(plain), identity()))
+        for mode in (0o000, 0o111, 0o444):
+            os.chmod(vms_dir, mode)
+            try:
+                got, other, ident = said(keys), said(plain), identity()
+            finally:
+                os.chmod(vms_dir, 0o755)
+            check(f"config/vms/ of mode {mode:03o}: neither another computer's keys folder nor any other is deleted, naming "
+                  "config/vms/", got[0] == 1 and other[0] == 1 and "config/vms/" in got[1] and "can't be read" in got[1]
+                  and "Traceback" not in got[1], (got, other))
+            check("...and the identity rule refuses too", "refused: " in ident and "config/vms/" in ident, ident[-300:])
+        away = os.path.join(vms_dir, "away.env")
+        os.symlink(os.path.join(b.root, "not-connected", "away.env"), away)
+        got = said(plain)
+        os.unlink(away)
+        check("a settings file there that's a link leading nowhere: refused as well", got[0] == 1 and "config/vms/" in got[1], got)
+    finally:
+        os.chmod(vms_dir, 0o755)
+        b.close()
+
+
 # The recursive deletes that aren't made through lib/safedelete.py (scripts/safe-rmtree.sh), each with why:
 #   runner   the runner's delete of a VM, baseline or checkpoint: one place, scripts/lib.sh runner_delete, which checks
 #            the VM's folder with lib/safedelete.py first (check-runner); called only after the identity rule
@@ -4096,6 +4142,7 @@ def main():
         final5_fixes(td)
         final6_fixes(td)
         final7_fixes(td)
+        vms_folder_unread(td)
         delete_inventory(td)
         reap_inventory(td)
         claude_flow(td)
