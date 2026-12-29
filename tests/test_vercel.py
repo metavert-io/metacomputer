@@ -108,6 +108,7 @@ class Stand:
         self.says_own = True         # a running session says its own network policy (as in Vercel's documentation)
         self.keeps = False           # a session answers a change of its policy, and keeps the one it has
         self.forgets = None          # a sandbox's record comes without its session when that has this status
+        self.behind = 0              # a change of a session's policy, answered, shows in its record after so many looks
         self.meanwhile = None        # done once, right before a change of the sandbox's policy arrives
 
     def _id(self, kind):
@@ -161,11 +162,12 @@ class Stand:
             if not sb["looks"]:
                 sb["session"]["status"] = {"pending": "running", "stopping": "stopped"}[sb["session"]["status"]]
 
-    def view(self, sb):
-        s = dict(sb["session"])
+    def view(self, sb, look=False):
+        s, own = dict(sb["session"]), sb["policy_live"]
+        if look and sb.get("behind"):
+            sb["behind"], own = sb["behind"] - 1, sb["policy_before"]
         if self.says_own and s["status"] == "running":
-            s["networkPolicy"] = dict(self.readback(sb["policy_live"]), allowedCIDRs=[], forwardRules=[], injectionRules=[],
-                                      responseRules=[])
+            s["networkPolicy"] = dict(self.readback(own), allowedCIDRs=[], forwardRules=[], injectionRules=[], responseRules=[])
         return {"sandbox": dict(sb["sandbox"]), **({} if s["status"] == self.forgets else {"session": s}), "routes": []}
 
     def route(self, method, path, q, data):
@@ -205,7 +207,7 @@ class Stand:
                 elif q.get("resume") == "true" and sb["session"]["status"] != "running":
                     self.begin(name)
                 self.looked(sb)
-                return 200, self.view(sb)
+                return 200, self.view(sb, look=True)
             if method == "PATCH":
                 if "networkPolicy" in data and self.meanwhile:
                     now, self.meanwhile = self.meanwhile, None
@@ -272,7 +274,7 @@ class Stand:
             if sub == "/network-policy":
                 if s["status"] != "running":
                     return 422, {"error": {"code": "unprocessable", "message": "the session isn't running"}}
-                sb["policy_saved"] = data
+                sb["policy_saved"], sb["policy_before"], sb["behind"] = data, sb["policy_live"], self.behind
                 sb["policy_live"] = sb["policy_live"] if self.keeps else data
                 sb["sandbox"]["networkPolicy"] = self.readback(data)
                 return 200, {"session": self.view(sb)["session"]}
@@ -637,6 +639,14 @@ def policy_and_sessions(td):
         check("a session that says it has another policy than the one it was given: said, never taken for changed" if own
               else "...one that doesn't say its own: Vercel's answer and the sandbox's policy count, as before",
               ("reads back as internet, not off" in (e or "")) if own else e is None and sb["policy_live"] == off, e)
+    out = []
+    for behind in (3, 10 ** 6):
+        st, a, sb = stopped()
+        a.wake("box")
+        st.behind = behind
+        out.append(raises(a.apply_egress, "box", "off"))
+    check("...the answer to a change alone doesn't count: its record has to show it too, and may be a few looks late", out[0] is None
+          and "reads back as internet, not off" in (out[1] or ""), out)
     st, a, sb = stopped()
     a.wake("box")
     a.api.set_policy("box", off)             # what an earlier version did when a session was starting: the sandbox alone

@@ -65,6 +65,7 @@ DESKTOP_CPU = 0.1                    # CPUs busy on average while it's driven (m
 STATES = {"running": "awake", "pending": "starting", "stopping": "stopping", "snapshotting": "stopping",
           "stopped": "stopped", "failed": "stopped", "aborted": "stopped"}
 SETTLE_LOOKS, SETTLE_STEP_S = 40, 1.5     # how long a session on its way up or down is waited for before a change
+READ_LOOKS = 5                            # how often a change is looked for in the record, which may be late
 
 
 def sandbox_of(settings):
@@ -708,8 +709,9 @@ class Vercel(RemoteVM):
         return out
 
     def set_policy(self, name, policy):
-        """The network policy, in force at once on a running session and kept for the next ones, each read back. Each change
-        is judged first (judge), on what it takes the place of at that moment."""
+        """The network policy, in force at once on a running session and kept for the next ones, each read back: what the
+        session answers has to be the policy too. Each change is judged first (judge), on what it takes the place of at that
+        moment."""
         want, own, saved = policy_kind(policy), None, False
         sandbox, cur = self.settled(name)
         if cur["session"].get("status") != "running":
@@ -720,12 +722,14 @@ class Vercel(RemoteVM):
         if cur["session"].get("status") == "running":
             self.judge(policy, replaced(cur), saved)
             own = own_policy(self.api.set_policy(sandbox, policy, session=cur["session"]["id"]))
-        _sandbox, cur, _st = self._live(name)
-        now, then = egress_of(cur)
-        for got in (own or now, then):
-            if not same(got, want):
-                raise AdapterError(f"Vercel's network policy reads back as {got[0]}, not {want[0]}")
-        return want
+        for look in range(READ_LOOKS):
+            if look:
+                self.api._sleep(SETTLE_STEP_S)
+            _sandbox, cur, _st = self._live(name)
+            other = [got for got in (own or want, *egress_of(cur)) if not same(got, want)]
+            if not other:
+                return want
+        raise AdapterError(f"Vercel's network policy reads back as {other[0][0]}, not {want[0]}")
 
     def apply_egress(self, name, egress):
         kind, _ = self.set_policy(name, policy_for(check_egress(egress)))
