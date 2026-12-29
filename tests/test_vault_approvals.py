@@ -1596,6 +1596,8 @@ def run(td, procs):
         if dialog != "wait":
             time.sleep(max(0, t0 + 4 - time.time()))
             slow.close()
+        if how.startswith("locked"):
+            u.wait(15)                          # (while the unlock process closes, `settle` may get no answer)
         settled = js(client("settle", "--timeout", "20").stdout).get("settled")
         try:
             rc, out, err = finish(proc, 20)
@@ -1603,7 +1605,8 @@ def run(td, procs):
             proc.kill()
             rc = 999
         ended[how] = rc, [x.get("result") for x in audit_recs()[n:] if x.get("op") == "rule_add"], settled
-        u.wait(15) if how.startswith("locked") else lock(u)
+        if not how.startswith("locked"):
+            lock(u)
     u = start_unlock(["--for", "10m", *allow], T)
     made = json.loads(client("rule", "list", "--json").stdout or "{}").get("rules", [])
     lock(u)
